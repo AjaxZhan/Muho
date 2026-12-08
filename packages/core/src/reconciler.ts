@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
 import type { NodeConfig, ReconcileState } from '@muho/shared';
 import { CodexAdapter, TerminalAdapter } from './harnesses/index.ts';
@@ -43,6 +44,8 @@ export interface ReconcileMissionOptions {
   respawnStopped?: boolean;
   /** Optional pre-resolved effective workspace paths keyed by nodeId (e.g. git worktrees). */
   effectiveWorkspaces?: Record<string, string>;
+  /** Optional map of Herdr App space display name (or ID) -> `sp...` ID for live Herdr App sidebar visibility. */
+  herdrSpaceByName?: Record<string, string>;
   /** Custom launch spec resolver; falls back to HarnessAdapter / plain shell when omitted. */
   resolveLaunch?: (ctx: {
     missionId: string;
@@ -70,16 +73,30 @@ export interface ReconcileMissionResult {
 export function buildManagedLabels(
   missionId: string,
   node: NodeConfig,
-  options?: { forLabelUpdate?: boolean },
+  options?: { forLabelUpdate?: boolean; herdrSpaceId?: string },
 ): Record<string, string> {
+  const herdrSpaceId = options?.herdrSpaceId;
   const labels: Record<string, string> = {
     'muho.managed': '1',
     'muho.mission': missionId,
     'muho.node': node.id,
     'muho.space': node.hc.space,
     'muho.tag': node.hc.tag,
-    where: `${node.hc.space} / ${node.hc.tag}:${node.id}`,
+    where: herdrSpaceId
+      ? `${node.hc.space} / ${node.hc.tag}`
+      : `${node.hc.space} / ${node.hc.tag}:${node.id}`,
   };
+  if (herdrSpaceId) {
+    labels['herdr.space'] = herdrSpaceId;
+    if (!options?.forLabelUpdate) {
+      labels['herdr.seen'] = '0';
+      const tabHash = createHash('sha256')
+        .update(`muho:${missionId}:${node.id}`)
+        .digest('hex')
+        .slice(0, 32);
+      labels['herdr.tab'] = `tb${tabHash}`;
+    }
+  }
   if (node.parent) {
     labels['muho.parent'] = node.parent;
   } else if (options?.forLabelUpdate) {
@@ -406,7 +423,10 @@ export async function reconcileMission(
     if (entry.state === 'drifted' && entry.action === 'hot_label' && entry.hcAddress) {
       await hc.terminalLabel(
         entry.hcAddress,
-        buildManagedLabels(missionId, node, { forLabelUpdate: true }),
+        buildManagedLabels(missionId, node, {
+          forLabelUpdate: true,
+          herdrSpaceId: options.herdrSpaceByName?.[node.hc.space],
+        }),
       );
       addressByNodeId.set(node.id, entry.hcAddress);
       applied.push({
@@ -437,7 +457,9 @@ export async function reconcileMission(
       argv: launch.argv,
       line: launch.line,
       env: launch.env,
-      labels: buildManagedLabels(missionId, node),
+      labels: buildManagedLabels(missionId, node, {
+        herdrSpaceId: options.herdrSpaceByName?.[node.hc.space],
+      }),
       parent: parentAddress,
       no_notify: true,
       outlive_parent: true,

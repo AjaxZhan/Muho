@@ -2575,6 +2575,8 @@ export const App: React.FC = () => {
           defaultParentId={spawnParentId}
           liveMode={daemonConnected}
           availableMachines={daemonHealth?.machines ?? []}
+          herdrSpaces={daemonHealth?.herdrSpaces ?? []}
+          defaultCwd={daemonHealth?.cwd ?? daemonHealth?.homeDir}
           onClose={() => setSpawnParentId(undefined)}
           onSpawn={handleSpawnNode}
         />

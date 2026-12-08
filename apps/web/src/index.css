@@ -270,14 +270,10 @@
 
 .herdr-xterm-host .xterm {
   height: 100%;
-  padding: 14px 18px 12px 18px;
+  padding: 0;
 }
 
 .herdr-xterm-host .xterm-viewport {
   background-color: transparent !important;
   overflow-y: auto !important;
-}
-
-.herdr-xterm-host .xterm-screen {
-  width: 100% !important;
 }

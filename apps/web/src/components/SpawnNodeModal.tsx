@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, Bot, Terminal, Plus, AlertCircle, GitBranch, SlidersHorizontal } from 'lucide-react';
 import { HarnessClient, MuhoNode, TerminalLine } from '../types/muho';
-import { DaemonMachineInfo } from '../api/daemonClient';
+import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { nowTimeStr } from '../utils/missionYaml';
 import { Select, SelectOption } from './Select';
 
@@ -11,6 +11,8 @@ interface SpawnNodeModalProps {
   defaultParentId: string | null;
   liveMode?: boolean;
   availableMachines?: DaemonMachineInfo[];
+  herdrSpaces?: HerdrSpaceInfo[];
+  defaultCwd?: string;
   onClose: () => void;
   onSpawn: (node: MuhoNode, startupCommand?: string) => void;
 }
@@ -28,11 +30,17 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   defaultParentId,
   liveMode = false,
   availableMachines = [],
+  herdrSpaces = [],
+  defaultCwd,
   onClose,
   onSpawn,
 }) => {
   const initialParent = existingNodes.find((n) => n.id === defaultParentId);
   const fallbackNode = initialParent ?? existingNodes[0];
+  const cwdBasename = defaultCwd?.split('/').filter(Boolean).pop();
+  const matchedHerdrSpace =
+    herdrSpaces.find((s) => s.name === missionId)?.name ??
+    (cwdBasename ? herdrSpaces.find((s) => s.name === cwdBasename)?.name : undefined);
   const [isTerminal, setIsTerminal] = useState(liveMode);
   const [nodeId, setNodeId] = useState(
     defaultParentId
@@ -44,10 +52,22 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [machine, setMachine] = useState(
     fallbackNode?.hc.machine ?? (liveMode ? 'local' : 'gpu1.tailnet')
   );
-  const [space, setSpace] = useState(missionId);
+  const [space, setSpace] = useState(
+    fallbackNode?.hc.space ?? matchedHerdrSpace ?? missionId
+  );
   const [tag, setTag] = useState('');
+  const fallbackPath =
+    fallbackNode?.workspace.effectivePath &&
+    fallbackNode.workspace.effectivePath !== '.' &&
+    fallbackNode.workspace.effectivePath !== '/'
+      ? fallbackNode.workspace.effectivePath
+      : fallbackNode?.workspace.path &&
+          fallbackNode.workspace.path !== '.' &&
+          fallbackNode.workspace.path !== '/'
+        ? fallbackNode.workspace.path
+        : undefined;
   const [workspacePath, setWorkspacePath] = useState(
-    fallbackNode?.workspace.path ?? (liveMode ? '.' : '~/workspace')
+    fallbackPath ?? (liveMode ? defaultCwd || '~' : '~/workspace')
   );
   const [inheritFromParent, setInheritFromParent] = useState(true);
   const [startupCommand, setStartupCommand] = useState('');
@@ -100,6 +120,35 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     }
     return Array.from(map.values());
   }, [availableMachines, existingNodes, machine]);
+
+  const spaceOptions = useMemo<SelectOption[]>(() => {
+    const map = new Map<string, SelectOption>();
+    for (const sp of herdrSpaces) {
+      map.set(sp.name, {
+        value: sp.name,
+        label: sp.name,
+        dotClass: 'bg-emerald-500',
+        meta: 'Herdr App',
+      });
+    }
+    if (!map.has(missionId)) {
+      map.set(missionId, {
+        value: missionId,
+        label: missionId,
+        dotClass: 'bg-zinc-400',
+        meta: 'Mission',
+      });
+    }
+    if (space.trim() && !map.has(space.trim())) {
+      map.set(space.trim(), {
+        value: space.trim(),
+        label: space.trim(),
+        dotClass: 'bg-zinc-400',
+        meta: '自定义',
+      });
+    }
+    return Array.from(map.values());
+  }, [herdrSpaces, missionId, space]);
 
   const computedEffectivePath = (() => {
     const base = workspacePath.trim() || '.';
@@ -334,7 +383,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               </span>
               <span className="font-mono-code text-[10.5px] text-muted">
                 {parent ? `parent:${parent}` : 'root'}
-                {space.trim() && space.trim() !== missionId ? ` · ${space.trim()}` : ''}
+                {space.trim() ? ` · ${space.trim()}` : ''}
                 {!isTerminal && isolation === 'git-worktree' ? ' · worktree' : ''}
               </span>
             </button>
@@ -384,15 +433,19 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   )}
                 </div>
 
-                {/* Optional Herdr space / tag grouping (defaults to missionId / nodeId) */}
+                {/* Optional Herdr space / tag grouping (select an existing Herdr App Space to sync live into Herdr sidebar) */}
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[10.5px] text-muted mb-1">Herdr space</label>
-                    <input
+                    <label className="block text-[10.5px] text-muted mb-1">Herdr Space</label>
+                    <Select
+                      size="sm"
+                      mono
                       value={space}
-                      onChange={(e) => setSpace(e.target.value)}
-                      placeholder={missionId}
-                      className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      options={spaceOptions}
+                      allowCustom
+                      customPlaceholder="输入 Space 名…"
+                      onChange={setSpace}
+                      className="w-full"
                     />
                   </div>
                   <div>

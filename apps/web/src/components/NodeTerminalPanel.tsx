@@ -85,12 +85,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [input, setInput] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
   const [copiedCoord, setCopiedCoord] = useState(false);
-  const [observeOnly, setObserveOnly] = useState(true);
+  const [observeOnly, setObserveOnly] = useState(!liveMode);
   const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [pulseTakeover, setPulseTakeover] = useState(false);
 
   const moreRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XtermCanvasHandle>(null);
@@ -112,11 +111,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setInput('');
     setDeliveryMode('aware');
     setCopiedCoord(false);
-    setObserveOnly(true);
+    setObserveOnly(!liveMode);
     setLiveTail(false);
     setShowMeta(false);
     setShowMoreMenu(false);
-  }, [node.id]);
+  }, [node.id, liveMode]);
 
   useEffect(() => {
     if (!showMoreMenu) return;
@@ -144,11 +143,6 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     }, 1800);
     return () => window.clearInterval(timer);
   }, [isTerminal, liveTail, isDisconnected, isOffline, onAppendTerminalLine]);
-
-  const triggerPulseTakeover = () => {
-    setPulseTakeover(true);
-    window.setTimeout(() => setPulseTakeover(false), 1200);
-  };
 
   const sendLiveOrDemoTerminalCommand = (raw: string) => {
     if (liveWsUrl && xtermRef.current) {
@@ -231,30 +225,24 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
           {/* Right inline Herdr pane controls */}
           <div className="flex items-center gap-1 shrink-0">
-            {/* Live PTY single-controller takeover toggle (for ALL live nodes — prevents multi-tab RESIZE clashes) */}
-            {liveWsUrl && (
+            {/* Only show a quiet control pill if connecting or another tab currently owns PTY control */}
+            {liveWsUrl && wsStatus === 'connecting' && (
+              <span className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] text-muted">
+                连接中…
+              </span>
+            )}
+            {liveWsUrl && observeOnly && wsStatus === 'connected' && (
               <button
                 type="button"
-                onClick={() => setObserveOnly((v) => !v)}
-                title={
-                  observeOnly
-                    ? '当前为只读观察 (observe: true)，点击接管唯一键盘与尺寸控制权'
-                    : '已接管 PTY 控制权，点击切回只读观察'
-                }
-                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
-                  observeOnly
-                    ? 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
-                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                }`}
+                onClick={() => {
+                  setObserveOnly(false);
+                  xtermRef.current?.focus();
+                }}
+                title="另一个标签页正在控制终端，直接打字或点击即可接管"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
-                {observeOnly ? <Eye className="h-3 w-3" /> : <Keyboard className="h-3 w-3" />}
-                <span>
-                  {wsStatus === 'connecting'
-                    ? '连接 PTY…'
-                    : observeOnly
-                      ? '只读观察 · 接管'
-                      : '已接管输入'}
-                </span>
+                <Eye className="h-3 w-3" />
+                <span>多端同步 · 接管</span>
               </button>
             )}
 
@@ -440,11 +428,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         )}
 
         {/* Real xterm.js Terminal Canvas */}
-        <div
-          className={`relative flex-1 min-h-0 flex flex-col bg-herdr-pane ${
-            liveWsUrl && !observeOnly ? 'ring-1 ring-inset ring-emerald-500/35' : ''
-          }`}
-        >
+        <div className="relative flex-1 min-h-0 flex flex-col bg-herdr-pane">
           <XtermCanvas
             ref={xtermRef}
             node={node}
@@ -454,28 +438,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             liveWsUrl={liveWsUrl}
             onModeSync={(obs) => setObserveOnly(obs)}
             onWsStatusChange={(st) => setWsStatus(st)}
-            onBlockedInput={triggerPulseTakeover}
             onSubmitInput={submitText}
             onInterrupt={
               isTerminal ? () => sendLiveOrDemoTerminalCommand('Ctrl+C') : undefined
             }
           />
-
-          {/* Subtle floating takeover cue when observing a live PTY (eliminates "why can't I type?" friction) */}
-          {liveWsUrl && observeOnly && wsStatus === 'connected' && (
-            <button
-              type="button"
-              onClick={() => setObserveOnly(false)}
-              className={`absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
-                pulseTakeover
-                  ? 'border-emerald-500 bg-emerald-500 text-zinc-950 scale-105'
-                  : 'border-strong bg-surface/90 text-secondary hover:border-emerald-500/50 hover:text-primary'
-              }`}
-            >
-              <Keyboard className="h-3 w-3" />
-              <span>{pulseTakeover ? '点此接管键盘输入' : '只读观察中 · 点击接管输入'}</span>
-            </button>
-          )}
 
           {/* Offline / Disconnected minimal alert banner */}
           {isOffline && (
@@ -550,7 +517,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           </div>
         )}
 
-        {/* Clean Herdr-aligned Bottom Delivery & Command Bar */}
+        {/* Bottom Delivery Bar: omitted for Live Pure Terminal so xterm.js is native & full-bleed like Herdr/Orca */}
+        {!(isTerminal && liveMode) && (
         <form
           onSubmit={handleSubmit}
           className="shrink-0 border-t border-hairline bg-surface px-3 py-2"
@@ -698,6 +666,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             </div>
           )}
         </form>
+        )}
       </div>
     </div>
   );

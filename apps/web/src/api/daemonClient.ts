@@ -23,10 +23,18 @@ export interface DaemonMachineInfo {
   why?: string | null;
 }
 
+export interface HerdrSpaceInfo {
+  id: string;
+  name: string;
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   hc?: { version: string; live: number; finished: number; pid: number } | null;
   machines: DaemonMachineInfo[];
+  herdrSpaces?: HerdrSpaceInfo[];
+  cwd?: string;
+  homeDir?: string;
 }
 
 export interface DaemonReconcileEntry {

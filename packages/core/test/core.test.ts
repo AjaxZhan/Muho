@@ -294,4 +294,41 @@ describe('@muho/core reconciler & harnesses', () => {
     const termAdapter = new TerminalAdapter();
     expect(termAdapter.capabilities.emitsOsc7501).toBe(false);
   });
+
+  test('buildManagedLabels attaches Herdr App space labels when herdrSpaceId is provided without causing drift', () => {
+    const labels = buildManagedLabels('m-sync', writerNode, {
+      herdrSpaceId: 'sp41608209ed7fc9d734c1155646ccad86',
+    });
+    expect(labels['herdr.space']).toBe('sp41608209ed7fc9d734c1155646ccad86');
+    expect(labels['herdr.seen']).toBe('0');
+    expect(labels['herdr.tab']).toMatch(/^tb[0-9a-f]{32}$/);
+    expect(labels.where).toBe('icse27 / writing');
+
+    // Hot label update preserves herdr.space without resetting herdr.seen / herdr.tab
+    const updateLabels = buildManagedLabels('m-sync', writerNode, {
+      forLabelUpdate: true,
+      herdrSpaceId: 'sp41608209ed7fc9d734c1155646ccad86',
+    });
+    expect(updateLabels['herdr.space']).toBe('sp41608209ed7fc9d734c1155646ccad86');
+    expect(updateLabels['herdr.seen']).toBeUndefined();
+    expect(updateLabels['herdr.tab']).toBeUndefined();
+
+    // Mutating herdr.seen in Herdr App must never trigger false reconciler drift
+    const liveWithSeen: HcTerminal = {
+      address: 't99',
+      name: null,
+      cwd: '~/papers/icse27',
+      state: 'live',
+      status: { state: 'idle' },
+      turn: 0,
+      parent: null,
+      labels: { ...labels, 'herdr.seen': '42' },
+      keep: true,
+      notify: false,
+      exit_code: null,
+      reason: null,
+    };
+    const plan = computeReconcilePlan('m-sync', [writerNode], [liveWithSeen], []);
+    expect(plan[0].state).toBe('synced');
+  });
 });

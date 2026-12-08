@@ -350,7 +350,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
-  const serverObserveRef = useRef<boolean>(true);
+  const serverObserveRef = useRef<boolean>(false);
   const inputBufferRef = useRef<string>('');
   const renderStateRef = useRef<{
     nodeId: string;
@@ -426,13 +426,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const term = new Terminal({
       cursorBlink: true,
-      cursorStyle: 'block',
+      cursorStyle: 'bar',
       fontFamily:
-        'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        '"MesloLGS NF", "JetBrainsMono Nerd Font", "Hack Nerd Font", "FiraCode Nerd Font", "CaskaydiaCove Nerd Font", "Symbols Nerd Font Mono", "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace',
       fontSize: 13.5,
-      lineHeight: 1.5,
+      lineHeight: 1.45,
       letterSpacing: 0,
-      scrollback: 2000,
+      scrollback: 5000,
       convertEol: true,
       theme: XTERM_THEMES[theme],
     });
@@ -444,6 +444,24 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       fit.fit();
     } catch {
       // ignore initial fit race
+    }
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        try {
+          fit.fit();
+          const ws = wsRef.current;
+          if (
+            latestRef.current.liveMode &&
+            !serverObserveRef.current &&
+            ws &&
+            ws.readyState === WebSocket.OPEN
+          ) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          }
+        } catch {
+          // ignore if disposed
+        }
+      });
     }
 
     termRef.current = term;
@@ -460,16 +478,22 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       } = latestRef.current;
       if (isDis) return;
 
-      // Real live PTY mode: forward raw keystrokes over WebSocket when active controller
+      // Real live PTY mode: forward raw keystrokes over WebSocket; auto-takeover if observing
       if (liveMode) {
-        if (isRo) {
-          latestRef.current.onBlockedInput?.();
-          return;
-        }
         const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'input', data }));
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (serverObserveRef.current) {
+          serverObserveRef.current = false;
+          ws.send(
+            JSON.stringify({
+              type: 'takeover',
+              cols: term.cols,
+              rows: term.rows,
+            })
+          );
+          latestRef.current.onModeSync?.(false);
         }
+        ws.send(JSON.stringify({ type: 'input', data }));
         return;
       }
 
@@ -528,7 +552,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           const ws = wsRef.current;
           if (
             latestRef.current.liveMode &&
-            !latestRef.current.readOnly &&
+            !serverObserveRef.current &&
             ws &&
             ws.readyState === WebSocket.OPEN
           ) {
@@ -592,16 +616,16 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const cols = Math.max(40, term.cols || 120);
     const rows = Math.max(12, term.rows || 36);
     const sep = liveWsUrl.includes('?') ? '&' : '?';
-    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=true`;
+    // Attach directly in interactive mode; daemon automatically falls back to observe=true if another tab holds control
+    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false`;
 
     term.reset();
-    term.writeln(`${DIM}▸ 正在连接 hc-core 实时 PTY (${node.hc.machine}/${node.hc.paneId ?? node.id})…${RST}`);
     latestRef.current.onWsStatusChange?.('connecting');
 
     const ws = new WebSocket(fullUrl);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
-    serverObserveRef.current = true;
+    serverObserveRef.current = false;
 
     ws.onopen = () => {
       latestRef.current.onWsStatusChange?.('connected');
@@ -628,11 +652,28 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               serverObserveRef.current = msg.observe;
               latestRef.current.onModeSync?.(msg.observe);
             }
+            if (!msg.observe) {
+              try {
+                fit?.fit();
+                if (term.cols !== msg.cols || term.rows !== msg.rows) {
+                  ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                }
+              } catch {
+                // ignore
+              }
+              term.focus();
+            }
           } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
             serverObserveRef.current = msg.observe;
             latestRef.current.onModeSync?.(msg.observe);
           } else if (msg.type === 'resize' && msg.cols && msg.rows) {
-            term.resize(msg.cols, msg.rows);
+            // Only mirror remote resize when observing; active controller owns its viewport size
+            if (serverObserveRef.current) {
+              const proposed = fit?.proposeDimensions();
+              const maxCols = proposed?.cols ?? msg.cols;
+              const maxRows = proposed?.rows ?? msg.rows;
+              term.resize(Math.min(msg.cols, maxCols), Math.min(msg.rows, maxRows));
+            }
           } else if (msg.type === 'closed') {
             term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
             latestRef.current.onWsStatusChange?.('closed');
@@ -739,10 +780,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
   return (
     <div
-      ref={containerRef}
       onClick={() => termRef.current?.focus()}
-      className="herdr-xterm-host flex-1 min-h-0 cursor-text"
-    />
+      className="flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
+    >
+      <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0" />
+    </div>
   );
 });
 

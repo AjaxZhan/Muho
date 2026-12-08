@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   type HcAttachStream,
   type HcClient,
@@ -276,12 +277,60 @@ export class MuhoDaemon {
     };
   }
 
+  private resolveLocalWorkspacePath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    const baseDir = process.cwd() === '/' ? homedir() : process.cwd();
+    if (!trimmed || trimmed === '.') return baseDir;
+    if (trimmed === '~') return homedir();
+    if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
+    if (!isAbsolute(trimmed)) return resolve(baseDir, trimmed);
+    return trimmed;
+  }
+
+  private discoverHerdrSpaces(terminals: HcTerminal[]): Array<{ id: string; name: string }> {
+    // Prefer currently live Herdr App spaces over historical finished ones when deduplicating by name
+    const sorted = [...terminals].sort((a, b) => {
+      const aLive = a.state === 'live' ? 0 : 1;
+      const bLive = b.state === 'live' ? 0 : 1;
+      return aLive - bLive;
+    });
+    const byName = new Map<string, string>();
+    for (const t of sorted) {
+      const spId = t.labels?.['herdr.space'];
+      if (!spId) continue;
+      const where = t.labels?.where ?? '';
+      const parsedName = where.includes(' / ') ? where.split(' / ')[0]?.trim() : '';
+      const name = parsedName || t.labels?.['muho.space'] || spId;
+      if (!byName.has(name)) {
+        byName.set(name, spId);
+      }
+    }
+    return Array.from(byName.entries())
+      .map(([name, id]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async getHerdrSpaceMap(): Promise<Record<string, string>> {
+    const terminals = await this.hc.terminalList({ all: true }).catch(() => []);
+    const spaces = this.discoverHerdrSpaces(terminals);
+    const map: Record<string, string> = {};
+    for (const sp of spaces) {
+      map[sp.name] = sp.id;
+      map[sp.id] = sp.id;
+    }
+    return map;
+  }
+
   private async buildLaunchForNode(ctx: {
     missionId: string;
     node: NodeConfig;
     action: 'spawn' | 'resume';
     effectiveWorkspacePath: string;
   }) {
+    const resolvedCwd =
+      ctx.node.hc.machine === 'local'
+        ? this.resolveLocalWorkspacePath(ctx.effectiveWorkspacePath)
+        : ctx.effectiveWorkspacePath;
     const nodeToken = this.auth.issueNodeToken(ctx.missionId, ctx.node.id);
     const route = await this.tunnelManager.ensureRoute(ctx.node.hc.machine);
 
@@ -297,7 +346,7 @@ export class MuhoDaemon {
     const launchCtx = {
       missionId: ctx.missionId,
       node: ctx.node,
-      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      effectiveWorkspacePath: resolvedCwd,
       nodeToken,
       hubUrl: route.hubUrl,
       hubSock: route.hubSock,
@@ -317,7 +366,7 @@ export class MuhoDaemon {
 
     return {
       argv: built.argv.length > 0 ? built.argv : undefined,
-      cwd: ctx.effectiveWorkspacePath,
+      cwd: resolvedCwd,
       env: built.env,
     };
   }
@@ -430,10 +479,12 @@ export class MuhoDaemon {
     // Helper to register Operator/UI routes under both `/api/ui` and `/api` prefixes
     const registerUiRoutes = (prefix: string) => {
       app.get(`${prefix}/health`, async (c) => {
-        const [hcStatus, machines] = await Promise.all([
+        const [hcStatus, machines, allTerminals] = await Promise.all([
           this.hc.serverStatus().catch(() => null),
           this.hc.machineList().catch(() => []),
+          this.hc.terminalList({ all: true }).catch(() => []),
         ]);
+        const herdrSpaces = this.discoverHerdrSpaces(allTerminals);
         return c.json({
           ok: true,
           daemon: this.runtimeInfo
@@ -441,6 +492,9 @@ export class MuhoDaemon {
             : null,
           hc: hcStatus,
           machines,
+          herdrSpaces,
+          cwd: process.cwd() === '/' ? homedir() : process.cwd(),
+          homeDir: homedir(),
         });
       });
 
@@ -561,6 +615,14 @@ export class MuhoDaemon {
           }
         }
 
+        const herdrSpaceByName = dryRun ? undefined : await this.getHerdrSpaceMap();
+        for (const node of missionFile.nodes) {
+          if (node.hc.machine === 'local') {
+            effectiveWorkspaces[node.id] = this.resolveLocalWorkspacePath(
+              effectiveWorkspaces[node.id] ?? node.workspace.path,
+            );
+          }
+        }
         const result = await reconcileMission({
           missionId: id,
           desiredNodes: missionFile.nodes,
@@ -568,6 +630,7 @@ export class MuhoDaemon {
           dryRun,
           respawnStopped,
           effectiveWorkspaces,
+          herdrSpaceByName,
           resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
         });
 
@@ -752,11 +815,18 @@ export class MuhoDaemon {
               }
             }
 
+            if (node.hc.machine === 'local') {
+              effectiveWorkspaces[node.id] = this.resolveLocalWorkspacePath(
+                effectiveWorkspaces[node.id] ?? node.workspace.path,
+              );
+            }
+            const herdrSpaceByName = await this.getHerdrSpaceMap();
             const rec = await reconcileMission({
               missionId: id,
               desiredNodes: this.store.readMissionYaml(id).nodes,
               hc: this.hc,
               effectiveWorkspaces,
+              herdrSpaceByName,
               resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
             });
             for (const entry of rec.after) {
@@ -875,13 +945,16 @@ export class MuhoDaemon {
           effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
         });
         const parentRow = nodeCfg.parent ? this.store.getNodeRow(id, nodeCfg.parent) : null;
+        const herdrSpaceByName = await this.getHerdrSpaceMap();
         try {
           const spawned = await this.hc.terminalRun({
             on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
             cwd: launch.cwd,
             argv: launch.argv,
             env: launch.env,
-            labels: buildManagedLabels(id, nodeCfg),
+            labels: buildManagedLabels(id, nodeCfg, {
+              herdrSpaceId: herdrSpaceByName[nodeCfg.hc.space],
+            }),
             parent: parentRow?.hcAddress ?? undefined,
             no_notify: true,
             outlive_parent: true,
@@ -1519,11 +1592,18 @@ export class MuhoDaemon {
           }).catch(() => childNode.workspace.path);
         }
 
+        const herdrSpaceByName = await this.getHerdrSpaceMap();
         const rec = await reconcileMission({
           missionId,
           desiredNodes: this.store.readMissionYaml(missionId).nodes,
           hc: this.hc,
-          effectiveWorkspaces: { [childNode.id]: effectivePath },
+          effectiveWorkspaces: {
+            [childNode.id]:
+              childNode.hc.machine === 'local'
+                ? this.resolveLocalWorkspacePath(effectivePath)
+                : effectivePath,
+          },
+          herdrSpaceByName,
           resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
         });
         const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
@@ -1635,6 +1715,7 @@ export class MuhoDaemon {
         });
 
         this.store.addNodeToMission(missionId, pureNode);
+        const herdrSpaceByName = await this.getHerdrSpaceMap();
         const rec = await reconcileMission({
           missionId,
           desiredNodes: this.store.readMissionYaml(missionId).nodes,
@@ -1642,7 +1723,11 @@ export class MuhoDaemon {
           effectiveWorkspaces: {
             [nodeId]:
               parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? workspacePath,
+            ...(pureNode.hc.machine === 'local' && !inheritWorkspace
+              ? { [pureNode.id]: this.resolveLocalWorkspacePath(workspacePath) }
+              : {}),
           },
+          herdrSpaceByName,
           resolveLaunch: async (ctx) => {
             const base = await this.buildLaunchForNode(ctx);
             return ctx.node.id === pureNode.id && body.cmd ? { ...base, line: body.cmd } : base;
