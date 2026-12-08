@@ -1,5 +1,12 @@
 import type { HcClient } from '@muho/hc-client';
 import type { NodeConfig } from '@muho/shared';
+import { GLOBAL_MUHO_SKILL_MD } from '../storage/mission-store.ts';
+import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
+import {
+  discoverCodexSessionFromStateDb,
+  mergeGatedCodexHooks,
+  syncRemoteFileIfChanged,
+} from './codex-assets.ts';
 
 export interface NodeLaunchContext {
   missionId: string;
@@ -84,7 +91,33 @@ export class CodexAdapter implements HarnessAdapter {
     supportsDeveloperInstructions: true,
   };
 
-  async prepareRemoteAssets(_ctx: NodeLaunchContext, _hc: HcClient): Promise<PreparedAssets> {
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    const machine = ctx.node.hc.machine;
+    await pushThinClientIfChanged({ hc, machine });
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: '.agents/skills/muho/SKILL.md',
+      content: GLOBAL_MUHO_SKILL_MD,
+    });
+
+    // Non-destructively merge token-gated hooks into ~/.codex/hooks.json
+    const on = machine !== 'local' ? machine : undefined;
+    let existingHooks: string | null = null;
+    try {
+      const read = await hc.fileRead({ on, path: '.codex/hooks.json' });
+      existingHooks = read.text;
+    } catch {
+      existingHooks = null;
+    }
+    const merged = mergeGatedCodexHooks(existingHooks);
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: '.codex/hooks.json',
+      content: `${JSON.stringify(merged, null, 2)}\n`,
+    });
+
     return { remoteBinDir: '$HOME/.muho/bin' };
   }
 
@@ -99,6 +132,8 @@ export class CodexAdapter implements HarnessAdapter {
     if (ctx.hubSock) {
       const sockDir = ctx.hubSock.slice(0, ctx.hubSock.lastIndexOf('/'));
       if (sockDir) flags.push('--add-dir', sockDir);
+    } else if (ctx.hubUrl) {
+      flags.push('-c', 'sandbox_workspace_write.network_access=true');
     }
     return flags;
   }
@@ -117,8 +152,15 @@ export class CodexAdapter implements HarnessAdapter {
     };
   }
 
-  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
-    return null;
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverCodexSessionFromStateDb({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
   }
 
   normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {

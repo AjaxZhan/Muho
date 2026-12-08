@@ -1,3 +1,15 @@
+export * from './comm/delivery.ts';
+export * from './comm/subscriptions.ts';
+export * from './db/index.ts';
 export * as dbSchema from './db/schema.ts';
+export * from './git/turn-diff.ts';
+export * from './harnesses/codex-assets.ts';
 export * from './harnesses/index.ts';
+export * from './harnesses/session-mirror.ts';
 export * from './reconciler.ts';
+export * from './shared/kanban.ts';
+export * from './shared/shared-space.ts';
+export * from './storage/mission-store.ts';
+export * from './storage/redact.ts';
+export * from './tunnel/thin-client.ts';
+export * from './tunnel/tunnel-manager.ts';

@@ -1,0 +1,553 @@
+import { randomBytes } from 'node:crypto';
+import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
+import {
+  formatDeliveryPayload,
+  type MessageKind,
+  type MessageRelation,
+  type MuhoMessageEnvelope,
+} from '@muho/shared';
+import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
+import * as schema from '../db/schema.ts';
+import type { SharedSpaceService } from '../shared/shared-space.ts';
+import type { MissionStore } from '../storage/mission-store.ts';
+
+export class RateLimitedError extends Error {
+  readonly kind = 'rate_limited' as const;
+  readonly hint: string;
+
+  constructor(message: string, hint = 'Consolidate updates or call `muho ask-human`') {
+    super(message);
+    this.name = 'RateLimitedError';
+    this.hint = hint;
+  }
+}
+
+export interface SendMessageInput {
+  missionId: string;
+  fromNode: string;
+  toNode: string;
+  content: string;
+  kind?: MessageKind;
+  relation?: MessageRelation;
+  urgent?: boolean;
+  expectsReply?: boolean;
+}
+
+export interface SendMessageReceipt {
+  message_id: string;
+  status: 'queued' | 'delivering';
+  delivery_mode: 'queued' | 'steer';
+  spilled_path?: string;
+}
+
+export interface DeliveryEngineOptions {
+  store: MissionStore;
+  sharedSpace: SharedSpaceService;
+  hc: HcClient;
+  /** Sweep interval in ms (default 15_000 per 03-comm-mcp-and-tunnel.md §3). */
+  sweepIntervalMs?: number;
+  /** Edge rate limit per 5 minutes (default 6). */
+  edgeLimitPer5Min?: number;
+  /** Consecutive alternating mutual turns without human intervention (default 4). */
+  maxPingPongTurns?: number;
+  /** Spillover threshold in bytes (default 2048). */
+  spilloverBytes?: number;
+  /** Optional hook invoked after a message state changes (for WS broadcast in Daemon). */
+  onDeliveryUpdate?: (event: {
+    missionId: string;
+    toNode: string;
+    messageIds: string[];
+    status: string;
+  }) => void;
+}
+
+interface StoredMessagePayload {
+  kind: MessageKind;
+  relation: MessageRelation;
+  body: string;
+  reply: string;
+}
+
+function isHumanOrSystem(actor: string): boolean {
+  return actor.startsWith('user:') || actor.startsWith('operator:') || actor.startsWith('system:');
+}
+
+/**
+ * Infers sender->recipient relation from the mission node tree when not explicitly provided.
+ */
+export function inferMessageRelation(
+  store: MissionStore,
+  missionId: string,
+  fromNode: string,
+  toNode: string,
+): MessageRelation {
+  if (fromNode.startsWith('user:')) return 'user';
+  if (fromNode.startsWith('operator:')) return 'operator';
+  if (fromNode.startsWith('system:')) return 'system';
+
+  const fromRow = store.getNodeRow(missionId, fromNode);
+  const toRow = store.getNodeRow(missionId, toNode);
+  if (toRow?.parentId === fromNode) return 'parent';
+  if (fromRow?.parentId === toNode) return 'child';
+  return 'peer';
+}
+
+export function inferMessageKind(relation: MessageRelation, urgent?: boolean): MessageKind {
+  if (urgent) return 'steer';
+  if (relation === 'parent' || relation === 'user' || relation === 'operator') return 'task';
+  if (relation === 'child') return 'report';
+  if (relation === 'system') return 'notice';
+  return 'report';
+}
+
+/**
+ * Asynchronous State-Aware Delivery Engine (docs/architecture/03-comm-mcp-and-tunnel.md §3-§4):
+ * - Never blocks CLI calls on hc's 60s `draft_wait`.
+ * - Delivers immediately when target is `idle` (with `if: 'idle'`) OR `done` (double-checked under
+ *   per-target lock, WITHOUT `if: 'idle'`).
+ * - Queues when target is `working` / `blocked` and coalesces into `<muho_inbox>` on next ready state.
+ * - Enforces anti-ping-pong circuit breakers (6 msgs/5m per edge & 4 alternating turns).
+ * - Spills messages > 2 KiB to `shared/.messages/<id>.md`.
+ */
+export class DeliveryEngine {
+  private readonly store: MissionStore;
+  private readonly sharedSpace: SharedSpaceService;
+  private readonly hc: HcClient;
+  private readonly sweepIntervalMs: number;
+  private readonly edgeLimitPer5Min: number;
+  private readonly maxPingPongTurns: number;
+  private readonly spilloverBytes: number;
+  private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
+
+  private readonly targetLocks = new Map<string, Promise<void>>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
+  private lastCreatedAt = 0;
+
+  constructor(options: DeliveryEngineOptions) {
+    this.store = options.store;
+    this.sharedSpace = options.sharedSpace;
+    this.hc = options.hc;
+    this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
+    this.edgeLimitPer5Min = options.edgeLimitPer5Min ?? 6;
+    this.maxPingPongTurns = options.maxPingPongTurns ?? 4;
+    this.spilloverBytes = options.spilloverBytes ?? 2048;
+    this.onDeliveryUpdate = options.onDeliveryUpdate;
+  }
+
+  start(): void {
+    this.stopped = false;
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => {
+      void this.sweepAllPending();
+    }, this.sweepIntervalMs);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  private async withTargetLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.targetLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.targetLocks.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.targetLocks.get(key) === tail) {
+        this.targetLocks.delete(key);
+      }
+    }
+  }
+
+  private checkAntiPingPong(missionId: string, fromNode: string, toNode: string): void {
+    if (isHumanOrSystem(fromNode)) return;
+
+    const fiveMinAgo = Date.now() - 5 * 60 * 1000;
+    const recentEdge = this.store.db
+      .select()
+      .from(schema.messages)
+      .where(
+        and(
+          eq(schema.messages.missionId, missionId),
+          eq(schema.messages.fromNode, fromNode),
+          eq(schema.messages.toNode, toNode),
+          gte(schema.messages.createdAt, fiveMinAgo),
+        ),
+      )
+      .all();
+
+    if (recentEdge.length >= this.edgeLimitPer5Min) {
+      throw new RateLimitedError(
+        `Edge ${fromNode}->${toNode} exceeded ${this.edgeLimitPer5Min} messages in 5 minutes`,
+      );
+    }
+
+    // Count uninterrupted alternating turns between fromNode <-> toNode since last human message
+    const recentPair = this.store.db
+      .select()
+      .from(schema.messages)
+      .where(
+        and(
+          eq(schema.messages.missionId, missionId),
+          or(
+            and(eq(schema.messages.fromNode, fromNode), eq(schema.messages.toNode, toNode)),
+            and(eq(schema.messages.fromNode, toNode), eq(schema.messages.toNode, fromNode)),
+            eq(schema.messages.toNode, fromNode),
+            eq(schema.messages.toNode, toNode),
+          ),
+        ),
+      )
+      .orderBy(desc(schema.messages.createdAt), desc(sql`rowid`))
+      .limit(20)
+      .all();
+
+    let alternatingTurns = 0;
+    let expectedSender = toNode;
+    for (const msg of recentPair) {
+      if (isHumanOrSystem(msg.fromNode)) {
+        break;
+      }
+      if (
+        (msg.fromNode === fromNode && msg.toNode === toNode) ||
+        (msg.fromNode === toNode && msg.toNode === fromNode)
+      ) {
+        if (msg.fromNode === expectedSender) {
+          alternatingTurns += 1;
+          expectedSender = expectedSender === fromNode ? toNode : fromNode;
+        }
+      }
+    }
+
+    if (alternatingTurns >= this.maxPingPongTurns) {
+      throw new RateLimitedError(
+        `Ping-pong circuit breaker triggered between ${fromNode} and ${toNode} (${alternatingTurns} consecutive alternating turns without human intervention)`,
+      );
+    }
+  }
+
+  /**
+   * Audits and enqueues a message immediately (non-blocking), kicking off an async flush
+   * worker for the target node.
+   */
+  enqueueMessage(input: SendMessageInput): SendMessageReceipt {
+    const targetRow = this.store.getNodeRow(input.missionId, input.toNode);
+    if (!targetRow) {
+      throw new Error(`Target node "${input.toNode}" not found in mission "${input.missionId}"`);
+    }
+
+    this.checkAntiPingPong(input.missionId, input.fromNode, input.toNode);
+
+    const id = `M-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+    const relation =
+      input.relation ??
+      inferMessageRelation(this.store, input.missionId, input.fromNode, input.toNode);
+    const kind = input.kind ?? inferMessageKind(relation, input.urgent);
+    const expectsReply = Boolean(input.expectsReply);
+    const reply = expectsReply ? `muho send ${input.fromNode} "<reply>"` : 'none';
+
+    let body = input.content;
+    let spilledPath: string | undefined;
+    if (Buffer.byteLength(body, 'utf8') > this.spilloverBytes) {
+      spilledPath = `.messages/${id}.md`;
+      this.sharedSpace.write(input.missionId, spilledPath, body, {
+        mode: 'overwrite',
+        actorNode: input.fromNode,
+      });
+      const preview = body.slice(0, 500).trimEnd();
+      body = `${preview}\n\n[Full message (${Buffer.byteLength(input.content, 'utf8')} bytes) saved to shared/${spilledPath}]`;
+    }
+
+    const storedPayload: StoredMessagePayload = { kind, relation, body, reply };
+    const deliveryMode = input.urgent ? 'steer' : 'queued';
+    const initialStatus = input.urgent ? 'delivering' : 'queued';
+
+    const now = Math.max(Date.now(), this.lastCreatedAt + 1);
+    this.lastCreatedAt = now;
+
+    this.store.db
+      .insert(schema.messages)
+      .values({
+        id,
+        missionId: input.missionId,
+        fromNode: input.fromNode,
+        toNode: input.toNode,
+        content: JSON.stringify(storedPayload),
+        deliveryMode,
+        expectsReply,
+        status: initialStatus,
+        createdAt: now,
+      })
+      .run();
+
+    this.store.appendEvent({
+      missionId: input.missionId,
+      actorNode: input.fromNode,
+      targetNode: input.toNode,
+      kind: input.urgent ? 'message.steer' : 'message.queued',
+      payload: {
+        messageId: id,
+        relation,
+        msgKind: kind,
+        expectsReply,
+        spilledPath,
+      },
+    });
+
+    // Fire-and-forget async flush so callers never block on hc's draft_wait
+    void this.flushTarget(input.missionId, input.toNode);
+
+    return {
+      message_id: id,
+      status: initialStatus,
+      delivery_mode: deliveryMode,
+      spilled_path: spilledPath,
+    };
+  }
+
+  /**
+   * Per-target serial FIFO worker. Coalesces all queued/delivering messages into a single
+   * `<muho_msg>` or `<muho_inbox>` payload and delivers when target is `idle` or `done`
+   * (or immediately for `steer` messages).
+   */
+  async flushTarget(
+    missionId: string,
+    toNode: string,
+  ): Promise<{ delivered: number; status: 'delivered' | 'unconfirmed' | 'deferred' | 'empty' }> {
+    return this.withTargetLock(`${missionId}:${toNode}`, async () => {
+      if (this.stopped) {
+        return { delivered: 0, status: 'deferred' };
+      }
+      const pendingRows = this.store.db
+        .select()
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.missionId, missionId),
+            eq(schema.messages.toNode, toNode),
+            inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+          ),
+        )
+        .orderBy(asc(schema.messages.createdAt))
+        .all();
+
+      if (pendingRows.length === 0) {
+        return { delivered: 0, status: 'empty' };
+      }
+
+      const nodeRow = this.store.getNodeRow(missionId, toNode);
+      if (!nodeRow?.hcAddress) {
+        return { delivered: 0, status: 'deferred' };
+      }
+      if (nodeRow.reconcileState === 'machine_offline') {
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      let liveTerm: HcTerminal;
+      try {
+        liveTerm = await this.hc.terminalGet(nodeRow.hcAddress);
+      } catch {
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      if (liveTerm.state !== 'live') {
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      const hasSteer = pendingRows.some((r) => r.deliveryMode === 'steer');
+      const liveState = liveTerm.status?.state ?? null;
+
+      // Normal queued messages wait while working or blocked; deliver when idle, done, or plain terminal (status === null)
+      const isReadyForNormal = liveState === 'idle' || liveState === 'done' || liveState === null;
+      if (!hasSteer && !isReadyForNormal) {
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      const batchToDeliver =
+        hasSteer && !isReadyForNormal
+          ? pendingRows.filter((r) => r.deliveryMode === 'steer')
+          : pendingRows;
+
+      const envelopes: MuhoMessageEnvelope[] = batchToDeliver.map((row) => {
+        const parsed = this.parseStoredPayload(row.content);
+        return {
+          id: row.id,
+          mission: missionId,
+          from: row.fromNode,
+          relation: parsed.relation,
+          kind: parsed.kind,
+          reply: parsed.reply,
+          body: parsed.body,
+        };
+      });
+
+      const formattedText = formatDeliveryPayload(missionId, envelopes);
+      const batchIds = batchToDeliver.map((r) => r.id);
+
+      try {
+        let sendResult: HcSendResult;
+        if (hasSteer) {
+          sendResult = await this.hc.terminalSend({
+            terminal: liveTerm.address,
+            text: formattedText,
+            force: liveState === 'blocked',
+          });
+        } else if (liveState === 'idle') {
+          sendResult = await this.hc.terminalSend({
+            terminal: liveTerm.address,
+            text: formattedText,
+            if: 'idle',
+          });
+        } else if (liveState === 'done') {
+          // Double-check state under per-target lock before sending WITHOUT `if: 'idle'`
+          const rechecked = await this.hc.terminalGet(liveTerm.address);
+          const recheckedState = rechecked.status?.state ?? null;
+          if (
+            rechecked.state !== 'live' ||
+            (recheckedState !== 'done' && recheckedState !== 'idle')
+          ) {
+            return { delivered: 0, status: 'deferred' };
+          }
+          sendResult = await this.hc.terminalSend({
+            terminal: liveTerm.address,
+            text: formattedText,
+            ...(recheckedState === 'idle' ? { if: 'idle' as const } : {}),
+          });
+        } else {
+          // Pure terminal (status === null)
+          sendResult = await this.hc.terminalSend({
+            terminal: liveTerm.address,
+            text: formattedText,
+          });
+        }
+
+        const now = Date.now();
+        const finalStatus = sendResult.started === false ? 'unconfirmed' : 'delivered';
+
+        this.store.db
+          .update(schema.messages)
+          .set({
+            status: finalStatus,
+            targetTurn: sendResult.turn,
+            deliveredAt: now,
+          })
+          .where(inArray(schema.messages.id, batchIds))
+          .run();
+
+        let screenTail: string | undefined;
+        if (finalStatus === 'unconfirmed') {
+          try {
+            const screen = await this.hc.terminalRead(liveTerm.address, 20);
+            screenTail = screen.split('\n').slice(-20).join('\n');
+          } catch {
+            // Ignore read failure
+          }
+        }
+
+        this.store.appendEvent({
+          missionId,
+          actorNode: 'system:delivery',
+          targetNode: toNode,
+          kind: finalStatus === 'delivered' ? 'message.delivered' : 'message.unconfirmed',
+          payload: {
+            messageIds: batchIds,
+            targetTurn: sendResult.turn,
+            started: sendResult.started ?? null,
+            hcStatus: sendResult.status ?? null,
+            ...(screenTail ? { screenTail } : {}),
+          },
+        });
+
+        this.onDeliveryUpdate?.({
+          missionId,
+          toNode,
+          messageIds: batchIds,
+          status: finalStatus,
+        });
+
+        return { delivered: batchIds.length, status: finalStatus };
+      } catch (err) {
+        // Keep queued on transient status_mismatch / blocked / unavailable so next event or 15s sweep retries
+        const kind = (err as { kind?: string })?.kind;
+        if (kind === 'status_mismatch' || kind === 'blocked' || kind === 'unavailable') {
+          return { delivered: 0, status: 'deferred' };
+        }
+        this.store.appendEvent({
+          missionId,
+          actorNode: 'system:delivery',
+          targetNode: toNode,
+          kind: 'message.delivery_error',
+          payload: {
+            messageIds: batchIds,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+        return { delivered: 0, status: 'deferred' };
+      }
+    });
+  }
+
+  async sweepAllPending(): Promise<void> {
+    const pending = this.store.db
+      .select({
+        missionId: schema.messages.missionId,
+        toNode: schema.messages.toNode,
+      })
+      .from(schema.messages)
+      .where(inArray(schema.messages.status, ['pending', 'queued', 'delivering']))
+      .all();
+
+    const uniqueTargets = new Set(pending.map((p) => `${p.missionId}\0${p.toNode}`));
+    for (const pair of uniqueTargets) {
+      const [missionId, toNode] = pair.split('\0');
+      await this.flushTarget(missionId, toNode);
+    }
+  }
+
+  listMessages(missionId: string, limit = 100) {
+    return this.store.db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.missionId, missionId))
+      .orderBy(desc(schema.messages.createdAt))
+      .limit(limit)
+      .all()
+      .map((row) => {
+        const parsed = this.parseStoredPayload(row.content);
+        return {
+          ...row,
+          body: parsed.body,
+          kind: parsed.kind,
+          relation: parsed.relation,
+          reply: parsed.reply,
+        };
+      });
+  }
+
+  private parseStoredPayload(raw: string): StoredMessagePayload {
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredMessagePayload>;
+      if (typeof parsed.body === 'string') {
+        return {
+          kind: parsed.kind ?? 'report',
+          relation: parsed.relation ?? 'peer',
+          body: parsed.body,
+          reply: parsed.reply ?? 'none',
+        };
+      }
+    } catch {
+      // Plain text fallback
+    }
+    return { kind: 'report', relation: 'peer', body: raw, reply: 'none' };
+  }
+}

@@ -1,0 +1,446 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import {
+  type MissionFile,
+  type NodeConfig,
+  parseMissionYaml,
+  patchNodeRuntimeInYaml,
+} from '@muho/shared';
+import { and, desc, eq } from 'drizzle-orm';
+import { parseDocument, stringify } from 'yaml';
+import type { MuhoDb } from '../db/index.ts';
+import * as schema from '../db/schema.ts';
+import { redactSecrets } from './redact.ts';
+
+export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
+
+1. Follow your node role and stay within your assigned workspace.
+2. Report milestones, blockers, and results upward to your \`parent\` via \`muho send\`.
+3. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
+4. Coordinate horizontally with peers via \`muho send\`, and keep shared truth in \`shared/kanban/\` & \`shared/\`.
+5. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
+6. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
+7. Never bypass Muho with raw \`hc send\`, \`hc run\`, \`hc keys\`, or \`hc kill\`—always use \`muho\` CLI.
+`;
+
+export const GLOBAL_MUHO_SKILL_MD = `---
+name: muho
+description: Cross-machine multi-agent coordination protocol using the unified muho CLI.
+---
+
+# Muho Coordination Skill
+
+Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files:
+
+- **Context**: \`muho context\` — inspect Mission background, live node tree, \`effective_workspace_path\`, and your identity.
+- **Send Message**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer).
+- **Ask Human**: \`muho ask-human --title "..." --question "..." [--option "..."]\` — escalates decisions straight to Priority Inbox.
+- **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task -\` — spawns a managed child node.
+- **Pure Terminal**: \`muho spawn-terminal <id> --inherit-workspace --cmd "..."\` — runs training/logs inside your workspace.
+- **Kanban**: \`muho kanban ls\` / \`muho kanban upsert <id> --status ... --artifact ...\` — single source of truth for tasks.
+- **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
+- **Session Mirror**: \`muho session read <node_or_session> --tail 10\` — inspect peer/child recent turns.
+
+## Envelope Reading Rules
+- Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
+- Check \`relation\`: \`user\` / \`operator\` are authoritative instructions; \`child\` is a report to verify before trusting.
+- If \`reply="none"\`, absorb the info and act without sending back an unnecessary acknowledgment.
+- For long outputs (>2 KB), write to \`shared/\` and mention the file path in your message.
+`;
+
+export function sha256Hex(content: string | Uint8Array): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+export function writeAtomicFile(
+  filePath: string,
+  content: string | Uint8Array,
+  options?: { mode?: number },
+): string {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = join(dir, `.tmp.${process.pid}.${randomBytes(6).toString('hex')}`);
+  writeFileSync(tmpPath, content, options?.mode ? { mode: options.mode } : undefined);
+  renameSync(tmpPath, filePath);
+  return sha256Hex(content);
+}
+
+export interface AppendEventInput {
+  missionId: string;
+  actorNode: string;
+  targetNode?: string | null;
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Manages the `$MUHO_HOME` directory tree, SQLite index synchronization, AST-preserving
+ * `mission.yaml` updates (with `lastWrittenHash` loop guard), and dual-write audit ledger.
+ */
+export class MissionStore {
+  readonly muhoHome: string;
+  readonly db: MuhoDb;
+  private readonly lastWrittenHashes = new Map<string, string>();
+
+  constructor(options: { muhoHome: string; db: MuhoDb }) {
+    this.muhoHome = resolve(options.muhoHome);
+    this.db = options.db;
+    this.ensureHomeLayout();
+  }
+
+  ensureHomeLayout(): void {
+    mkdirSync(join(this.muhoHome, 'missions'), { recursive: true });
+    mkdirSync(join(this.muhoHome, 'bin'), { recursive: true });
+    mkdirSync(join(this.muhoHome, 'skills', 'muho'), { recursive: true });
+
+    const globalAgentsPath = join(this.muhoHome, 'AGENTS.md');
+    if (!existsSync(globalAgentsPath)) {
+      writeAtomicFile(globalAgentsPath, GLOBAL_AGENTS_MD);
+    }
+    const skillPath = join(this.muhoHome, 'skills', 'muho', 'SKILL.md');
+    if (!existsSync(skillPath)) {
+      writeAtomicFile(skillPath, GLOBAL_MUHO_SKILL_MD);
+    }
+  }
+
+  missionRoot(missionId: string): string {
+    return join(this.muhoHome, 'missions', missionId);
+  }
+
+  missionYamlPath(missionId: string): string {
+    return join(this.missionRoot(missionId), 'mission.yaml');
+  }
+
+  missionAgentsMdPath(missionId: string): string {
+    return join(this.missionRoot(missionId), 'AGENTS.md');
+  }
+
+  missionEventsJsonlPath(missionId: string): string {
+    return join(this.missionRoot(missionId), 'events.jsonl');
+  }
+
+  missionSessionsDir(missionId: string): string {
+    return join(this.missionRoot(missionId), 'sessions');
+  }
+
+  missionSharedDir(missionId: string): string {
+    return join(this.missionRoot(missionId), 'shared');
+  }
+
+  getLastWrittenHash(filePath: string): string | undefined {
+    return this.lastWrittenHashes.get(resolve(filePath));
+  }
+
+  recordWrittenHash(filePath: string, hash: string): void {
+    this.lastWrittenHashes.set(resolve(filePath), hash);
+  }
+
+  isSelfWrite(filePath: string, content: string | Uint8Array): boolean {
+    const prev = this.lastWrittenHashes.get(resolve(filePath));
+    return prev !== undefined && prev === sha256Hex(content);
+  }
+
+  /** Creates a Mission directory tree, writes `mission.yaml`, and registers it in SQLite. */
+  createMission(
+    missionFile: MissionFile,
+    options?: { rawYaml?: string; agentsMd?: string },
+  ): {
+    mission: MissionFile;
+    rootPath: string;
+  } {
+    const id = missionFile.mission.id;
+    const rootPath = this.missionRoot(id);
+    mkdirSync(join(rootPath, 'skills'), { recursive: true });
+    mkdirSync(join(rootPath, 'sessions'), { recursive: true });
+    mkdirSync(join(rootPath, 'shared', 'kanban', 'cards'), { recursive: true });
+
+    const yamlText = options?.rawYaml ?? stringify(missionFile);
+    const parsed = parseMissionYaml(yamlText);
+    const yamlPath = this.missionYamlPath(id);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, yamlText));
+
+    const agentsPath = this.missionAgentsMdPath(id);
+    if (!existsSync(agentsPath) || options?.agentsMd !== undefined) {
+      const agentsContent =
+        options?.agentsMd ??
+        `# ${parsed.mission.name} — Mission Rules\n\n${parsed.mission.background || 'Add mission-specific guidelines and learned constraints here.'}\n`;
+      this.recordWrittenHash(agentsPath, writeAtomicFile(agentsPath, agentsContent));
+    }
+
+    const now = Date.now();
+    this.db
+      .insert(schema.missions)
+      .values({
+        id,
+        name: parsed.mission.name,
+        rootPath,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: schema.missions.id,
+        set: {
+          name: parsed.mission.name,
+          rootPath,
+          updatedAt: now,
+        },
+      })
+      .run();
+
+    this.syncNodesToDb(id, parsed.nodes);
+    return { mission: parsed, rootPath };
+  }
+
+  readMissionYaml(missionId: string): MissionFile {
+    const raw = readFileSync(this.missionYamlPath(missionId), 'utf8');
+    return parseMissionYaml(raw);
+  }
+
+  listMissions() {
+    return this.db.select().from(schema.missions).all();
+  }
+
+  getMissionRow(missionId: string) {
+    return this.db.select().from(schema.missions).where(eq(schema.missions.id, missionId)).get();
+  }
+
+  listNodeRows(missionId: string) {
+    return this.db.select().from(schema.nodes).where(eq(schema.nodes.missionId, missionId)).all();
+  }
+
+  getNodeRow(missionId: string, nodeId: string) {
+    return this.db
+      .select()
+      .from(schema.nodes)
+      .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId)))
+      .get();
+  }
+
+  /** Syncs declared nodes from `mission.yaml` into SQLite while preserving runtime fields. */
+  syncNodesToDb(missionId: string, nodes: NodeConfig[]): void {
+    const existingRows = new Map(this.listNodeRows(missionId).map((r) => [r.id, r]));
+    const desiredIds = new Set(nodes.map((n) => n.id));
+
+    for (const node of nodes) {
+      const prev = existingRows.get(node.id);
+      const hcAddress = node.hc.address ?? prev?.hcAddress ?? null;
+      const sessionId = node.agent?.session_id ?? prev?.sessionId ?? null;
+      this.db
+        .insert(schema.nodes)
+        .values({
+          id: node.id,
+          missionId,
+          parentId: node.parent,
+          description: node.description,
+          hcMachine: node.hc.machine,
+          hcSpace: node.hc.space,
+          hcTag: node.hc.tag,
+          hcAddress,
+          workspacePath: node.workspace.path,
+          effectiveWorkspacePath: prev?.effectiveWorkspacePath ?? node.workspace.path,
+          isolation: node.workspace.isolation,
+          inheritFrom: node.workspace.inherit_from ?? null,
+          client: node.agent?.client ?? null,
+          configJson: node.agent ? JSON.stringify(node.agent) : null,
+          sessionId,
+          rolloutPath: prev?.rolloutPath ?? null,
+          reconcileState: prev?.reconcileState ?? 'missing',
+          hcStatus: prev?.hcStatus ?? null,
+          lastTurn: prev?.lastTurn ?? 0,
+          baseTreeRef: prev?.baseTreeRef ?? null,
+          lastTurnTreeRef: prev?.lastTurnTreeRef ?? null,
+        })
+        .onConflictDoUpdate({
+          target: [schema.nodes.missionId, schema.nodes.id],
+          set: {
+            parentId: node.parent,
+            description: node.description,
+            hcMachine: node.hc.machine,
+            hcSpace: node.hc.space,
+            hcTag: node.hc.tag,
+            hcAddress,
+            workspacePath: node.workspace.path,
+            isolation: node.workspace.isolation,
+            inheritFrom: node.workspace.inherit_from ?? null,
+            client: node.agent?.client ?? null,
+            configJson: node.agent ? JSON.stringify(node.agent) : null,
+            sessionId,
+          },
+        })
+        .run();
+    }
+
+    for (const prevId of existingRows.keys()) {
+      if (!desiredIds.has(prevId)) {
+        this.db
+          .delete(schema.nodes)
+          .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, prevId)))
+          .run();
+      }
+    }
+  }
+
+  /** AST-preserving patch of runtime fields (`hc.address` / `agent.session_id`) to mission.yaml & SQLite. */
+  patchNodeRuntime(
+    missionId: string,
+    nodeId: string,
+    patch: {
+      address?: string | null;
+      sessionId?: string | null;
+      rolloutPath?: string | null;
+      effectiveWorkspacePath?: string | null;
+      reconcileState?: string;
+      hcStatus?: string | null;
+      lastTurn?: number;
+      baseTreeRef?: string | null;
+      lastTurnTreeRef?: string | null;
+    },
+  ): void {
+    const yamlPath = this.missionYamlPath(missionId);
+    if (existsSync(yamlPath) && (patch.address !== undefined || patch.sessionId !== undefined)) {
+      const current = readFileSync(yamlPath, 'utf8');
+      const updated = patchNodeRuntimeInYaml(current, nodeId, {
+        address: patch.address,
+        sessionId: patch.sessionId,
+      });
+      this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updated));
+    }
+
+    const dbSet: Record<string, unknown> = {};
+    if (patch.address !== undefined) dbSet.hcAddress = patch.address;
+    if (patch.sessionId !== undefined) dbSet.sessionId = patch.sessionId;
+    if (patch.rolloutPath !== undefined) dbSet.rolloutPath = patch.rolloutPath;
+    if (patch.effectiveWorkspacePath !== undefined) {
+      dbSet.effectiveWorkspacePath = patch.effectiveWorkspacePath;
+    }
+    if (patch.reconcileState !== undefined) dbSet.reconcileState = patch.reconcileState;
+    if (patch.hcStatus !== undefined) dbSet.hcStatus = patch.hcStatus;
+    if (patch.lastTurn !== undefined) dbSet.lastTurn = patch.lastTurn;
+    if (patch.baseTreeRef !== undefined) dbSet.baseTreeRef = patch.baseTreeRef;
+    if (patch.lastTurnTreeRef !== undefined) dbSet.lastTurnTreeRef = patch.lastTurnTreeRef;
+
+    if (Object.keys(dbSet).length > 0) {
+      this.db
+        .update(schema.nodes)
+        .set(dbSet)
+        .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId)))
+        .run();
+    }
+  }
+
+  /** Appends a new Node to `mission.yaml` (preserving existing comments) and syncs SQLite. */
+  addNodeToMission(missionId: string, node: NodeConfig): MissionFile {
+    const yamlPath = this.missionYamlPath(missionId);
+    const current = readFileSync(yamlPath, 'utf8');
+    const parsedBefore = parseMissionYaml(current);
+    if (parsedBefore.nodes.some((n) => n.id === node.id)) {
+      throw new Error(`Node "${node.id}" already exists in mission "${missionId}"`);
+    }
+    if (node.parent && !parsedBefore.nodes.some((n) => n.id === node.parent)) {
+      throw new Error(`Parent node "${node.parent}" not found in mission "${missionId}"`);
+    }
+
+    const doc = parseDocument(current);
+    const nodesSeq = doc.get('nodes') as { add?: (v: unknown) => void } | undefined;
+    if (!nodesSeq || typeof nodesSeq.add !== 'function') {
+      doc.set('nodes', [node]);
+    } else {
+      nodesSeq.add(doc.createNode(node));
+    }
+
+    const updatedYaml = doc.toString();
+    const parsedAfter = parseMissionYaml(updatedYaml);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+    this.syncNodesToDb(missionId, parsedAfter.nodes);
+    return parsedAfter;
+  }
+
+  /** Removes a Node from `mission.yaml` (preserving comments) and SQLite. */
+  removeNodeFromMission(missionId: string, nodeId: string): MissionFile {
+    const yamlPath = this.missionYamlPath(missionId);
+    const current = readFileSync(yamlPath, 'utf8');
+    const doc = parseDocument(current);
+    const nodes = doc.get('nodes') as
+      | { items?: Array<{ get: (k: string) => unknown }>; delete?: (idx: number) => void }
+      | undefined;
+    if (!nodes?.items || !nodes.delete) {
+      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
+    }
+    const idx = nodes.items.findIndex((item) => item.get('id') === nodeId);
+    if (idx === -1) {
+      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
+    }
+    nodes.delete(idx);
+    const updatedYaml = doc.toString();
+    const parsedAfter = parseMissionYaml(updatedYaml);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+    this.syncNodesToDb(missionId, parsedAfter.nodes);
+    return parsedAfter;
+  }
+
+  readAgentsMd(missionId: string): string {
+    const p = this.missionAgentsMdPath(missionId);
+    return existsSync(p) ? readFileSync(p, 'utf8') : '';
+  }
+
+  writeAgentsMd(missionId: string, content: string): string {
+    const p = this.missionAgentsMdPath(missionId);
+    const hash = writeAtomicFile(p, content);
+    this.recordWrittenHash(p, hash);
+    return hash;
+  }
+
+  /**
+   * Append-only audit event: writes to SQLite `events` table AND appends a redacted
+   * JSONL line to `missions/<id>/events.jsonl`.
+   */
+  appendEvent(input: AppendEventInput): {
+    id: string;
+    missionId: string;
+    ts: number;
+    actorNode: string;
+    targetNode: string | null;
+    kind: string;
+    payloadJson: string;
+  } {
+    const id = `EV-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+    const ts = Date.now();
+    const redactedPayloadJson = redactSecrets(JSON.stringify(input.payload));
+    const row = {
+      id,
+      missionId: input.missionId,
+      ts,
+      actorNode: input.actorNode,
+      targetNode: input.targetNode ?? null,
+      kind: input.kind,
+      payloadJson: redactedPayloadJson,
+    };
+
+    this.db.insert(schema.events).values(row).run();
+
+    const jsonlPath = this.missionEventsJsonlPath(input.missionId);
+    mkdirSync(dirname(jsonlPath), { recursive: true });
+    appendFileSync(jsonlPath, `${JSON.stringify(row)}\n`, 'utf8');
+
+    return row;
+  }
+
+  listEvents(missionId: string, limit = 100) {
+    return this.db
+      .select()
+      .from(schema.events)
+      .where(eq(schema.events.missionId, missionId))
+      .orderBy(desc(schema.events.ts))
+      .limit(limit)
+      .all();
+  }
+}
