@@ -1,24 +1,51 @@
-import type {
-  HcClient,
-  HcExecResult,
-  HcFileReadResult,
-  HcMachine,
-  HcRunParams,
-  HcSendParams,
-  HcSendResult,
-  HcTerminal,
+import { CreditController } from './credit.ts';
+import {
+  type HcAttachCloseEvent,
+  type HcAttachParams,
+  type HcAttachStream,
+  type HcClient,
+  type HcDisplayFacts,
+  type HcEventPayload,
+  type HcEventSubscription,
+  type HcExecParams,
+  type HcExecResult,
+  type HcFileReadParams,
+  type HcFileReadResult,
+  type HcFileWriteParams,
+  type HcFileWriteResult,
+  type HcHeartbeatPayload,
+  type HcMachine,
+  type HcMissedPayload,
+  HcRpcError,
+  type HcRunParams,
+  type HcSendParams,
+  type HcSendResult,
+  type HcServerStatus,
+  type HcSubscribeParams,
+  type HcTerminal,
 } from './types.ts';
+
+interface MockSubscriptionEntry {
+  params?: HcSubscribeParams;
+  emitEvent: (event: HcEventPayload) => void;
+  close: () => void;
+}
 
 /**
  * In-memory deterministic mock of hc-core 0.1.23 for unit & integration testing.
- * Faithfully reproduces hc's strict `if: 'idle'` rejection on `done` terminals.
+ * Faithfully reproduces hc's strict `if: 'idle'` rejection on `done` terminals,
+ * `HcRpcError(kind)`, UTF-8/base64 `fileWrite`, `eventsSubscribe`, and `terminalAttach`.
  */
 export class MockHcClient implements HcClient {
   private terminals = new Map<string, HcTerminal>();
   private machines = new Map<string, HcMachine>();
   private files = new Map<string, string>();
+  private subscriptions = new Set<MockSubscriptionEntry>();
   private nextId = 1;
+  private nextChannel = 1;
+  private seq = 0;
   public sentMessages: Array<HcSendParams> = [];
+  public execHandler?: (params: HcExecParams) => HcExecResult | Promise<HcExecResult>;
 
   constructor(initial?: { terminals?: HcTerminal[]; machines?: HcMachine[] }) {
     for (const t of initial?.terminals ?? []) {
@@ -27,6 +54,47 @@ export class MockHcClient implements HcClient {
     for (const m of initial?.machines ?? []) {
       this.machines.set(m.name, m);
     }
+  }
+
+  private emitTerminalEvent(kind: string, terminal: HcTerminal, extra?: Record<string, unknown>) {
+    this.seq += 1;
+    const payload: HcEventPayload = {
+      seq: this.seq,
+      kind,
+      terminal: terminal.address,
+      ...extra,
+    };
+    for (const sub of this.subscriptions) {
+      if (sub.params?.terminal && sub.params.terminal !== terminal.address) continue;
+      if (sub.params?.labels) {
+        let match = true;
+        for (const [k, v] of Object.entries(sub.params.labels)) {
+          if (terminal.labels[k] !== v) {
+            match = false;
+            break;
+          }
+        }
+        if (!match) continue;
+      }
+      sub.emitEvent(payload);
+    }
+  }
+
+  async serverStatus(): Promise<HcServerStatus> {
+    let live = 0;
+    let finished = 0;
+    for (const t of this.terminals.values()) {
+      if (t.state === 'live') live += 1;
+      else finished += 1;
+    }
+    return {
+      core: { id: 'mock-core', name: 'mock-host' },
+      version: '0.1.23-mock',
+      pid: process.pid,
+      uptime_ms: 1000,
+      live,
+      finished,
+    };
   }
 
   async terminalList(params?: {
@@ -46,13 +114,17 @@ export class MockHcClient implements HcClient {
 
   async terminalGet(terminal: string): Promise<HcTerminal> {
     const found = this.terminals.get(terminal);
-    if (!found) throw new Error(`not_found: ${terminal}`);
+    if (!found) {
+      throw new HcRpcError({ code: -32000, kind: 'not_found', message: `not_found: ${terminal}` });
+    }
     return found;
   }
 
   async terminalRun(params: HcRunParams): Promise<HcTerminal> {
     const localAddr = `t${this.nextId++}`;
     const address = params.on && params.on !== 'local' ? `${params.on}/${localAddr}` : localAddr;
+    const cols = params.size?.cols ?? params.cols ?? 200;
+    const rows = params.size?.rows ?? params.rows ?? 120;
     const created: HcTerminal = {
       address,
       name: params.name ?? null,
@@ -66,27 +138,56 @@ export class MockHcClient implements HcClient {
       notify: !(params.no_notify ?? false),
       exit_code: null,
       reason: null,
+      argv: params.argv ?? [],
+      cols,
+      rows,
     };
     this.terminals.set(address, created);
+    this.emitTerminalEvent('created', created);
     return created;
   }
 
   async terminalLabel(terminal: string, labels: Record<string, string>): Promise<void> {
     const t = await this.terminalGet(terminal);
-    t.labels = { ...t.labels, ...labels };
+    const updated = { ...t.labels };
+    for (const [k, v] of Object.entries(labels)) {
+      if (v === '') {
+        delete updated[k];
+      } else {
+        updated[k] = v;
+      }
+    }
+    t.labels = updated;
+    this.emitTerminalEvent('labels', t, { labels: updated });
   }
 
   async terminalSend(params: HcSendParams): Promise<HcSendResult> {
     const t = await this.terminalGet(params.terminal);
+    if (t.state !== 'live') {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'finished',
+        message: `terminal ${params.terminal} is finished`,
+      });
+    }
     if (t.status?.state === 'blocked' && !params.force) {
-      throw new Error('blocked: target terminal is blocked');
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'blocked',
+        message: 'target terminal is blocked',
+      });
     }
     if (params.if && t.status?.state !== params.if) {
-      throw new Error(`status_mismatch: expected ${params.if}, actual ${t.status?.state}`);
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'status_mismatch',
+        message: `expected ${params.if}, actual ${t.status?.state ?? 'null'}`,
+      });
     }
     this.sentMessages.push(params);
     t.turn += 1;
-    return { started: true, status: t.status, turn: t.turn };
+    this.emitTerminalEvent('turn', t, { turn: t.turn });
+    return { started: true, status: t.status?.state ?? null, turn: t.turn };
   }
 
   async terminalRead(terminal: string): Promise<string> {
@@ -99,13 +200,168 @@ export class MockHcClient implements HcClient {
     t.state = 'finished';
     t.exit_code = 1;
     t.reason = 'killed';
+    this.emitTerminalEvent('finished', t, { exit_code: 1, reason: 'killed' });
+  }
+
+  async terminalRm(terminal: string): Promise<{ removed: string }> {
+    const t = await this.terminalGet(terminal);
+    if (t.state === 'live') {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'live',
+        message: `terminal ${terminal} is still live`,
+      });
+    }
+    this.terminals.delete(terminal);
+    this.emitTerminalEvent('removed', t);
+    return { removed: terminal };
+  }
+
+  async terminalAttach(params: HcAttachParams): Promise<HcAttachStream> {
+    const t = await this.terminalGet(params.terminal);
+    if (t.state !== 'live') {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'finished',
+        message: `terminal ${params.terminal} is finished`,
+      });
+    }
+    const channel = this.nextChannel++;
+    const dataListeners = new Set<(chunk: Uint8Array) => void>();
+    const resizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
+    const closeListeners = new Set<(event: HcAttachCloseEvent) => void>();
+    const credit = new CreditController({ onReplenish: () => {} });
+    const encoder = new TextEncoder();
+    let closed = false;
+
+    const stream: HcAttachStream = {
+      channel,
+      terminal: t,
+      resizeNotifications: params.resize_notifications ?? false,
+      automaticInput: true,
+      get closed() {
+        return closed;
+      },
+      onData(listener) {
+        dataListeners.add(listener);
+        return () => dataListeners.delete(listener);
+      },
+      onResize(listener) {
+        resizeListeners.add(listener);
+        return () => resizeListeners.delete(listener);
+      },
+      onClose(listener) {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      write(data) {
+        if (closed) return;
+        const bytes = typeof data === 'string' ? encoder.encode(data) : data;
+        for (const cb of dataListeners) cb(bytes);
+        if (params.autoCredit !== false) credit.consume(bytes.byteLength);
+      },
+      writeAutomaticInput(data) {
+        stream.write(data);
+      },
+      resize(cols, rows) {
+        if (closed) return;
+        t.cols = cols;
+        t.rows = rows;
+        for (const cb of resizeListeners) cb({ cols, rows });
+      },
+      focus(_focused: boolean) {},
+      facts(_display: HcDisplayFacts) {},
+      ack(bytes: number) {
+        credit.consume(bytes);
+      },
+      pause() {
+        credit.pause();
+      },
+      resume() {
+        credit.resume();
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        for (const cb of closeListeners) cb({ reason: 'client_closed' });
+      },
+    };
+    return stream;
+  }
+
+  async eventsSubscribe(params?: HcSubscribeParams): Promise<HcEventSubscription> {
+    const channel = this.nextChannel++;
+    const initialTerminals = await this.terminalList({
+      labels: params?.labels,
+    });
+    const filtered = params?.terminal
+      ? initialTerminals.filter((t) => t.address === params.terminal)
+      : initialTerminals;
+    const initialSeq = this.seq;
+    let lastSeq = initialSeq;
+    let closed = false;
+
+    const eventListeners = new Set<(event: HcEventPayload) => void>();
+    const missedListeners = new Set<(snapshot: HcMissedPayload) => void>();
+    const heartbeatListeners = new Set<(hb: HcHeartbeatPayload) => void>();
+    const closeListeners = new Set<(event: HcAttachCloseEvent) => void>();
+
+    const entry: MockSubscriptionEntry = {
+      params,
+      emitEvent(ev) {
+        if (closed || ev.seq <= lastSeq) return;
+        lastSeq = ev.seq;
+        for (const cb of eventListeners) cb(ev);
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        for (const cb of closeListeners) cb({ reason: 'closed' });
+      },
+    };
+    this.subscriptions.add(entry);
+
+    return {
+      channel,
+      initialSeq,
+      initialTerminals: filtered,
+      get lastSeq() {
+        return lastSeq;
+      },
+      get closed() {
+        return closed;
+      },
+      onEvent(listener) {
+        eventListeners.add(listener);
+        return () => eventListeners.delete(listener);
+      },
+      onMissed(listener) {
+        missedListeners.add(listener);
+        return () => missedListeners.delete(listener);
+      },
+      onHeartbeat(listener) {
+        heartbeatListeners.add(listener);
+        return () => heartbeatListeners.delete(listener);
+      },
+      onClose(listener) {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      close: () => {
+        this.subscriptions.delete(entry);
+        entry.close();
+      },
+    };
   }
 
   async machineList(): Promise<HcMachine[]> {
     return Array.from(this.machines.values());
   }
 
-  async machineExec(): Promise<HcExecResult> {
+  async machineExec(params: HcExecParams): Promise<HcExecResult> {
+    if (this.execHandler) {
+      return await this.execHandler(params);
+    }
     return {
       code: 0,
       signal: null,
@@ -117,17 +373,19 @@ export class MockHcClient implements HcClient {
     };
   }
 
-  async fileRead(params: {
-    on?: string;
-    path: string;
-    offset?: number;
-    limit?: number;
-  }): Promise<HcFileReadResult> {
+  async fileRead(params: HcFileReadParams): Promise<HcFileReadResult> {
     const key = `${params.on ?? 'local'}:${params.path}`;
-    const raw = this.files.get(key) ?? '';
+    const raw = this.files.get(key);
+    if (raw === undefined) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'not_found',
+        message: `not_found: ${params.path}`,
+      });
+    }
     const allLines = raw.length === 0 ? [] : raw.split('\n');
     const start = Math.max(1, params.offset ?? 1);
-    const limit = params.limit ?? 500;
+    const limit = params.limit ?? allLines.length;
     const slice = allLines.slice(start - 1, start - 1 + limit);
     return {
       text: slice.join('\n'),
@@ -137,13 +395,24 @@ export class MockHcClient implements HcClient {
     };
   }
 
-  async fileWrite(params: {
-    on?: string;
-    path: string;
-    data: string;
-  }): Promise<{ bytes: number; path: string }> {
+  async fileWrite(params: HcFileWriteParams): Promise<HcFileWriteResult> {
     const key = `${params.on ?? 'local'}:${params.path}`;
-    this.files.set(key, params.data);
-    return { bytes: Buffer.byteLength(params.data, 'utf8'), path: params.path };
+    let bytes: Buffer;
+    if (params.data instanceof Uint8Array) {
+      bytes = Buffer.from(params.data);
+    } else if (params.encoding === 'base64') {
+      bytes = Buffer.from(params.data, 'base64');
+    } else {
+      bytes = Buffer.from(params.data, 'utf8');
+    }
+    this.files.set(key, bytes.toString('utf8'));
+    return { bytes: bytes.byteLength, path: params.path };
+  }
+
+  async close(): Promise<void> {
+    for (const sub of this.subscriptions) {
+      sub.close();
+    }
+    this.subscriptions.clear();
   }
 }

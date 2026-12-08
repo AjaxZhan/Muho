@@ -1,5 +1,20 @@
 import type { HcNodeStatus } from '@muho/shared';
 
+/** Structured JSON-RPC 2.0 error returned by hc-core 0.1.23 (carrying stable `data.kind`). */
+export class HcRpcError extends Error {
+  readonly code: number;
+  readonly kind?: string;
+  readonly data?: unknown;
+
+  constructor(options: { code: number; message: string; kind?: string; data?: unknown }) {
+    super(options.kind ? `${options.kind}: ${options.message}` : options.message);
+    this.name = 'HcRpcError';
+    this.code = options.code;
+    this.kind = options.kind;
+    this.data = options.data;
+  }
+}
+
 /** Mirrors hc 0.1.23 OpenRPC 1.3.2 Status schema (OSC 7501). */
 export interface HcTerminalStatus {
   state: HcNodeStatus;
@@ -24,13 +39,60 @@ export interface HcTerminal {
   notify: boolean;
   exit_code: number | null;
   reason: string | null;
+  argv?: string[];
+  cols?: number;
+  rows?: number;
+  title?: string;
+  pid?: number | null;
+  created_ms?: number;
+  finished_ms?: number | null;
+  reported?: boolean;
+  screen?: string;
 }
 
+/** Mirrors hc 0.1.23 OpenRPC 1.3.2 MachineView schema. */
 export interface HcMachine {
   name: string;
   state: 'connecting' | 'connected' | 'needs_login' | 'unreachable';
   target?: string | null;
-  via?: string | null;
+  via?: boolean;
+  host?: string;
+  id?: string;
+  version?: string;
+  session?: string | null;
+  temporary?: boolean;
+  since_ms?: number | null;
+  why?: string | null;
+}
+
+export interface HcCoreInfo {
+  id: string;
+  name: string;
+}
+
+export interface HcHelloResult {
+  generation: number;
+  version: string;
+  core: HcCoreInfo;
+  framed: boolean;
+  methods: string[];
+  features: string[];
+  keeps_running_after_logout?: boolean | null;
+  logout_linger_user?: string | null;
+}
+
+export interface HcServerStatus {
+  core: HcCoreInfo;
+  version: string;
+  pid: number;
+  uptime_ms: number;
+  live: number;
+  finished: number;
+}
+
+export interface HcInitialSize {
+  cols: number;
+  rows: number;
 }
 
 export interface HcRunParams {
@@ -42,10 +104,17 @@ export interface HcRunParams {
   env?: Record<string, string>;
   labels?: Record<string, string>;
   parent?: string;
+  no_parent?: boolean;
   no_notify?: boolean;
   outlive_parent?: boolean;
   keep?: boolean;
+  rm?: boolean;
+  wait?: boolean;
+  timeout?: number;
+  size?: HcInitialSize;
+  /** Convenience shorthand; serialized as `size: { cols, rows }` on wire. */
   cols?: number;
+  /** Convenience shorthand; serialized as `size: { cols, rows }` on wire. */
   rows?: number;
 }
 
@@ -55,12 +124,24 @@ export interface HcSendParams {
   /** Strictly 'idle' | 'working' in hc 0.1.23; NEVER pass 'idle' when target is 'done'. */
   if?: 'idle' | 'working';
   force?: boolean;
+  wait?: boolean;
+  timeout?: number;
 }
 
 export interface HcSendResult {
-  started: boolean | null;
-  status: HcTerminalStatus | null;
-  turn: number | null;
+  started?: boolean | null;
+  /** Program status word when text went in (`idle` | `working` | `done` | `blocked` | `error` | null). */
+  status?: HcNodeStatus | null;
+  turn: number;
+  wait?: unknown | null;
+}
+
+export interface HcFileReadParams {
+  on?: string;
+  cwd?: string;
+  path: string;
+  offset?: number;
+  limit?: number;
 }
 
 export interface HcFileReadResult {
@@ -70,14 +151,48 @@ export interface HcFileReadResult {
   lines: number;
 }
 
+export interface HcFileWriteParams {
+  on?: string;
+  cwd?: string;
+  path: string;
+  /** UTF-8 string (default) or raw Uint8Array, or pre-encoded base64 if `encoding === 'base64'`. */
+  data: string | Uint8Array;
+  encoding?: 'utf8' | 'base64';
+}
+
+export interface HcFileWriteResult {
+  bytes: number;
+  path: string;
+}
+
+export interface HcExecParams {
+  on?: string;
+  argv?: string[];
+  line?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Optional base64-encoded stdin bytes. */
+  input?: string;
+  timeout?: number;
+}
+
 export interface HcExecResult {
   code: number | null;
   signal: number | null;
-  stdout: string; // base64
-  stderr: string; // base64
+  /** Base64-encoded stdout (first 8 MiB). */
+  stdout: string;
+  /** Base64-encoded stderr (first 1 MiB). */
+  stderr: string;
   truncated: boolean;
   timed_out: boolean;
   ms: number;
+}
+
+export interface HcDisplayFacts {
+  fg?: string | null;
+  bg?: string | null;
+  cursor?: string | null;
+  cell?: [number, number] | null;
 }
 
 export interface HcAttachParams {
@@ -89,6 +204,76 @@ export interface HcAttachParams {
   observe?: boolean;
   resize_notifications?: boolean;
   resumed?: boolean;
+  display?: HcDisplayFacts;
+  /**
+   * When true (default), incoming PTY bytes are automatically acknowledged to the
+   * CREDIT controller after delivering to `onData` listeners. Set to false to drive
+   * backpressure explicitly via `stream.ack(bytes)` / `stream.pause()` / `stream.resume()`.
+   */
+  autoCredit?: boolean;
+}
+
+export interface HcAttachCloseEvent {
+  reason?: string;
+  raw?: unknown;
+}
+
+export interface HcAttachStream {
+  readonly channel: number;
+  readonly terminal: HcTerminal;
+  readonly resizeNotifications: boolean;
+  readonly automaticInput: boolean;
+  readonly closed: boolean;
+  onData(listener: (chunk: Uint8Array) => void): () => void;
+  onResize(listener: (size: { cols: number; rows: number }) => void): () => void;
+  onClose(listener: (event: HcAttachCloseEvent) => void): () => void;
+  write(data: Uint8Array | string): void;
+  writeAutomaticInput(data: Uint8Array | string): void;
+  resize(cols: number, rows: number): void;
+  focus(focused: boolean): void;
+  facts(display: HcDisplayFacts): void;
+  ack(bytes: number): void;
+  pause(): void;
+  resume(): void;
+  close(): void;
+}
+
+export interface HcSubscribeParams {
+  terminal?: string;
+  children_of?: string;
+  labels?: Record<string, string>;
+  docs?: string[];
+}
+
+export interface HcEventPayload {
+  seq: number;
+  kind?: string;
+  type?: string;
+  terminal?: string | HcTerminal;
+  [key: string]: unknown;
+}
+
+export interface HcMissedPayload {
+  seq: number;
+  terminals: HcTerminal[];
+  [key: string]: unknown;
+}
+
+export interface HcHeartbeatPayload {
+  seq: number;
+}
+
+export interface HcEventSubscription {
+  readonly channel: number | null;
+  readonly initialSeq: number;
+  readonly initialTerminals: HcTerminal[];
+  readonly lastSeq: number;
+  readonly closed: boolean;
+  onEvent(listener: (event: HcEventPayload) => void): () => void;
+  onMissed(listener: (snapshot: HcMissedPayload) => void): () => void;
+  onHeartbeat(listener: (hb: HcHeartbeatPayload) => void): () => void;
+  onClose(listener: (event: HcAttachCloseEvent) => void): () => void;
+  close(): void;
 }
 
 /**
@@ -96,6 +281,7 @@ export interface HcAttachParams {
  * implementation or deterministic MockHcClient in unit tests).
  */
 export interface HcClient {
+  serverStatus(): Promise<HcServerStatus>;
   terminalList(params?: { all?: boolean; labels?: Record<string, string> }): Promise<HcTerminal[]>;
   terminalGet(terminal: string): Promise<HcTerminal>;
   terminalRun(params: HcRunParams): Promise<HcTerminal>;
@@ -103,23 +289,12 @@ export interface HcClient {
   terminalSend(params: HcSendParams): Promise<HcSendResult>;
   terminalRead(terminal: string, lines?: number): Promise<string>;
   terminalKill(terminal: string): Promise<void>;
+  terminalRm(terminal: string): Promise<{ removed: string }>;
+  terminalAttach(params: HcAttachParams): Promise<HcAttachStream>;
+  eventsSubscribe(params?: HcSubscribeParams): Promise<HcEventSubscription>;
   machineList(): Promise<HcMachine[]>;
-  machineExec(params: {
-    on?: string;
-    argv?: string[];
-    line?: string;
-    cwd?: string;
-    timeout?: number;
-  }): Promise<HcExecResult>;
-  fileRead(params: {
-    on?: string;
-    path: string;
-    offset?: number;
-    limit?: number;
-  }): Promise<HcFileReadResult>;
-  fileWrite(params: {
-    on?: string;
-    path: string;
-    data: string;
-  }): Promise<{ bytes: number; path: string }>;
+  machineExec(params: HcExecParams): Promise<HcExecResult>;
+  fileRead(params: HcFileReadParams): Promise<HcFileReadResult>;
+  fileWrite(params: HcFileWriteParams): Promise<HcFileWriteResult>;
+  close?(): Promise<void>;
 }
