@@ -44,7 +44,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [machine, setMachine] = useState(
     fallbackNode?.hc.machine ?? (liveMode ? 'local' : 'gpu1.tailnet')
   );
-  const [tag, setTag] = useState(`sub-${existingNodes.length + 1}`);
+  const [space, setSpace] = useState(missionId);
+  const [tag, setTag] = useState('');
   const [workspacePath, setWorkspacePath] = useState(
     fallbackNode?.workspace.path ?? (liveMode ? '.' : '~/workspace')
   );
@@ -142,7 +143,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       parent: parent || null,
       hc: {
         machine: machine.trim() || 'local',
-        space: missionId,
+        space: space.trim() || missionId,
         tag: tag.trim() || cleanId,
         paneId,
       },
@@ -329,10 +330,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             >
               <span className="inline-flex items-center gap-1.5">
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                更多选项（父节点 / 隔离 / 标签）
+                更多选项（父节点 / 隔离 / Herdr 分组）
               </span>
               <span className="font-mono-code text-[10.5px] text-muted">
                 {parent ? `parent:${parent}` : 'root'}
+                {space.trim() && space.trim() !== missionId ? ` · ${space.trim()}` : ''}
                 {!isTerminal && isolation === 'git-worktree' ? ' · worktree' : ''}
               </span>
             </button>
@@ -378,15 +380,30 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">hc.tag</label>
-                      <input
-                        value={tag}
-                        onChange={(e) => setTag(e.target.value)}
-                        className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary focus:border-accent focus:outline-none"
-                      />
-                    </div>
+                    <div />
                   )}
+                </div>
+
+                {/* Optional Herdr space / tag grouping (defaults to missionId / nodeId) */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] text-muted mb-1">Herdr space</label>
+                    <input
+                      value={space}
+                      onChange={(e) => setSpace(e.target.value)}
+                      placeholder={missionId}
+                      className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] text-muted mb-1">Herdr tag</label>
+                    <input
+                      value={tag}
+                      onChange={(e) => setTag(e.target.value)}
+                      placeholder={cleanId || '默认同节点 ID'}
+                      className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 <div>

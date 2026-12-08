@@ -38,6 +38,7 @@ interface MuhoNodeCardData extends Record<string, unknown> {
   muhoNode: MuhoNode;
   selected: boolean;
   isOpenTab: boolean;
+  onSpawnChild: (parentId: string) => void;
 }
 
 const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
@@ -48,7 +49,7 @@ const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
 };
 
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
-  const { muhoNode, selected, isOpenTab } = data;
+  const { muhoNode, selected, isOpenTab, onSpawnChild } = data;
   const isTerminal = muhoNode.agent === null;
   const isNeedHuman = muhoNode.status === 'need_human' || muhoNode.status === 'blocked';
   const hasReconcileIssue =
@@ -157,6 +158,19 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         position={Position.Bottom}
         className="!h-1.5 !w-1.5 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
       />
+
+      {/* Visual child-node spawn handle revealed on hover */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSpawnChild(muhoNode.id);
+        }}
+        title={`在 ${muhoNode.id} 下添加子节点`}
+        className="nodrag nopan absolute -bottom-3 left-1/2 -translate-x-1/2 z-20 flex h-5 w-5 items-center justify-center rounded-full border border-strong bg-surface text-secondary shadow-sm opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)] hover:border-transparent transition-all cursor-pointer"
+      >
+        <Plus className="h-3 w-3" />
+      </button>
     </div>
   );
 };
@@ -241,7 +255,15 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet: Set<string>;
   onOpenNodeTab: (nodeId: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
-}> = ({ mission, selectedNodeId, openNodeTabSet, onOpenNodeTab, onOpenSpawnModal }) => {
+  onActivateMeta: () => void;
+}> = ({
+  mission,
+  selectedNodeId,
+  openNodeTabSet,
+  onOpenNodeTab,
+  onOpenSpawnModal,
+  onActivateMeta,
+}) => {
   const { fitView } = useReactFlow();
   const [showLateralEdges, setShowLateralEdges] = useState(true);
   const [flowNodes, setFlowNodes, onNodesChange] = useNodesState<Node<MuhoNodeCardData>>([]);
@@ -268,6 +290,7 @@ const TopologyCanvasInner: React.FC<{
             muhoNode: n,
             selected: n.id === selectedNodeId,
             isOpenTab: openNodeTabSet.has(n.id),
+            onSpawnChild: (pid: string) => onOpenSpawnModal(pid),
           },
         };
       });
@@ -288,6 +311,7 @@ const TopologyCanvasInner: React.FC<{
     computedPositions,
     setFlowNodes,
     fitView,
+    onOpenSpawnModal,
   ]);
 
   const handleResetLayout = useCallback(() => {
@@ -378,6 +402,42 @@ const TopologyCanvasInner: React.FC<{
     computedPositions,
   ]);
 
+  if (mission.nodes.length === 0) {
+    return (
+      <div className="relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center bg-canvas px-6 select-none">
+        <div className="flex flex-col items-center text-center max-w-sm">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-hairline bg-rail text-secondary">
+            <GitFork className="h-5 w-5" />
+          </div>
+          <h3 className="mt-3.5 text-[14.5px] font-semibold text-primary">
+            在拓扑画布中添加首个节点
+          </h3>
+          <p className="mt-1 text-[12.5px] text-secondary">
+            添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点
+          </p>
+          <div className="mt-4 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenSpawnModal(null)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              添加首个节点
+            </button>
+            <button
+              type="button"
+              onClick={onActivateMeta}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3.5 text-[12.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              外部 Agent 编排
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative flex-1 min-h-0 min-w-0 bg-canvas">
       {/* Minimal top-right floating controls */}
@@ -405,12 +465,12 @@ const TopologyCanvasInner: React.FC<{
         </button>
 
         <button
-          onClick={() => onOpenSpawnModal(selectedNodeId || null)}
-          title="派生子节点"
-          className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-2.5 text-[11px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+          onClick={() => onOpenSpawnModal(null)}
+          title="添加根节点（悬停任意节点底部 + 可派生子节点）"
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-strong bg-surface/95 backdrop-blur-md px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
         >
-          <Plus className="h-3 w-3 text-accent" />
-          派生节点
+          <Plus className="h-3 w-3" />
+          添加节点
         </button>
       </div>
 
@@ -657,6 +717,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     openNodeTabSet={openNodeTabSet}
                     onOpenNodeTab={onOpenNodeTab}
                     onOpenSpawnModal={onOpenSpawnModal}
+                    onActivateMeta={onActivateMeta}
                   />
                 </ReactFlowProvider>
               </div>
@@ -709,6 +770,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               openNodeTabSet={openNodeTabSet}
               onOpenNodeTab={onOpenNodeTab}
               onOpenSpawnModal={onOpenSpawnModal}
+              onActivateMeta={onActivateMeta}
             />
           </ReactFlowProvider>
         )}

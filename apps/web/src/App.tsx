@@ -464,7 +464,9 @@ export const App: React.FC = () => {
         let created: Mission | null = null;
         try {
           created = await daemonApi.createMission(newMission);
-          await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
+          if (newMission.nodes.length > 0) {
+            await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
+          }
           const { mission: synced } = await daemonApi.getMission(created.id);
           setMissions((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
           setActiveMissionId(synced.id);
@@ -476,8 +478,11 @@ export const App: React.FC = () => {
           setDiffNodeId(synced.nodes[0]?.id ?? '');
           pushToast({
             tone: 'success',
-            title: `Mission ${synced.id} 已创建并对齐 hc-core`,
-            description: `已落盘 mission.yaml 并启动 ${synced.nodes.length} 个受管节点`,
+            title: `Mission ${synced.id} 已创建`,
+            description:
+              synced.nodes.length > 0
+                ? `已启动 ${synced.nodes.length} 个受管节点`
+                : '可在拓扑画布中添加首个节点',
           });
         } catch (err) {
           if (created) {
@@ -504,8 +509,8 @@ export const App: React.FC = () => {
     setDiffNodeId(newMission.nodes[0]?.id ?? '');
     pushToast({
       tone: 'success',
-      title: `Mission ${newMission.id} 已创建并完成 hc-core 拓扑对齐`,
-      description: `已生成 .muho/missions/${newMission.id}/mission.yaml 与 ${newMission.nodes.length} 个受管窗口`,
+      title: `Mission ${newMission.id} 已创建`,
+      description: '可在拓扑画布中添加首个节点',
     });
   };
 
