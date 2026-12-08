@@ -1,0 +1,1241 @@
+import { CreditController, DEFAULT_CREDIT_WINDOW } from './credit.ts';
+import {
+  decodeClosePayload,
+  decodeResizePayload,
+  encodeAutomaticInputFrame,
+  encodeCloseFrame,
+  encodeCreditFrame,
+  encodeDataFrame,
+  encodeFactsFrame,
+  encodeFocusFrame,
+  encodeResizeFrame,
+  FrameDecoder,
+  type HcFrame,
+  HcFrameKind,
+} from './framing.ts';
+import {
+  type HcAttachCloseEvent,
+  type HcAttachParams,
+  type HcAttachStream,
+  type HcClient,
+  type HcDisplayFacts,
+  type HcEventPayload,
+  type HcEventSubscription,
+  type HcExecParams,
+  type HcExecResult,
+  type HcFileReadParams,
+  type HcFileReadResult,
+  type HcFileWriteParams,
+  type HcFileWriteResult,
+  type HcHeartbeatPayload,
+  type HcHelloResult,
+  type HcMachine,
+  type HcMissedPayload,
+  HcRpcError,
+  type HcRunParams,
+  type HcSendParams,
+  type HcSendResult,
+  type HcServerStatus,
+  type HcSubscribeParams,
+  type HcTerminal,
+} from './types.ts';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+const DEFAULT_HELLO_FEATURES = [
+  'framed',
+  'attach',
+  'events',
+  'status',
+  'resize_notifications',
+  'automatic_input',
+];
+
+export interface HcTransportExitInfo {
+  code: number | null;
+  signal?: string | number | null;
+  stderr?: string;
+}
+
+export interface HcConnectTransport {
+  write(chunk: Uint8Array | string): void;
+  onData(listener: (chunk: Uint8Array) => void): () => void;
+  onExit(listener: (info: HcTransportExitInfo) => void): () => void;
+  close(): Promise<void> | void;
+}
+
+export interface HcConnectClientOptions {
+  /** Path to `hc` binary (default: `'hc'`). */
+  binary?: string;
+  /** Optional `--session <name>` passed to `hc connect`. */
+  session?: string;
+  /** Optional environment overrides for spawned `hc connect` child process. */
+  env?: Record<string, string | undefined>;
+  /** Handshake timeout in ms (default: 10_000). */
+  handshakeTimeoutMs?: number;
+  /** Default RPC request timeout in ms (default: 30_000). */
+  rpcTimeoutMs?: number;
+  /** Initial CREDIT window per channel in bytes (default: 256 KiB). */
+  creditWindowBytes?: number;
+  /** Automatically reconnect on unexpected disconnect with exponential backoff (default: true). */
+  autoReconnect?: boolean;
+  /** Initial reconnect backoff delay in ms (default: 250). */
+  reconnectBaseDelayMs?: number;
+  /** Max reconnect backoff delay in ms (default: 10_000). */
+  reconnectMaxDelayMs?: number;
+  /** Automatically reattach active PTY streams with `resumed: true` after reconnect (default: true). */
+  autoResumeAttachOnReconnect?: boolean;
+  /** Custom transport factory for unit tests. */
+  transportFactory?: () => HcConnectTransport;
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface ActiveSubscriptionState {
+  params?: HcSubscribeParams;
+  channel: number | null;
+  lastSeq: number;
+  closed: boolean;
+  lineBuffer: string;
+  credit: CreditController;
+  eventListeners: Set<(event: HcEventPayload) => void>;
+  missedListeners: Set<(snapshot: HcMissedPayload) => void>;
+  heartbeatListeners: Set<(hb: HcHeartbeatPayload) => void>;
+  closeListeners: Set<(event: HcAttachCloseEvent) => void>;
+  handle: HcEventSubscription;
+}
+
+interface ActiveAttachState {
+  params: HcAttachParams;
+  channel: number;
+  terminal: HcTerminal;
+  resizeNotifications: boolean;
+  automaticInput: boolean;
+  closed: boolean;
+  credit: CreditController;
+  bufferedData: Uint8Array[];
+  dataListeners: Set<(chunk: Uint8Array) => void>;
+  resizeListeners: Set<(size: { cols: number; rows: number }) => void>;
+  closeListeners: Set<(event: HcAttachCloseEvent) => void>;
+  handle: HcAttachStream;
+}
+
+interface JsonRpcResponse {
+  jsonrpc?: string;
+  id?: number | string | null;
+  result?: unknown;
+  error?: {
+    code?: number;
+    message?: string;
+    data?: { kind?: string; [key: string]: unknown } | unknown;
+  };
+  method?: string;
+  params?: unknown;
+}
+
+function toRpcError(error: NonNullable<JsonRpcResponse['error']>): HcRpcError {
+  const data = error.data;
+  const kind =
+    data && typeof data === 'object' && 'kind' in data && typeof data.kind === 'string'
+      ? data.kind
+      : undefined;
+  return new HcRpcError({
+    code: error.code ?? -32000,
+    message: error.message ?? 'unknown rpc error',
+    kind,
+    data,
+  });
+}
+
+function spawnHcConnectTransport(options: {
+  binary: string;
+  session?: string;
+  env?: Record<string, string | undefined>;
+}): HcConnectTransport {
+  const args = [options.binary, 'connect'];
+  if (options.session) {
+    args.push('--session', options.session);
+  }
+
+  const proc = Bun.spawn(args, {
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: options.env ? { ...process.env, ...options.env } : undefined,
+  });
+
+  const dataListeners = new Set<(chunk: Uint8Array) => void>();
+  const exitListeners = new Set<(info: HcTransportExitInfo) => void>();
+  let stderrTail = '';
+  let exitFired = false;
+
+  const fireExit = (info: HcTransportExitInfo) => {
+    if (exitFired) return;
+    exitFired = true;
+    for (const cb of exitListeners) {
+      cb({ ...info, stderr: stderrTail || info.stderr });
+    }
+  };
+
+  const stdoutReader = proc.stdout.getReader();
+  void (async () => {
+    try {
+      while (true) {
+        const { done, value } = await stdoutReader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          for (const cb of dataListeners) cb(value);
+        }
+      }
+    } catch {
+      // Stream terminated
+    }
+  })();
+
+  const stderrReader = proc.stderr.getReader();
+  void (async () => {
+    try {
+      while (true) {
+        const { done, value } = await stderrReader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          stderrTail = (stderrTail + textDecoder.decode(value)).slice(-8192);
+        }
+      }
+    } catch {
+      // Stream terminated
+    }
+  })();
+
+  void proc.exited.then((code) => {
+    fireExit({ code, signal: proc.signalCode ?? null });
+  });
+
+  return {
+    write(chunk) {
+      proc.stdin.write(chunk);
+      void proc.stdin.flush();
+    },
+    onData(listener) {
+      dataListeners.add(listener);
+      return () => dataListeners.delete(listener);
+    },
+    onExit(listener) {
+      exitListeners.add(listener);
+      return () => exitListeners.delete(listener);
+    },
+    async close() {
+      try {
+        proc.stdin.end();
+      } catch {
+        // Already ended
+      }
+      try {
+        proc.kill();
+      } catch {
+        // Already exited
+      }
+      await Promise.race([
+        proc.exited.catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+      ]);
+    },
+  };
+}
+
+/**
+ * Real `hc connect` framed JSON-RPC 2.0 client for `hc 0.1.23`.
+ *
+ * Features:
+ * - `hello({ framed: true, generation: 1 })` binary multiplexing
+ * - Per-channel 256 KiB / 50% CREDIT flow control & backpressure
+ * - `events.subscribe` with `seq` deduplication and `missed` snapshot reset
+ * - `terminal.attach` full-duplex PTY streams (`DATA`/`RESIZE`/`FOCUS`/`FACTS`/`CREDIT`/`CLOSE`/`AUTOMATIC_INPUT`)
+ * - Exponential backoff reconnect supervisor with automatic resubscribe & `resumed: true` PTY reattach
+ */
+export class HcConnectClient implements HcClient {
+  private readonly binary: string;
+  private readonly session?: string;
+  private readonly env?: Record<string, string | undefined>;
+  private readonly handshakeTimeoutMs: number;
+  private readonly rpcTimeoutMs: number;
+  private readonly creditWindowBytes: number;
+  private readonly autoReconnect: boolean;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly reconnectMaxDelayMs: number;
+  private readonly autoResumeAttachOnReconnect: boolean;
+  private readonly transportFactory: () => HcConnectTransport;
+
+  private transport: HcConnectTransport | null = null;
+  private decoder = new FrameDecoder();
+  private framed = false;
+  private rpcLineBuffer = '';
+  private nextRpcId = 1;
+  private pendingRpc = new Map<number, PendingRpc>();
+  private helloResult: HcHelloResult | null = null;
+  private connectPromise: Promise<HcHelloResult> | null = null;
+  private intentionallyClosed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+
+  private subscriptionsByChannel = new Map<number, ActiveSubscriptionState>();
+  private activeSubscriptions = new Set<ActiveSubscriptionState>();
+  private attachesByChannel = new Map<number, ActiveAttachState>();
+  private activeAttaches = new Set<ActiveAttachState>();
+  private earlyFrames = new Map<number, HcFrame[]>();
+
+  private disconnectListeners = new Set<(info: HcTransportExitInfo) => void>();
+  private reconnectListeners = new Set<(hello: HcHelloResult) => void>();
+
+  constructor(options: HcConnectClientOptions = {}) {
+    this.binary = options.binary ?? 'hc';
+    this.session = options.session;
+    this.env = options.env;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+    this.creditWindowBytes = options.creditWindowBytes ?? DEFAULT_CREDIT_WINDOW;
+    this.autoReconnect = options.autoReconnect ?? true;
+    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 250;
+    this.reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? 10_000;
+    this.autoResumeAttachOnReconnect = options.autoResumeAttachOnReconnect ?? true;
+    this.transportFactory =
+      options.transportFactory ??
+      (() =>
+        spawnHcConnectTransport({
+          binary: this.binary,
+          session: this.session,
+          env: this.env,
+        }));
+  }
+
+  get connected(): boolean {
+    return this.transport !== null && this.framed && !this.intentionallyClosed;
+  }
+
+  get serverHello(): HcHelloResult | null {
+    return this.helloResult;
+  }
+
+  onDisconnect(listener: (info: HcTransportExitInfo) => void): () => void {
+    this.disconnectListeners.add(listener);
+    return () => this.disconnectListeners.delete(listener);
+  }
+
+  onReconnect(listener: (hello: HcHelloResult) => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
+  }
+
+  async connect(): Promise<HcHelloResult> {
+    if (this.connected && this.helloResult) {
+      return this.helloResult;
+    }
+    if (this.intentionallyClosed) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'closed',
+        message: 'HcConnectClient has been closed',
+      });
+    }
+    if (this.connectPromise) {
+      return this.connectPromise;
+    }
+    this.connectPromise = this.openTransportAndHandshake().finally(() => {
+      this.connectPromise = null;
+    });
+    return this.connectPromise;
+  }
+
+  private async openTransportAndHandshake(): Promise<HcHelloResult> {
+    const transport = this.transportFactory();
+    this.transport = transport;
+    this.decoder = new FrameDecoder();
+    this.framed = false;
+    this.rpcLineBuffer = '';
+    this.earlyFrames.clear();
+
+    const helloId = this.nextRpcId++;
+
+    const helloPromise = new Promise<HcHelloResult>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(
+          new HcRpcError({
+            code: -32000,
+            kind: 'timeout',
+            message: `hc connect hello handshake timed out after ${this.handshakeTimeoutMs}ms`,
+          }),
+        );
+      }, this.handshakeTimeoutMs);
+
+      const finishResolve = (res: HcHelloResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+
+      transport.onData((chunk) => {
+        if (this.transport !== transport) return;
+        try {
+          this.decoder.append(chunk);
+          if (!this.framed) {
+            const line = this.decoder.readLine();
+            if (line === null) return;
+            const msg = JSON.parse(line) as JsonRpcResponse;
+            if (msg.id !== helloId) {
+              finishReject(new Error(`Unexpected handshake reply id: ${String(msg.id)}`));
+              return;
+            }
+            if (msg.error) {
+              finishReject(toRpcError(msg.error));
+              return;
+            }
+            const result = msg.result as HcHelloResult | undefined;
+            if (!result?.framed) {
+              finishReject(new Error('hc connect did not confirm framed: true'));
+              return;
+            }
+            this.helloResult = result;
+            this.framed = true;
+            this.reconnectAttempts = 0;
+            finishResolve(result);
+            // Process any framed bytes that arrived in the same chunk after hello's newline.
+            this.drainIncomingFrames();
+            return;
+          }
+          this.drainIncomingFrames();
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          if (!this.framed) {
+            finishReject(error);
+          } else {
+            this.handleTransportDrop(transport, { code: null, stderr: error.message });
+          }
+        }
+      });
+
+      transport.onExit((info) => {
+        if (!settled) {
+          finishReject(
+            new HcRpcError({
+              code: -32000,
+              kind: 'disconnected',
+              message: `hc connect exited during handshake (code=${info.code})${info.stderr ? `: ${info.stderr.trim()}` : ''}`,
+            }),
+          );
+        }
+        this.handleTransportDrop(transport, info);
+      });
+
+      const helloPayload = `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: helloId,
+        method: 'hello',
+        params: {
+          framed: true,
+          generation: 1,
+          features: DEFAULT_HELLO_FEATURES,
+        },
+      })}\n`;
+      transport.write(helloPayload);
+    });
+
+    try {
+      return await helloPromise;
+    } catch (err) {
+      if (this.transport === transport) {
+        this.transport = null;
+        this.framed = false;
+      }
+      await Promise.resolve(transport.close()).catch(() => {});
+      throw err;
+    }
+  }
+
+  private handleTransportDrop(transport: HcConnectTransport, info: HcTransportExitInfo): void {
+    if (this.transport !== transport) return;
+    this.transport = null;
+    this.framed = false;
+    this.earlyFrames.clear();
+    this.subscriptionsByChannel.clear();
+    this.attachesByChannel.clear();
+
+    const dropErr = new HcRpcError({
+      code: -32000,
+      kind: 'disconnected',
+      message: `hc connect disconnected (code=${info.code})${info.stderr ? `: ${info.stderr.trim()}` : ''}`,
+    });
+    for (const [, pending] of this.pendingRpc) {
+      clearTimeout(pending.timer);
+      pending.reject(dropErr);
+    }
+    this.pendingRpc.clear();
+
+    for (const cb of this.disconnectListeners) {
+      cb(info);
+    }
+
+    if (this.intentionallyClosed) return;
+
+    if (!this.autoReconnect || !this.autoResumeAttachOnReconnect) {
+      for (const attach of Array.from(this.activeAttaches)) {
+        this.finalizeAttachClose(attach, { reason: 'disconnected' });
+      }
+    }
+
+    if (this.autoReconnect) {
+      this.scheduleReconnect();
+    } else {
+      for (const sub of Array.from(this.activeSubscriptions)) {
+        this.finalizeSubscriptionClose(sub, { reason: 'disconnected' });
+      }
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.intentionallyClosed || this.reconnectTimer !== null) return;
+    const delay = Math.min(
+      this.reconnectMaxDelayMs,
+      this.reconnectBaseDelayMs * 2 ** this.reconnectAttempts,
+    );
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.intentionallyClosed) return;
+      void this.performReconnect();
+    }, delay);
+  }
+
+  private async performReconnect(): Promise<void> {
+    try {
+      const hello = await this.connect();
+      await this.restoreStreamsAfterReconnect();
+      for (const cb of this.reconnectListeners) {
+        cb(hello);
+      }
+    } catch {
+      if (!this.intentionallyClosed && this.autoReconnect) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private async restoreStreamsAfterReconnect(): Promise<void> {
+    for (const sub of Array.from(this.activeSubscriptions)) {
+      if (sub.closed) continue;
+      try {
+        const res = await this.rpc<{
+          channel: number | null;
+          seq: number;
+          terminals: HcTerminal[];
+        }>('events.subscribe', this.serializeSubscribeParams(sub.params));
+        sub.channel = res.channel;
+        sub.lastSeq = res.seq;
+        sub.lineBuffer = '';
+        if (res.channel !== null) {
+          this.subscriptionsByChannel.set(res.channel, sub);
+          this.replayEarlyFrames(res.channel);
+        }
+        for (const cb of sub.missedListeners) {
+          cb({ seq: res.seq, terminals: res.terminals });
+        }
+      } catch {
+        // Will retry on next reconnect if connection drops again
+      }
+    }
+
+    if (this.autoResumeAttachOnReconnect) {
+      for (const attach of Array.from(this.activeAttaches)) {
+        if (attach.closed) continue;
+        try {
+          const res = await this.rpc<{
+            channel: number;
+            terminal: HcTerminal;
+            resize_notifications: boolean;
+            automatic_input: boolean;
+          }>('terminal.attach', this.serializeAttachParams({ ...attach.params, resumed: true }));
+          attach.channel = res.channel;
+          attach.terminal = res.terminal;
+          attach.resizeNotifications = res.resize_notifications;
+          attach.automaticInput = res.automatic_input;
+          this.attachesByChannel.set(res.channel, attach);
+          this.replayEarlyFrames(res.channel);
+        } catch (err) {
+          this.finalizeAttachClose(attach, {
+            reason: err instanceof HcRpcError ? (err.kind ?? err.message) : 'reattach_failed',
+            raw: err,
+          });
+        }
+      }
+    }
+  }
+
+  private sendFrame(frame: Uint8Array): void {
+    if (!this.transport || !this.framed) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'disconnected',
+        message: 'hc connect is not connected in framed mode',
+      });
+    }
+    this.transport.write(frame);
+  }
+
+  private sendFrameIfConnected(frame: Uint8Array): void {
+    if (!this.transport || !this.framed) return;
+    try {
+      this.transport.write(frame);
+    } catch {
+      // Ignore write failures during teardown
+    }
+  }
+
+  private drainIncomingFrames(): void {
+    const frames = this.decoder.readFrames();
+    for (const frame of frames) {
+      this.dispatchFrame(frame);
+    }
+  }
+
+  private dispatchFrame(frame: HcFrame): void {
+    if (frame.channel === 0) {
+      if (frame.kind === HcFrameKind.DATA) {
+        this.handleControlChannelData(frame.payload);
+      }
+      return;
+    }
+
+    const sub = this.subscriptionsByChannel.get(frame.channel);
+    if (sub) {
+      this.handleSubscriptionFrame(sub, frame);
+      return;
+    }
+
+    const attach = this.attachesByChannel.get(frame.channel);
+    if (attach) {
+      this.handleAttachFrame(attach, frame);
+      return;
+    }
+
+    // Buffer frames that arrived in the same chunk as the RPC response before the caller
+    // finishes registering the channel handler.
+    const queue = this.earlyFrames.get(frame.channel) ?? [];
+    queue.push(frame);
+    this.earlyFrames.set(frame.channel, queue);
+  }
+
+  private replayEarlyFrames(channel: number): void {
+    const queued = this.earlyFrames.get(channel);
+    if (!queued) return;
+    this.earlyFrames.delete(channel);
+    for (const frame of queued) {
+      this.dispatchFrame(frame);
+    }
+  }
+
+  private handleControlChannelData(payload: Uint8Array): void {
+    const chunk = textDecoder.decode(payload);
+    // In hc 0.1.23 framed mode, channel 0 DATA frames typically carry one complete
+    // JSON-RPC message per frame WITHOUT a trailing newline, though we also support
+    // newline-delimited frames or multi-frame fragments gracefully.
+    if (this.rpcLineBuffer.length === 0) {
+      const trimmed = chunk.trim();
+      if (trimmed.length > 0 && !trimmed.includes('\n')) {
+        try {
+          const parsed = JSON.parse(trimmed) as JsonRpcResponse;
+          this.handleControlJsonMessage(parsed);
+          return;
+        } catch {
+          // Incomplete fragment; fall through to line buffering
+        }
+      }
+    }
+
+    this.rpcLineBuffer += chunk;
+    let nl = this.rpcLineBuffer.indexOf('\n');
+    while (nl !== -1) {
+      const line = this.rpcLineBuffer.slice(0, nl).trim();
+      this.rpcLineBuffer = this.rpcLineBuffer.slice(nl + 1);
+      if (line.length > 0) {
+        this.handleControlJsonLine(line);
+      }
+      nl = this.rpcLineBuffer.indexOf('\n');
+    }
+    const remainder = this.rpcLineBuffer.trim();
+    if (remainder.length > 0) {
+      try {
+        const parsed = JSON.parse(remainder) as JsonRpcResponse;
+        this.rpcLineBuffer = '';
+        this.handleControlJsonMessage(parsed);
+      } catch {
+        // Wait for more bytes
+      }
+    }
+  }
+
+  private handleControlJsonLine(line: string): void {
+    let msg: JsonRpcResponse;
+    try {
+      msg = JSON.parse(line) as JsonRpcResponse;
+    } catch {
+      return;
+    }
+    this.handleControlJsonMessage(msg);
+  }
+
+  private handleControlJsonMessage(msg: JsonRpcResponse): void {
+    if (typeof msg.id === 'number') {
+      const pending = this.pendingRpc.get(msg.id);
+      if (!pending) return;
+      this.pendingRpc.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.error) {
+        pending.reject(toRpcError(msg.error));
+      } else {
+        pending.resolve(msg.result);
+      }
+    }
+  }
+
+  private handleSubscriptionFrame(sub: ActiveSubscriptionState, frame: HcFrame): void {
+    if (sub.closed) return;
+    if (frame.kind === HcFrameKind.CLOSE) {
+      this.finalizeSubscriptionClose(sub, decodeClosePayload(frame.payload));
+      return;
+    }
+    if (frame.kind !== HcFrameKind.DATA) return;
+
+    sub.lineBuffer += textDecoder.decode(frame.payload, { stream: true });
+    let nl = sub.lineBuffer.indexOf('\n');
+    while (nl !== -1) {
+      const line = sub.lineBuffer.slice(0, nl).trim();
+      sub.lineBuffer = sub.lineBuffer.slice(nl + 1);
+      if (line.length > 0) {
+        this.handleSubscriptionNotificationLine(sub, line);
+      }
+      nl = sub.lineBuffer.indexOf('\n');
+    }
+
+    // Replenish CREDIT for consumed event bytes so the stream never stalls.
+    sub.credit.consume(frame.payload.byteLength);
+  }
+
+  private handleSubscriptionNotificationLine(sub: ActiveSubscriptionState, line: string): void {
+    let notif: JsonRpcResponse;
+    try {
+      notif = JSON.parse(line) as JsonRpcResponse;
+    } catch {
+      return;
+    }
+
+    if (notif.method === 'event') {
+      const ev = (notif.params ?? {}) as HcEventPayload;
+      if (typeof ev.seq === 'number') {
+        if (ev.seq <= sub.lastSeq) return;
+        sub.lastSeq = ev.seq;
+      }
+      for (const cb of sub.eventListeners) cb(ev);
+      return;
+    }
+
+    if (notif.method === 'missed') {
+      const snapshot = (notif.params ?? {}) as HcMissedPayload;
+      if (typeof snapshot.seq === 'number') {
+        sub.lastSeq = snapshot.seq;
+      }
+      for (const cb of sub.missedListeners) cb(snapshot);
+      return;
+    }
+
+    if (notif.method === 'heartbeat') {
+      const hb = (notif.params ?? {}) as HcHeartbeatPayload;
+      for (const cb of sub.heartbeatListeners) cb(hb);
+    }
+  }
+
+  private handleAttachFrame(attach: ActiveAttachState, frame: HcFrame): void {
+    if (attach.closed) return;
+    if (frame.kind === HcFrameKind.DATA) {
+      if (attach.dataListeners.size === 0) {
+        attach.bufferedData.push(frame.payload);
+      } else {
+        for (const cb of attach.dataListeners) cb(frame.payload);
+        if (attach.params.autoCredit !== false) {
+          attach.credit.consume(frame.payload.byteLength);
+        }
+      }
+      return;
+    }
+
+    if (frame.kind === HcFrameKind.RESIZE) {
+      const size = decodeResizePayload(frame.payload);
+      for (const cb of attach.resizeListeners) cb(size);
+      return;
+    }
+
+    if (frame.kind === HcFrameKind.CLOSE) {
+      this.finalizeAttachClose(attach, decodeClosePayload(frame.payload));
+    }
+  }
+
+  private finalizeSubscriptionClose(sub: ActiveSubscriptionState, event: HcAttachCloseEvent): void {
+    if (sub.closed) return;
+    sub.closed = true;
+    this.activeSubscriptions.delete(sub);
+    if (sub.channel !== null) {
+      this.subscriptionsByChannel.delete(sub.channel);
+    }
+    for (const cb of sub.closeListeners) cb(event);
+  }
+
+  private finalizeAttachClose(attach: ActiveAttachState, event: HcAttachCloseEvent): void {
+    if (attach.closed) return;
+    attach.closed = true;
+    this.activeAttaches.delete(attach);
+    this.attachesByChannel.delete(attach.channel);
+    for (const cb of attach.closeListeners) cb(event);
+  }
+
+  async rpc<T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = this.rpcTimeoutMs,
+  ): Promise<T> {
+    await this.connect();
+    const id = this.nextRpcId++;
+    const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpc.delete(id);
+        reject(
+          new HcRpcError({
+            code: -32000,
+            kind: 'timeout',
+            message: `RPC ${method} timed out after ${timeoutMs}ms`,
+          }),
+        );
+      }, timeoutMs);
+
+      this.pendingRpc.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+
+      try {
+        this.sendFrame(encodeDataFrame(0, line));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingRpc.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  async serverStatus(): Promise<HcServerStatus> {
+    return this.rpc<HcServerStatus>('server.status', {});
+  }
+
+  async terminalList(params?: {
+    all?: boolean;
+    labels?: Record<string, string>;
+  }): Promise<HcTerminal[]> {
+    const wire: Record<string, unknown> = {};
+    if (params?.all !== undefined) wire.all = params.all;
+    if (params?.labels && Object.keys(params.labels).length > 0) wire.labels = params.labels;
+    const res = await this.rpc<{ terminals: HcTerminal[] }>('terminal.list', wire);
+    return res.terminals;
+  }
+
+  async terminalGet(terminal: string): Promise<HcTerminal> {
+    return this.rpc<HcTerminal>('terminal.get', { terminal });
+  }
+
+  async terminalRun(params: HcRunParams): Promise<HcTerminal> {
+    const wire: Record<string, unknown> = {};
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    if (params.name !== undefined) wire.name = params.name;
+    if (params.cwd !== undefined) wire.cwd = params.cwd;
+    if (params.argv && params.argv.length > 0) wire.argv = params.argv;
+    if (params.line !== undefined) wire.line = params.line;
+    if (params.env && Object.keys(params.env).length > 0) wire.env = params.env;
+    if (params.labels && Object.keys(params.labels).length > 0) wire.labels = params.labels;
+    if (params.parent !== undefined) wire.parent = params.parent;
+    if (params.no_parent !== undefined) wire.no_parent = params.no_parent;
+    if (params.no_notify !== undefined) wire.no_notify = params.no_notify;
+    if (params.outlive_parent !== undefined) wire.outlive_parent = params.outlive_parent;
+    if (params.keep !== undefined) wire.keep = params.keep;
+    if (params.rm !== undefined) wire.rm = params.rm;
+    if (params.wait !== undefined) wire.wait = params.wait;
+    if (params.timeout !== undefined) wire.timeout = params.timeout;
+
+    const size =
+      params.size ??
+      (params.cols !== undefined && params.rows !== undefined
+        ? { cols: params.cols, rows: params.rows }
+        : undefined);
+    if (size) wire.size = size;
+
+    return this.rpc<HcTerminal>('terminal.run', wire);
+  }
+
+  async terminalLabel(terminal: string, labels: Record<string, string>): Promise<void> {
+    await this.rpc<HcTerminal>('terminal.label', { terminal, labels });
+  }
+
+  async terminalSend(params: HcSendParams): Promise<HcSendResult> {
+    // Deliberately omit `caller` per 03-comm-mcp-and-tunnel.md §4.3 so hc never wraps
+    // Muho envelopes inside an extra `<hc from="...">` shell.
+    const wire: Record<string, unknown> = {
+      terminal: params.terminal,
+      text: params.text,
+    };
+    if (params.if !== undefined) wire.if = params.if;
+    if (params.force !== undefined) wire.force = params.force;
+    if (params.wait !== undefined) wire.wait = params.wait;
+    if (params.timeout !== undefined) wire.timeout = params.timeout;
+
+    const timeoutMs =
+      params.timeout !== undefined
+        ? Math.max(this.rpcTimeoutMs, (params.timeout + 15) * 1000)
+        : Math.max(this.rpcTimeoutMs, 75_000);
+
+    return this.rpc<HcSendResult>('terminal.send', wire, timeoutMs);
+  }
+
+  async terminalRead(terminal: string, lines?: number): Promise<string> {
+    const wire: Record<string, unknown> = { terminal };
+    if (lines !== undefined) wire.lines = lines;
+    const res = await this.rpc<{ text: string }>('terminal.read', wire);
+    return res.text;
+  }
+
+  async terminalKill(terminal: string): Promise<void> {
+    await this.rpc<HcTerminal>('terminal.kill', { terminal });
+  }
+
+  async terminalRm(terminal: string): Promise<{ removed: string }> {
+    return this.rpc<{ removed: string }>('terminal.rm', { terminal });
+  }
+
+  private serializeAttachParams(params: HcAttachParams): Record<string, unknown> {
+    if (params.history !== undefined && (!Number.isInteger(params.history) || params.history < 0)) {
+      throw new Error('terminal.attach history must be a non-negative integer line count');
+    }
+    const wire: Record<string, unknown> = {
+      terminal: params.terminal,
+      cols: params.cols,
+      rows: params.rows,
+    };
+    if (params.history !== undefined) wire.history = params.history;
+    if (params.observe !== undefined) wire.observe = params.observe;
+    if (params.resize_notifications !== undefined) {
+      wire.resize_notifications = params.resize_notifications;
+    }
+    if (params.resumed !== undefined) wire.resumed = params.resumed;
+    if (params.display !== undefined) wire.display = params.display;
+    return wire;
+  }
+
+  async terminalAttach(params: HcAttachParams): Promise<HcAttachStream> {
+    const res = await this.rpc<{
+      channel: number;
+      terminal: HcTerminal;
+      resize_notifications: boolean;
+      automatic_input: boolean;
+    }>('terminal.attach', this.serializeAttachParams(params));
+
+    const state: ActiveAttachState = {
+      params,
+      channel: res.channel,
+      terminal: res.terminal,
+      resizeNotifications: res.resize_notifications,
+      automaticInput: res.automatic_input,
+      closed: false,
+      bufferedData: [],
+      dataListeners: new Set(),
+      resizeListeners: new Set(),
+      closeListeners: new Set(),
+      credit: new CreditController({
+        windowBytes: this.creditWindowBytes,
+        onReplenish: (bytes) => {
+          if (!state.closed) {
+            this.sendFrameIfConnected(encodeCreditFrame(state.channel, bytes));
+          }
+        },
+      }),
+      handle: null as unknown as HcAttachStream,
+    };
+
+    const handle: HcAttachStream = {
+      get channel() {
+        return state.channel;
+      },
+      get terminal() {
+        return state.terminal;
+      },
+      get resizeNotifications() {
+        return state.resizeNotifications;
+      },
+      get automaticInput() {
+        return state.automaticInput;
+      },
+      get closed() {
+        return state.closed;
+      },
+      onData: (listener) => {
+        state.dataListeners.add(listener);
+        if (state.bufferedData.length > 0) {
+          const pending = state.bufferedData.splice(0, state.bufferedData.length);
+          for (const chunk of pending) {
+            listener(chunk);
+            if (state.params.autoCredit !== false) {
+              state.credit.consume(chunk.byteLength);
+            }
+          }
+        }
+        return () => state.dataListeners.delete(listener);
+      },
+      onResize: (listener) => {
+        state.resizeListeners.add(listener);
+        return () => state.resizeListeners.delete(listener);
+      },
+      onClose: (listener) => {
+        state.closeListeners.add(listener);
+        return () => state.closeListeners.delete(listener);
+      },
+      write: (data) => {
+        if (state.closed) return;
+        this.sendFrame(encodeDataFrame(state.channel, data));
+      },
+      writeAutomaticInput: (data) => {
+        if (state.closed) return;
+        const frame = state.automaticInput
+          ? encodeAutomaticInputFrame(state.channel, data)
+          : encodeDataFrame(state.channel, data);
+        this.sendFrame(frame);
+      },
+      resize: (cols, rows) => {
+        if (state.closed) return;
+        this.sendFrame(encodeResizeFrame(state.channel, cols, rows));
+      },
+      focus: (focused) => {
+        if (state.closed) return;
+        this.sendFrame(encodeFocusFrame(state.channel, focused));
+      },
+      facts: (display: HcDisplayFacts) => {
+        if (state.closed) return;
+        this.sendFrame(encodeFactsFrame(state.channel, display));
+      },
+      ack: (bytes: number) => {
+        if (state.closed) return;
+        state.credit.consume(bytes);
+      },
+      pause: () => {
+        state.credit.pause();
+      },
+      resume: () => {
+        state.credit.resume();
+      },
+      close: () => {
+        if (state.closed) return;
+        const ch = state.channel;
+        this.finalizeAttachClose(state, { reason: 'client_closed' });
+        this.sendFrameIfConnected(encodeCloseFrame(ch));
+      },
+    };
+
+    state.handle = handle;
+    this.activeAttaches.add(state);
+    this.attachesByChannel.set(res.channel, state);
+    this.replayEarlyFrames(res.channel);
+
+    return handle;
+  }
+
+  private serializeSubscribeParams(params?: HcSubscribeParams): Record<string, unknown> {
+    const wire: Record<string, unknown> = {};
+    if (params?.terminal !== undefined) wire.terminal = params.terminal;
+    if (params?.children_of !== undefined) wire.children_of = params.children_of;
+    if (params?.labels && Object.keys(params.labels).length > 0) wire.labels = params.labels;
+    if (params?.docs && params.docs.length > 0) wire.docs = params.docs;
+    return wire;
+  }
+
+  async eventsSubscribe(params?: HcSubscribeParams): Promise<HcEventSubscription> {
+    const res = await this.rpc<{
+      channel: number | null;
+      seq: number;
+      terminals: HcTerminal[];
+    }>('events.subscribe', this.serializeSubscribeParams(params));
+
+    const state: ActiveSubscriptionState = {
+      params,
+      channel: res.channel,
+      lastSeq: res.seq,
+      closed: false,
+      lineBuffer: '',
+      eventListeners: new Set(),
+      missedListeners: new Set(),
+      heartbeatListeners: new Set(),
+      closeListeners: new Set(),
+      credit: new CreditController({
+        windowBytes: this.creditWindowBytes,
+        onReplenish: (bytes) => {
+          if (!state.closed && state.channel !== null) {
+            this.sendFrameIfConnected(encodeCreditFrame(state.channel, bytes));
+          }
+        },
+      }),
+      handle: null as unknown as HcEventSubscription,
+    };
+
+    const handle: HcEventSubscription = {
+      get channel() {
+        return state.channel;
+      },
+      initialSeq: res.seq,
+      initialTerminals: res.terminals,
+      get lastSeq() {
+        return state.lastSeq;
+      },
+      get closed() {
+        return state.closed;
+      },
+      onEvent: (listener) => {
+        state.eventListeners.add(listener);
+        return () => state.eventListeners.delete(listener);
+      },
+      onMissed: (listener) => {
+        state.missedListeners.add(listener);
+        return () => state.missedListeners.delete(listener);
+      },
+      onHeartbeat: (listener) => {
+        state.heartbeatListeners.add(listener);
+        return () => state.heartbeatListeners.delete(listener);
+      },
+      onClose: (listener) => {
+        state.closeListeners.add(listener);
+        return () => state.closeListeners.delete(listener);
+      },
+      close: () => {
+        if (state.closed) return;
+        const ch = state.channel;
+        this.finalizeSubscriptionClose(state, { reason: 'client_closed' });
+        if (ch !== null) {
+          this.sendFrameIfConnected(encodeCloseFrame(ch));
+        }
+      },
+    };
+
+    state.handle = handle;
+    this.activeSubscriptions.add(state);
+    if (res.channel !== null) {
+      this.subscriptionsByChannel.set(res.channel, state);
+      this.replayEarlyFrames(res.channel);
+    }
+
+    return handle;
+  }
+
+  async machineList(): Promise<HcMachine[]> {
+    const res = await this.rpc<{ machines: HcMachine[] }>('machine.list', {});
+    return res.machines;
+  }
+
+  async machineExec(params: HcExecParams): Promise<HcExecResult> {
+    const wire: Record<string, unknown> = {};
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    if (params.argv && params.argv.length > 0) wire.argv = params.argv;
+    if (params.line !== undefined) wire.line = params.line;
+    if (params.cwd !== undefined) wire.cwd = params.cwd;
+    if (params.env && Object.keys(params.env).length > 0) wire.env = params.env;
+    if (params.input !== undefined) wire.input = params.input;
+    if (params.timeout !== undefined) wire.timeout = params.timeout;
+
+    const timeoutMs =
+      params.timeout !== undefined
+        ? Math.max(this.rpcTimeoutMs, (params.timeout + 10) * 1000)
+        : Math.max(this.rpcTimeoutMs, 70_000);
+
+    return this.rpc<HcExecResult>('machine.exec', wire, timeoutMs);
+  }
+
+  async fileRead(params: HcFileReadParams): Promise<HcFileReadResult> {
+    const wire: Record<string, unknown> = { path: params.path };
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    if (params.cwd !== undefined) wire.cwd = params.cwd;
+    if (params.offset !== undefined) wire.offset = params.offset;
+    if (params.limit !== undefined) wire.limit = params.limit;
+    return this.rpc<HcFileReadResult>('file.read', wire);
+  }
+
+  async fileWrite(params: HcFileWriteParams): Promise<HcFileWriteResult> {
+    let base64Data: string;
+    if (params.data instanceof Uint8Array) {
+      base64Data = Buffer.from(params.data).toString('base64');
+    } else if (params.encoding === 'base64') {
+      base64Data = params.data;
+    } else {
+      base64Data = Buffer.from(textEncoder.encode(params.data)).toString('base64');
+    }
+
+    const wire: Record<string, unknown> = {
+      path: params.path,
+      data: base64Data,
+    };
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    if (params.cwd !== undefined) wire.cwd = params.cwd;
+
+    return this.rpc<HcFileWriteResult>('file.write', wire);
+  }
+
+  async close(): Promise<void> {
+    this.intentionallyClosed = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    for (const sub of Array.from(this.activeSubscriptions)) {
+      sub.handle.close();
+    }
+    for (const attach of Array.from(this.activeAttaches)) {
+      attach.handle.close();
+    }
+
+    const closeErr = new HcRpcError({
+      code: -32000,
+      kind: 'closed',
+      message: 'HcConnectClient closed',
+    });
+    for (const [, pending] of this.pendingRpc) {
+      clearTimeout(pending.timer);
+      pending.reject(closeErr);
+    }
+    this.pendingRpc.clear();
+
+    const transport = this.transport;
+    this.transport = null;
+    this.framed = false;
+    if (transport) {
+      await Promise.resolve(transport.close());
+    }
+  }
+}
