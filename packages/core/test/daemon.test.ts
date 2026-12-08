@@ -1,0 +1,213 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { MuhoDaemon } from '../src/index.ts';
+
+async function startTestDaemon() {
+  const muhoHome = mkdtempSync(join(tmpdir(), 'muho-daemon-'));
+  const hc = new MockHcClient();
+  const daemon = new MuhoDaemon({
+    muhoHome,
+    hc,
+    port: 0,
+    enableBackgroundLoops: false,
+  });
+  const info = await daemon.start(0);
+  return {
+    muhoHome,
+    hc,
+    daemon,
+    info,
+    async cleanup() {
+      await daemon.stop();
+      rmSync(muhoHome, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
+  test('enforces one-time bootstrap Cookie, CSWSH Origin block, and strict Node-token isolation', async () => {
+    const env = await startTestDaemon();
+    try {
+      const base = env.info.url;
+
+      // 1) Unauthenticated request rejected
+      const unauth = await fetch(`${base}/api/ui/missions`);
+      expect(unauth.status).toBe(401);
+
+      // 2) One-time bootstrap code exchanges for HttpOnly; SameSite=Strict Cookie (cannot be reused!)
+      const boot = await fetch(`${base}/api/auth/bootstrap?code=${env.info.bootstrapCode}`);
+      expect(boot.status).toBe(200);
+      const setCookie = boot.headers.get('set-cookie') ?? '';
+      expect(setCookie).toContain('muho_session=');
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).toContain('SameSite=Strict');
+      const cookiePair = setCookie.split(';')[0];
+
+      const reuse = await fetch(`${base}/api/auth/bootstrap?code=${env.info.bootstrapCode}`);
+      expect(reuse.status).toBe(401);
+
+      // 3) Valid Cookie works on allowed Origin
+      const okWithCookie = await fetch(`${base}/api/ui/missions`, {
+        headers: { Cookie: cookiePair, Origin: base },
+      });
+      expect(okWithCookie.status).toBe(200);
+
+      // 4) Evil cross-origin request blocked (403) even with valid Cookie
+      const evilOrigin = await fetch(`${base}/api/ui/missions`, {
+        headers: { Cookie: cookiePair, Origin: 'https://evil.attacker.example' },
+      });
+      expect(evilOrigin.status).toBe(403);
+
+      // 5) Evil Origin blocked on WebSocket upgrade (CSWSH protection)
+      const evilWs = await fetch(`${base}/ws/missions/icse27/events`, {
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://evil.attacker.example',
+          Upgrade: 'websocket',
+          Connection: 'Upgrade',
+        },
+      });
+      expect(evilWs.status).toBe(403);
+
+      // 6) Managed Node token works on /api/agent/* and is FORBIDDEN on /api/ui/*
+      const nodeToken = env.daemon.auth.issueNodeToken('icse27', 'writer');
+      const nodeHitsUi = await fetch(`${base}/api/ui/missions`, {
+        headers: { Authorization: `Bearer ${nodeToken}` },
+      });
+      expect(nodeHitsUi.status).toBe(403);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('runs Mission lifecycle, Reconcile, Kanban 409 lock, Agent endpoints, and live WS event + PTY takeover', async () => {
+    const env = await startTestDaemon();
+    try {
+      const base = env.info.url;
+      const authHeaders = {
+        Authorization: `Bearer ${env.info.token}`,
+        'Content-Type': 'application/json',
+      };
+
+      // Create mission with 2 nodes
+      const createRes = await fetch(`${base}/api/ui/missions`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mission: {
+            version: 1,
+            mission: { id: 'icse27', name: 'ICSE 2027', background: 'Rebuttal' },
+            nodes: [
+              {
+                id: 'writer',
+                parent: null,
+                hc: { machine: 'local', space: 'icse27', tag: 'writing', address: null },
+                workspace: { path: '/tmp', isolation: 'none' },
+                agent: { client: 'codex', session_id: null, role: 'writer' },
+              },
+              {
+                id: 'exp_manager',
+                parent: null,
+                hc: { machine: 'local', space: 'icse27', tag: 'exp', address: null },
+                workspace: { path: '/tmp', isolation: 'none' },
+                agent: { client: 'codex', session_id: null, role: 'exp-lead' },
+              },
+            ],
+            shared: { dir: 'shared' },
+          },
+        }),
+      });
+      expect(createRes.status).toBe(201);
+
+      // Reconcile apply spawns both nodes
+      const recRes = await fetch(`${base}/api/ui/missions/icse27/reconcile?dry_run=false`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(recRes.status).toBe(200);
+      const recData = (await recRes.json()) as { applied: Array<{ nodeId: string }> };
+      expect(recData.applied.map((a) => a.nodeId)).toEqual(['writer', 'exp_manager']);
+
+      // Connect mission events WebSocket and verify real-time broadcast on Kanban mutation
+      const wsUrl = `${base.replace('http://', 'ws://')}/ws/missions/icse27/events`;
+      const receivedWs: Array<{ type: string }> = [];
+      const ws = new WebSocket(wsUrl, {
+        headers: { Authorization: `Bearer ${env.info.token}`, Origin: base },
+      } as unknown as string[]);
+
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error('WS open failed'));
+      });
+      ws.onmessage = (ev) => {
+        receivedWs.push(JSON.parse(String(ev.data)) as { type: string });
+      };
+
+      // Agent node creates Kanban card & sends ask-human
+      const expToken = env.daemon.auth.issueNodeToken('icse27', 'exp_manager');
+      const cardRes = await fetch(`${base}/api/agent/kanban/upsert`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${expToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'R2 Ablation', priority: 'P0', status: 'running' }),
+      });
+      expect(cardRes.status).toBe(200);
+      const cardJson = (await cardRes.json()) as {
+        card: { id: string; version: number };
+        _state: { mission: string; node: string };
+      };
+      expect(cardJson.card.id).toBe('KB-01');
+      expect(cardJson._state.mission).toBe('icse27');
+      expect(cardJson._state.node).toBe('exp_manager');
+
+      // Stale optimistic version returns 409 Conflict
+      const conflictRes = await fetch(`${base}/api/agent/kanban/upsert`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${expToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'KB-01', status: 'done', version: 99 }),
+      });
+      expect(conflictRes.status).toBe(409);
+
+      // Wait briefly for WS event broadcast
+      await Bun.sleep(40);
+      expect(receivedWs.some((e) => e.type === 'kanban.updated')).toBe(true);
+      ws.close();
+
+      // Terminal WS attaches in observe: true by default and supports exclusive takeover
+      const termWsUrl = `${base.replace('http://', 'ws://')}/ws/nodes/writer/terminal?mission=icse27&cols=120&rows=40`;
+      const termMsgs: Array<Record<string, unknown>> = [];
+      const termWs = new WebSocket(termWsUrl, {
+        headers: { Authorization: `Bearer ${env.info.token}`, Origin: base },
+      } as unknown as string[]);
+
+      await new Promise<void>((resolve) => {
+        termWs.onmessage = (ev) => {
+          if (typeof ev.data === 'string') {
+            const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            termMsgs.push(parsed);
+            if (parsed.type === 'attached') resolve();
+          }
+        };
+      });
+      expect(termMsgs.find((m) => m.type === 'attached')?.observe).toBe(true);
+
+      // Take over control -> mode transitions to observe: false
+      await new Promise<void>((resolve) => {
+        termWs.onmessage = (ev) => {
+          if (typeof ev.data === 'string') {
+            const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            termMsgs.push(parsed);
+            if (parsed.type === 'mode' && parsed.observe === false) resolve();
+          }
+        };
+        termWs.send(JSON.stringify({ type: 'takeover' }));
+      });
+      expect(termMsgs.some((m) => m.type === 'mode' && m.observe === false)).toBe(true);
+      termWs.close();
+    } finally {
+      await env.cleanup();
+    }
+  });
+});

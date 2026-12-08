@@ -1,0 +1,2075 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import type { HcAttachStream, HcClient, HcEventSubscription, HcTerminal } from '@muho/hc-client';
+import {
+  type MissionFile,
+  MissionFileSchema,
+  type NodeConfig,
+  NodeConfigSchema,
+  parseMissionYaml,
+} from '@muho/shared';
+import type { ServerWebSocket } from 'bun';
+import { Hono } from 'hono';
+import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../comm/delivery.ts';
+import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
+import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
+import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
+import { evaluatePreToolUseCommand } from '../harnesses/codex-assets.ts';
+import { CodexAdapter, TerminalAdapter } from '../harnesses/index.ts';
+import { SessionMirrorService } from '../harnesses/session-mirror.ts';
+import { buildManagedLabels, reconcileMission } from '../reconciler.ts';
+import { KanbanConflictError, KanbanService } from '../shared/kanban.ts';
+import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
+import { GLOBAL_AGENTS_MD, MissionStore } from '../storage/mission-store.ts';
+import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
+import { TunnelManager } from '../tunnel/tunnel-manager.ts';
+import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
+
+export interface MuhoDaemonOptions {
+  muhoHome: string;
+  hc: HcClient;
+  host?: string;
+  port?: number;
+  publicHubUrl?: string;
+  webDistDir?: string;
+  maxNodesPerMission?: number;
+  maxTreeDepth?: number;
+  /** Disable background hc events.subscribe & sweep timers in lightweight unit tests. */
+  enableBackgroundLoops?: boolean;
+}
+
+type WsData =
+  | { kind: 'mission_events'; missionId: string }
+  | {
+      kind: 'node_terminal';
+      missionId: string;
+      nodeId: string;
+      cols: number;
+      rows: number;
+      observe: boolean;
+      history: number;
+      attachStream?: HcAttachStream;
+    };
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+  '.ico': 'image/x-icon',
+};
+
+function computeTreeDepth(nodes: NodeConfig[], parentId: string | null): number {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  let depth = 1;
+  let curr = parentId;
+  while (curr) {
+    depth += 1;
+    curr = byId.get(curr)?.parent ?? null;
+    if (depth > 32) break;
+  }
+  return depth;
+}
+
+/**
+ * Central Muho Daemon (docs/architecture/06-web-api-and-security.md):
+ * Hosts Hono `/api/ui/*`, `/api/agent/*`, WebSockets (`/ws/missions/:id/events`,
+ * `/ws/nodes/:nid/terminal`), Cookie/Origin/Node-Token auth, and live `hc` event wiring.
+ */
+export class MuhoDaemon {
+  readonly muhoHome: string;
+  readonly host: string;
+  readonly hc: HcClient;
+  readonly dbHandle: MuhoDatabaseHandle;
+  readonly store: MissionStore;
+  readonly sharedSpace: SharedSpaceService;
+  readonly kanban: KanbanService;
+  readonly delivery: DeliveryEngine;
+  readonly subs: SubscriptionAndInboxService;
+  readonly mirror: SessionMirrorService;
+  readonly turnDiff: TurnDiffService;
+  readonly tunnelManager: TunnelManager;
+  readonly auth: DaemonAuthManager;
+  readonly app: Hono;
+
+  private readonly maxNodesPerMission: number;
+  private readonly maxTreeDepth: number;
+  private readonly webDistDir?: string;
+  private readonly enableBackgroundLoops: boolean;
+  private readonly codexAdapter = new CodexAdapter();
+  private readonly terminalAdapter = new TerminalAdapter();
+
+  private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
+  private hcEventSub: HcEventSubscription | null = null;
+  private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
+  private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private runtimeInfo: DaemonRuntimeInfo | null = null;
+
+  constructor(options: MuhoDaemonOptions) {
+    this.muhoHome = resolve(options.muhoHome);
+    this.host = options.host ?? '127.0.0.1';
+    this.hc = options.hc;
+    this.webDistDir = options.webDistDir;
+    this.maxNodesPerMission = options.maxNodesPerMission ?? 16;
+    this.maxTreeDepth = options.maxTreeDepth ?? 4;
+    this.enableBackgroundLoops = options.enableBackgroundLoops ?? true;
+
+    const initialPort = options.port ?? 3721;
+    this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
+    this.store = new MissionStore({ muhoHome: this.muhoHome, db: this.dbHandle.db });
+    this.sharedSpace = new SharedSpaceService(this.store);
+    this.kanban = new KanbanService(this.store);
+    this.auth = new DaemonAuthManager({
+      muhoHome: this.muhoHome,
+      port: initialPort,
+      host: this.host,
+      publicHubUrl: options.publicHubUrl,
+    });
+    this.delivery = new DeliveryEngine({
+      store: this.store,
+      sharedSpace: this.sharedSpace,
+      hc: this.hc,
+      onDeliveryUpdate: (ev) => {
+        this.broadcastMissionEvent(ev.missionId, { type: 'delivery.updated', ...ev });
+      },
+    });
+    this.subs = new SubscriptionAndInboxService({
+      store: this.store,
+      delivery: this.delivery,
+      hc: this.hc,
+      onInboxChange: (missionId, item) => {
+        this.broadcastMissionEvent(missionId, { type: 'inbox.updated', item });
+      },
+    });
+    this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
+    this.turnDiff = new TurnDiffService(this.hc);
+    this.tunnelManager = new TunnelManager({
+      hc: this.hc,
+      localPort: initialPort,
+      publicHubUrl: options.publicHubUrl,
+    });
+
+    this.app = this.buildHonoApp();
+  }
+
+  get info(): DaemonRuntimeInfo | null {
+    return this.runtimeInfo;
+  }
+
+  broadcastMissionEvent(missionId: string, payload: Record<string, unknown>): void {
+    const sockets = this.missionEventSockets.get(missionId);
+    if (!sockets || sockets.size === 0) return;
+    const text = JSON.stringify({ ts: Date.now(), missionId, ...payload });
+    for (const ws of sockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
+  }
+
+  private buildNodeStateFooter(missionId: string, nodeId: string) {
+    const node = this.store.getNodeRow(missionId, nodeId);
+    const openCards = this.kanban.listCards(missionId).filter((c) => c.status !== 'done').length;
+    return {
+      mission: missionId,
+      node: nodeId,
+      parent: node?.parentId ?? null,
+      open_cards: openCards,
+    };
+  }
+
+  private buildMissionSnapshot(missionId: string, liveTerminals: HcTerminal[] = []) {
+    const row = this.store.getMissionRow(missionId);
+    if (!row) return null;
+
+    let missionFile: MissionFile | null = null;
+    try {
+      missionFile = this.store.readMissionYaml(missionId);
+    } catch {
+      missionFile = null;
+    }
+
+    const liveByAddr = new Map(liveTerminals.map((t) => [t.address, t]));
+    const liveByNode = new Map<string, HcTerminal>();
+    for (const t of liveTerminals) {
+      if (t.state === 'live' && t.labels['muho.mission'] === missionId && t.labels['muho.node']) {
+        liveByNode.set(t.labels['muho.node'], t);
+      }
+    }
+
+    const allMsgs = this.delivery.listMessages(missionId, 200);
+    const queuedCountByNode = new Map<string, number>();
+    for (const m of allMsgs) {
+      if (m.status === 'pending' || m.status === 'queued' || m.status === 'delivering') {
+        queuedCountByNode.set(m.toNode, (queuedCountByNode.get(m.toNode) ?? 0) + 1);
+      }
+    }
+
+    const nodeRows = this.store.listNodeRows(missionId);
+    const nodes = nodeRows.map((n) => {
+      const live = (n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined) ?? liveByNode.get(n.id);
+      const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
+      return {
+        id: n.id,
+        missionId: n.missionId,
+        parent: n.parentId,
+        description: n.description,
+        hc: {
+          machine: n.hcMachine,
+          space: n.hcSpace,
+          tag: n.hcTag,
+          address: live?.address ?? n.hcAddress,
+        },
+        workspace: {
+          path: n.workspacePath,
+          effective_path: n.effectiveWorkspacePath ?? live?.cwd ?? n.workspacePath,
+          isolation: n.isolation,
+          inherit_from: n.inheritFrom,
+        },
+        agent: parsedAgent,
+        session_id: n.sessionId,
+        reconcile_state: n.reconcileState,
+        hc_status: live?.status?.state ?? n.hcStatus ?? (live ? 'idle' : null),
+        hc_status_detail: live?.status ?? null,
+        hc_live: live?.state === 'live',
+        last_turn: live?.turn ?? n.lastTurn,
+        queued_messages: queuedCountByNode.get(n.id) ?? 0,
+      };
+    });
+
+    const boardSchema = this.kanban.getSchema(missionId);
+    const cards = this.kanban.listCards(missionId);
+    const inbox = this.subs.listInbox(missionId, { includeResolved: true });
+    const events = this.store.listEvents(missionId, 100);
+    const sharedFiles = this.sharedSpace.list(missionId);
+
+    return {
+      mission: {
+        id: row.id,
+        name: row.name,
+        rootPath: row.rootPath,
+        status: row.status,
+        background: missionFile?.mission.background ?? '',
+        knowledge: missionFile?.mission.knowledge ?? [],
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      },
+      nodes,
+      kanban: { schema: boardSchema, cards },
+      inbox,
+      messages: allMsgs,
+      events,
+      shared: sharedFiles,
+      agentsMd: this.store.readAgentsMd(missionId),
+    };
+  }
+
+  private async buildLaunchForNode(ctx: {
+    missionId: string;
+    node: NodeConfig;
+    action: 'spawn' | 'resume';
+    effectiveWorkspacePath: string;
+  }) {
+    const nodeToken = this.auth.issueNodeToken(ctx.missionId, ctx.node.id);
+    const route = await this.tunnelManager.ensureRoute(ctx.node.hc.machine);
+
+    const missionAgents = this.store.readAgentsMd(ctx.missionId);
+    const devInstructions = [
+      GLOBAL_AGENTS_MD.trim(),
+      missionAgents.trim(),
+      `Node Identity: mission=${ctx.missionId} node=${ctx.node.id} parent=${ctx.node.parent ?? 'none'} role=${ctx.node.agent?.role ?? 'terminal'}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const launchCtx = {
+      missionId: ctx.missionId,
+      node: ctx.node,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      nodeToken,
+      hubUrl: route.hubUrl,
+      hubSock: route.hubSock,
+      developerInstructions: devInstructions,
+    };
+
+    const adapter = ctx.node.agent?.client === 'codex' ? this.codexAdapter : this.terminalAdapter;
+    const assets =
+      ctx.node.hc.machine !== 'local'
+        ? await adapter.prepareRemoteAssets(launchCtx, this.hc)
+        : { remoteBinDir: '$HOME/.muho/bin' };
+
+    const built =
+      ctx.action === 'resume' && ctx.node.agent?.session_id
+        ? adapter.buildResumeArgv(launchCtx, ctx.node.agent.session_id, assets)
+        : adapter.buildLaunchArgv(launchCtx, assets);
+
+    return {
+      argv: built.argv.length > 0 ? built.argv : undefined,
+      cwd: ctx.effectiveWorkspacePath,
+      env: built.env,
+    };
+  }
+
+  private buildHonoApp(): Hono {
+    const app = new Hono();
+
+    // 1) Web UI one-time bootstrap code -> HttpOnly; SameSite=Strict session cookie
+    const handleBootstrap = async (c: import('hono').Context) => {
+      const origin = c.req.header('origin');
+      if (origin && !this.auth.isOriginAllowed(origin)) {
+        return c.json({ error: { kind: 'forbidden', message: 'Disallowed Origin' } }, 403);
+      }
+      const queryCode = c.req.query('code') ?? c.req.query('bootstrap');
+      let bodyCode: string | undefined;
+      if (!queryCode && c.req.method === 'POST') {
+        try {
+          const b = (await c.req.json()) as { code?: string };
+          bodyCode = b.code;
+        } catch {
+          bodyCode = undefined;
+        }
+      }
+      const code = queryCode ?? bodyCode ?? '';
+      if (!this.auth.consumeBootstrapCode(code)) {
+        return c.json(
+          { error: { kind: 'unauthorized', message: 'Invalid or used bootstrap code' } },
+          401,
+        );
+      }
+      c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
+      return c.json({ ok: true });
+    };
+
+    app.get('/api/auth/bootstrap', handleBootstrap);
+    app.post('/api/auth/bootstrap', handleBootstrap);
+    app.post('/api/ui/auth/bootstrap', handleBootstrap);
+
+    // 2) Auth + Origin guard for `/api/ui/*` and `/api/missions/*`
+    const uiGuard: import('hono').MiddlewareHandler = async (c, next) => {
+      const origin = c.req.header('origin');
+      const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
+      if (origin && !this.auth.isOriginAllowed(origin)) {
+        return c.json(
+          { error: { kind: 'forbidden', message: 'Cross-origin request blocked' } },
+          403,
+        );
+      }
+
+      // Explicitly block managed node tokens from calling Operator/UI management endpoints
+      const authHeader = c.req.header('authorization');
+      if (authHeader && this.auth.verifyNodeToken(authHeader)) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: 'Node token cannot access /api/ui/* Operator endpoints',
+              hint: 'Use Group B /api/agent/* commands in Node mode',
+            },
+          },
+          403,
+        );
+      }
+
+      const authed = this.auth.verifyOperatorOrUiRequest({
+        cookieHeader: c.req.header('cookie'),
+        authHeader,
+      });
+      if (!authed) {
+        return c.json({ error: { kind: 'unauthorized', message: 'Authentication required' } }, 401);
+      }
+      if (isMutation && origin && !this.auth.isOriginAllowed(origin, true)) {
+        return c.json({ error: { kind: 'forbidden', message: 'Origin not allowed' } }, 403);
+      }
+      await next();
+    };
+
+    app.use('/api/ui/*', uiGuard);
+    app.use('/api/missions/*', uiGuard);
+    app.use('/api/missions', uiGuard);
+
+    // 3) Node token auth guard for `/api/agent/*`
+    app.use('/api/agent/*', async (c, next) => {
+      const identity = this.auth.verifyNodeToken(c.req.header('authorization'));
+      if (!identity) {
+        return c.json(
+          {
+            error: {
+              kind: 'unauthorized',
+              message: 'Valid MUHO_NODE_TOKEN Bearer authorization required',
+            },
+          },
+          401,
+        );
+      }
+      c.set('agentIdentity' as never, identity as never);
+      await next();
+    });
+
+    // Helper to register Operator/UI routes under both `/api/ui` and `/api` prefixes
+    const registerUiRoutes = (prefix: string) => {
+      app.get(`${prefix}/health`, async (c) => {
+        const [hcStatus, machines] = await Promise.all([
+          this.hc.serverStatus().catch(() => null),
+          this.hc.machineList().catch(() => []),
+        ]);
+        return c.json({
+          ok: true,
+          daemon: this.runtimeInfo
+            ? { pid: this.runtimeInfo.pid, url: this.runtimeInfo.url, port: this.runtimeInfo.port }
+            : null,
+          hc: hcStatus,
+          machines,
+        });
+      });
+
+      app.get(`${prefix}/auth/me`, (c) => c.json({ ok: true, mode: 'operator' }));
+
+      app.get(`${prefix}/missions`, async (c) => {
+        const rows = this.store.listMissions();
+        const liveTerms = await this.hc.terminalList({ all: true }).catch(() => []);
+        const snapshots = rows
+          .map((r) => this.buildMissionSnapshot(r.id, liveTerms))
+          .filter(Boolean);
+        return c.json({ missions: snapshots });
+      });
+
+      app.post(`${prefix}/missions`, async (c) => {
+        const body = (await c.req.json()) as {
+          yaml?: string;
+          mission?: MissionFile;
+          agentsMd?: string;
+        };
+        try {
+          const parsed = body.yaml
+            ? parseMissionYaml(body.yaml)
+            : MissionFileSchema.parse(body.mission ?? body);
+          const created = this.store.createMission(parsed, {
+            rawYaml: body.yaml,
+            agentsMd: body.agentsMd,
+          });
+          this.kanban.ensureKanbanLayout(created.mission.mission.id);
+          this.store.appendEvent({
+            missionId: created.mission.mission.id,
+            actorNode: 'operator:web',
+            kind: 'mission.created',
+            payload: {
+              name: created.mission.mission.name,
+              nodeCount: created.mission.nodes.length,
+            },
+          });
+          return c.json(this.buildMissionSnapshot(created.mission.mission.id), 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id`, async (c) => {
+        const id = c.req.param('id');
+        const liveTerms = await this.hc
+          .terminalList({ all: true, labels: { 'muho.mission': id } })
+          .catch(() => []);
+        const snap = this.buildMissionSnapshot(id, liveTerms);
+        if (!snap) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const machines = await this.hc.machineList().catch(() => []);
+        return c.json({ ...snap, machines });
+      });
+
+      app.patch(`${prefix}/missions/:id`, async (c) => {
+        const id = c.req.param('id');
+        const row = this.store.getMissionRow(id);
+        if (!row) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const body = (await c.req.json()) as { name?: string; status?: string };
+        const now = Date.now();
+        this.dbHandle.sqlite
+          .query('UPDATE missions SET name = ?, status = ?, updated_at = ? WHERE id = ?')
+          .run(body.name ?? row.name, body.status ?? row.status, now, id);
+        return c.json(this.buildMissionSnapshot(id));
+      });
+
+      app.post(`${prefix}/missions/:id/reconcile`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const dryRun = c.req.query('dry_run') === 'true';
+        const respawnStopped = c.req.query('respawn_stopped') === 'true';
+        const missionFile = this.store.readMissionYaml(id);
+
+        // Prepare git-worktrees for any missing nodes with isolation: 'git-worktree' when applying
+        const effectiveWorkspaces: Record<string, string> = {};
+        for (const nr of this.store.listNodeRows(id)) {
+          if (nr.effectiveWorkspacePath) effectiveWorkspaces[nr.id] = nr.effectiveWorkspacePath;
+        }
+        if (!dryRun) {
+          for (const node of missionFile.nodes) {
+            if (node.workspace.isolation === 'git-worktree' && !effectiveWorkspaces[node.id]) {
+              try {
+                effectiveWorkspaces[node.id] = await ensureNodeWorktree({
+                  hc: this.hc,
+                  machine: node.hc.machine,
+                  repoPath: node.workspace.path,
+                  missionId: id,
+                  nodeId: node.id,
+                });
+              } catch {
+                effectiveWorkspaces[node.id] = node.workspace.path;
+              }
+            }
+          }
+        }
+
+        const result = await reconcileMission({
+          missionId: id,
+          desiredNodes: missionFile.nodes,
+          hc: this.hc,
+          dryRun,
+          respawnStopped,
+          effectiveWorkspaces,
+          resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+        });
+
+        if (!dryRun) {
+          for (const entry of result.after) {
+            if (entry.state === 'orphaned') continue;
+            const updatedNode = result.updatedNodes.find((n) => n.id === entry.nodeId);
+            this.store.patchNodeRuntime(id, entry.nodeId, {
+              address: updatedNode?.hc.address ?? entry.hcAddress,
+              effectiveWorkspacePath: result.effectiveWorkspaces[entry.nodeId],
+              reconcileState: entry.state,
+            });
+          }
+
+          // Capture base turn-diff snapshots for newly spawned nodes
+          for (const act of result.applied) {
+            if (act.action === 'spawn') {
+              const node = result.updatedNodes.find((n) => n.id === act.nodeId);
+              if (node) {
+                const snap = await this.turnDiff
+                  .captureBaseSnapshot({
+                    machine: node.hc.machine,
+                    workspacePath: act.effectiveWorkspacePath,
+                    missionId: id,
+                    nodeId: node.id,
+                  })
+                  .catch(() => null);
+                if (snap) {
+                  this.store.patchNodeRuntime(id, node.id, { baseTreeRef: snap.ref });
+                }
+              }
+            }
+          }
+
+          // Escalate machine_offline items to Priority Inbox
+          for (const entry of result.after) {
+            if (entry.state === 'machine_offline') {
+              const open = this.subs.listInbox(id);
+              if (!open.some((it) => it.kind === 'machine_offline' && it.nodeId === entry.nodeId)) {
+                this.subs.createInboxItem({
+                  missionId: id,
+                  nodeId: entry.nodeId,
+                  kind: 'machine_offline',
+                  title: `Remote machine offline for node "${entry.nodeId}"`,
+                  summary: entry.detail,
+                  question: 'Authenticate or reconnect the remote machine, then re-run Reconcile.',
+                });
+              }
+            }
+          }
+
+          this.store.appendEvent({
+            missionId: id,
+            actorNode: 'operator:web',
+            kind: 'reconcile.applied',
+            payload: { applied: result.applied },
+          });
+          this.broadcastMissionEvent(id, { type: 'reconcile.applied', result });
+        }
+
+        return c.json(result);
+      });
+
+      app.post(`${prefix}/missions/:id/sync`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const missionFile = this.store.readMissionYaml(id);
+        const machines = Array.from(new Set(missionFile.nodes.map((n) => n.hc.machine)));
+        const synced: Array<{ machine: string; updated: boolean; sha256: string }> = [];
+        for (const m of machines) {
+          if (m === 'local') continue;
+          const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
+          synced.push({ machine: m, updated: res.updated, sha256: res.sha256 });
+        }
+        return c.json({ ok: true, synced });
+      });
+
+      app.post(`${prefix}/missions/:id/nodes`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        try {
+          const body = (await c.req.json()) as { node?: NodeConfig; spawn?: boolean } & Record<
+            string,
+            unknown
+          >;
+          const node = NodeConfigSchema.parse(body.node ?? body);
+          const current = this.store.readMissionYaml(id);
+          if (current.nodes.length >= this.maxNodesPerMission) {
+            return c.json(
+              {
+                error: {
+                  kind: 'rate_limited',
+                  message: `Mission "${id}" reached max_nodes_per_mission (${this.maxNodesPerMission})`,
+                },
+              },
+              429,
+            );
+          }
+          if (computeTreeDepth(current.nodes, node.parent) > this.maxTreeDepth) {
+            return c.json(
+              {
+                error: {
+                  kind: 'invalid_params',
+                  message: `Adding node "${node.id}" exceeds max_tree_depth (${this.maxTreeDepth})`,
+                },
+              },
+              400,
+            );
+          }
+
+          this.store.addNodeToMission(id, node);
+          this.store.appendEvent({
+            missionId: id,
+            actorNode: 'operator:web',
+            targetNode: node.id,
+            kind: 'node.added',
+            payload: { machine: node.hc.machine, parent: node.parent },
+          });
+
+          if (body.spawn) {
+            const rec = await reconcileMission({
+              missionId: id,
+              desiredNodes: this.store.readMissionYaml(id).nodes,
+              hc: this.hc,
+              resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+            });
+            for (const act of rec.applied) {
+              this.store.patchNodeRuntime(id, act.nodeId, {
+                address: act.hcAddress,
+                effectiveWorkspacePath: act.effectiveWorkspacePath,
+                reconcileState: 'synced',
+              });
+            }
+          }
+
+          this.broadcastMissionEvent(id, { type: 'node.added', nodeId: node.id });
+          return c.json({ ok: true, node: this.store.getNodeRow(id, node.id) }, 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/missions/:id/nodes/:nid`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const killTerminal = c.req.query('kill_terminal') === 'true';
+        const existing = this.store.getNodeRow(id, nid);
+        if (!existing) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        if (killTerminal && existing.hcAddress) {
+          await this.hc.terminalKill(existing.hcAddress).catch(() => {});
+        }
+        this.store.removeNodeFromMission(id, nid);
+        this.store.appendEvent({
+          missionId: id,
+          actorNode: 'operator:web',
+          targetNode: nid,
+          kind: 'node.removed',
+          payload: { killTerminal },
+        });
+        this.broadcastMissionEvent(id, { type: 'node.removed', nodeId: nid });
+        return c.json({ ok: true, removed: nid });
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/resume`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        const missionFile = this.store.readMissionYaml(id);
+        const nodeCfg = missionFile.nodes.find((n) => n.id === nid);
+        if (!nodeCfg) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Node "${nid}" not in mission.yaml` } },
+            404,
+          );
+        }
+        const launch = await this.buildLaunchForNode({
+          missionId: id,
+          node: nodeCfg,
+          action: nodeCfg.agent ? 'resume' : 'spawn',
+          effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
+        });
+        const parentRow = nodeCfg.parent ? this.store.getNodeRow(id, nodeCfg.parent) : null;
+        const spawned = await this.hc.terminalRun({
+          on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
+          cwd: launch.cwd,
+          argv: launch.argv,
+          env: launch.env,
+          labels: buildManagedLabels(id, nodeCfg),
+          parent: parentRow?.hcAddress ?? undefined,
+          no_notify: true,
+          outlive_parent: true,
+          keep: true,
+        });
+        this.store.patchNodeRuntime(id, nid, {
+          address: spawned.address,
+          reconcileState: 'synced',
+          hcStatus: spawned.status?.state ?? 'idle',
+        });
+        this.store.appendEvent({
+          missionId: id,
+          actorNode: 'operator:web',
+          targetNode: nid,
+          kind: 'node.resumed',
+          payload: { address: spawned.address, sessionId: nodeRow.sessionId },
+        });
+        this.broadcastMissionEvent(id, {
+          type: 'node.resumed',
+          nodeId: nid,
+          address: spawned.address,
+        });
+        return c.json({ ok: true, address: spawned.address, session_id: nodeRow.sessionId });
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/send`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const body = (await c.req.json()) as {
+          content: string;
+          from?: string;
+          urgent?: boolean;
+          expects_reply?: boolean;
+          kind?: 'task' | 'report' | 'request' | 'review' | 'steer' | 'notice';
+        };
+        try {
+          const receipt = this.delivery.enqueueMessage({
+            missionId: id,
+            fromNode: body.from ?? 'user:web',
+            toNode: nid,
+            content: body.content,
+            urgent: body.urgent,
+            expectsReply: body.expects_reply,
+            kind: body.kind,
+          });
+          return c.json(receipt, 202);
+        } catch (err) {
+          if (err instanceof RateLimitedError) {
+            return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            404,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/nodes/:nid/diff`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const scope = c.req.query('scope') === 'full' ? 'full' : 'last_turn';
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        const diff = await this.turnDiff.computeDiff({
+          machine: nodeRow.hcMachine,
+          workspacePath: nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath,
+          missionId: id,
+          nodeId: nid,
+          scope,
+          lastTurn: nodeRow.lastTurn,
+        });
+        return c.json(diff);
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/diff-comments`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const body = (await c.req.json()) as {
+          file: string;
+          line?: number;
+          snippet?: string;
+          comment: string;
+        };
+        const header = body.line
+          ? `[Diff Review] ${body.file}:${body.line}`
+          : `[Diff Review] ${body.file}`;
+        const formatted = body.snippet
+          ? `${header} > ${body.snippet}\n批注: ${body.comment}`
+          : `${header}\n批注: ${body.comment}`;
+        const receipt = this.delivery.enqueueMessage({
+          missionId: id,
+          fromNode: 'user:web',
+          toNode: nid,
+          relation: 'user',
+          kind: 'review',
+          expectsReply: false,
+          content: formatted,
+        });
+        return c.json(receipt, 202);
+      });
+
+      app.get(`${prefix}/missions/:id/nodes/:nid/session`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const tail = Number.parseInt(c.req.query('tail') ?? '20', 10) || 20;
+        await this.mirror.syncNodeSession(id, nid).catch(() => null);
+        return c.json(this.mirror.readSessionTurns(id, nid, tail));
+      });
+
+      // Kanban endpoints
+      app.get(`${prefix}/missions/:id/kanban`, (c) => {
+        const id = c.req.param('id');
+        return c.json({
+          schema: this.kanban.getSchema(id),
+          cards: this.kanban.listCards(id, {
+            status: c.req.query('status'),
+            assignee: c.req.query('assignee'),
+          }),
+        });
+      });
+
+      const handleKanbanUpsert = async (c: import('hono').Context) => {
+        const id = c.req.param('id') ?? '';
+        const body = (await c.req.json()) as Record<string, unknown>;
+        try {
+          const card = await this.kanban.upsertCard(id, {
+            id: typeof body.id === 'string' ? body.id : undefined,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            status: typeof body.status === 'string' ? body.status : undefined,
+            priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
+            assignee_node:
+              body.assignee_node === null || typeof body.assignee_node === 'string'
+                ? body.assignee_node
+                : undefined,
+            fields:
+              body.fields && typeof body.fields === 'object'
+                ? (body.fields as Record<string, unknown>)
+                : undefined,
+            artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
+            expectedVersion: typeof body.version === 'number' ? body.version : undefined,
+            actorNode: 'user:web',
+          });
+          this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
+          return c.json({ card });
+        } catch (err) {
+          if (err instanceof KanbanConflictError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  expectedVersion: err.expectedVersion,
+                  actualVersion: err.actualVersion,
+                },
+              },
+              409,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      };
+
+      app.post(`${prefix}/missions/:id/kanban/cards`, handleKanbanUpsert);
+      app.patch(`${prefix}/missions/:id/kanban/cards`, handleKanbanUpsert);
+      app.patch(`${prefix}/missions/:id/kanban/cards/:cardId`, async (c) => {
+        const id = c.req.param('id');
+        const cardId = c.req.param('cardId');
+        const body = (await c.req.json()) as Record<string, unknown>;
+        try {
+          const card = await this.kanban.upsertCard(id, {
+            id: cardId,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            status: typeof body.status === 'string' ? body.status : undefined,
+            priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
+            assignee_node:
+              body.assignee_node === null || typeof body.assignee_node === 'string'
+                ? body.assignee_node
+                : undefined,
+            fields:
+              body.fields && typeof body.fields === 'object'
+                ? (body.fields as Record<string, unknown>)
+                : undefined,
+            artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
+            expectedVersion: typeof body.version === 'number' ? body.version : undefined,
+            actorNode: 'user:web',
+          });
+          this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
+          return c.json({ card });
+        } catch (err) {
+          if (err instanceof KanbanConflictError) {
+            return c.json({ error: { kind: err.kind, message: err.message } }, 409);
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/missions/:id/kanban/cards/:cardId`, async (c) => {
+        const id = c.req.param('id');
+        const cardId = c.req.param('cardId');
+        const deleted = await this.kanban.deleteCard(id, cardId, 'user:web');
+        if (!deleted) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Card "${cardId}" not found` } },
+            404,
+          );
+        }
+        this.broadcastMissionEvent(id, { type: 'kanban.deleted', cardId });
+        return c.json({ ok: true, deleted: cardId });
+      });
+
+      app.patch(`${prefix}/missions/:id/kanban/schema`, async (c) => {
+        const id = c.req.param('id');
+        const body = (await c.req.json()) as {
+          addField?: { name: string; type: 'text' | 'enum'; values?: string[]; default?: string };
+          columns?: string[];
+          fields?: Array<{
+            name: string;
+            type: 'text' | 'enum';
+            values?: string[];
+            default?: string;
+          }>;
+        };
+        const updated = body.addField
+          ? this.kanban.addField(id, body.addField, 'user:web')
+          : this.kanban.updateSchema(
+              id,
+              { columns: body.columns, fields: body.fields },
+              'user:web',
+            );
+        this.broadcastMissionEvent(id, { type: 'kanban.schema_updated', schema: updated });
+        return c.json({ schema: updated });
+      });
+
+      // Shared space endpoints
+      app.get(`${prefix}/missions/:id/shared`, (c) => {
+        const id = c.req.param('id');
+        const subdir = c.req.query('subdir') ?? '';
+        try {
+          return c.json({ entries: this.sharedSpace.list(id, subdir) });
+        } catch (err) {
+          const status = err instanceof SharedSpaceError && err.kind === 'not_found' ? 404 : 400;
+          return c.json(
+            {
+              error: {
+                kind: err instanceof SharedSpaceError ? err.kind : 'io',
+                message: String(err),
+              },
+            },
+            status,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/shared/file`, (c) => {
+        const id = c.req.param('id');
+        const relPath = c.req.query('path') ?? '';
+        const offset = c.req.query('offset')
+          ? Number.parseInt(c.req.query('offset') as string, 10)
+          : undefined;
+        const limit = c.req.query('limit')
+          ? Number.parseInt(c.req.query('limit') as string, 10)
+          : undefined;
+        try {
+          return c.json(this.sharedSpace.read(id, relPath, { offset, limit }));
+        } catch (err) {
+          const status = err instanceof SharedSpaceError && err.kind === 'not_found' ? 404 : 400;
+          return c.json(
+            {
+              error: {
+                kind: err instanceof SharedSpaceError ? err.kind : 'io',
+                message: String(err),
+              },
+            },
+            status,
+          );
+        }
+      });
+
+      app.put(`${prefix}/missions/:id/shared/file`, async (c) => {
+        const id = c.req.param('id');
+        const body = (await c.req.json()) as {
+          path: string;
+          content: string;
+          mode?: 'overwrite' | 'append' | 'create_only';
+          sha256?: string;
+        };
+        try {
+          const res = this.sharedSpace.write(id, body.path, body.content, {
+            mode: body.mode,
+            sha256: body.sha256,
+            actorNode: 'user:web',
+          });
+          this.broadcastMissionEvent(id, { type: 'shared.updated', path: res.path });
+          return c.json(res);
+        } catch (err) {
+          const status = err instanceof SharedSpaceError && err.kind === 'conflict' ? 409 : 400;
+          return c.json(
+            {
+              error: {
+                kind: err instanceof SharedSpaceError ? err.kind : 'io',
+                message: String(err),
+              },
+            },
+            status,
+          );
+        }
+      });
+
+      // Messages, Events, Inbox, AGENTS.md
+      app.get(`${prefix}/missions/:id/messages`, (c) => {
+        const id = c.req.param('id');
+        const limit = Number.parseInt(c.req.query('limit') ?? '100', 10) || 100;
+        return c.json({ messages: this.delivery.listMessages(id, limit) });
+      });
+
+      app.get(`${prefix}/missions/:id/events`, (c) => {
+        const id = c.req.param('id');
+        const limit = Number.parseInt(c.req.query('limit') ?? '100', 10) || 100;
+        return c.json({ events: this.store.listEvents(id, limit) });
+      });
+
+      app.get(`${prefix}/missions/:id/inbox`, (c) => {
+        const id = c.req.param('id');
+        const includeResolved = c.req.query('all') === 'true';
+        return c.json({ items: this.subs.listInbox(id, { includeResolved }) });
+      });
+
+      app.post(`${prefix}/missions/:id/inbox/:itemId/resolve`, async (c) => {
+        const id = c.req.param('id');
+        const itemId = c.req.param('itemId');
+        const body = (await c.req.json()) as {
+          reply?: string;
+          resolution?: string;
+          urgent?: boolean;
+        };
+        try {
+          const resolved = this.subs.resolveInboxItem({
+            missionId: id,
+            itemId,
+            resolutionText: body.reply ?? body.resolution ?? '',
+            actorNode: 'user:web',
+            urgent: body.urgent,
+          });
+          return c.json(resolved);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            404,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/agents-md`, (c) => {
+        const id = c.req.param('id');
+        return c.json({ content: this.store.readAgentsMd(id) });
+      });
+
+      app.put(`${prefix}/missions/:id/agents-md`, async (c) => {
+        const id = c.req.param('id');
+        const body = (await c.req.json()) as { content: string; broadcast?: boolean };
+        const hash = this.store.writeAgentsMd(id, body.content);
+        this.store.appendEvent({
+          missionId: id,
+          actorNode: 'user:web',
+          kind: 'agents_md.updated',
+          payload: { sha256: hash, broadcast: Boolean(body.broadcast) },
+        });
+        if (body.broadcast) {
+          for (const node of this.store.listNodeRows(id)) {
+            if (node.client && node.hcAddress) {
+              this.delivery.enqueueMessage({
+                missionId: id,
+                fromNode: 'system:rules',
+                toNode: node.id,
+                relation: 'system',
+                kind: 'notice',
+                expectsReply: false,
+                content: `Mission AGENTS.md has been updated:\n\n${body.content}`,
+              });
+            }
+          }
+        }
+        this.broadcastMissionEvent(id, { type: 'agents_md.updated', sha256: hash });
+        return c.json({ ok: true, sha256: hash });
+      });
+    };
+
+    registerUiRoutes('/api/ui');
+    registerUiRoutes('/api');
+
+    // 4) Managed Node endpoints (`/api/agent/*`, strictly scoped by MUHO_NODE_TOKEN)
+    const getIdentity = (c: import('hono').Context) =>
+      c.get('agentIdentity' as never) as { missionId: string; nodeId: string };
+
+    app.post('/api/agent/context', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const liveTerms = await this.hc
+        .terminalList({ all: true, labels: { 'muho.mission': missionId } })
+        .catch(() => []);
+      const snap = this.buildMissionSnapshot(missionId, liveTerms);
+      if (!snap) {
+        return c.json(
+          { error: { kind: 'not_found', message: `Mission "${missionId}" not found` } },
+          404,
+        );
+      }
+      const selfNode = snap.nodes.find((n) => n.id === nodeId) ?? null;
+      return c.json({
+        mission: snap.mission,
+        nodes: snap.nodes,
+        self: selfNode,
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.post('/api/agent/send', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        to: string;
+        content: string;
+        urgent?: boolean;
+        expects_reply?: boolean;
+        kind?: 'task' | 'report' | 'request' | 'review' | 'steer' | 'notice';
+      };
+      try {
+        const receipt = this.delivery.enqueueMessage({
+          missionId,
+          fromNode: nodeId, // Unforgeable server-side identity
+          toNode: body.to,
+          content: body.content,
+          urgent: body.urgent,
+          expectsReply: body.expects_reply,
+          kind: body.kind,
+        });
+        return c.json({ ...receipt, _state: this.buildNodeStateFooter(missionId, nodeId) }, 202);
+      } catch (err) {
+        if (err instanceof RateLimitedError) {
+          return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
+        }
+        return c.json(
+          {
+            error: { kind: 'not_found', message: err instanceof Error ? err.message : String(err) },
+          },
+          404,
+        );
+      }
+    });
+
+    app.post('/api/agent/ask-human', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        title: string;
+        summary?: string;
+        question?: string;
+        options?: string[];
+      };
+      if (!body.title?.trim()) {
+        return c.json({ error: { kind: 'invalid_params', message: 'title is required' } }, 400);
+      }
+      const item = this.subs.createInboxItem({
+        missionId,
+        nodeId,
+        kind: 'need_human',
+        title: body.title,
+        summary: body.summary,
+        question: body.question,
+        options: body.options,
+      });
+      return c.json({ item, _state: this.buildNodeStateFooter(missionId, nodeId) }, 201);
+    });
+
+    app.post('/api/agent/delegate', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        node_id: string;
+        machine: string;
+        workspace: string;
+        role: string;
+        task?: string;
+        client?: 'codex' | 'claude' | 'agy' | 'pi';
+        tag?: string;
+        space?: string;
+        worktree?: boolean;
+        model?: string;
+        effort?: 'low' | 'medium' | 'high';
+      };
+
+      try {
+        const current = this.store.readMissionYaml(missionId);
+        if (current.nodes.length >= this.maxNodesPerMission) {
+          return c.json(
+            {
+              error: {
+                kind: 'rate_limited',
+                message: `max_nodes_per_mission (${this.maxNodesPerMission}) reached`,
+              },
+            },
+            429,
+          );
+        }
+        if (computeTreeDepth(current.nodes, nodeId) > this.maxTreeDepth) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: `max_tree_depth (${this.maxTreeDepth}) exceeded`,
+              },
+            },
+            400,
+          );
+        }
+
+        const childNode = NodeConfigSchema.parse({
+          id: body.node_id,
+          description: body.role,
+          parent: nodeId,
+          hc: {
+            machine: body.machine,
+            space: body.space ?? missionId,
+            tag: body.tag ?? body.node_id,
+            address: null,
+          },
+          workspace: {
+            path: body.workspace,
+            isolation: body.worktree ? 'git-worktree' : 'none',
+          },
+          agent: {
+            client: body.client ?? 'codex',
+            session_id: null,
+            role: body.role,
+            config:
+              body.model || body.effort ? { model: body.model, effort: body.effort } : undefined,
+          },
+        });
+
+        this.store.addNodeToMission(missionId, childNode);
+        this.subs.registerSubscription({
+          missionId,
+          parentNode: nodeId,
+          childNode: childNode.id,
+        });
+
+        let effectivePath = childNode.workspace.path;
+        if (childNode.workspace.isolation === 'git-worktree') {
+          effectivePath = await ensureNodeWorktree({
+            hc: this.hc,
+            machine: childNode.hc.machine,
+            repoPath: childNode.workspace.path,
+            missionId,
+            nodeId: childNode.id,
+          }).catch(() => childNode.workspace.path);
+        }
+
+        const rec = await reconcileMission({
+          missionId,
+          desiredNodes: this.store.readMissionYaml(missionId).nodes,
+          hc: this.hc,
+          effectiveWorkspaces: { [childNode.id]: effectivePath },
+          resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+        });
+        const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
+        if (spawnedAction) {
+          this.store.patchNodeRuntime(missionId, childNode.id, {
+            address: spawnedAction.hcAddress,
+            effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
+            reconcileState: 'synced',
+          });
+        }
+
+        let taskReceipt: SendMessageReceipt | undefined;
+        if (body.task?.trim()) {
+          taskReceipt = this.delivery.enqueueMessage({
+            missionId,
+            fromNode: nodeId,
+            toNode: childNode.id,
+            relation: 'parent',
+            kind: 'task',
+            expectsReply: true,
+            content: body.task,
+          });
+        }
+
+        this.broadcastMissionEvent(missionId, {
+          type: 'node.delegated',
+          nodeId: childNode.id,
+          parent: nodeId,
+        });
+        return c.json(
+          {
+            node: this.store.getNodeRow(missionId, childNode.id),
+            task: taskReceipt,
+            _state: this.buildNodeStateFooter(missionId, nodeId),
+          },
+          201,
+        );
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
+    });
+
+    app.post('/api/agent/spawn-terminal', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        node_id: string;
+        machine?: string;
+        workspace?: string;
+        inherit_workspace?: boolean;
+        tag?: string;
+        cmd?: string;
+      };
+
+      const parentRow = this.store.getNodeRow(missionId, nodeId);
+      const machine = body.machine ?? parentRow?.hcMachine ?? 'local';
+      const inheritWorkspace = body.inherit_workspace ?? !body.workspace;
+      const workspacePath =
+        body.workspace ?? parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? '/';
+
+      try {
+        const pureNode = NodeConfigSchema.parse({
+          id: body.node_id,
+          description: body.cmd ? `Terminal: ${body.cmd}` : 'Pure terminal node',
+          parent: nodeId,
+          hc: {
+            machine,
+            space: parentRow?.hcSpace ?? missionId,
+            tag: body.tag ?? body.node_id,
+            address: null,
+          },
+          workspace: {
+            path: workspacePath,
+            isolation: 'none',
+            ...(inheritWorkspace ? { inherit_from: nodeId } : {}),
+          },
+          agent: null,
+        });
+
+        this.store.addNodeToMission(missionId, pureNode);
+        const rec = await reconcileMission({
+          missionId,
+          desiredNodes: this.store.readMissionYaml(missionId).nodes,
+          hc: this.hc,
+          effectiveWorkspaces: {
+            [nodeId]:
+              parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? workspacePath,
+          },
+          resolveLaunch: async (ctx) => {
+            const base = await this.buildLaunchForNode(ctx);
+            return ctx.node.id === pureNode.id && body.cmd ? { ...base, line: body.cmd } : base;
+          },
+        });
+        const spawnedAction = rec.applied.find((a) => a.nodeId === pureNode.id);
+        if (spawnedAction) {
+          this.store.patchNodeRuntime(missionId, pureNode.id, {
+            address: spawnedAction.hcAddress,
+            effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
+            reconcileState: 'synced',
+          });
+        }
+
+        this.broadcastMissionEvent(missionId, { type: 'node.added', nodeId: pureNode.id });
+        return c.json(
+          {
+            node: this.store.getNodeRow(missionId, pureNode.id),
+            _state: this.buildNodeStateFooter(missionId, nodeId),
+          },
+          201,
+        );
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
+    });
+
+    app.post('/api/agent/kanban/ls', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        status?: string;
+        assignee?: string;
+        fields?: Record<string, string>;
+      };
+      return c.json({
+        schema: this.kanban.getSchema(missionId),
+        cards: this.kanban.listCards(missionId, body),
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.post('/api/agent/kanban/upsert', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as Record<string, unknown>;
+      try {
+        const card = await this.kanban.upsertCard(missionId, {
+          id: typeof body.id === 'string' && body.id.trim() ? body.id : undefined,
+          title: typeof body.title === 'string' && body.title.trim() ? body.title : undefined,
+          status: typeof body.status === 'string' && body.status.trim() ? body.status : undefined,
+          priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
+          assignee_node:
+            body.assignee_node === null || typeof body.assignee_node === 'string'
+              ? body.assignee_node
+              : undefined,
+          fields:
+            body.fields && typeof body.fields === 'object'
+              ? (body.fields as Record<string, unknown>)
+              : undefined,
+          artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
+          expectedVersion: typeof body.version === 'number' ? body.version : undefined,
+          actorNode: nodeId,
+        });
+        this.broadcastMissionEvent(missionId, { type: 'kanban.updated', card });
+        return c.json({ card, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (err) {
+        if (err instanceof KanbanConflictError) {
+          return c.json({ error: { kind: err.kind, message: err.message } }, 409);
+        }
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
+    });
+
+    app.post('/api/agent/kanban/schema', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        addField?: { name: string; type: 'text' | 'enum'; values?: string[]; default?: string };
+      };
+      const boardSchema = body.addField
+        ? this.kanban.addField(missionId, body.addField, nodeId)
+        : this.kanban.getSchema(missionId);
+      return c.json({ schema: boardSchema, _state: this.buildNodeStateFooter(missionId, nodeId) });
+    });
+
+    app.post('/api/agent/shared/ls', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as { subdir?: string };
+      try {
+        return c.json({
+          entries: this.sharedSpace.list(missionId, body.subdir ?? ''),
+          _state: this.buildNodeStateFooter(missionId, nodeId),
+        });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: err instanceof SharedSpaceError ? err.kind : 'io',
+              message: String(err),
+            },
+          },
+          400,
+        );
+      }
+    });
+
+    app.post('/api/agent/shared/read', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as { path: string; offset?: number; limit?: number };
+      try {
+        const res = this.sharedSpace.read(missionId, body.path, {
+          offset: body.offset,
+          limit: body.limit,
+        });
+        return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (err) {
+        const status = err instanceof SharedSpaceError && err.kind === 'not_found' ? 404 : 400;
+        return c.json(
+          {
+            error: {
+              kind: err instanceof SharedSpaceError ? err.kind : 'io',
+              message: String(err),
+            },
+          },
+          status,
+        );
+      }
+    });
+
+    app.post('/api/agent/shared/write', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        path: string;
+        content: string;
+        mode?: 'overwrite' | 'append' | 'create_only';
+        sha256?: string;
+      };
+      try {
+        const res = this.sharedSpace.write(missionId, body.path, body.content, {
+          mode: body.mode,
+          sha256: body.sha256,
+          actorNode: nodeId,
+        });
+        this.broadcastMissionEvent(missionId, { type: 'shared.updated', path: res.path });
+        return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (err) {
+        const status = err instanceof SharedSpaceError && err.kind === 'conflict' ? 409 : 400;
+        return c.json(
+          {
+            error: {
+              kind: err instanceof SharedSpaceError ? err.kind : 'io',
+              message: String(err),
+            },
+          },
+          status,
+        );
+      }
+    });
+
+    app.post('/api/agent/shared/stage', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as { path: string; dest: string };
+      const nodeRow = this.store.getNodeRow(missionId, nodeId);
+      try {
+        const res = await this.sharedSpace.stage({
+          missionId,
+          relPath: body.path,
+          hc: this.hc,
+          machine: nodeRow?.hcMachine ?? 'local',
+          destPath: body.dest,
+          actorNode: nodeId,
+        });
+        return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: err instanceof SharedSpaceError ? err.kind : 'io',
+              message: String(err),
+            },
+          },
+          400,
+        );
+      }
+    });
+
+    app.post('/api/agent/session/read', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as { target: string; tail?: number };
+      await this.mirror.syncNodeSession(missionId, body.target).catch(() => null);
+      const res = this.mirror.readSessionTurns(missionId, body.target, body.tail ?? 10);
+      return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+    });
+
+    app.post('/api/agent/hook/:hookKind', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const hookKind = c.req.param('hookKind');
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+
+      if (hookKind === 'session-start') {
+        const sessionId = typeof body.session_id === 'string' ? body.session_id : null;
+        const transcriptPath =
+          typeof body.transcript_path === 'string' ? body.transcript_path : null;
+        const nodeRow = this.store.getNodeRow(missionId, nodeId);
+        if (sessionId && transcriptPath) {
+          this.mirror.bindSession({
+            missionId,
+            nodeId,
+            machine: nodeRow?.hcMachine ?? 'local',
+            sessionId,
+            remotePath: transcriptPath,
+          });
+          this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
+        }
+        return c.json({ ok: true });
+      }
+
+      if (hookKind === 'pre-tool-use') {
+        const command =
+          typeof body.command === 'string'
+            ? body.command
+            : typeof (body.tool_input as { command?: unknown } | undefined)?.command === 'string'
+              ? String((body.tool_input as { command?: unknown }).command)
+              : '';
+        const decision = evaluatePreToolUseCommand(command);
+        return c.json(decision, decision.allowed ? 200 : 403);
+      }
+
+      return c.json({ ok: true });
+    });
+
+    // Optional static Web Workbench serving (when `webDistDir` exists)
+    if (this.webDistDir) {
+      const distRoot = resolve(this.webDistDir);
+      app.get('*', (c) => {
+        if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
+          return c.json({ error: { kind: 'not_found', message: 'Endpoint not found' } }, 404);
+        }
+        // Support `/?bootstrap=<code>` direct browser login redirect
+        const bootCode = c.req.query('bootstrap');
+        if (bootCode && this.auth.consumeBootstrapCode(bootCode)) {
+          c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
+          return c.redirect(c.req.path || '/');
+        }
+        const rel = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
+        const candidate = resolve(distRoot, rel);
+        const filePath =
+          candidate.startsWith(distRoot) && existsSync(candidate) && statSync(candidate).isFile()
+            ? candidate
+            : join(distRoot, 'index.html');
+        if (!existsSync(filePath)) {
+          return c.text('Web Workbench not built. Run `bun run build:web`.', 404);
+        }
+        const mime = MIME_BY_EXT[extname(filePath)] ?? 'application/octet-stream';
+        return new Response(readFileSync(filePath), {
+          headers: { 'Content-Type': mime },
+        });
+      });
+    }
+
+    return app;
+  }
+
+  private async startHcEventBridge(): Promise<void> {
+    try {
+      const sub = await this.hc.eventsSubscribe({ labels: { 'muho.managed': '1' } });
+      this.hcEventSub = sub;
+      sub.onEvent((ev) => {
+        void this.handleHcEvent(ev);
+      });
+    } catch {
+      // Allow daemon to start even if hc server is temporarily unreachable
+    }
+  }
+
+  private async handleHcEvent(ev: { terminal?: string | HcTerminal }): Promise<void> {
+    const addr = typeof ev.terminal === 'string' ? ev.terminal : ev.terminal?.address;
+    if (!addr) return;
+    let term: HcTerminal;
+    try {
+      term = await this.hc.terminalGet(addr);
+    } catch {
+      return;
+    }
+    const missionId = term.labels['muho.mission'];
+    const nodeId = term.labels['muho.node'];
+    if (!missionId || !nodeId) return;
+
+    const prevNode = this.store.getNodeRow(missionId, nodeId);
+    if (!prevNode) return;
+    const prevTurn = prevNode.lastTurn;
+
+    this.store.patchNodeRuntime(missionId, nodeId, {
+      hcStatus: term.status?.state ?? null,
+      lastTurn: term.turn,
+      reconcileState: term.state === 'live' ? 'synced' : 'stopped',
+    });
+
+    this.broadcastMissionEvent(missionId, {
+      type: 'node.status',
+      nodeId,
+      hcStatus: term.status?.state ?? null,
+      hcStatusDetail: term.status,
+      turn: term.turn,
+      state: term.state,
+    });
+
+    // Trigger state-aware delivery flush when target enters idle or done
+    if (term.state === 'live' && (term.status?.state === 'idle' || term.status?.state === 'done')) {
+      void this.delivery.flushTarget(missionId, nodeId);
+    }
+
+    // Trigger turn diff snapshot + session mirror on turn increment
+    if (term.turn > prevTurn) {
+      void this.mirror.syncNodeSession(missionId, nodeId).catch(() => {});
+      void this.turnDiff
+        .captureTurnSnapshot({
+          machine: prevNode.hcMachine,
+          workspacePath: prevNode.effectiveWorkspacePath ?? prevNode.workspacePath,
+          missionId,
+          nodeId,
+          turn: term.turn,
+        })
+        .then((snap) => {
+          if (snap) this.store.patchNodeRuntime(missionId, nodeId, { lastTurnTreeRef: snap.ref });
+        })
+        .catch(() => {});
+    }
+
+    void this.subs
+      .handleNodeTransition({
+        missionId,
+        nodeId,
+        state: term.state,
+        status: term.status,
+        previousTurn: prevTurn,
+        currentTurn: term.turn,
+      })
+      .catch(() => {});
+  }
+
+  async start(portOverride?: number): Promise<DaemonRuntimeInfo> {
+    const requestedPort = portOverride ?? 3721;
+
+    this.server = Bun.serve<WsData>({
+      hostname: this.host,
+      port: requestedPort,
+      fetch: (req, server) => {
+        const url = new URL(req.url);
+        if (url.pathname.startsWith('/ws/')) {
+          const origin = req.headers.get('origin');
+          // CSWSH protection: strictly require allowed Origin when browser Origin header is sent,
+          // and enforce valid Cookie or Local Operator Bearer token
+          if (origin && !this.auth.isOriginAllowed(origin, true)) {
+            return new Response('Forbidden Origin', { status: 403 });
+          }
+          const authed = this.auth.verifyOperatorOrUiRequest({
+            cookieHeader: req.headers.get('cookie'),
+            authHeader: req.headers.get('authorization'),
+          });
+          if (!authed) {
+            return new Response('Unauthorized', { status: 401 });
+          }
+
+          const missionMatch = /^\/ws\/missions\/([^/]+)\/events$/.exec(url.pathname);
+          if (missionMatch) {
+            const upgraded = server.upgrade(req, {
+              data: { kind: 'mission_events', missionId: decodeURIComponent(missionMatch[1]) },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
+          const termMatch = /^\/ws\/nodes\/([^/]+)\/terminal$/.exec(url.pathname);
+          if (termMatch) {
+            const nodeId = decodeURIComponent(termMatch[1]);
+            const missionId = url.searchParams.get('mission') ?? '';
+            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
+            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
+            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            // Default to observe: true (read-only) so multiple tabs never fight over RESIZE
+            const observe = url.searchParams.get('observe') !== 'false';
+            const upgraded = server.upgrade(req, {
+              data: { kind: 'node_terminal', missionId, nodeId, cols, rows, observe, history },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
+          return new Response('Unknown WebSocket route', { status: 404 });
+        }
+
+        return this.app.fetch(req);
+      },
+      websocket: {
+        open: (ws) => {
+          if (ws.data.kind === 'mission_events') {
+            const set = this.missionEventSockets.get(ws.data.missionId) ?? new Set();
+            set.add(ws);
+            this.missionEventSockets.set(ws.data.missionId, set);
+            ws.send(JSON.stringify({ type: 'connected', missionId: ws.data.missionId }));
+            return;
+          }
+          void this.openTerminalWs(ws);
+        },
+        message: (ws, message) => {
+          if (ws.data.kind !== 'node_terminal') return;
+          void this.handleTerminalWsMessage(ws, message);
+        },
+        close: (ws) => {
+          if (ws.data.kind === 'mission_events') {
+            this.missionEventSockets.get(ws.data.missionId)?.delete(ws);
+            return;
+          }
+          const key = `${ws.data.missionId}:${ws.data.nodeId}`;
+          this.terminalSocketsByNode.get(key)?.delete(ws);
+          if (this.terminalControllers.get(key) === ws) {
+            this.terminalControllers.delete(key);
+          }
+          ws.data.attachStream?.close();
+        },
+      },
+    });
+
+    const boundPort = this.server.port ?? requestedPort;
+    this.auth.allowedOrigins.add(`http://127.0.0.1:${boundPort}`);
+    this.auth.allowedOrigins.add(`http://localhost:${boundPort}`);
+
+    const bootstrapCode = this.auth.createBootstrapCode();
+    this.runtimeInfo = {
+      pid: process.pid,
+      host: this.host,
+      port: boundPort,
+      url: `http://${this.host}:${boundPort}`,
+      token: this.auth.secrets.uiToken,
+      bootstrapCode,
+      startedAt: Date.now(),
+    };
+    this.auth.writeDaemonJson(this.runtimeInfo);
+
+    if (this.enableBackgroundLoops) {
+      this.delivery.start();
+      await this.startHcEventBridge();
+    }
+
+    return this.runtimeInfo;
+  }
+
+  private async openTerminalWs(ws: ServerWebSocket<WsData>): Promise<void> {
+    if (ws.data.kind !== 'node_terminal') return;
+    const { missionId, nodeId, cols, rows, observe, history } = ws.data;
+    const nodeRow = this.store.getNodeRow(missionId, nodeId);
+    if (!nodeRow?.hcAddress) {
+      ws.send(
+        JSON.stringify({ type: 'error', message: `Node "${nodeId}" has no live hc terminal` }),
+      );
+      ws.close();
+      return;
+    }
+
+    const key = `${missionId}:${nodeId}`;
+    const peers = this.terminalSocketsByNode.get(key) ?? new Set();
+    peers.add(ws);
+    this.terminalSocketsByNode.set(key, peers);
+
+    const currentController = this.terminalControllers.get(key);
+    const hasOtherController = Boolean(currentController && currentController !== ws);
+    const effectiveObserve = observe || hasOtherController;
+    if (!effectiveObserve) {
+      this.terminalControllers.set(key, ws);
+    }
+
+    try {
+      const stream = await this.hc.terminalAttach({
+        terminal: nodeRow.hcAddress,
+        cols,
+        rows,
+        history,
+        observe: effectiveObserve,
+        resize_notifications: true,
+      });
+      ws.data.attachStream = stream;
+      ws.data.observe = effectiveObserve;
+
+      ws.send(
+        JSON.stringify({
+          type: 'attached',
+          terminal: nodeRow.hcAddress,
+          observe: effectiveObserve,
+          cols,
+          rows,
+        }),
+      );
+
+      stream.onData((chunk) => {
+        try {
+          ws.send(chunk);
+        } catch {
+          stream.close();
+        }
+      });
+      stream.onResize((sz) => {
+        try {
+          ws.send(JSON.stringify({ type: 'resize', cols: sz.cols, rows: sz.rows }));
+        } catch {
+          // Ignore
+        }
+      });
+      stream.onClose((ev) => {
+        if (ws.data.kind !== 'node_terminal' || ws.data.attachStream !== stream) return;
+        try {
+          ws.send(JSON.stringify({ type: 'closed', reason: ev.reason ?? 'closed' }));
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      });
+    } catch (err) {
+      ws.send(
+        JSON.stringify({
+          type: 'error',
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      ws.close();
+    }
+  }
+
+  private async handleTerminalWsMessage(
+    ws: ServerWebSocket<WsData>,
+    message: string | Buffer,
+  ): Promise<void> {
+    if (ws.data.kind !== 'node_terminal') return;
+    const key = `${ws.data.missionId}:${ws.data.nodeId}`;
+
+    if (typeof message === 'string') {
+      try {
+        const cmd = JSON.parse(message) as {
+          type?: string;
+          data?: string;
+          cols?: number;
+          rows?: number;
+          focused?: boolean;
+        };
+
+        if (cmd.type === 'takeover') {
+          // Demote previous controller to read-only observe mode so only 1 viewer sends RESIZE/input
+          const prev = this.terminalControllers.get(key);
+          if (prev && prev !== ws && prev.data.kind === 'node_terminal') {
+            prev.data.observe = true;
+            prev.send(JSON.stringify({ type: 'mode', observe: true }));
+          }
+          this.terminalControllers.set(key, ws);
+          ws.data.observe = false;
+          // Detach old read-only stream cleanly without closing the browser WebSocket
+          const prevStream = ws.data.attachStream;
+          ws.data.attachStream = undefined;
+          prevStream?.close();
+          await this.openTerminalWs(ws);
+          ws.send(JSON.stringify({ type: 'mode', observe: false }));
+          return;
+        }
+
+        if (cmd.type === 'release') {
+          if (this.terminalControllers.get(key) === ws) {
+            this.terminalControllers.delete(key);
+          }
+          ws.data.observe = true;
+          ws.send(JSON.stringify({ type: 'mode', observe: true }));
+          return;
+        }
+
+        if (cmd.type === 'resize' && typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
+          ws.data.cols = cmd.cols;
+          ws.data.rows = cmd.rows;
+          if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+            ws.data.attachStream?.resize(cmd.cols, cmd.rows);
+          }
+          return;
+        }
+
+        if (cmd.type === 'input' && typeof cmd.data === 'string') {
+          if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+            ws.data.attachStream?.write(cmd.data);
+          }
+          return;
+        }
+
+        if (cmd.type === 'focus' && typeof cmd.focused === 'boolean') {
+          ws.data.attachStream?.focus(cmd.focused);
+          return;
+        }
+      } catch {
+        // Fallback: raw text input if controller
+        if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+          ws.data.attachStream?.write(message);
+        }
+      }
+      return;
+    }
+
+    if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+      ws.data.attachStream?.write(new Uint8Array(message));
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.delivery.stop();
+    this.hcEventSub?.close();
+    this.hcEventSub = null;
+    this.tunnelManager.stopAll();
+    if (this.server) {
+      this.server.stop(true);
+      this.server = null;
+    }
+    this.dbHandle.close();
+  }
+}

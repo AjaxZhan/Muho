@@ -1,0 +1,1238 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { type DaemonRuntimeInfo, MuhoDaemon } from '@muho/core';
+import { HcConnectClient } from '@muho/hc-client';
+import {
+  CLI_EXIT_CODES,
+  formatCliError,
+  type ResolvedCliContext,
+  resolveCliContext,
+} from './context.ts';
+
+export interface CliIo {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  isTty: boolean;
+  readStdin: () => Promise<string>;
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+}
+
+export interface ParsedArgs {
+  positionals: string[];
+  flags: Record<string, string | boolean | string[]>;
+}
+
+const VALUE_FLAGS = new Set([
+  'm',
+  'mission',
+  'port',
+  'host',
+  'public-url',
+  'name',
+  'bg',
+  'from-file',
+  'machine',
+  'workspace',
+  'parent',
+  'space',
+  'tag',
+  'client',
+  'model',
+  'effort',
+  'role',
+  'desc',
+  'kind',
+  'title',
+  'summary',
+  'question',
+  'option',
+  'task',
+  'cmd',
+  'status',
+  'priority',
+  'assignee',
+  'field',
+  'artifact',
+  'version',
+  'type',
+  'values',
+  'default',
+  'offset',
+  'limit',
+  'mode',
+  'sha256',
+  'dest',
+  'tail',
+]);
+
+const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact']);
+
+export function parseArgv(argv: string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean | string[]> = {};
+
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (tok.startsWith('--')) {
+      const eq = tok.indexOf('=');
+      const key = eq === -1 ? tok.slice(2) : tok.slice(2, eq);
+      let val: string | boolean = true;
+      if (eq !== -1) {
+        val = tok.slice(eq + 1);
+      } else if (VALUE_FLAGS.has(key) && i + 1 < argv.length) {
+        val = argv[++i];
+      }
+      if (REPEATABLE_FLAGS.has(key)) {
+        const prev = Array.isArray(flags[key]) ? (flags[key] as string[]) : [];
+        if (typeof val === 'string') prev.push(val);
+        flags[key] = prev;
+      } else {
+        flags[key] = val;
+      }
+    } else if (tok.startsWith('-') && tok.length === 2 && tok !== '-') {
+      const key = tok.slice(1);
+      if (VALUE_FLAGS.has(key) && i + 1 < argv.length) {
+        flags[key] = argv[++i];
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positionals.push(tok);
+    }
+  }
+
+  return { positionals, flags };
+}
+
+function strFlag(flags: ParsedArgs['flags'], ...names: string[]): string | undefined {
+  for (const n of names) {
+    const v = flags[n];
+    if (typeof v === 'string') return v;
+  }
+  return undefined;
+}
+
+function boolFlag(flags: ParsedArgs['flags'], ...names: string[]): boolean {
+  return names.some((n) => flags[n] === true);
+}
+
+function listFlag(flags: ParsedArgs['flags'], name: string): string[] {
+  const v = flags[name];
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string') return [v];
+  return [];
+}
+
+function parseKeyValues(items: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of items) {
+    const idx = item.indexOf('=');
+    if (idx > 0) {
+      out[item.slice(0, idx)] = item.slice(idx + 1);
+    }
+  }
+  return out;
+}
+
+function resolveMuhoHome(env: Record<string, string | undefined>): string {
+  return resolve(env.MUHO_HOME?.trim() || join(homedir(), '.muho'));
+}
+
+function loadLocalDaemonInfo(muhoHome: string): { url: string; token: string } | null {
+  const p = join(muhoHome, 'daemon.json');
+  if (!existsSync(p)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8')) as Partial<DaemonRuntimeInfo>;
+    if (parsed.url && parsed.token) {
+      return { url: parsed.url, token: parsed.token };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function mapErrorKindToExitCode(kind?: string, status?: number): number {
+  switch (kind) {
+    case 'invalid_params':
+    case 'invalid_args':
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    case 'not_found':
+      return CLI_EXIT_CODES.NOT_FOUND;
+    case 'forbidden':
+    case 'unauthorized':
+      return CLI_EXIT_CODES.FORBIDDEN;
+    case 'version_conflict':
+    case 'conflict':
+      return CLI_EXIT_CODES.CONFLICT;
+    case 'rate_limited':
+      return CLI_EXIT_CODES.RATE_LIMITED;
+    case 'machine_offline':
+      return CLI_EXIT_CODES.HC_OFFLINE;
+    case 'daemon_unreachable':
+      return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
+    default:
+      if (status === 401 || status === 403) return CLI_EXIT_CODES.FORBIDDEN;
+      if (status === 404) return CLI_EXIT_CODES.NOT_FOUND;
+      if (status === 409) return CLI_EXIT_CODES.CONFLICT;
+      if (status === 429) return CLI_EXIT_CODES.RATE_LIMITED;
+      return CLI_EXIT_CODES.INVALID_ARGS;
+  }
+}
+
+async function apiRequest(
+  ctx: ResolvedCliContext,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  if (ctx.transport.kind === 'none') {
+    throw Object.assign(new Error('Muho Daemon is not running or unreachable'), {
+      kind: 'daemon_unreachable',
+      hint: 'Start daemon with `muho serve` or configure MUHO_HUB_URL / MUHO_HUB_SOCK',
+    });
+  }
+
+  const headers: Record<string, string> = {};
+  if (ctx.token) headers.Authorization = `Bearer ${ctx.token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  let url: string;
+  const fetchInit: RequestInit & { unix?: string } = {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  };
+
+  if (ctx.transport.kind === 'unix') {
+    url = `http://localhost${path}`;
+    fetchInit.unix = ctx.transport.socketPath;
+  } else if (ctx.transport.kind === 'http') {
+    url = `${ctx.transport.url.replace(/\/$/, '')}${path}`;
+  } else {
+    throw Object.assign(new Error('hc-relay transport requires active hc session'), {
+      kind: 'daemon_unreachable',
+    });
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, fetchInit);
+  } catch (err) {
+    throw Object.assign(
+      new Error(
+        `Cannot reach Muho Daemon at ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+      { kind: 'daemon_unreachable', hint: 'Run `muho serve` to start the local daemon' },
+    );
+  }
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const errObj = (data.error ?? {}) as { kind?: string; message?: string; hint?: string };
+    throw Object.assign(new Error(errObj.message ?? `HTTP ${res.status}`), {
+      kind: errObj.kind,
+      hint: errObj.hint,
+      httpStatus: res.status,
+    });
+  }
+  return { status: res.status, data };
+}
+
+function formatStateFooter(state: unknown): string {
+  if (!state || typeof state !== 'object') return '';
+  const s = state as {
+    mission?: string;
+    node?: string;
+    parent?: string | null;
+    open_cards?: number;
+  };
+  return `\n[muho_state: mission=${s.mission ?? '?'} node=${s.node ?? '?'} parent=${s.parent ?? 'none'} open_cards=${s.open_cards ?? 0}]`;
+}
+
+function emitOutput(
+  io: CliIo,
+  jsonMode: boolean,
+  data: Record<string, unknown>,
+  humanFormatter?: (d: Record<string, unknown>) => string,
+): void {
+  if (jsonMode || !humanFormatter) {
+    io.stdout(`${JSON.stringify(data)}\n`);
+    return;
+  }
+  const footer = formatStateFooter(data._state);
+  io.stdout(`${humanFormatter(data)}${footer}\n`);
+}
+
+function emitError(io: CliIo, kind: string, message: string, hint?: string): void {
+  io.stderr(`${JSON.stringify(formatCliError(kind, message, hint))}\n`);
+}
+
+async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise<string> {
+  if (value === '-') {
+    return await io.readStdin();
+  }
+  return value ?? '';
+}
+
+const GROUP_A_COMMANDS = new Set([
+  'serve',
+  'mission',
+  'node',
+  'reconcile',
+  'sync',
+  'status',
+  'inbox',
+]);
+
+/**
+ * Unified `muho` CLI command runner implementing Group A (Operator) and Group B
+ * (Operator & Managed Node) per docs/architecture/07-cli-spec.md.
+ */
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgv(argv);
+  const cmd = parsed.positionals[0];
+  const jsonMode = boolFlag(parsed.flags, 'json') || !io.isTty;
+
+  if (!cmd || boolFlag(parsed.flags, 'h', 'help')) {
+    io.stdout(`muho v1.0 — Cross-Machine Multi-Agent Mission Control CLI
+
+Group A (Operator Mode):
+  muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>]
+  muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
+  muho mission ls | show [-m <id>]
+  muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
+  muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe]
+  muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
+  muho sync [-m <id>] [--push-cli]
+  muho status [-m <id>]
+  muho inbox ls [--all] | resolve <item_id> <reply|->
+
+Group B (Operator & Managed Node):
+  muho context [-m <id>]
+  muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
+  muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
+  muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|->
+  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--cmd <cmd>]
+  muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
+  muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
+  muho session read <node_or_session> [--tail 10]
+`);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  const muhoHome = resolveMuhoHome(io.env);
+  const daemonInfo = loadLocalDaemonInfo(muhoHome);
+  const ctx = resolveCliContext({
+    explicitMission: strFlag(parsed.flags, 'm', 'mission'),
+    cwd: io.cwd,
+    env: io.env,
+    daemonInfo,
+  });
+
+  if (cmd === 'whoami') {
+    io.stdout(`${JSON.stringify(ctx, null, 2)}\n`);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  // Enforce strict Node mode boundary: Group A commands return exit code 4 (forbidden)
+  if (ctx.mode === 'node' && GROUP_A_COMMANDS.has(cmd)) {
+    emitError(
+      io,
+      'forbidden',
+      `Command "${cmd}" is restricted to Operator mode and forbidden inside a managed Node`,
+      'Use Group B commands (context, send, ask-human, delegate, spawn-terminal, kanban, shared, session)',
+    );
+    return CLI_EXIT_CODES.FORBIDDEN;
+  }
+
+  if (cmd === 'serve') {
+    const port = Number.parseInt(strFlag(parsed.flags, 'port') ?? '3721', 10) || 3721;
+    const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
+    const publicHubUrl = strFlag(parsed.flags, 'public-url');
+    const webDistCandidate = resolve(io.cwd, 'apps', 'web', 'dist');
+    const hc = new HcConnectClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      host,
+      port,
+      publicHubUrl,
+      webDistDir: existsSync(webDistCandidate) ? webDistCandidate : undefined,
+    });
+    const info = await daemon.start(port);
+    const loginUrl = `${info.url}/?bootstrap=${info.bootstrapCode}`;
+    io.stdout(
+      jsonMode
+        ? `${JSON.stringify({ ...info, loginUrl })}\n`
+        : `Muho Central Daemon running at ${info.url}\nWeb Workbench one-time login: ${loginUrl}\nMUHO_HOME: ${muhoHome}\n`,
+    );
+    // Keep serving until SIGINT/SIGTERM
+    await new Promise<void>((resolveStop) => {
+      const stop = () => {
+        void daemon
+          .stop()
+          .then(() => hc.close().catch(() => {}))
+          .finally(resolveStop);
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+    return CLI_EXIT_CODES.OK;
+  }
+
+  const requireMission = (): string => {
+    if (!ctx.missionId) {
+      throw Object.assign(
+        new Error('Mission ID required (-m <id>, MUHO_MISSION, or run inside a Mission directory)'),
+        {
+          kind: 'invalid_args',
+          hint: 'Pass -m <mission_id> or cd into ~/.muho/missions/<id>',
+        },
+      );
+    }
+    return ctx.missionId;
+  };
+
+  try {
+    // ======================== GROUP A (Operator) ========================
+    if (cmd === 'mission') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const { data } = await apiRequest(ctx, 'GET', '/api/ui/missions');
+        emitOutput(io, jsonMode, data, (d) => {
+          const list = (d.missions ?? []) as Array<{
+            mission: { id: string; name: string };
+            nodes: unknown[];
+          }>;
+          if (list.length === 0)
+            return 'No missions found. Create one with `muho mission create <id>`.';
+          return list
+            .map((m) => `${m.mission.id}\t${m.mission.name}\t(${m.nodes.length} nodes)`)
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'create') {
+        const id = parsed.positionals[2];
+        const fromFile = strFlag(parsed.flags, 'from-file');
+        let body: Record<string, unknown>;
+        if (fromFile) {
+          body = { yaml: readFileSync(resolve(io.cwd, fromFile), 'utf8') };
+        } else {
+          if (!id) {
+            emitError(
+              io,
+              'invalid_args',
+              'Usage: muho mission create <id> [--name <name>] [--bg <text|->]',
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const bg = await resolveTextOrStdin(strFlag(parsed.flags, 'bg'), io);
+          body = {
+            mission: {
+              version: 1,
+              mission: {
+                id,
+                name: strFlag(parsed.flags, 'name') ?? id,
+                background: bg,
+              },
+              nodes: [],
+              shared: { dir: 'shared' },
+            },
+          };
+        }
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/missions', body);
+        emitOutput(io, jsonMode, data, (d) => {
+          const m = d.mission as { id: string; name: string; rootPath: string };
+          return `Created mission "${m.id}" (${m.name}) at ${m.rootPath}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'show') {
+        const mid = parsed.positionals[2] || requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const m = d.mission as { id: string; name: string; background: string };
+          const nodes = (d.nodes ?? []) as Array<{
+            id: string;
+            hc: { machine: string };
+            hc_status: string | null;
+          }>;
+          return `Mission: ${m.id} (${m.name})\nNodes (${nodes.length}): ${nodes.map((n) => `${n.id}@${n.hc.machine}[${n.hc_status ?? 'offline'}]`).join(', ')}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(io, 'invalid_args', `Unknown mission subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'node') {
+      const sub = parsed.positionals[1];
+      const mid = requireMission();
+
+      if (sub === 'ls') {
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}`,
+        );
+        emitOutput(io, jsonMode, { nodes: data.nodes }, (d) => {
+          const nodes = (d.nodes ?? []) as Array<{
+            id: string;
+            parent: string | null;
+            hc: { machine: string; tag: string; address: string | null };
+            hc_status: string | null;
+            reconcile_state: string;
+          }>;
+          return nodes
+            .map(
+              (n) =>
+                `${n.id}\tparent=${n.parent ?? '-'}\t${n.hc.machine}/${n.hc.tag}\taddr=${n.hc.address ?? '-'}\tstatus=${n.hc_status ?? '-'}\treconcile=${n.reconcile_state}`,
+            )
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'add') {
+        const nodeId = parsed.positionals[2];
+        const machine = strFlag(parsed.flags, 'machine');
+        const workspace = strFlag(parsed.flags, 'workspace');
+        if (!nodeId || !machine || !workspace) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho node add <node_id> --machine <m> --workspace <path>',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const clientFlag = strFlag(parsed.flags, 'client');
+        const parent = strFlag(parsed.flags, 'parent') ?? null;
+        const agent =
+          clientFlag === 'none' || !clientFlag
+            ? null
+            : {
+                client: clientFlag,
+                session_id: null,
+                role: strFlag(parsed.flags, 'role') ?? nodeId,
+                config:
+                  strFlag(parsed.flags, 'model') || strFlag(parsed.flags, 'effort')
+                    ? {
+                        model: strFlag(parsed.flags, 'model'),
+                        effort: strFlag(parsed.flags, 'effort'),
+                      }
+                    : undefined,
+              };
+        const node = {
+          id: nodeId,
+          description: strFlag(parsed.flags, 'desc') ?? '',
+          parent,
+          hc: {
+            machine,
+            space: strFlag(parsed.flags, 'space') ?? mid,
+            tag: strFlag(parsed.flags, 'tag') ?? nodeId,
+            address: null,
+          },
+          workspace: {
+            path: workspace,
+            isolation: boolFlag(parsed.flags, 'worktree') ? 'git-worktree' : 'none',
+            ...(boolFlag(parsed.flags, 'inherit-workspace') && parent
+              ? { inherit_from: parent }
+              : {}),
+          },
+          agent,
+        };
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes`,
+          { node },
+        );
+        emitOutput(io, jsonMode, data, () => `Added node "${nodeId}" to mission "${mid}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const nodeId = parsed.positionals[2];
+        if (!nodeId) {
+          emitError(io, 'invalid_args', 'Usage: muho node rm <node_id> [--kill-terminal]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const kill = boolFlag(parsed.flags, 'kill-terminal') ? 'true' : 'false';
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(nodeId)}?kill_terminal=${kill}`,
+        );
+        emitOutput(io, jsonMode, data, () => `Removed node "${nodeId}" from mission "${mid}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'resume') {
+        const nodeId = parsed.positionals[2];
+        if (!nodeId) {
+          emitError(io, 'invalid_args', 'Usage: muho node resume <node_id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(nodeId)}/resume`,
+          {},
+        );
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Resumed node "${nodeId}" at hc address ${String(d.address)}`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'attach') {
+        const nodeId = parsed.positionals[2];
+        if (!nodeId) {
+          emitError(io, 'invalid_args', 'Usage: muho node attach <node_id> [--observe]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}`,
+        );
+        const nodes = (data.nodes ?? []) as Array<{ id: string; hc: { address: string | null } }>;
+        const target = nodes.find((n) => n.id === nodeId);
+        if (!target?.hc.address) {
+          emitError(io, 'not_found', `Node "${nodeId}" has no live hc terminal address`);
+          return CLI_EXIT_CODES.NOT_FOUND;
+        }
+        const hcArgs = ['attach', target.hc.address];
+        const proc = Bun.spawn(['hc', ...hcArgs], {
+          stdin: 'inherit',
+          stdout: 'inherit',
+          stderr: 'inherit',
+        });
+        return await proc.exited;
+      }
+
+      emitError(io, 'invalid_args', `Unknown node subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'reconcile') {
+      const mid = requireMission();
+      const apply = boolFlag(parsed.flags, 'apply');
+      const dryRun = boolFlag(parsed.flags, 'dry-run') || !apply;
+      const respawnStopped = boolFlag(parsed.flags, 'respawn-stopped');
+      const { data } = await apiRequest(
+        ctx,
+        'POST',
+        `/api/ui/missions/${encodeURIComponent(mid)}/reconcile?dry_run=${dryRun}&respawn_stopped=${respawnStopped}`,
+        {},
+      );
+      emitOutput(io, jsonMode, data, (d) => {
+        const entries = (d.after ?? []) as Array<{
+          nodeId: string;
+          state: string;
+          action: string;
+          detail: string;
+        }>;
+        const header = dryRun ? '[DRY RUN] Reconcile preview:' : 'Reconcile applied:';
+        return `${header}\n${entries.map((e) => `  ${e.nodeId}: ${e.state} (${e.action}) — ${e.detail}`).join('\n')}`;
+      });
+      return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'sync') {
+      const mid = requireMission();
+      const { data } = await apiRequest(
+        ctx,
+        'POST',
+        `/api/ui/missions/${encodeURIComponent(mid)}/sync`,
+        { pushCli: boolFlag(parsed.flags, 'push-cli') },
+      );
+      emitOutput(io, jsonMode, data, () => `Synced assets for mission "${mid}"`);
+      return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'status') {
+      const mid = requireMission();
+      const { data } = await apiRequest(ctx, 'GET', `/api/ui/missions/${encodeURIComponent(mid)}`);
+      emitOutput(io, jsonMode, data, (d) => {
+        const m = d.mission as { id: string; name: string };
+        const nodes = (d.nodes ?? []) as Array<{
+          id: string;
+          hc: { machine: string; tag: string };
+          hc_status: string | null;
+          reconcile_state: string;
+          queued_messages: number;
+        }>;
+        const openInbox = ((d.inbox ?? []) as Array<{ status: string }>).filter(
+          (i) => i.status === 'open',
+        ).length;
+        return [
+          `Mission ${m.id} (${m.name}) | Open Inbox: ${openInbox}`,
+          ...nodes.map(
+            (n) =>
+              `  - ${n.id} [${n.hc.machine}/${n.hc.tag}] status=${n.hc_status ?? 'offline'} reconcile=${n.reconcile_state} queued=${n.queued_messages}`,
+          ),
+        ].join('\n');
+      });
+      return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'inbox') {
+      const sub = parsed.positionals[1];
+      const mid = requireMission();
+      if (sub === 'ls') {
+        const all = boolFlag(parsed.flags, 'all') ? 'true' : 'false';
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}/inbox?all=${all}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const items = (d.items ?? []) as Array<{
+            id: string;
+            status: string;
+            nodeId: string | null;
+            title: string;
+          }>;
+          if (items.length === 0) return 'Priority Inbox is empty.';
+          return items
+            .map((it) => `${it.id}\t[${it.status}]\t${it.nodeId ?? 'mission'}\t${it.title}`)
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'resolve') {
+        const itemId = parsed.positionals[2];
+        const replyArg = parsed.positionals[3];
+        if (!itemId || !replyArg) {
+          emitError(io, 'invalid_args', 'Usage: muho inbox resolve <item_id> <reply | ->');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const reply = await resolveTextOrStdin(replyArg, io);
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/inbox/${encodeURIComponent(itemId)}/resolve`,
+          { reply },
+        );
+        emitOutput(io, jsonMode, data, () => `Resolved inbox item "${itemId}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', `Unknown inbox subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    // ======================== GROUP B (Operator & Node) ========================
+    if (cmd === 'context') {
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/context', {});
+        emitOutput(io, jsonMode, data, (d) => {
+          const m = d.mission as { id: string; name: string };
+          const s = d.self as { id: string; parent: string | null } | null;
+          return `Mission: ${m.id} (${m.name}) | Self: ${s?.id ?? 'unknown'} (parent=${s?.parent ?? 'none'})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      const mid = requireMission();
+      const { data } = await apiRequest(ctx, 'GET', `/api/ui/missions/${encodeURIComponent(mid)}`);
+      emitOutput(io, jsonMode, data, (d) => {
+        const m = d.mission as { id: string; name: string };
+        return `Mission: ${m.id} (${m.name}) [Operator mode]`;
+      });
+      return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'send') {
+      const toNode = parsed.positionals[1];
+      const msgArg = parsed.positionals[2];
+      if (!toNode || !msgArg) {
+        emitError(
+          io,
+          'invalid_args',
+          'Usage: muho send <to_node> <message | -> [--urgent] [--expects-reply]',
+        );
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      const content = await resolveTextOrStdin(msgArg, io);
+      const urgent = boolFlag(parsed.flags, 'urgent');
+      const expectsReply = boolFlag(parsed.flags, 'expects-reply');
+      const kind = strFlag(parsed.flags, 'kind');
+
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/send', {
+          to: toNode,
+          content,
+          urgent,
+          expects_reply: expectsReply,
+          ...(kind ? { kind } : {}),
+        });
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Message ${String(d.message_id)} ${String(d.status)} -> ${toNode}`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      const mid = requireMission();
+      const { data } = await apiRequest(
+        ctx,
+        'POST',
+        `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(toNode)}/send`,
+        {
+          from: 'operator:cli',
+          content,
+          urgent,
+          expects_reply: expectsReply,
+          ...(kind ? { kind } : {}),
+        },
+      );
+      emitOutput(
+        io,
+        jsonMode,
+        data,
+        (d) => `Message ${String(d.message_id)} ${String(d.status)} -> ${toNode}`,
+      );
+      return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'ask-human') {
+      const title = strFlag(parsed.flags, 'title');
+      const question = strFlag(parsed.flags, 'question');
+      if (!title || !question) {
+        emitError(
+          io,
+          'invalid_args',
+          'Usage: muho ask-human --title <title> --question <question> [--option <opt>]...',
+        );
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      const payload = {
+        title,
+        summary: strFlag(parsed.flags, 'summary') ?? '',
+        question,
+        options: listFlag(parsed.flags, 'option'),
+      };
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/ask-human', payload);
+        emitOutput(io, jsonMode, data, (d) => {
+          const item = d.item as { id: string; title: string };
+          return `Escalated to Priority Inbox: ${item.id} (${item.title})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', 'ask-human is intended for managed Agent nodes');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'delegate') {
+      const nodeId = parsed.positionals[1];
+      const machine = strFlag(parsed.flags, 'machine');
+      const workspace = strFlag(parsed.flags, 'workspace');
+      const role = strFlag(parsed.flags, 'role');
+      const taskArg = strFlag(parsed.flags, 'task');
+      if (!nodeId || !machine || !workspace || !role) {
+        emitError(
+          io,
+          'invalid_args',
+          'Usage: muho delegate <node_id> --machine <m> --workspace <path> --role <role> --task <prompt|->',
+        );
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      const task = taskArg ? await resolveTextOrStdin(taskArg, io) : undefined;
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/delegate', {
+          node_id: nodeId,
+          machine,
+          workspace,
+          role,
+          task,
+          client: strFlag(parsed.flags, 'client'),
+          tag: strFlag(parsed.flags, 'tag'),
+          space: strFlag(parsed.flags, 'space'),
+          worktree: boolFlag(parsed.flags, 'worktree'),
+          model: strFlag(parsed.flags, 'model'),
+          effort: strFlag(parsed.flags, 'effort'),
+        });
+        emitOutput(io, jsonMode, data, () => `Delegated child node "${nodeId}" on ${machine}`);
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(
+        io,
+        'invalid_args',
+        'In Operator mode use `muho node add` + `muho reconcile --apply`',
+      );
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'spawn-terminal') {
+      const nodeId = parsed.positionals[1];
+      if (!nodeId) {
+        emitError(
+          io,
+          'invalid_args',
+          'Usage: muho spawn-terminal <node_id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--cmd <cmd>]',
+        );
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/spawn-terminal', {
+          node_id: nodeId,
+          machine: strFlag(parsed.flags, 'machine'),
+          workspace: strFlag(parsed.flags, 'workspace'),
+          inherit_workspace: boolFlag(parsed.flags, 'inherit-workspace'),
+          tag: strFlag(parsed.flags, 'tag'),
+          cmd: strFlag(parsed.flags, 'cmd'),
+        });
+        emitOutput(io, jsonMode, data, () => `Spawned pure terminal node "${nodeId}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', 'In Operator mode use `muho node add <id> --client none`');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'kanban') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const status = strFlag(parsed.flags, 'status');
+        const assignee = strFlag(parsed.flags, 'assignee');
+        const fields = parseKeyValues(listFlag(parsed.flags, 'field'));
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/kanban/ls', {
+            status,
+            assignee,
+            fields: Object.keys(fields).length > 0 ? fields : undefined,
+          });
+          emitOutput(io, jsonMode, data, (d) => formatKanbanList(d.cards));
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const qs = new URLSearchParams();
+        if (status) qs.set('status', status);
+        if (assignee) qs.set('assignee', assignee);
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}/kanban${qs.toString() ? `?${qs.toString()}` : ''}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => formatKanbanList(d.cards));
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'upsert') {
+        const cardId = parsed.positionals[2];
+        const fields = parseKeyValues(listFlag(parsed.flags, 'field'));
+        const artifacts = listFlag(parsed.flags, 'artifact');
+        const versionRaw = strFlag(parsed.flags, 'version');
+        const body: Record<string, unknown> = {
+          ...(cardId ? { id: cardId } : {}),
+          ...(strFlag(parsed.flags, 'title') ? { title: strFlag(parsed.flags, 'title') } : {}),
+          ...(strFlag(parsed.flags, 'status') ? { status: strFlag(parsed.flags, 'status') } : {}),
+          ...(strFlag(parsed.flags, 'priority')
+            ? { priority: strFlag(parsed.flags, 'priority') }
+            : {}),
+          ...(strFlag(parsed.flags, 'assignee')
+            ? { assignee_node: strFlag(parsed.flags, 'assignee') }
+            : {}),
+          ...(Object.keys(fields).length > 0 ? { fields } : {}),
+          ...(artifacts.length > 0 ? { artifacts } : {}),
+          ...(versionRaw ? { version: Number.parseInt(versionRaw, 10) } : {}),
+        };
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/kanban/upsert', body);
+          emitOutput(io, jsonMode, data, (d) => {
+            const c = d.card as { id: string; status: string; version: number };
+            return `Upserted card ${c.id} [${c.status}] v${c.version}`;
+          });
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/kanban/cards`,
+          body,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const c = d.card as { id: string; status: string; version: number };
+          return `Upserted card ${c.id} [${c.status}] v${c.version}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'schema') {
+        const action = parsed.positionals[2];
+        if (action === 'show') {
+          if (ctx.mode === 'node') {
+            const { data } = await apiRequest(ctx, 'POST', '/api/agent/kanban/schema', {});
+            emitOutput(io, jsonMode, data);
+            return CLI_EXIT_CODES.OK;
+          }
+          const mid = requireMission();
+          const { data } = await apiRequest(
+            ctx,
+            'GET',
+            `/api/ui/missions/${encodeURIComponent(mid)}/kanban`,
+          );
+          emitOutput(io, jsonMode, { schema: data.schema });
+          return CLI_EXIT_CODES.OK;
+        }
+        if (action === 'add-field') {
+          const name = parsed.positionals[3];
+          const type = strFlag(parsed.flags, 'type') as 'text' | 'enum' | undefined;
+          if (!name || !type) {
+            emitError(
+              io,
+              'invalid_args',
+              'Usage: muho kanban schema add-field <name> --type text|enum [--values a,b,c]',
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const valuesRaw = strFlag(parsed.flags, 'values');
+          const addField = {
+            name,
+            type,
+            ...(valuesRaw
+              ? {
+                  values: valuesRaw
+                    .split(',')
+                    .map((v) => v.trim())
+                    .filter(Boolean),
+                }
+              : {}),
+            ...(strFlag(parsed.flags, 'default')
+              ? { default: strFlag(parsed.flags, 'default') }
+              : {}),
+          };
+          if (ctx.mode === 'node') {
+            const { data } = await apiRequest(ctx, 'POST', '/api/agent/kanban/schema', {
+              addField,
+            });
+            emitOutput(io, jsonMode, data, () => `Added kanban field "${name}" (${type})`);
+            return CLI_EXIT_CODES.OK;
+          }
+          const mid = requireMission();
+          const { data } = await apiRequest(
+            ctx,
+            'PATCH',
+            `/api/ui/missions/${encodeURIComponent(mid)}/kanban/schema`,
+            { addField },
+          );
+          emitOutput(io, jsonMode, data, () => `Added kanban field "${name}" (${type})`);
+          return CLI_EXIT_CODES.OK;
+        }
+      }
+
+      emitError(io, 'invalid_args', `Unknown kanban subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'shared') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const subdir = parsed.positionals[2] ?? '';
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/shared/ls', { subdir });
+          emitOutput(io, jsonMode, data, (d) => formatSharedList(d.entries));
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}/shared?subdir=${encodeURIComponent(subdir)}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => formatSharedList(d.entries));
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'read') {
+        const relPath = parsed.positionals[2];
+        if (!relPath) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho shared read <rel_path> [--offset N] [--limit N]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const offset = strFlag(parsed.flags, 'offset')
+          ? Number.parseInt(strFlag(parsed.flags, 'offset') as string, 10)
+          : undefined;
+        const limit = strFlag(parsed.flags, 'limit')
+          ? Number.parseInt(strFlag(parsed.flags, 'limit') as string, 10)
+          : undefined;
+
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/shared/read', {
+            path: relPath,
+            offset,
+            limit,
+          });
+          emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const qs = new URLSearchParams({ path: relPath });
+        if (offset !== undefined) qs.set('offset', String(offset));
+        if (limit !== undefined) qs.set('limit', String(limit));
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}/shared/file?${qs.toString()}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'write') {
+        const relPath = parsed.positionals[2];
+        const contentArg = parsed.positionals[3];
+        if (!relPath || contentArg === undefined) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho shared write <rel_path> <content | -> [--mode ...]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const content = await resolveTextOrStdin(contentArg, io);
+        const body = {
+          path: relPath,
+          content,
+          mode: strFlag(parsed.flags, 'mode'),
+          sha256: strFlag(parsed.flags, 'sha256'),
+        };
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/shared/write', body);
+          emitOutput(
+            io,
+            jsonMode,
+            data,
+            (d) => `Wrote shared/${String(d.path)} (${String(d.bytes)} bytes)`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'PUT',
+          `/api/ui/missions/${encodeURIComponent(mid)}/shared/file`,
+          body,
+        );
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Wrote shared/${String(d.path)} (${String(d.bytes)} bytes)`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'stage') {
+        const relPath = parsed.positionals[2];
+        const dest = strFlag(parsed.flags, 'dest');
+        if (!relPath || !dest) {
+          emitError(io, 'invalid_args', 'Usage: muho shared stage <rel_path> --dest <remote_path>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/shared/stage', {
+            path: relPath,
+            dest,
+          });
+          emitOutput(
+            io,
+            jsonMode,
+            data,
+            (d) => `Staged shared/${relPath} -> ${String(d.destPath)}`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+      }
+
+      emitError(io, 'invalid_args', `Unknown shared subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'session') {
+      const sub = parsed.positionals[1];
+      const target = parsed.positionals[2];
+      if (sub !== 'read' || !target) {
+        emitError(io, 'invalid_args', 'Usage: muho session read <node_or_session_id> [--tail 10]');
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      const tail = Number.parseInt(strFlag(parsed.flags, 'tail') ?? '10', 10) || 10;
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/session/read', { target, tail });
+        emitOutput(io, jsonMode, data, (d) => formatSessionTurns(d.turns));
+        return CLI_EXIT_CODES.OK;
+      }
+      const mid = requireMission();
+      const { data } = await apiRequest(
+        ctx,
+        'GET',
+        `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/session?tail=${tail}`,
+      );
+      emitOutput(io, jsonMode, data, (d) => formatSessionTurns(d.turns));
+      return CLI_EXIT_CODES.OK;
+    }
+
+    emitError(io, 'invalid_args', `Unknown command: "${cmd}"`, 'Run `muho --help`');
+    return CLI_EXIT_CODES.INVALID_ARGS;
+  } catch (err) {
+    const e = err as Error & { kind?: string; hint?: string; httpStatus?: number };
+    const code = mapErrorKindToExitCode(e.kind, e.httpStatus);
+    emitError(io, e.kind ?? 'error', e.message, e.hint);
+    return code;
+  }
+}
+
+function formatKanbanList(cards: unknown): string {
+  const list = (cards ?? []) as Array<{
+    id: string;
+    status: string;
+    priority: string;
+    assignee_node: string | null;
+    title: string;
+    version: number;
+  }>;
+  if (list.length === 0) return 'No kanban cards.';
+  return list
+    .map(
+      (c) =>
+        `${c.id}\t[${c.status}]\t${c.priority}\t@${c.assignee_node ?? '-'}\tv${c.version}\t${c.title}`,
+    )
+    .join('\n');
+}
+
+function formatSharedList(entries: unknown): string {
+  const list = (entries ?? []) as Array<{ path: string; type: string; size: number }>;
+  if (list.length === 0) return 'Shared directory is empty.';
+  return list.map((e) => `${e.type === 'dir' ? 'd' : '-'} ${e.path} (${e.size}B)`).join('\n');
+}
+
+function formatSessionTurns(turns: unknown): string {
+  const list = (turns ?? []) as Array<{ index: number; role: string; text: string }>;
+  if (list.length === 0) return 'No mirrored session turns found.';
+  return list.map((t) => `#${t.index} [${t.role}] ${t.text}`).join('\n');
+}

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@muho/core": "workspace:*",
+    "@muho/hc-client": "workspace:*",
     "@muho/shared": "workspace:*"
   }
 }

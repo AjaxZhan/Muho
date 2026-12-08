@@ -1,5 +1,7 @@
 export * from './comm/delivery.ts';
 export * from './comm/subscriptions.ts';
+export * from './daemon/auth.ts';
+export * from './daemon/server.ts';
 export * from './db/index.ts';
 export * as dbSchema from './db/schema.ts';
 export * from './git/turn-diff.ts';
