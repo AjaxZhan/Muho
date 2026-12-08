@@ -153,7 +153,6 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const sendLiveOrDemoTerminalCommand = (raw: string) => {
     if (liveWsUrl && xtermRef.current) {
       const payload = raw === 'Ctrl+C' ? '\x03' : `${raw}\r`;
-      setObserveOnly(false);
       xtermRef.current.sendRaw(payload);
       xtermRef.current.focus();
       return;
@@ -619,7 +618,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     type="button"
                     disabled={isDisconnected || isOffline}
                     onClick={() => {
-                      setObserveOnly(false);
+                      if (!liveWsUrl) setObserveOnly(false);
                       sendLiveOrDemoTerminalCommand(item.cmd);
                     }}
                     className="rounded-md border border-hairline bg-elevated/60 px-2 py-1 font-mono-code text-[10.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-40 cursor-pointer"

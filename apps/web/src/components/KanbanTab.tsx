@@ -8,6 +8,7 @@ import {
   X,
   ArrowRight,
   FileCode2,
+  Trash2,
 } from 'lucide-react';
 import { KanbanCard, KanbanField, KanbanStatus, Mission } from '../types/muho';
 import {
@@ -22,6 +23,7 @@ interface KanbanTabProps {
   mission: Mission;
   onUpdateCard: (cardId: string, patch: Partial<KanbanCard>) => void;
   onCreateCard: (card: KanbanCard) => void;
+  onDeleteCard?: (cardId: string) => void;
   onAddField: (field: KanbanField) => void;
   onJumpToNode: (nodeId: string) => void;
 }
@@ -43,6 +45,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   mission,
   onUpdateCard,
   onCreateCard,
+  onDeleteCard,
   onAddField,
   onJumpToNode,
 }) => {
@@ -515,16 +518,23 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                           </select>
                         ) : (
                           <input
-                            value={card.customValues[f.key] ?? ''}
+                            key={`${card.id}-${f.key}-v${card.version}`}
+                            defaultValue={card.customValues[f.key] ?? ''}
                             placeholder="—"
-                            onChange={(e) =>
-                              patchCard(card, {
-                                customValues: {
-                                  ...card.customValues,
-                                  [f.key]: e.target.value,
-                                },
-                              })
-                            }
+                            onBlur={(e) => {
+                              const nextVal = e.target.value;
+                              if (nextVal !== (card.customValues[f.key] ?? '')) {
+                                patchCard(card, {
+                                  customValues: {
+                                    ...card.customValues,
+                                    [f.key]: nextVal,
+                                  },
+                                });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                            }}
                             className="w-36 rounded border border-transparent bg-transparent px-1 py-0.5 font-mono-code text-[11px] text-secondary hover:border-hairline focus:border-accent focus:bg-canvas focus:text-primary focus:outline-none"
                           />
                         )}
@@ -593,19 +603,34 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             {inspectorTab === 'edit' ? (
               <div className="flex-1 overflow-y-auto p-5 space-y-3 text-[12px]">
                 <div>
-                  <label className="text-[11px] text-muted">标题</label>
+                  <label className="text-[11px] text-muted">标题（失焦或回车保存）</label>
                   <input
-                    value={inspectedCard.title}
-                    onChange={(e) => patchCard(inspectedCard, { title: e.target.value })}
+                    key={`title-${inspectedCard.id}-v${inspectedCard.version}`}
+                    defaultValue={inspectedCard.title}
+                    onBlur={(e) => {
+                      const nextTitle = e.target.value.trim();
+                      if (nextTitle && nextTitle !== inspectedCard.title) {
+                        patchCard(inspectedCard, { title: nextTitle });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    }}
                     className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-muted">摘要</label>
+                  <label className="text-[11px] text-muted">摘要（失焦保存）</label>
                   <textarea
+                    key={`summary-${inspectedCard.id}-v${inspectedCard.version}`}
                     rows={3}
-                    value={inspectedCard.summary}
-                    onChange={(e) => patchCard(inspectedCard, { summary: e.target.value })}
+                    defaultValue={inspectedCard.summary}
+                    onBlur={(e) => {
+                      const nextSummary = e.target.value;
+                      if (nextSummary !== inspectedCard.summary) {
+                        patchCard(inspectedCard, { summary: nextSummary });
+                      }
+                    }}
                     className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
                   />
                 </div>
@@ -686,34 +711,60 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       </select>
                     ) : (
                       <input
-                        value={inspectedCard.customValues[field.key] ?? ''}
-                        onChange={(e) =>
-                          patchCard(inspectedCard, {
-                            customValues: {
-                              ...inspectedCard.customValues,
-                              [field.key]: e.target.value,
-                            },
-                          })
-                        }
+                        key={`field-${inspectedCard.id}-${field.key}-v${inspectedCard.version}`}
+                        defaultValue={inspectedCard.customValues[field.key] ?? ''}
+                        onBlur={(e) => {
+                          const nextVal = e.target.value;
+                          if (nextVal !== (inspectedCard.customValues[field.key] ?? '')) {
+                            patchCard(inspectedCard, {
+                              customValues: {
+                                ...inspectedCard.customValues,
+                                [field.key]: nextVal,
+                              },
+                            });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
                         className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
                       />
                     )}
                   </div>
                 ))}
 
-                {inspectedCard.assigneeNodeId && (
-                  <button
-                    onClick={() => {
-                      const target = inspectedCard.assigneeNodeId!;
-                      setInspectCardId(null);
-                      onJumpToNode(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-[12px] font-medium text-primary cursor-pointer"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    打开 {inspectedCard.assigneeNodeId} 窗口
-                  </button>
-                )}
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-hairline">
+                  {inspectedCard.assigneeNodeId ? (
+                    <button
+                      onClick={() => {
+                        const target = inspectedCard.assigneeNodeId!;
+                        setInspectCardId(null);
+                        onJumpToNode(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-[12px] font-medium text-primary cursor-pointer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      打开 {inspectedCard.assigneeNodeId} 窗口
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  {onDeleteCard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = inspectedCard.id;
+                        setInspectCardId(null);
+                        onDeleteCard(targetId);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除卡片
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="flex-1 overflow-auto bg-terminal p-5">

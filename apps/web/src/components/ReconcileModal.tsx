@@ -32,13 +32,13 @@ interface DisplayIssue {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  noop: '已对齐，无需变更',
+  none: '已对齐，无需变更',
   spawn: '在目标机器创建受管 hc 窗口并启动',
-  respawn: '原坐标重建退出窗口（Agent 节点执行 --resume）',
-  relabel: '热更新 hc terminal labels（零重启对齐）',
-  skip_offline: '远端机器离线，暂停变更（请先 hc machine login）',
-  skip_stopped: '已退出（未开启 --respawn-stopped，保持现状）',
-  warn_orphan: '存在重复孤立窗口，保留供人工确认',
+  resume: '原坐标重建退出窗口（Agent 节点执行 --resume 恢复会话）',
+  hot_label: '热更新 hc terminal labels（零重启对齐）',
+  cold_restart: '冷迁移重建（节点机器已变更，需显式确认后重建）',
+  prompt_login: '远端机器离线，暂停变更（请先执行 hc machine login）',
+  adopt_or_kill: '检测到重复孤立窗口，保留现场供人工确认（绝不静默 kill）',
 };
 
 export const ReconcileModal: React.FC<ReconcileModalProps> = ({
@@ -76,11 +76,22 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
 
   const nodeById = new Map(mission.nodes.map((n) => [n.id, n]));
 
+  const isActionableLiveEntry = (e: DaemonReconcileEntry): boolean => {
+    if (e.state === 'missing') return e.action === 'spawn';
+    if (e.state === 'stopped') return respawnStopped && (e.action === 'resume' || e.action === 'spawn');
+    if (e.state === 'drifted') return e.action === 'hot_label';
+    return false;
+  };
+
   const issues: DisplayIssue[] = liveMode && liveEntries
     ? liveEntries
         .filter((e) => e.state !== 'synced')
         .map((e) => {
           const n = nodeById.get(e.nodeId);
+          const plannedAction =
+            e.state === 'stopped' && !respawnStopped
+              ? '已退出（未勾选 --respawn-stopped，本次将跳过重建）'
+              : (ACTION_LABELS[e.action] ?? e.action);
           return {
             nodeId: e.nodeId,
             machine: n?.hc.machine ?? 'local',
@@ -89,13 +100,13 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               ? `${n.hc.machine} · ${n.hc.space}/${n.hc.tag} (parent=${n.parent ?? 'null'})`
               : e.nodeId,
             live: e.hcAddress ? `${e.hcAddress} · ${e.detail}` : e.detail,
-            plannedAction: ACTION_LABELS[e.action] ?? e.action,
+            plannedAction,
           };
         })
     : computeMissionReconcileIssues(mission.nodes);
 
   const actionableCount = liveMode && liveEntries
-    ? liveEntries.filter((e) => ['spawn', 'respawn', 'relabel'].includes(e.action)).length
+    ? liveEntries.filter(isActionableLiveEntry).length
     : issues.length;
 
   const hasOffline = issues.some((i) => i.state === 'machine_offline');

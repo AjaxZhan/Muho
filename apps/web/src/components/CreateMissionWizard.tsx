@@ -209,7 +209,12 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
   const nodesInvalid =
     draftNodes.length === 0 ||
-    draftNodes.some((n) => !n.id.trim() || duplicateNodeIds.has(n.id.trim()));
+    draftNodes.some(
+      (n) =>
+        !n.id.trim() ||
+        !/^[a-zA-Z0-9_-]+$/.test(n.id.trim()) ||
+        duplicateNodeIds.has(n.id.trim())
+    );
 
   const previewMission: Mission = useMemo(() => {
     const t = nowTimeStr();
@@ -362,18 +367,19 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   const addDraftNode = (isTerminal: boolean) => {
     const idx = draftNodes.length + 1;
     const candidateBase = isTerminal ? `term_runner_${idx}` : `agent_node_${idx}`;
+    const useLocal = liveMode || preset === 'local';
     setDraftNodes((prev) => [
       ...prev,
       {
         key: `dn-${Date.now()}-${idx}`,
         id: candidateBase,
-        description: isTerminal ? '远端纯 Terminal 日志与训练窗口' : '新增协同智能体节点',
+        description: isTerminal ? '受管纯 Terminal 日志与执行窗口' : '新增协同智能体节点',
         parent: prev[prev.length - 1]?.id ?? null,
-        machine: 'gpu1.tailnet',
+        machine: useLocal ? 'local' : 'gpu1.tailnet',
         space: sanitizedId || 'new-mission',
         tag: isTerminal ? 'runner' : `worker-${idx}`,
-        workspacePath: '/data/work/project',
-        isolation: isTerminal ? 'none' : 'git-worktree',
+        workspacePath: useLocal ? '.' : '/data/work/project',
+        isolation: isTerminal || useLocal ? 'none' : 'git-worktree',
         isTerminal,
         client: 'codex',
         role: isTerminal ? '' : '执行分配的子任务并向父节点汇报',

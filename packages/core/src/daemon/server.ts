@@ -55,6 +55,7 @@ type WsData =
       observe: boolean;
       history: number;
       attachStream?: HcAttachStream;
+      msgQueue?: Promise<void>;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -601,11 +602,13 @@ export class MuhoDaemon {
             }
           }
 
-          // Escalate machine_offline items to Priority Inbox
+          // Escalate machine_offline items to Priority Inbox, and auto-resolve them once synced
+          const openInbox = this.subs.listInbox(id);
           for (const entry of result.after) {
             if (entry.state === 'machine_offline') {
-              const open = this.subs.listInbox(id);
-              if (!open.some((it) => it.kind === 'machine_offline' && it.nodeId === entry.nodeId)) {
+              if (
+                !openInbox.some((it) => it.kind === 'machine_offline' && it.nodeId === entry.nodeId)
+              ) {
                 this.subs.createInboxItem({
                   missionId: id,
                   nodeId: entry.nodeId,
@@ -614,6 +617,18 @@ export class MuhoDaemon {
                   summary: entry.detail,
                   question: 'Authenticate or reconnect the remote machine, then re-run Reconcile.',
                 });
+              }
+            } else if (entry.state === 'synced') {
+              for (const it of openInbox) {
+                if (it.kind === 'machine_offline' && it.nodeId === entry.nodeId) {
+                  this.subs.resolveInboxItem({
+                    missionId: id,
+                    itemId: it.id,
+                    resolutionText:
+                      'Remote machine reconnected and node converged to synced via Reconcile.',
+                    actorNode: 'system:reconciler',
+                  });
+                }
               }
             }
           }
@@ -677,10 +692,11 @@ export class MuhoDaemon {
           );
         }
         try {
-          const body = (await c.req.json()) as { node?: NodeConfig; spawn?: boolean } & Record<
-            string,
-            unknown
-          >;
+          const body = (await c.req.json()) as {
+            node?: NodeConfig;
+            spawn?: boolean;
+            command?: string;
+          } & Record<string, unknown>;
           const node = NodeConfigSchema.parse(body.node ?? body);
           const current = this.store.readMissionYaml(id);
           if (current.nodes.length >= this.maxNodesPerMission) {
@@ -716,18 +732,73 @@ export class MuhoDaemon {
           });
 
           if (body.spawn) {
+            const effectiveWorkspaces: Record<string, string> = {};
+            for (const nr of this.store.listNodeRows(id)) {
+              if (nr.effectiveWorkspacePath) {
+                effectiveWorkspaces[nr.id] = nr.effectiveWorkspacePath;
+              }
+            }
+            if (node.workspace.isolation === 'git-worktree' && !effectiveWorkspaces[node.id]) {
+              try {
+                effectiveWorkspaces[node.id] = await ensureNodeWorktree({
+                  hc: this.hc,
+                  machine: node.hc.machine,
+                  repoPath: node.workspace.path,
+                  missionId: id,
+                  nodeId: node.id,
+                });
+              } catch {
+                effectiveWorkspaces[node.id] = node.workspace.path;
+              }
+            }
+
             const rec = await reconcileMission({
               missionId: id,
               desiredNodes: this.store.readMissionYaml(id).nodes,
               hc: this.hc,
+              effectiveWorkspaces,
               resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
             });
-            for (const act of rec.applied) {
-              this.store.patchNodeRuntime(id, act.nodeId, {
-                address: act.hcAddress,
-                effectiveWorkspacePath: act.effectiveWorkspacePath,
-                reconcileState: 'synced',
+            for (const entry of rec.after) {
+              if (entry.state === 'orphaned') continue;
+              const updatedNode = rec.updatedNodes.find((n) => n.id === entry.nodeId);
+              this.store.patchNodeRuntime(id, entry.nodeId, {
+                address: updatedNode?.hc.address ?? entry.hcAddress,
+                effectiveWorkspacePath: rec.effectiveWorkspaces[entry.nodeId],
+                reconcileState: entry.state,
               });
+            }
+            for (const act of rec.applied) {
+              if (act.action === 'spawn') {
+                const spawnedCfg = rec.updatedNodes.find((n) => n.id === act.nodeId);
+                if (spawnedCfg) {
+                  const snap = await this.turnDiff
+                    .captureBaseSnapshot({
+                      machine: spawnedCfg.hc.machine,
+                      workspacePath: act.effectiveWorkspacePath,
+                      missionId: id,
+                      nodeId: spawnedCfg.id,
+                    })
+                    .catch(() => null);
+                  if (snap) {
+                    this.store.patchNodeRuntime(id, spawnedCfg.id, { baseTreeRef: snap.ref });
+                  }
+                }
+                if (
+                  act.nodeId === node.id &&
+                  node.agent === null &&
+                  typeof body.command === 'string' &&
+                  body.command.trim().length > 0 &&
+                  act.hcAddress
+                ) {
+                  await this.hc
+                    .terminalSend({
+                      terminal: act.hcAddress,
+                      text: `${body.command.trim()}\n`,
+                    })
+                    .catch(() => null);
+                }
+              }
             }
           }
 
@@ -893,15 +964,33 @@ export class MuhoDaemon {
         if (!nodeRow) {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
-        const diff = await this.turnDiff.computeDiff({
-          machine: nodeRow.hcMachine,
-          workspacePath: nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath,
-          missionId: id,
-          nodeId: nid,
-          scope,
-          lastTurn: nodeRow.lastTurn,
-        });
-        return c.json(diff);
+        try {
+          const diff = await this.turnDiff.computeDiff({
+            machine: nodeRow.hcMachine,
+            workspacePath: nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath,
+            missionId: id,
+            nodeId: nid,
+            scope,
+            lastTurn: nodeRow.lastTurn,
+          });
+          return c.json(diff);
+        } catch (err) {
+          if (
+            err instanceof HcRpcError &&
+            (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+          ) {
+            return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
       });
 
       app.post(`${prefix}/missions/:id/nodes/:nid/diff-comments`, async (c) => {
@@ -2009,7 +2098,10 @@ export class MuhoDaemon {
         },
         message: (ws, message) => {
           if (ws.data.kind !== 'node_terminal') return;
-          void this.handleTerminalWsMessage(ws, message);
+          const prev = ws.data.msgQueue ?? Promise.resolve();
+          ws.data.msgQueue = prev
+            .then(() => this.handleTerminalWsMessage(ws, message))
+            .catch(() => {});
         },
         close: (ws) => {
           if (ws.data.kind === 'mission_events') {
@@ -2152,6 +2244,20 @@ export class MuhoDaemon {
         };
 
         if (cmd.type === 'takeover') {
+          if (typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
+            ws.data.cols = cmd.cols;
+            ws.data.rows = cmd.rows;
+          }
+          if (
+            !ws.data.observe &&
+            this.terminalControllers.get(key) === ws &&
+            ws.data.attachStream
+          ) {
+            if (typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
+              ws.data.attachStream.resize(cmd.cols, cmd.rows);
+            }
+            return;
+          }
           const prev = this.terminalControllers.get(key);
           if (prev && prev !== ws && prev.data.kind === 'node_terminal') {
             prev.data.observe = true;
@@ -2174,6 +2280,9 @@ export class MuhoDaemon {
         }
 
         if (cmd.type === 'release') {
+          if (ws.data.observe && this.terminalControllers.get(key) !== ws) {
+            return;
+          }
           if (this.terminalControllers.get(key) === ws) {
             this.terminalControllers.delete(key);
           }

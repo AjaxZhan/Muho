@@ -2,8 +2,8 @@ import { KanbanCard, Mission, MuhoNode, ReconcileState } from '../types/muho';
 
 export const GLOBAL_AGENTS_MD = `# Muho 工作环境
 你正运行在 **Muho** 跨机多智能体控制面中（Mission: \`$MUHO_MISSION\`，节点: \`$MUHO_NODE\`）。
-- 首次开始或需核对全局背景/节点树/参考位置时，调用 \`muho_context\`。
-- 跨节点通信、派发子节点、读写共享区/看板、请求人类决策，**必须使用 \`muho_*\` MCP 工具**（禁止直接执行 \`hc send\` / \`hc run\` 绕过审计；只读探测如 \`hc exec\` / \`hc read\` 允许使用）。
+- 首次开始或需核对全局背景/节点树/参考位置时，执行 \`muho context\`。
+- 跨节点通信、派发子节点、读写共享区/看板、请求人类决策，**必须使用统一 \`muho\` CLI**（禁止直接执行 \`hc send\` / \`hc run\` 绕过审计；只读探测如 \`hc exec\` / \`hc read\` 允许使用）。
 - 协作细则见全局 Skill：\`muho\`。`;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -14,25 +14,25 @@ description: Muho 跨机多智能体控制面协作协议。当你在 Muho 管�
 # Muho 多智能体协作协议
 
 ## 1. 上下文与共享区
-- 调用 \`muho_context\` 获取项目背景、\`knowledge\` 参考位置、完整节点树（含各节点 \`effective_workspace_path\`）与自身定位。
-- 业务规则与避坑经验见当前 Mission 的 \`AGENTS.md\`；远端节点通过 \`muho_shared_list/read/write/stage\` 读写 \`shared/\`。
+- 执行 \`muho context\` 获取项目背景、\`knowledge\` 参考位置、完整节点树（含各节点 \`effective_workspace_path\`）与自身定位。
+- 业务规则与避坑经验见当前 Mission 的 \`AGENTS.md\`；远端节点通过 \`muho shared ls/read/write/stage\` 读写 \`shared/\`。
 - 需要确认机器真实硬件/Conda 环境时，直接探测（本机命令或 \`hc exec\`），不要猜测。
 
 ## 2. 通信与汇报铁律
 1. **纵向汇报为主（发给 \`parent\`）**：
-   - 子任务完成、到达关键里程碑、或遇阻超出职责权限时，调用 \`muho_send_message(to=<parent>, content=..., expects_reply=...)\`。
+   - 子任务完成、到达关键里程碑、或遇阻超出职责权限时，执行 \`muho send <parent> "<content>"\`。
    - 单向进度汇报或收到通知后，**遵守 \`expects_reply=false\` 约定，禁止回复无意义的“收到/谢谢”**。
 2. **需要人类决策或验收时，显式触发 \`need_human\`**：
-   - 当你是根节点（或需用户拍板实验口径/确认写作方案/验收产出）时，**必须调用 \`muho_request_human(title, summary, question, options?)\`**，将决策卡片推送到用户 Web 工作台 Priority Inbox 并等待回复。
+   - 当你是根节点（或需用户拍板实验口径/确认写作方案/验收产出）时，**必须执行 \`muho ask-human --title ... --question ...\`**，将决策卡片推送到用户 Web 工作台 Priority Inbox 并等待回复。
 3. **横向协作按需**：
    - 仅存在明确横向依赖时（如 \`exp_manager\` 通知 \`writer\` 经验证的实验结论）才直连平级节点，禁止群聊广播。
 4. **公共状态进 \`shared/kanban/\`**：
-   - 认领任务、状态推进、绑定产出必须调用 \`muho_kanban_upsert\`；共享结论与数据写入 \`shared/\`。
+   - 认领任务、状态推进、绑定产出必须执行 \`muho kanban upsert\`；共享结论与数据写入 \`shared/\`。
 
 ## 3. 派生节点与独立验证
-- 需要并行或上下文隔离的子任务，调用 \`muho_delegate\` 创建受管子节点（按需 \`isolation: git-worktree\`）。
-- 需要后台常驻跑训练或看日志的纯终端，调用 \`muho_spawn_terminal\`（默认继承你的 \`effective_workspace_path\`）。
-- 关键实验完成后，管理者可派发独立验证节点核查代码改动、日志与指标（结合 \`muho_read_session\` 按 \`session_id\` 查证）。`;
+- 需要并行或上下文隔离的子任务，执行 \`muho delegate\` 创建受管子节点（按需 \`--worktree\`）。
+- 需要后台常驻跑训练或看日志的纯终端，执行 \`muho spawn-terminal\`（默认继承你的 \`effective_workspace_path\`）。
+- 关键实验完成后，管理者可派发独立验证节点核查代码改动、日志与指标（结合 \`muho session read <node>\` 按 \`session_id\` 查证）。`;
 
 export function generateMissionYaml(mission: Mission): string {
   const lines: string[] = [];
@@ -166,7 +166,7 @@ export function generateControlTree(mission: Mission): string {
     '├── AGENTS.md                       # 全局 Muho 行为规范（<18 行常驻核心）',
     '├── skills/',
     '│   └── muho/',
-    '│       └── SKILL.md                # 内置全局 Muho Skill（MCP + 协作原则）',
+    '│       └── SKILL.md                # 内置全局 Muho Skill（统一 muho CLI + 协作原则）',
     '└── missions/',
     `    └── ${mission.id}/`,
     '        ├── mission.yaml            # 跨机节点拓扑与共享知识声明（与 hc-core 对齐）',
@@ -181,7 +181,7 @@ export function generateControlTree(mission: Mission): string {
     lines.push(`        │   ${branch} ${sid}.jsonl`);
   });
 
-  lines.push('        └── shared/                 # 共享数据区（人机共用，经 MCP 沙箱读写）');
+  lines.push('        └── shared/                 # 共享数据区（人机共用，经 muho shared 沙箱读写）');
   lines.push('            ├── kanban/             # 1-Card-1-File 看板 + _schema.yaml');
   lines.push('            │   ├── _schema.yaml');
   lines.push(`            │   └── cards/ (${mission.kanbanCards.length} files)`);

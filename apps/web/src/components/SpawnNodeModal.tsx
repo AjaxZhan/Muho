@@ -7,41 +7,51 @@ interface SpawnNodeModalProps {
   missionId: string;
   existingNodes: MuhoNode[];
   defaultParentId: string | null;
+  liveMode?: boolean;
   onClose: () => void;
-  onSpawn: (node: MuhoNode) => void;
+  onSpawn: (node: MuhoNode, startupCommand?: string) => void;
 }
 
 export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   missionId,
   existingNodes,
   defaultParentId,
+  liveMode = false,
   onClose,
   onSpawn,
 }) => {
   const initialParent = existingNodes.find((n) => n.id === defaultParentId);
-  const [isTerminal, setIsTerminal] = useState(false);
+  const fallbackNode = initialParent ?? existingNodes[0];
+  const [isTerminal, setIsTerminal] = useState(liveMode);
   const [nodeId, setNodeId] = useState(
     defaultParentId
       ? `${defaultParentId}_sub${existingNodes.length + 1}`
       : `node_${existingNodes.length + 1}`
   );
-  const [description, setDescription] = useState('远端增量消融/日志观测子节点');
+  const [description, setDescription] = useState(
+    liveMode ? '受管协作子节点' : '远端增量消融/日志观测子节点'
+  );
   const [parent, setParent] = useState<string>(defaultParentId ?? '');
-  const [machine, setMachine] = useState(initialParent?.hc.machine ?? 'gpu1.tailnet');
+  const [machine, setMachine] = useState(
+    fallbackNode?.hc.machine ?? (liveMode ? 'local' : 'gpu1.tailnet')
+  );
   const [space, setSpace] = useState(missionId);
   const [tag, setTag] = useState(`sub-${existingNodes.length + 1}`);
   const [workspacePath, setWorkspacePath] = useState(
-    initialParent?.workspace.path ?? '/data/work/icse27-code'
+    fallbackNode?.workspace.path ?? (liveMode ? '.' : '/data/work/icse27-code')
   );
   const [inheritFromParent, setInheritFromParent] = useState(true);
   const [startupCommand, setStartupCommand] = useState('');
-  const [isolation, setIsolation] = useState<'none' | 'git-worktree'>('git-worktree');
+  const [isolation, setIsolation] = useState<'none' | 'git-worktree'>(
+    liveMode ? 'none' : 'git-worktree'
+  );
   const [client, setClient] = useState<HarnessClient>('codex');
   const [role, setRole] = useState('执行父节点委托的子任务并按需汇报结果');
 
   const selectedParentNode = existingNodes.find((n) => n.id === parent) ?? null;
   const cleanId = nodeId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   const isDuplicateId = existingNodes.some((n) => n.id === cleanId);
+  const isRoleMissing = !isTerminal && !role.trim();
 
   const computedEffectivePath = (() => {
     const base = workspacePath.trim() || '/data/work/icse27-code';
@@ -56,7 +66,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cleanId || isDuplicateId) return;
+    if (!cleanId || isDuplicateId || isRoleMissing) return;
     const t = nowTimeStr();
     const paneId = `t${10 + existingNodes.length}`;
     const sessionId = `${client.slice(0, 3)}_${cleanId.slice(0, 4)}${Math.floor(
@@ -162,7 +172,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           ],
     };
 
-    onSpawn(newNode);
+    onSpawn(newNode, startupCommand.trim() || undefined);
   };
 
   return (
@@ -388,7 +398,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={!cleanId || isDuplicateId}
+            disabled={!cleanId || isDuplicateId || isRoleMissing}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-[12px] font-medium text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />

@@ -283,7 +283,7 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
       );
       expect(commentRes.status).toBe(202);
 
-      await fetch(`${base}/api/ui/missions/icse27-rebuttal/agents-md`, {
+      const agentsRes = await fetch(`${base}/api/ui/missions/icse27-rebuttal/agents-md`, {
         method: 'PUT',
         headers: uiHeaders,
         body: JSON.stringify({
@@ -291,6 +291,16 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
           broadcast: true,
         }),
       });
+      expect(agentsRes.status).toBe(200);
+      const allMsgsAfterBroadcast = daemon.delivery.listMessages('icse27-rebuttal', 100);
+      expect(
+        allMsgsAfterBroadcast.some((m) => m.toNode === 'writer' && m.body.includes('AGENTS.md')),
+      ).toBe(true);
+      expect(
+        allMsgsAfterBroadcast.some(
+          (m) => m.toNode === 'exp_runner_r2' && m.body.includes('AGENTS.md'),
+        ),
+      ).toBe(false);
 
       const resolveRes = await fetch(
         `${base}/api/ui/missions/icse27-rebuttal/inbox/${inboxId}/resolve`,
@@ -312,7 +322,7 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
       });
       expect(kbDone.status).toBe(200);
 
-      // Simulate writer is `working` -> message queues safely; then finishes to `done` -> coalesced delivery!
+      // Simulate writer is `working` -> 2+ messages queue safely; then finishes to `done` -> coalesced <muho_inbox> delivery!
       const writerRow = daemon.store.getNodeRow('icse27-rebuttal', 'writer');
       const writerTerm = await hc.terminalGet(writerRow?.hcAddress as string);
       writerTerm.status = { state: 'working' };
@@ -321,13 +331,24 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
         to: 'writer',
         content: 'R2 verified in shared/r2_results.md, ready for Section 4.3.',
       });
+      await agentPost(expMgrTok, '/api/agent/send', {
+        to: 'writer',
+        content: 'Please also cite Table 4 latency reduction in the rebuttal letter.',
+      });
       const deferredFlush = await daemon.delivery.flushTarget('icse27-rebuttal', 'writer');
       expect(deferredFlush.status).toBe('deferred');
 
       writerTerm.status = { state: 'done' };
       const deliveredFlush = await daemon.delivery.flushTarget('icse27-rebuttal', 'writer');
       expect(deliveredFlush.status).toBe('delivered');
-      expect(hc.sentMessages.some((m) => m.text.includes('shared/r2_results.md'))).toBe(true);
+      expect(
+        hc.sentMessages.some(
+          (m) =>
+            m.text.includes('<muho_inbox') &&
+            m.text.includes('shared/r2_results.md') &&
+            m.text.includes('Table 4 latency reduction'),
+        ),
+      ).toBe(true);
 
       // =========================================================================
       // STAGE 6: Kill exp_executor_r2 -> Reconcile one-click respawn with --resume + full Audit replay
@@ -347,11 +368,17 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
         { method: 'POST', headers: uiHeaders },
       );
       const healJson = (await recHeal.json()) as {
-        applied: Array<{ nodeId: string; action: string }>;
+        applied: Array<{ nodeId: string; action: string; hcAddress: string }>;
         after: Array<{ nodeId: string; state: string }>;
       };
-      expect(healJson.applied.find((a) => a.nodeId === 'exp_executor_r2')?.action).toBe('resume');
+      const resumed = healJson.applied.find((a) => a.nodeId === 'exp_executor_r2');
+      expect(resumed?.action).toBe('resume');
       expect(healJson.after.find((e) => e.nodeId === 'exp_executor_r2')?.state).toBe('synced');
+      const newR2Argv = hc.getTerminalArgv(resumed?.hcAddress as string);
+      expect(newR2Argv).toContain('codex');
+      expect(newR2Argv).toContain('--no-daemon');
+      expect(newR2Argv).toContain('resume');
+      expect(newR2Argv).toContain('sess-r2-01');
 
       // Full Audit Ledger check
       const eventsRes = await fetch(`${base}/api/ui/missions/icse27-rebuttal/events?limit=200`, {

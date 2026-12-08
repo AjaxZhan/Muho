@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
 import {
   AuditEvent,
@@ -61,6 +61,9 @@ export const App: React.FC = () => {
   const [diffRefreshTick, setDiffRefreshTick] = useState(0);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
+  const missionsRef = useRef<Mission[]>(missions);
+  missionsRef.current = missions;
+  const refreshSeqRef = useRef(0);
 
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
@@ -104,10 +107,15 @@ export const App: React.FC = () => {
     []
   );
 
-  // Refresh a single Mission snapshot from the real Central Daemon
+  // Refresh a single Mission snapshot from the real Central Daemon (sequenced to prevent out-of-order overwrites)
   const refreshActiveMissionFromDaemon = useCallback(async (missionId: string) => {
+    const seq = ++refreshSeqRef.current;
     try {
-      const { mission: latest } = await daemonApi.getMission(missionId);
+      const { mission: latest, machines } = await daemonApi.getMission(missionId);
+      if (seq < refreshSeqRef.current) return;
+      if (machines.length > 0) {
+        setDaemonHealth((prev) => (prev ? { ...prev, machines } : prev));
+      }
       setMissions((prev) => {
         const exists = prev.some((m) => m.id === missionId);
         if (!exists) return [latest, ...prev];
@@ -137,13 +145,18 @@ export const App: React.FC = () => {
   // Connect / reconnect to local Central Daemon (auto-exchanges ?bootstrap=<code> for HttpOnly cookie)
   const connectToDaemon = useCallback(
     async (silent = false, manualBootstrapCode?: string) => {
+      let urlBootstrapFailed = false;
       try {
         const params = new URLSearchParams(window.location.search);
-        const bootCode = manualBootstrapCode ?? params.get('bootstrap');
+        const urlBootCode = params.get('bootstrap');
+        const bootCode = manualBootstrapCode ?? urlBootCode;
         if (bootCode) {
           const ok = await daemonApi.exchangeBootstrap(bootCode);
-          if (!ok && manualBootstrapCode) {
-            throw new Error('一次性登录码无效或已过期，请从 `muho serve` 输出重新复制');
+          if (!ok) {
+            if (manualBootstrapCode) {
+              throw new Error('一次性登录码无效或已过期，请从 `muho serve` 输出重新复制');
+            }
+            urlBootstrapFailed = true;
           }
           if (params.has('bootstrap')) {
             params.delete('bootstrap');
@@ -154,7 +167,7 @@ export const App: React.FC = () => {
 
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
-        const liveMissions = await daemonApi.listMissions();
+        const liveMissions = await daemonApi.listMissions(missionsRef.current);
         setDaemonHealth(health);
         setDaemonConnected(true);
         if (liveMissions.length > 0) {
@@ -184,7 +197,13 @@ export const App: React.FC = () => {
       } catch (err) {
         setDaemonConnected(false);
         setDaemonHealth(null);
-        if (!silent) {
+        if (urlBootstrapFailed) {
+          pushToast({
+            tone: 'warning',
+            title: '一次性登录链接已过期或无效',
+            description: '请重新从终端 `muho serve` 输出复制最新链接，或点击右上角 Demo 粘贴登录码',
+          });
+        } else if (!silent) {
           pushToast({
             tone: 'info',
             title: manualBootstrapCode
@@ -207,31 +226,58 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon
+  // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
     if (!daemonConnected || !activeMission?.id) return;
     let closed = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
+    let debounceTimer: number | null = null;
+    let retryCount = 0;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void refreshActiveMissionFromDaemon(activeMission.id);
+      }, 120);
+    };
 
     const openWs = () => {
       if (closed) return;
       ws = new WebSocket(
         buildWebSocketUrl(`/ws/missions/${encodeURIComponent(activeMission.id)}/events`)
       );
-      ws.onmessage = () => {
-        void refreshActiveMissionFromDaemon(activeMission.id);
+      ws.onopen = () => {
+        retryCount = 0;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as { type?: string };
+          if (parsed.type === 'connected') return;
+        } catch {
+          // Non-JSON event still triggers refresh
+        }
+        scheduleRefresh();
       };
       ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = window.setTimeout(openWs, 2000);
+        if (closed) return;
+        retryCount += 1;
+        if (retryCount >= 4) {
+          void daemonApi.checkHealth().catch(() => {
+            setDaemonConnected(false);
+            setDaemonHealth(null);
+          });
         }
+        const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
+        reconnectTimer = window.setTimeout(openWs, delayMs);
       };
     };
     openWs();
 
     return () => {
       closed = true;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
@@ -305,7 +351,12 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (Cmd+K, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      const targetEl = e.target as HTMLElement | null;
+      const inXterm = Boolean(targetEl?.classList?.contains('xterm-helper-textarea'));
+      if (
+        e.key.toLowerCase() === 'k' &&
+        (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
+      ) {
         e.preventDefault();
         setShowCommandPalette((v) => !v);
         return;
@@ -384,8 +435,9 @@ export const App: React.FC = () => {
     closeAllOverlays();
     if (daemonConnected) {
       void (async () => {
+        let created: Mission | null = null;
         try {
-          const created = await daemonApi.createMission(newMission);
+          created = await daemonApi.createMission(newMission);
           await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
           const { mission: synced } = await daemonApi.getMission(created.id);
           setMissions((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
@@ -402,9 +454,14 @@ export const App: React.FC = () => {
             description: `已落盘 mission.yaml 并启动 ${synced.nodes.length} 个受管节点`,
           });
         } catch (err) {
+          if (created) {
+            await refreshActiveMissionFromDaemon(created.id);
+            setActiveMissionId(created.id);
+            setActiveView('console');
+          }
           pushToast({
             tone: 'warning',
-            title: '创建 Mission 失败',
+            title: created ? `Mission ${created.id} 已创建，但 Reconcile 部分失败` : '创建 Mission 失败',
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -626,12 +683,40 @@ export const App: React.FC = () => {
     [daemonConnected, pushToast, refreshActiveMissionFromDaemon]
   );
 
-  // Meta-Agent (Codex) interactive command handler — live updates topology & activity bubbles
+  // Meta-Agent (Codex) interactive command handler — routes to real Daemon APIs in Live mode
   const handleRunMetaPrompt = useCallback(
     (prompt: string) => {
       const missionId = activeMission.id;
-      const t = nowTimeStr();
       const lower = prompt.toLowerCase();
+      if (daemonConnected) {
+        if (lower.includes('reconcile') || lower.includes('对齐') || lower.includes('恢复')) {
+          executeReconcileForMission(missionId, { respawnStopped: true });
+          return;
+        }
+        if (lower.includes('sync') || lower.includes('同步') || lower.includes('agents')) {
+          void (async () => {
+            try {
+              await daemonApi.syncMission(missionId);
+              await refreshActiveMissionFromDaemon(missionId);
+              pushToast({
+                tone: 'success',
+                title: '已同步 AGENTS.md 与全局 Muho Skill',
+                description: `已推送至 Mission ${missionId} 所有机器`,
+              });
+            } catch (err) {
+              pushToast({
+                tone: 'warning',
+                title: '同步失败',
+                description: err instanceof Error ? err.message : String(err),
+              });
+            }
+          })();
+          return;
+        }
+        setSpawnParentId(selectedNodeId || null);
+        return;
+      }
+      const t = nowTimeStr();
 
       const baseLines =
         activeMission.metaAgent?.terminalLines ?? buildDefaultMetaLines(activeMission);
@@ -897,7 +982,15 @@ export const App: React.FC = () => {
         },
       ]);
     },
-    [activeMission, updateMissionById, executeReconcileForMission, pushToast]
+    [
+      activeMission,
+      daemonConnected,
+      selectedNodeId,
+      updateMissionById,
+      executeReconcileForMission,
+      refreshActiveMissionFromDaemon,
+      pushToast,
+    ]
   );
 
   // Multi-state drift simulation (stopped | drifted | machine_offline)
@@ -1515,21 +1608,24 @@ export const App: React.FC = () => {
   };
 
   // Spawn a child node dynamically
-  const handleSpawnNode = (newNode: MuhoNode) => {
+  const handleSpawnNode = (newNode: MuhoNode, startupCommand?: string) => {
     const missionId = activeMission.id;
     if (daemonConnected) {
       void (async () => {
         try {
-          await daemonApi.addNode(missionId, newNode, true);
+          const res = await daemonApi.addNode(missionId, newNode, true, startupCommand);
           await refreshActiveMissionFromDaemon(missionId);
           setSpawnParentId(undefined);
           setSelectedNodeId(newNode.id);
           setActivePane(newNode.id);
           setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+          const offline = res.node?.reconcileState === 'machine_offline';
           pushToast({
-            tone: 'success',
-            title: `已派生并拉起节点 ${newNode.id}`,
-            description: `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
+            tone: offline ? 'warning' : 'success',
+            title: offline ? `节点 ${newNode.id} 已写入配置，但目标机器离线` : `已派生并拉起节点 ${newNode.id}`,
+            description: offline
+              ? `请先执行 hc machine login ${newNode.hc.machine}，再点击 Reconcile 拉起`
+              : `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
           });
         } catch (err) {
           pushToast({
@@ -1712,13 +1808,25 @@ export const App: React.FC = () => {
     if (daemonConnected) {
       void (async () => {
         try {
+          const nextFields: Record<string, unknown> | undefined =
+            patch.customValues !== undefined || patch.summary !== undefined
+              ? {
+                  ...(existing?.customValues ?? {}),
+                  ...(patch.customValues ?? {}),
+                  ...(patch.summary !== undefined
+                    ? { summary: patch.summary }
+                    : existing?.summary
+                      ? { summary: existing.summary }
+                      : {}),
+                }
+              : undefined;
           await daemonApi.upsertKanbanCard(missionId, {
             id: cardId,
             title: patch.title,
             status: patch.status,
             priority: patch.priority,
             assignee_node: patch.assigneeNodeId,
-            fields: patch.customValues,
+            fields: nextFields,
             version: existing?.version,
           });
           await refreshActiveMissionFromDaemon(missionId);
@@ -1782,7 +1890,10 @@ export const App: React.FC = () => {
             status: card.status,
             priority: card.priority,
             assignee_node: card.assigneeNodeId,
-            fields: card.customValues,
+            fields: {
+              ...card.customValues,
+              ...(card.summary ? { summary: card.summary } : {}),
+            },
           });
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
@@ -1829,6 +1940,33 @@ export const App: React.FC = () => {
       title: `已新增看板任务 ${card.id}`,
       description: `已写入 shared/kanban/cards/${card.id}.yaml`,
     });
+  };
+
+  const handleDeleteCard = (cardId: string) => {
+    const missionId = activeMission.id;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.deleteKanbanCard(missionId, cardId);
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'info',
+            title: `已删除看板卡片 ${cardId}`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: `删除看板卡片 ${cardId} 失败`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      kanbanCards: m.kanbanCards.filter((c) => c.id !== cardId),
+    }));
   };
 
   const handleAddField = (field: KanbanField) => {
@@ -2262,6 +2400,7 @@ export const App: React.FC = () => {
                   mission={activeMission}
                   onUpdateCard={handleUpdateCard}
                   onCreateCard={handleCreateCard}
+                  onDeleteCard={handleDeleteCard}
                   onAddField={handleAddField}
                   onJumpToNode={handleJumpToNode}
                 />
@@ -2367,6 +2506,7 @@ export const App: React.FC = () => {
           missionId={activeMission.id}
           existingNodes={activeMission.nodes}
           defaultParentId={spawnParentId}
+          liveMode={daemonConnected}
           onClose={() => setSpawnParentId(undefined)}
           onSpawn={handleSpawnNode}
         />

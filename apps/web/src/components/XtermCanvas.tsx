@@ -349,6 +349,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
+  const serverObserveRef = useRef<boolean>(true);
   const inputBufferRef = useRef<string>('');
   const renderStateRef = useRef<{
     nodeId: string;
@@ -395,13 +397,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         const ws = wsRef.current;
         const term = termRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        if (latestRef.current.readOnly) {
-          ws.send(JSON.stringify({ type: 'takeover' }));
-          if (term) {
-            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-          }
+        if (serverObserveRef.current) {
+          serverObserveRef.current = false;
+          ws.send(
+            JSON.stringify({
+              type: 'takeover',
+              cols: term?.cols,
+              rows: term?.rows,
+            })
+          );
           latestRef.current.onModeSync?.(false);
         }
+        // Daemon serializes per-socket WS messages so `input` runs cleanly after `takeover` re-attach finishes
         ws.send(JSON.stringify({ type: 'input', data }));
         return true;
       },
@@ -594,6 +601,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const ws = new WebSocket(fullUrl);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
+    serverObserveRef.current = true;
 
     ws.onopen = () => {
       latestRef.current.onWsStatusChange?.('connected');
@@ -617,9 +625,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           if (msg.type === 'attached') {
             term.reset();
             if (typeof msg.observe === 'boolean') {
+              serverObserveRef.current = msg.observe;
               latestRef.current.onModeSync?.(msg.observe);
             }
           } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
+            serverObserveRef.current = msg.observe;
             latestRef.current.onModeSync?.(msg.observe);
           } else if (msg.type === 'resize' && msg.cols && msg.rows) {
             term.resize(msg.cols, msg.rows);
@@ -658,14 +668,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const ws = wsRef.current;
     const term = termRef.current;
     if (!liveWsUrl || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (readOnly === serverObserveRef.current) return;
+    serverObserveRef.current = readOnly;
     if (readOnly) {
       ws.send(JSON.stringify({ type: 'release' }));
     } else {
-      ws.send(JSON.stringify({ type: 'takeover' }));
-      if (term) {
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        term.focus();
-      }
+      ws.send(
+        JSON.stringify({
+          type: 'takeover',
+          cols: term?.cols,
+          rows: term?.rows,
+        })
+      );
+      term?.focus();
     }
   }, [readOnly, liveWsUrl]);
 

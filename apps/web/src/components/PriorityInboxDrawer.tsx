@@ -10,6 +10,8 @@ import {
   BookOpen,
   WifiOff,
   Terminal,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { InboxItem, InboxQuickAction, Mission } from '../types/muho';
 
@@ -35,6 +37,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
 }) => {
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [openCustomId, setOpenCustomId] = useState<string | null>(null);
+  const [copiedLoginCmd, setCopiedLoginCmd] = useState<string | null>(null);
 
   const pendingItems = mission.inboxItems.filter((i) => !i.resolved);
   const resolvedItems = mission.inboxItems.filter((i) => i.resolved);
@@ -198,6 +201,37 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           {act.label}
                         </button>
                       ))}
+
+                      {isMachineOffline && item.quickActions.some((a) => a.machineLoginTarget) && (
+                        (() => {
+                          const targetMachine = item.quickActions.find((a) => a.machineLoginTarget)?.machineLoginTarget;
+                          if (!targetMachine) return null;
+                          const loginCmd = `hc machine login ${targetMachine}`;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(loginCmd);
+                                setCopiedLoginCmd(loginCmd);
+                                window.setTimeout(() => setCopiedLoginCmd(null), 1500);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 font-mono-code text-[11.5px] text-primary hover:bg-elevated cursor-pointer"
+                            >
+                              {copiedLoginCmd === loginCmd ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                  已复制命令
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5 text-muted" />
+                                  {loginCmd}
+                                </>
+                              )}
+                            </button>
+                          );
+                        })()
+                      )}
 
                       {!isMachineOffline && (
                         <button

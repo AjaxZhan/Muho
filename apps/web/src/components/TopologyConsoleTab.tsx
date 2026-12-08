@@ -664,10 +664,12 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 <MetaAgentPane
                   mission={mission}
                   theme={theme}
+                  liveMode={liveMode}
                   splitTopology={splitTopologyInMeta}
                   onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
                   onRunMetaPrompt={onRunMetaPrompt}
                   onOpenMissionTree={onOpenMissionTree}
+                  onOpenSpawnModal={() => onOpenSpawnModal(selectedNodeId || null)}
                 />
               </div>
             </div>
@@ -675,10 +677,12 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             <MetaAgentPane
               mission={mission}
               theme={theme}
+              liveMode={liveMode}
               splitTopology={splitTopologyInMeta}
               onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
               onRunMetaPrompt={onRunMetaPrompt}
               onOpenMissionTree={onOpenMissionTree}
+              onOpenSpawnModal={() => onOpenSpawnModal(selectedNodeId || null)}
             />
           )
         ) : activeNode ? (

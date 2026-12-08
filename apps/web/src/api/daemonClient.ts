@@ -243,7 +243,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
       fileStatus,
       additions,
       deletions,
-      summary: `${fileStatus === 'added' || fileStatus === 'untracked' ? '新增文件' : '修改文件'} (+${additions} / -${deletions})`,
+      summary: `${st === 'D' ? '删除文件' : fileStatus === 'added' || fileStatus === 'untracked' ? '新增文件' : '修改文件'} (+${additions} / -${deletions})`,
       lines,
     });
   }
@@ -389,51 +389,76 @@ export function mapDaemonSnapshotToMission(
     options: f.values,
   }));
 
-  const kanbanCards: KanbanCard[] = snap.kanban.cards.map((c) => ({
-    id: c.id,
-    title: c.title,
-    status: (['todo', 'running', 'review', 'done'].includes(c.status)
-      ? c.status
-      : 'todo') as KanbanStatus,
-    priority: c.priority,
-    assigneeNodeId: c.assignee_node,
-    summary: c.artifacts.length > 0 ? `Artifacts: ${c.artifacts.join(', ')}` : '',
-    updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
-    version: c.version,
-    customValues: Object.fromEntries(
-      Object.entries(c.fields ?? {}).map(([k, v]) => [k, String(v ?? '')]),
-    ),
-  }));
+  const kanbanCards: KanbanCard[] = snap.kanban.cards.map((c) => {
+    const rawFields = c.fields ?? {};
+    const fieldSummary =
+      typeof rawFields.summary === 'string' && rawFields.summary.trim().length > 0
+        ? rawFields.summary
+        : '';
+    return {
+      id: c.id,
+      title: c.title,
+      status: (['todo', 'running', 'review', 'done'].includes(c.status)
+        ? c.status
+        : 'todo') as KanbanStatus,
+      priority: c.priority,
+      assigneeNodeId: c.assignee_node,
+      summary:
+        fieldSummary || (c.artifacts.length > 0 ? `Artifacts: ${c.artifacts.join(', ')}` : ''),
+      updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
+      version: c.version,
+      customValues: Object.fromEntries(
+        Object.entries(rawFields)
+          .filter(([k]) => k !== 'summary')
+          .map(([k, v]) => [k, String(v ?? '')]),
+      ),
+    };
+  });
 
-  const inboxItems: InboxItem[] = snap.inbox.map((it) => ({
-    id: it.id,
-    nodeId: it.nodeId ?? snap.nodes[0]?.id ?? 'mission',
-    kind:
-      it.kind === 'machine_offline' || it.kind === 'drift' ? it.kind : 'need_human',
-    title: it.title,
-    summary: it.summary || it.question,
-    detail: it.question || it.summary,
-    severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
-    timestamp: fmtClock(it.createdAt),
-    resolved: it.status === 'resolved',
-    resolvedNote: it.resolutionText ?? undefined,
-    quickActions:
-      it.options.length > 0
-        ? it.options.map((opt, idx) => ({
-            id: `opt-${idx}`,
-            label: opt,
-            primary: idx === 0,
-            replyText: opt,
-          }))
-        : [
-            {
-              id: 'approve',
-              label: '确认继续',
-              primary: true,
-              replyText: '已确认，请继续执行。',
-            },
-          ],
-  }));
+  const nodeMachineById = new Map(snap.nodes.map((n) => [n.id, n.hc.machine]));
+  const inboxItems: InboxItem[] = snap.inbox.map((it) => {
+    const targetNodeId = it.nodeId ?? snap.nodes[0]?.id ?? 'mission';
+    const offlineMachine = it.kind === 'machine_offline' ? nodeMachineById.get(targetNodeId) : undefined;
+    return {
+      id: it.id,
+      nodeId: targetNodeId,
+      kind:
+        it.kind === 'machine_offline' || it.kind === 'drift' ? it.kind : 'need_human',
+      title: it.title,
+      summary: it.summary || it.question,
+      detail: it.question || it.summary,
+      severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
+      timestamp: fmtClock(it.createdAt),
+      resolved: it.status === 'resolved',
+      resolvedNote: it.resolutionText ?? undefined,
+      quickActions:
+        it.kind === 'machine_offline'
+          ? [
+              {
+                id: 'reconcile-offline',
+                label: '重新检测并 Reconcile',
+                primary: true,
+                replyText: '',
+                machineLoginTarget: offlineMachine ?? targetNodeId,
+              },
+            ]
+          : it.options.length > 0
+            ? it.options.map((opt, idx) => ({
+                id: `opt-${idx}`,
+                label: opt,
+                primary: idx === 0,
+                replyText: opt,
+              }))
+            : [
+                {
+                  id: 'approve',
+                  label: '确认继续',
+                  primary: true,
+                  replyText: '已确认，请继续执行。',
+                },
+              ],
+    };
+  });
 
   const auditEvents: AuditEvent[] = snap.events.map((ev) => {
     let payload: Record<string, unknown> = {};
@@ -597,11 +622,17 @@ export const daemonApi = {
     );
   },
 
-  addNode(missionId: string, node: MuhoNode, spawn = true): Promise<unknown> {
+  addNode(
+    missionId: string,
+    node: MuhoNode,
+    spawn = true,
+    command?: string,
+  ): Promise<{ ok: boolean; node?: { reconcileState?: ReconcileState; hcAddress?: string | null } }> {
     return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/nodes`, {
       method: 'POST',
       body: JSON.stringify({
         spawn,
+        ...(command ? { command } : {}),
         node: {
           id: node.id,
           description: node.description,
@@ -627,6 +658,13 @@ export const daemonApi = {
             : null,
         },
       }),
+    });
+  },
+
+  syncMission(missionId: string): Promise<{ ok: boolean }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/sync`, {
+      method: 'POST',
+      body: '{}',
     });
   },
 
@@ -706,6 +744,13 @@ export const daemonApi = {
       method: 'POST',
       body: JSON.stringify(card),
     });
+  },
+
+  deleteKanbanCard(missionId: string, cardId: string): Promise<{ ok: boolean }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards/${encodeURIComponent(cardId)}`,
+      { method: 'DELETE' },
+    );
   },
 
   addKanbanField(

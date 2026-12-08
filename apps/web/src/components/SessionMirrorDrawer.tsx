@@ -80,7 +80,12 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-canvas">
-          {node.sessionMirror.length === 0 ? (
+          {loading && node.sessionMirror.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-surface p-8 text-center gap-2 text-[12.5px] text-secondary">
+              <RefreshCw className="h-5 w-5 animate-spin text-violet-500" />
+              <span>正在同步 sessions/*.jsonl 增量镜像…</span>
+            </div>
+          ) : node.sessionMirror.length === 0 ? (
             <div className="rounded-xl border border-hairline bg-surface p-6 text-center text-[12.5px] text-secondary">
               当前节点尚无增量会话镜像记录。
             </div>

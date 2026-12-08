@@ -413,6 +413,10 @@ export class MockHcClient implements HcClient {
     return { bytes: bytes.byteLength, path: params.path };
   }
 
+  getTerminalArgv(address: string): string[] | undefined {
+    return this.terminals.get(address)?.argv;
+  }
+
   async close(): Promise<void> {
     for (const sub of this.subscriptions) {
       sub.close();
