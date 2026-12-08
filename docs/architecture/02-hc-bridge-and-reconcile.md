@@ -11,14 +11,17 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 本模块基于实机 **`hc 0.1.23`（OpenRPC 1.3.2，36 个原生方法）** 制定。
 
 ## 1. Framed 长连接与 `CREDIT` 流控（`packages/hc-client`）
-1. **握手与帧复用**：Daemon 拉起 `hc connect` 子进程，发送 `hello({ framed: true, features: [...] })` 进入二进制帧复用模式（`DATA`、`RESIZE`、`FOCUS`、`FACTS`、`CREDIT`、`CLOSE`、`AUTOMATIC_INPUT`）。
+1. **握手与帧复用**：Daemon 拉起 `hc connect` 子进程，先以行分隔 JSON-RPC 发送 `hello({ framed: true, generation: 1, features: [...] })` 进入二进制帧复用模式。每帧采用 **9 字节小端帧头** `[channel: u32 LE][kind: u8][len: u32 LE]` + `payload`：
+   - `kind = 0 (DATA)`：`channel 0` 为单帧完整 JSON-RPC 2.0 消息（不含末尾 `\n`）；`events.subscribe` 通道为 `\n` 分隔 JSON-RPC 通知行；`terminal.attach` 通道为原始 PTY 字节流。
+   - `kind = 1 (CREDIT)`：`u32 LE` 已消费字节数；`kind = 2 (CLOSE)`：关闭通道（core 下行可携带 JSON reason）；`kind = 3 (RESIZE)`：`u16 LE cols + u16 LE rows`；`kind = 4 (FOCUS)`：`u8 (0 | 1)`；`kind = 5 (FACTS)`：JSON 显示属性；`kind = 6 (AUTOMATIC_INPUT)`：终端自动应答字节（仅当 `AttachResult.automatic_input === true` 时使用，否则回退 `DATA`）。
 2. **`CREDIT` 自动补给环**：`terminal.attach` 与 `events.subscribe` 返回 `channel: uint32` 并受 `CREDIT` 窗口控制。客户端为每个 channel 维护 `256 KiB` 窗口，消费达 50% 立即回发 `CREDIT`；浏览器 WebSocket 消费慢时暂停补给实施背压，防止 OOM 或流卡死。
 3. **重连监督与 `seq` 去重**：`hc connect` 断连后指数退避重启并重新 `events.subscribe`（活跃 PTY 以 `resumed: true` 重连）；收到 `missed` 通知时用随附 snapshot 替换内存表并丢弃 `seq <= snapshot.seq` 的旧事件。
+4. **实机线协议对齐**：`file.write` 底层 `data` 必须为 base64（TypeScript 客户端层默认接受 UTF-8 字符串或 `Uint8Array` 并透明编码）；`terminal.run` 初始尺寸序列化为 `size: { cols, rows }` 且 `on === "local"` 时省略 `on`；`terminal.send` 省略 `caller` 且其返回的 `SendResult.status` 为状态词字符串（`HcNodeStatus | null`）；所有结构化错误通过 `HcRpcError.kind`（映射 `error.data.kind`）暴露。
 
 ## 2. 受管节点启动契约与标签体系
 - **核心启动参数**：`no_notify: true`（关闭裸父通知）、`outlive_parent: true`（父重启不杀子）、`keep: true`（OSC 7577 断线原地恢复）、`on: machine`（`local` 时省略）。
-- **逻辑父节点真值**：`hc` 原生 `Terminal.parent` 仅在启动时写入不可变，故以 `muho.parent=<parent_node_id>` label（可经 `terminal.label` 热更新）+ SQLite/`mission.yaml` 为唯一真值。
-- **标准 Labels**：`muho.managed=1`、`muho.mission=<id>`、`muho.node=<nid>`、`muho.parent=<pid>`、`muho.space=<space>`、`muho.tag=<tag>`、`where=<space> / <tag>:<nid>`。
+- **逻辑父节点真值**：`hc` 原生 `Terminal.parent` 仅在启动时写入不可变，故以 `muho.parent=<parent_node_id>` label（可经 `terminal.label` 热更新；根节点在 `terminal.run` 时省略，热更新为根节点时传 `muho.parent=""` 触发删除）+ SQLite/`mission.yaml` 为唯一真值。
+- **标准 Labels**：`muho.managed=1`、`muho.mission=<id>`、`muho.node=<nid>`、`muho.parent=<pid>`（非根时）、`muho.space=<space>`、`muho.tag=<tag>`、`where=<space> / <tag>:<nid>`。
 
 ## 3. Worktree 生命周期与子节点路径继承
 - 节点开启 `isolation: git-worktree` 时，经 `hc machine.exec` 在 `<repo>/.muho-worktrees/<mission_id>/<node_id>` 创建独立 worktree（并登记 `.git/info/exclude` 防污染 `git status`），持久化为 **`effective_workspace_path`**。
