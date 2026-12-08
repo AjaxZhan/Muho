@@ -1,6 +1,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
-import type { HcAttachStream, HcClient, HcEventSubscription, HcTerminal } from '@muho/hc-client';
+import { extname, join, resolve, sep } from 'node:path';
+import {
+  type HcAttachStream,
+  type HcClient,
+  type HcEventSubscription,
+  HcRpcError,
+  type HcTerminal,
+} from '@muho/hc-client';
 import {
   type MissionFile,
   MissionFileSchema,
@@ -14,13 +20,13 @@ import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../co
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
-import { evaluatePreToolUseCommand } from '../harnesses/codex-assets.ts';
+import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
 import { CodexAdapter, TerminalAdapter } from '../harnesses/index.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { buildManagedLabels, reconcileMission } from '../reconciler.ts';
 import { KanbanConflictError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
-import { GLOBAL_AGENTS_MD, MissionStore } from '../storage/mission-store.ts';
+import { GLOBAL_AGENTS_MD, GLOBAL_MUHO_SKILL_MD, MissionStore } from '../storage/mission-store.ts';
 import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
@@ -375,15 +381,23 @@ export class MuhoDaemon {
         );
       }
 
-      const authed = this.auth.verifyOperatorOrUiRequest({
+      const authMode = this.auth.verifyOperatorOrUiAuth({
         cookieHeader: c.req.header('cookie'),
         authHeader,
       });
-      if (!authed) {
+      if (!authMode) {
         return c.json({ error: { kind: 'unauthorized', message: 'Authentication required' } }, 401);
       }
-      if (isMutation && origin && !this.auth.isOriginAllowed(origin, true)) {
-        return c.json({ error: { kind: 'forbidden', message: 'Origin not allowed' } }, 403);
+      if (isMutation && authMode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: 'Valid Origin header required for Cookie mutations',
+            },
+          },
+          403,
+        );
       }
       await next();
     };
@@ -391,6 +405,8 @@ export class MuhoDaemon {
     app.use('/api/ui/*', uiGuard);
     app.use('/api/missions/*', uiGuard);
     app.use('/api/missions', uiGuard);
+    app.use('/api/health', uiGuard);
+    app.use('/api/auth/me', uiGuard);
 
     // 3) Node token auth guard for `/api/agent/*`
     app.use('/api/agent/*', async (c, next) => {
@@ -625,12 +641,31 @@ export class MuhoDaemon {
         const missionFile = this.store.readMissionYaml(id);
         const machines = Array.from(new Set(missionFile.nodes.map((n) => n.hc.machine)));
         const synced: Array<{ machine: string; updated: boolean; sha256: string }> = [];
-        for (const m of machines) {
-          if (m === 'local') continue;
-          const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
-          synced.push({ machine: m, updated: res.updated, sha256: res.sha256 });
+        try {
+          for (const m of machines) {
+            if (m === 'local') continue;
+            const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
+            await syncRemoteFileIfChanged({
+              hc: this.hc,
+              machine: m,
+              remotePath: '.agents/skills/muho/SKILL.md',
+              content: GLOBAL_MUHO_SKILL_MD,
+            });
+            synced.push({ machine: m, updated: res.updated, sha256: res.sha256 });
+          }
+          return c.json({ ok: true, synced });
+        } catch (err) {
+          if (
+            err instanceof HcRpcError &&
+            (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+          ) {
+            return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+          }
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
         }
-        return c.json({ ok: true, synced });
       });
 
       app.post(`${prefix}/missions/:id/nodes`, async (c) => {
@@ -722,7 +757,20 @@ export class MuhoDaemon {
         if (killTerminal && existing.hcAddress) {
           await this.hc.terminalKill(existing.hcAddress).catch(() => {});
         }
-        this.store.removeNodeFromMission(id, nid);
+        try {
+          this.store.removeNodeFromMission(id, nid);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'conflict',
+                message: err instanceof Error ? err.message : String(err),
+                hint: 'Remove or reparent child nodes before deleting a parent node',
+              },
+            },
+            409,
+          );
+        }
         this.store.appendEvent({
           missionId: id,
           actorNode: 'operator:web',
@@ -756,35 +804,48 @@ export class MuhoDaemon {
           effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
         });
         const parentRow = nodeCfg.parent ? this.store.getNodeRow(id, nodeCfg.parent) : null;
-        const spawned = await this.hc.terminalRun({
-          on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
-          cwd: launch.cwd,
-          argv: launch.argv,
-          env: launch.env,
-          labels: buildManagedLabels(id, nodeCfg),
-          parent: parentRow?.hcAddress ?? undefined,
-          no_notify: true,
-          outlive_parent: true,
-          keep: true,
-        });
-        this.store.patchNodeRuntime(id, nid, {
-          address: spawned.address,
-          reconcileState: 'synced',
-          hcStatus: spawned.status?.state ?? 'idle',
-        });
-        this.store.appendEvent({
-          missionId: id,
-          actorNode: 'operator:web',
-          targetNode: nid,
-          kind: 'node.resumed',
-          payload: { address: spawned.address, sessionId: nodeRow.sessionId },
-        });
-        this.broadcastMissionEvent(id, {
-          type: 'node.resumed',
-          nodeId: nid,
-          address: spawned.address,
-        });
-        return c.json({ ok: true, address: spawned.address, session_id: nodeRow.sessionId });
+        try {
+          const spawned = await this.hc.terminalRun({
+            on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
+            cwd: launch.cwd,
+            argv: launch.argv,
+            env: launch.env,
+            labels: buildManagedLabels(id, nodeCfg),
+            parent: parentRow?.hcAddress ?? undefined,
+            no_notify: true,
+            outlive_parent: true,
+            keep: true,
+          });
+          this.store.patchNodeRuntime(id, nid, {
+            address: spawned.address,
+            reconcileState: 'synced',
+            hcStatus: spawned.status?.state ?? 'idle',
+          });
+          this.store.appendEvent({
+            missionId: id,
+            actorNode: 'operator:web',
+            targetNode: nid,
+            kind: 'node.resumed',
+            payload: { address: spawned.address, sessionId: nodeRow.sessionId },
+          });
+          this.broadcastMissionEvent(id, {
+            type: 'node.resumed',
+            nodeId: nid,
+            address: spawned.address,
+          });
+          return c.json({ ok: true, address: spawned.address, session_id: nodeRow.sessionId });
+        } catch (err) {
+          if (
+            err instanceof HcRpcError &&
+            (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+          ) {
+            return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+          }
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
+        }
       });
 
       app.post(`${prefix}/missions/:id/nodes/:nid/send`, async (c) => {
@@ -858,16 +919,31 @@ export class MuhoDaemon {
         const formatted = body.snippet
           ? `${header} > ${body.snippet}\n批注: ${body.comment}`
           : `${header}\n批注: ${body.comment}`;
-        const receipt = this.delivery.enqueueMessage({
-          missionId: id,
-          fromNode: 'user:web',
-          toNode: nid,
-          relation: 'user',
-          kind: 'review',
-          expectsReply: false,
-          content: formatted,
-        });
-        return c.json(receipt, 202);
+        try {
+          const receipt = this.delivery.enqueueMessage({
+            missionId: id,
+            fromNode: 'user:web',
+            toNode: nid,
+            relation: 'user',
+            kind: 'review',
+            expectsReply: false,
+            content: formatted,
+          });
+          return c.json(receipt, 202);
+        } catch (err) {
+          if (err instanceof RateLimitedError) {
+            return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            404,
+          );
+        }
       });
 
       app.get(`${prefix}/missions/:id/nodes/:nid/session`, async (c) => {
@@ -878,17 +954,26 @@ export class MuhoDaemon {
         return c.json(this.mirror.readSessionTurns(id, nid, tail));
       });
 
-      // Kanban endpoints
-      app.get(`${prefix}/missions/:id/kanban`, (c) => {
-        const id = c.req.param('id');
+      // Kanban endpoints (`GET .../kanban` & `GET .../kanban/cards`)
+      const handleKanbanList = (c: import('hono').Context) => {
+        const id = c.req.param('id') ?? '';
+        const fieldParams = c.req.queries('field') ?? [];
+        const fields: Record<string, string> = {};
+        for (const item of fieldParams) {
+          const eq = item.indexOf('=');
+          if (eq > 0) fields[item.slice(0, eq)] = item.slice(eq + 1);
+        }
         return c.json({
           schema: this.kanban.getSchema(id),
           cards: this.kanban.listCards(id, {
             status: c.req.query('status'),
             assignee: c.req.query('assignee'),
+            fields: Object.keys(fields).length > 0 ? fields : undefined,
           }),
         });
-      });
+      };
+      app.get(`${prefix}/missions/:id/kanban`, handleKanbanList);
+      app.get(`${prefix}/missions/:id/kanban/cards`, handleKanbanList);
 
       const handleKanbanUpsert = async (c: import('hono').Context) => {
         const id = c.req.param('id') ?? '';
@@ -1416,6 +1501,30 @@ export class MuhoDaemon {
         body.workspace ?? parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? '/';
 
       try {
+        const current = this.store.readMissionYaml(missionId);
+        if (current.nodes.length >= this.maxNodesPerMission) {
+          return c.json(
+            {
+              error: {
+                kind: 'rate_limited',
+                message: `max_nodes_per_mission (${this.maxNodesPerMission}) reached`,
+              },
+            },
+            429,
+          );
+        }
+        if (computeTreeDepth(current.nodes, nodeId) > this.maxTreeDepth) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: `max_tree_depth (${this.maxTreeDepth}) exceeded`,
+              },
+            },
+            400,
+          );
+        }
+
         const pureNode = NodeConfigSchema.parse({
           id: body.node_id,
           description: body.cmd ? `Terminal: ${body.cmd}` : 'Pure terminal node',
@@ -1533,13 +1642,34 @@ export class MuhoDaemon {
 
     app.post('/api/agent/kanban/schema', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
-      const body = (await c.req.json()) as {
+      const body = (await c.req.json().catch(() => ({}))) as {
         addField?: { name: string; type: 'text' | 'enum'; values?: string[]; default?: string };
       };
-      const boardSchema = body.addField
-        ? this.kanban.addField(missionId, body.addField, nodeId)
-        : this.kanban.getSchema(missionId);
-      return c.json({ schema: boardSchema, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      try {
+        const boardSchema = body.addField
+          ? this.kanban.addField(missionId, body.addField, nodeId)
+          : this.kanban.getSchema(missionId);
+        if (body.addField) {
+          this.broadcastMissionEvent(missionId, {
+            type: 'kanban.schema_updated',
+            schema: boardSchema,
+          });
+        }
+        return c.json({
+          schema: boardSchema,
+          _state: this.buildNodeStateFooter(missionId, nodeId),
+        });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
     });
 
     app.post('/api/agent/shared/ls', async (c) => {
@@ -1688,6 +1818,23 @@ export class MuhoDaemon {
       return c.json({ ok: true });
     });
 
+    // Always support `/?bootstrap=<code>` login redirect (even when webDistDir is omitted)
+    app.get('/', (c, next) => {
+      const bootCode = c.req.query('bootstrap');
+      if (bootCode) {
+        if (!this.auth.consumeBootstrapCode(bootCode)) {
+          return c.json(
+            { error: { kind: 'unauthorized', message: 'Invalid or used bootstrap code' } },
+            401,
+          );
+        }
+        c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
+        return c.redirect('/');
+      }
+      if (this.webDistDir) return next();
+      return c.text('Muho Central Daemon is running. Build apps/web with `bun run build:web`.');
+    });
+
     // Optional static Web Workbench serving (when `webDistDir` exists)
     if (this.webDistDir) {
       const distRoot = resolve(this.webDistDir);
@@ -1695,16 +1842,11 @@ export class MuhoDaemon {
         if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
           return c.json({ error: { kind: 'not_found', message: 'Endpoint not found' } }, 404);
         }
-        // Support `/?bootstrap=<code>` direct browser login redirect
-        const bootCode = c.req.query('bootstrap');
-        if (bootCode && this.auth.consumeBootstrapCode(bootCode)) {
-          c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
-          return c.redirect(c.req.path || '/');
-        }
         const rel = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
         const candidate = resolve(distRoot, rel);
+        const insideDist = candidate === distRoot || candidate.startsWith(`${distRoot}${sep}`);
         const filePath =
-          candidate.startsWith(distRoot) && existsSync(candidate) && statSync(candidate).isFile()
+          insideDist && existsSync(candidate) && statSync(candidate).isFile()
             ? candidate
             : join(distRoot, 'index.html');
         if (!existsSync(filePath)) {
@@ -1813,12 +1955,15 @@ export class MuhoDaemon {
           if (origin && !this.auth.isOriginAllowed(origin, true)) {
             return new Response('Forbidden Origin', { status: 403 });
           }
-          const authed = this.auth.verifyOperatorOrUiRequest({
+          const authMode = this.auth.verifyOperatorOrUiAuth({
             cookieHeader: req.headers.get('cookie'),
             authHeader: req.headers.get('authorization'),
           });
-          if (!authed) {
+          if (!authMode) {
             return new Response('Unauthorized', { status: 401 });
+          }
+          if (authMode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
+            return new Response('Forbidden Origin', { status: 403 });
           }
 
           const missionMatch = /^\/ws\/missions\/([^/]+)\/events$/.exec(url.pathname);
@@ -1880,8 +2025,12 @@ export class MuhoDaemon {
     });
 
     const boundPort = this.server.port ?? requestedPort;
+    this.tunnelManager.setLocalPort(boundPort);
     this.auth.allowedOrigins.add(`http://127.0.0.1:${boundPort}`);
     this.auth.allowedOrigins.add(`http://localhost:${boundPort}`);
+    if (this.host !== '127.0.0.1' && this.host !== 'localhost') {
+      this.auth.allowedOrigins.add(`http://${this.host}:${boundPort}`);
+    }
 
     const bootstrapCode = this.auth.createBootstrapCode();
     this.runtimeInfo = {
@@ -2001,20 +2150,24 @@ export class MuhoDaemon {
         };
 
         if (cmd.type === 'takeover') {
-          // Demote previous controller to read-only observe mode so only 1 viewer sends RESIZE/input
           const prev = this.terminalControllers.get(key);
           if (prev && prev !== ws && prev.data.kind === 'node_terminal') {
             prev.data.observe = true;
+            const prevOld = prev.data.attachStream;
+            prev.data.attachStream = undefined;
+            prevOld?.close();
+            void this.openTerminalWs(prev);
             prev.send(JSON.stringify({ type: 'mode', observe: true }));
           }
           this.terminalControllers.set(key, ws);
           ws.data.observe = false;
-          // Detach old read-only stream cleanly without closing the browser WebSocket
           const prevStream = ws.data.attachStream;
           ws.data.attachStream = undefined;
           prevStream?.close();
           await this.openTerminalWs(ws);
-          ws.send(JSON.stringify({ type: 'mode', observe: false }));
+          if (ws.data.attachStream && this.terminalControllers.get(key) === ws) {
+            ws.send(JSON.stringify({ type: 'mode', observe: false }));
+          }
           return;
         }
 
@@ -2023,7 +2176,13 @@ export class MuhoDaemon {
             this.terminalControllers.delete(key);
           }
           ws.data.observe = true;
-          ws.send(JSON.stringify({ type: 'mode', observe: true }));
+          const prevStream = ws.data.attachStream;
+          ws.data.attachStream = undefined;
+          prevStream?.close();
+          await this.openTerminalWs(ws);
+          if (ws.data.attachStream) {
+            ws.send(JSON.stringify({ type: 'mode', observe: true }));
+          }
           return;
         }
 
@@ -2044,7 +2203,9 @@ export class MuhoDaemon {
         }
 
         if (cmd.type === 'focus' && typeof cmd.focused === 'boolean') {
-          ws.data.attachStream?.focus(cmd.focused);
+          if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+            ws.data.attachStream?.focus(cmd.focused);
+          }
           return;
         }
       } catch {

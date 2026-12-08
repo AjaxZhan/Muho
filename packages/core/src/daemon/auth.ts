@@ -1,5 +1,5 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export interface AuthSecrets {
@@ -96,6 +96,7 @@ export class DaemonAuthManager {
     };
     mkdirSync(dirname(authPath), { recursive: true });
     writeFileSync(authPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(authPath, 0o600);
     return fresh;
   }
 
@@ -120,15 +121,23 @@ export class DaemonAuthManager {
     const daemonPath = join(this.muhoHome, 'daemon.json');
     mkdirSync(dirname(daemonPath), { recursive: true });
     writeFileSync(daemonPath, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(daemonPath, 0o600);
     return daemonPath;
   }
 
-  /** Issues or retrieves a stable per-node bearer token bound strictly to `(missionId, nodeId)`. */
+  /**
+   * Issues a deterministic HMAC-signed per-node bearer token bound to `(missionId, nodeId)`.
+   * Surviving daemon restarts without invalidating active remote nodes' `MUHO_NODE_TOKEN`s!
+   */
   issueNodeToken(missionId: string, nodeId: string): string {
     const key = `${missionId}:${nodeId}`;
     const existing = this.tokenByNodeKey.get(key);
     if (existing) return existing;
-    const token = `mn_${randomBytes(24).toString('hex')}`;
+    const payload = Buffer.from(`${missionId}:${nodeId}`).toString('base64url');
+    const sig = createHmac('sha256', this.secrets.cookieSecret)
+      .update(`${missionId}:${nodeId}`)
+      .digest('base64url');
+    const token = `mn1.${payload}.${sig}`;
     this.tokenByNodeKey.set(key, token);
     this.nodeTokens.set(token, { missionId, nodeId, token, issuedAt: Date.now() });
     return token;
@@ -144,28 +153,63 @@ export class DaemonAuthManager {
         return identity;
       }
     }
+    // Verify HMAC-signed token issued before a daemon restart
+    const parts = provided.split('.');
+    if (parts.length === 3 && parts[0] === 'mn1') {
+      try {
+        const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
+        const colon = decoded.indexOf(':');
+        if (colon > 0 && colon < decoded.length - 1) {
+          const missionId = decoded.slice(0, colon);
+          const nodeId = decoded.slice(colon + 1);
+          const expectedSig = createHmac('sha256', this.secrets.cookieSecret)
+            .update(`${missionId}:${nodeId}`)
+            .digest('base64url');
+          if (constantTimeEquals(parts[2], expectedSig)) {
+            const identity: NodeTokenIdentity = {
+              missionId,
+              nodeId,
+              token: provided,
+              issuedAt: Date.now(),
+            };
+            this.nodeTokens.set(provided, identity);
+            this.tokenByNodeKey.set(`${missionId}:${nodeId}`, provided);
+            return identity;
+          }
+        }
+      } catch {
+        return null;
+      }
+    }
     return null;
   }
 
-  /** Verifies Operator/Web UI credentials via `HttpOnly` cookie or `Authorization: Bearer <uiToken>`. */
-  verifyOperatorOrUiRequest(req: {
+  /** Verifies Operator/Web UI credentials and reports which mechanism matched. */
+  verifyOperatorOrUiAuth(req: {
     cookieHeader?: string | null;
     authHeader?: string | null;
-  }): boolean {
+  }): 'bearer' | 'cookie' | null {
     if (req.authHeader) {
       const m = /^Bearer\s+(\S+)$/i.exec(req.authHeader.trim());
       if (m && constantTimeEquals(m[1], this.secrets.uiToken)) {
-        return true;
+        return 'bearer';
       }
     }
     if (req.cookieHeader) {
       const cookies = parseCookies(req.cookieHeader);
       const session = cookies.muho_session;
       if (session && constantTimeEquals(session, this.secrets.uiToken)) {
-        return true;
+        return 'cookie';
       }
     }
-    return false;
+    return null;
+  }
+
+  verifyOperatorOrUiRequest(req: {
+    cookieHeader?: string | null;
+    authHeader?: string | null;
+  }): boolean {
+    return this.verifyOperatorOrUiAuth(req) !== null;
   }
 
   /**

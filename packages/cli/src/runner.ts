@@ -353,7 +353,8 @@ Group B (Operator & Managed Node):
   }
 
   if (cmd === 'serve') {
-    const port = Number.parseInt(strFlag(parsed.flags, 'port') ?? '3721', 10) || 3721;
+    const portStr = strFlag(parsed.flags, 'port');
+    const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
     const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
     const publicHubUrl = strFlag(parsed.flags, 'public-url');
     const webDistCandidate = resolve(io.cwd, 'apps', 'web', 'dist');
@@ -621,6 +622,7 @@ Group B (Operator & Managed Node):
           return CLI_EXIT_CODES.NOT_FOUND;
         }
         const hcArgs = ['attach', target.hc.address];
+        if (boolFlag(parsed.flags, 'observe')) hcArgs.push('--observe');
         const proc = Bun.spawn(['hc', ...hcArgs], {
           stdin: 'inherit',
           stdout: 'inherit',
@@ -895,11 +897,12 @@ Group B (Operator & Managed Node):
         return CLI_EXIT_CODES.INVALID_ARGS;
       }
       if (ctx.mode === 'node') {
+        const hasInheritFlag = parsed.flags['inherit-workspace'] === true;
         const { data } = await apiRequest(ctx, 'POST', '/api/agent/spawn-terminal', {
           node_id: nodeId,
           machine: strFlag(parsed.flags, 'machine'),
           workspace: strFlag(parsed.flags, 'workspace'),
-          inherit_workspace: boolFlag(parsed.flags, 'inherit-workspace'),
+          ...(hasInheritFlag ? { inherit_workspace: true } : {}),
           tag: strFlag(parsed.flags, 'tag'),
           cmd: strFlag(parsed.flags, 'cmd'),
         });
@@ -908,6 +911,34 @@ Group B (Operator & Managed Node):
       }
       emitError(io, 'invalid_args', 'In Operator mode use `muho node add <id> --client none`');
       return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === '_hook') {
+      const hookKind = parsed.positionals[1];
+      if (!hookKind) {
+        emitError(io, 'invalid_args', 'Usage: muho _hook <session-start|pre-tool-use|stop>');
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      if (ctx.mode !== 'node') {
+        return CLI_EXIT_CODES.OK;
+      }
+      const rawStdin = (await io.readStdin()).trim();
+      let payload: Record<string, unknown> = {};
+      if (rawStdin) {
+        try {
+          payload = JSON.parse(rawStdin) as Record<string, unknown>;
+        } catch {
+          payload = { raw: rawStdin };
+        }
+      }
+      const { data } = await apiRequest(
+        ctx,
+        'POST',
+        `/api/agent/hook/${encodeURIComponent(hookKind)}`,
+        payload,
+      );
+      emitOutput(io, jsonMode, data);
+      return CLI_EXIT_CODES.OK;
     }
 
     if (cmd === 'kanban') {
@@ -929,10 +960,13 @@ Group B (Operator & Managed Node):
         const qs = new URLSearchParams();
         if (status) qs.set('status', status);
         if (assignee) qs.set('assignee', assignee);
+        for (const [k, v] of Object.entries(fields)) {
+          qs.append('field', `${k}=${v}`);
+        }
         const { data } = await apiRequest(
           ctx,
           'GET',
-          `/api/ui/missions/${encodeURIComponent(mid)}/kanban${qs.toString() ? `?${qs.toString()}` : ''}`,
+          `/api/ui/missions/${encodeURIComponent(mid)}/kanban/cards${qs.toString() ? `?${qs.toString()}` : ''}`,
         );
         emitOutput(io, jsonMode, data, (d) => formatKanbanList(d.cards));
         return CLI_EXIT_CODES.OK;

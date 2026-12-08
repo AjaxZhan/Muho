@@ -33,9 +33,16 @@ describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
     try {
       const base = env.info.url;
 
-      // 1) Unauthenticated request rejected
+      // 1) Unauthenticated requests (including /api/health and /api/auth/me) rejected
       const unauth = await fetch(`${base}/api/ui/missions`);
       expect(unauth.status).toBe(401);
+      expect((await fetch(`${base}/api/health`)).status).toBe(401);
+      expect((await fetch(`${base}/api/auth/me`)).status).toBe(401);
+
+      // Verify 0600 permissions on auth.json and daemon.json
+      const { statSync } = await import('node:fs');
+      expect(statSync(join(env.muhoHome, 'auth.json')).mode & 0o777).toBe(0o600);
+      expect(statSync(join(env.muhoHome, 'daemon.json')).mode & 0o777).toBe(0o600);
 
       // 2) One-time bootstrap code exchanges for HttpOnly; SameSite=Strict Cookie (cannot be reused!)
       const boot = await fetch(`${base}/api/auth/bootstrap?code=${env.info.bootstrapCode}`);

@@ -36,7 +36,7 @@ interface SupervisedTunnel {
  */
 export class TunnelManager {
   private readonly hc: HcClient;
-  private readonly localPort: number;
+  private localPort: number;
   private readonly publicHubUrl?: string;
   private readonly preferUnixSocket: boolean;
   private readonly spawnSsh: (args: string[]) => { kill(): void; exited: Promise<number> };
@@ -61,6 +61,10 @@ export class TunnelManager {
           exited: proc.exited,
         };
       });
+  }
+
+  setLocalPort(port: number): void {
+    this.localPort = port;
   }
 
   /** Pure routing decision based on `hc machine.list()` metadata and Daemon configuration. */

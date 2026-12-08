@@ -204,6 +204,21 @@ describe('@muho/cli end-to-end Group A & Group B', () => {
         stdin: 'R2 results verified in shared/r2_results.md',
       });
       expect(sendRes.code).toBe(CLI_EXIT_CODES.OK);
+
+      // Local Codex PreToolUse hook blocks mutating `hc send` (exit 4) and allows `hc ls` (exit 0)
+      const hookBlock = await execCli(['_hook', 'pre-tool-use'], {
+        cwd: '/tmp',
+        env: nodeEnv,
+        stdin: JSON.stringify({ command: 'hc send t1 "bypass"' }),
+      });
+      expect(hookBlock.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+
+      const hookAllow = await execCli(['_hook', 'pre-tool-use'], {
+        cwd: '/tmp',
+        env: nodeEnv,
+        stdin: JSON.stringify({ command: 'hc ls --json' }),
+      });
+      expect(hookAllow.code).toBe(CLI_EXIT_CODES.OK);
     } finally {
       await daemon.stop();
       rmSync(muhoHome, { recursive: true, force: true });
