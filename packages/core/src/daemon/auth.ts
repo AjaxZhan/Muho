@@ -55,11 +55,14 @@ export class DaemonAuthManager {
     this.allowedOrigins = new Set<string>([
       `http://127.0.0.1:${options.port}`,
       `http://localhost:${options.port}`,
-      // Vite dev server origins
+      // Vite dev server & Tauri v2 desktop webview origins
       'http://127.0.0.1:5173',
       'http://localhost:5173',
       'http://127.0.0.1:4173',
       'http://localhost:4173',
+      'tauri://localhost',
+      'http://tauri.localhost',
+      'https://tauri.localhost',
     ]);
     if (options.host && options.host !== '127.0.0.1' && options.host !== 'localhost') {
       this.allowedOrigins.add(`http://${options.host}:${options.port}`);

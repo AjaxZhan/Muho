@@ -1,0 +1,14 @@
+{
+  "name": "muho-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:sidecar": "bun run scripts/prepare-sidecar.ts",
+    "dev": "bun run scripts/tauri-run.ts dev",
+    "build": "bun run prepare:sidecar && bun run scripts/tauri-run.ts build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

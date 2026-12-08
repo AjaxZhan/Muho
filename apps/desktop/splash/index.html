@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Muho</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --fg: #18181b;
+        --muted: #71717a;
+        --ring: rgba(24, 24, 27, 0.14);
+        --accent: #18181b;
+        --accent-fg: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0d0e11;
+          --fg: #f4f4f6;
+          --muted: #a1a1aa;
+          --ring: rgba(255, 255, 255, 0.14);
+          --accent: #f4f4f6;
+          --accent-fg: #111215;
+        }
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      .wrap {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+      }
+      .mark {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        background: var(--accent);
+        color: var(--accent-fg);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .spinner {
+        width: 14px;
+        height: 14px;
+        border: 2px solid var(--ring);
+        border-top-color: var(--fg);
+        border-radius: 999px;
+        animation: spin 0.75s linear infinite;
+      }
+      .error {
+        display: none;
+        max-width: 420px;
+        text-align: center;
+        font-size: 13px;
+        color: #e11d48;
+        padding: 10px 14px;
+        border-radius: 10px;
+        border: 1px solid rgba(225, 29, 72, 0.25);
+        background: rgba(225, 29, 72, 0.08);
+      }
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="mark">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+          <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+          <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+        </svg>
+      </div>
+      <div class="title">MUHO</div>
+      <div class="status" id="status">
+        <span class="spinner"></span>
+        <span>正在连接本地 Daemon…</span>
+      </div>
+      <div class="error" id="error"></div>
+    </div>
+    <script>
+      window.__muhoSplashError = (msg) => {
+        document.getElementById('status').style.display = 'none';
+        const el = document.getElementById('error');
+        el.textContent = msg;
+        el.style.display = 'block';
+      };
+    </script>
+  </body>
+</html>

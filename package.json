@@ -10,6 +10,8 @@
   "scripts": {
     "dev:web": "bun --cwd apps/web dev",
     "build:web": "bun --cwd apps/web build",
+    "dev:desktop": "bun --cwd apps/desktop dev",
+    "build:desktop": "bun --cwd apps/desktop build",
     "build": "bun run typecheck && bun run build:web",
     "typecheck": "bunx tsc --noEmit -p tsconfig.json && bunx tsc -b apps/web",
     "lint": "bunx biome check packages",

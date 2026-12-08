@@ -501,6 +501,11 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/auth/me`, (c) => c.json({ ok: true, mode: 'operator' }));
 
+      app.post(`${prefix}/auth/bootstrap-code`, (c) => {
+        const code = this.auth.createBootstrapCode();
+        return c.json({ ok: true, code });
+      });
+
       app.get(`${prefix}/fs/dirs`, async (c) => {
         const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
         const rawPath = (c.req.query('path') ?? '').trim();

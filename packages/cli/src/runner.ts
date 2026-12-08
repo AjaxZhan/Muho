@@ -357,7 +357,13 @@ Group B (Operator & Managed Node):
     const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
     const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
     const publicHubUrl = strFlag(parsed.flags, 'public-url');
-    const webDistCandidate = resolve(io.cwd, 'apps', 'web', 'dist');
+    const webDistFlag = strFlag(parsed.flags, 'web-dist') ?? io.env.MUHO_WEB_DIST;
+    const webDistCandidates = [
+      ...(webDistFlag ? [resolve(webDistFlag)] : []),
+      resolve(io.cwd, 'apps', 'web', 'dist'),
+      resolve(import.meta.dir, '..', '..', '..', 'apps', 'web', 'dist'),
+    ];
+    const webDistDir = webDistCandidates.find((p) => existsSync(p));
     const hc = new HcConnectClient();
     const daemon = new MuhoDaemon({
       muhoHome,
@@ -365,7 +371,7 @@ Group B (Operator & Managed Node):
       host,
       port,
       publicHubUrl,
-      webDistDir: existsSync(webDistCandidate) ? webDistCandidate : undefined,
+      webDistDir,
     });
     const info = await daemon.start(port);
     const loginUrl = `${info.url}/?bootstrap=${info.bootstrapCode}`;
