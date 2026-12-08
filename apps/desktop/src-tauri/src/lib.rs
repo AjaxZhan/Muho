@@ -149,10 +149,11 @@ fn find_sidecar_binary() -> Option<PathBuf> {
     None
 }
 
+#[cfg(debug_assertions)]
 fn find_dev_repo_root() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent()?.parent()?.parent()?.to_path_buf();
-    if root.join("packages").join("cli").join("src").join("index.ts").exists() {
+    if root.join("packages").join("cli").join("src").join("bin.ts").exists() {
         return Some(root);
     }
     None
@@ -161,37 +162,15 @@ fn find_dev_repo_root() -> Option<PathBuf> {
 fn spawn_local_daemon(resource_dir: Option<&Path>) -> Result<Child, String> {
     let path_env = enriched_path();
 
-    // 1. Production bundle: use compiled `muho-daemon` sidecar next to app executable
-    if let Some(sidecar) = find_sidecar_binary() {
-        let mut cmd = Command::new(&sidecar);
-        cmd.arg("serve").arg("--port").arg("3721");
-        if let Some(res_dir) = resource_dir {
-            let web_dist = res_dir.join("web-dist");
-            if web_dist.exists() {
-                cmd.arg("--web-dist").arg(web_dist);
-            }
-        }
-        cmd.env("PATH", &path_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        return cmd
-            .spawn()
-            .map_err(|e| format!("无法启动内置 muho-daemon: {e}"));
-    }
-
-    // 2. Development mode: run packages/cli/src/index.ts via Bun
+    // 1. Development mode (`bun run dev:desktop`): always run latest TypeScript source via Bun
+    #[cfg(debug_assertions)]
     if let Some(repo_root) = find_dev_repo_root() {
-        let cli_entry = repo_root.join("packages").join("cli").join("src").join("index.ts");
+        let cli_entry = repo_root.join("packages").join("cli").join("src").join("bin.ts");
         let web_dist = repo_root.join("apps").join("web").join("dist");
-        let bun_bin = [
-            "/opt/homebrew/bin/bun",
-            "/usr/local/bin/bun",
-            "bun",
-        ]
-        .into_iter()
-        .find(|p| *p == "bun" || Path::new(p).exists())
-        .unwrap_or("bun");
+        let bun_bin = ["/opt/homebrew/bin/bun", "/usr/local/bin/bun", "bun"]
+            .into_iter()
+            .find(|p| *p == "bun" || Path::new(p).exists())
+            .unwrap_or("bun");
 
         let mut cmd = Command::new(bun_bin);
         cmd.arg("run")
@@ -206,10 +185,29 @@ fn spawn_local_daemon(resource_dir: Option<&Path>) -> Result<Child, String> {
             .env("PATH", &path_env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         return cmd
             .spawn()
             .map_err(|e| format!("无法通过 Bun 启动 muho serve: {e}"));
+    }
+
+    // 2. Production bundle: use compiled `muho-daemon` sidecar next to app executable
+    if let Some(sidecar) = find_sidecar_binary() {
+        let mut cmd = Command::new(&sidecar);
+        cmd.arg("serve").arg("--port").arg("3721");
+        if let Some(res_dir) = resource_dir {
+            let web_dist = res_dir.join("web-dist");
+            if web_dist.exists() {
+                cmd.arg("--web-dist").arg(web_dist);
+            }
+        }
+        cmd.env("PATH", &path_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        return cmd
+            .spawn()
+            .map_err(|e| format!("无法启动内置 muho-daemon: {e}"));
     }
 
     Err("未找到 muho-daemon 可执行文件，请先运行 bun run build:desktop".to_string())
@@ -238,6 +236,23 @@ fn ensure_daemon_login_url(
     // Wait up to 10s for daemon.json & /api/ui/health to become ready
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
+        // Detect early exit immediately instead of waiting for full timeout
+        if let Ok(mut guard) = managed.lock() {
+            if let Some(child_ref) = guard.as_mut() {
+                if let Ok(Some(status)) = child_ref.try_wait() {
+                    let mut err_out = String::new();
+                    if let Some(mut stderr) = child_ref.stderr.take() {
+                        let _ = stderr.read_to_string(&mut err_out);
+                    }
+                    let detail = err_out.trim();
+                    return Err(if detail.is_empty() {
+                        format!("本地 Muho Daemon 意外退出 ({status})")
+                    } else {
+                        format!("本地 Muho Daemon 启动失败: {detail}")
+                    });
+                }
+            }
+        }
         if let Some(info) = read_daemon_json() {
             let is_fresh = prev_pid.map(|p| p != info.pid).unwrap_or(true) || info.pid == spawned_pid;
             if is_fresh && check_daemon_alive(&info) {

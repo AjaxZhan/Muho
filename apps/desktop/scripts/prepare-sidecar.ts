@@ -37,7 +37,7 @@ const binariesDir = join(desktopDir, 'src-tauri', 'binaries');
 mkdirSync(binariesDir, { recursive: true });
 const ext = process.platform === 'win32' ? '.exe' : '';
 const sidecarOut = join(binariesDir, `muho-daemon-${targetTriple}${ext}`);
-const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'index.ts');
+const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'bin.ts');
 
 console.log(`[muho-desktop] Compiling sidecar ${sidecarOut}...`);
 await $`bun build --compile ${cliEntry} --outfile ${sidecarOut}`.env(env);
