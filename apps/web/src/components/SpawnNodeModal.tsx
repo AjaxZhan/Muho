@@ -14,7 +14,7 @@ interface SpawnNodeModalProps {
   herdrSpaces?: HerdrSpaceInfo[];
   defaultCwd?: string;
   onClose: () => void;
-  onSpawn: (node: MuhoNode, startupCommand?: string) => void;
+  onSpawn: (node: MuhoNode, startupCommand?: string) => Promise<void> | void;
 }
 
 const HARNESS_OPTIONS: SelectOption[] = [
@@ -42,11 +42,16 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     herdrSpaces.find((s) => s.name === missionId)?.name ??
     (cwdBasename ? herdrSpaces.find((s) => s.name === cwdBasename)?.name : undefined);
   const [isTerminal, setIsTerminal] = useState(liveMode);
-  const [nodeId, setNodeId] = useState(
-    defaultParentId
-      ? `${defaultParentId}_sub${existingNodes.length + 1}`
-      : `node_${existingNodes.length + 1}`
-  );
+  const [nodeId, setNodeId] = useState(() => {
+    const taken = new Set(existingNodes.map((n) => n.id));
+    const prefix = defaultParentId ? `${defaultParentId}_sub` : 'node_';
+    let idx = existingNodes.length + 1;
+    while (taken.has(`${prefix}${idx}`)) {
+      idx += 1;
+    }
+    return `${prefix}${idx}`;
+  });
+  const [submitting, setSubmitting] = useState(false);
   const [description, setDescription] = useState('');
   const [parent, setParent] = useState<string>(defaultParentId ?? '');
   const [machine, setMachine] = useState(
@@ -80,7 +85,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const selectedParentNode = existingNodes.find((n) => n.id === parent) ?? null;
   const cleanId = nodeId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-  const isDuplicateId = existingNodes.some((n) => n.id === cleanId);
+  const isDuplicateId = !submitting && existingNodes.some((n) => n.id === cleanId);
   const isRoleMissing = !isTerminal && !role.trim();
 
   const parentOptions = useMemo<SelectOption[]>(
@@ -161,9 +166,10 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     return base;
   })();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cleanId || isDuplicateId || isRoleMissing) return;
+    if (submitting || !cleanId || isDuplicateId || isRoleMissing) return;
+    setSubmitting(true);
     const t = nowTimeStr();
     const paneId = `t${10 + existingNodes.length}`;
     const sessionId = `${client.slice(0, 3)}_${cleanId.slice(0, 4)}${Math.floor(
@@ -222,13 +228,17 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       sessionMirror: [],
     };
 
-    onSpawn(newNode, startupCommand.trim() || undefined);
+    try {
+      await onSpawn(newNode, startupCommand.trim() || undefined);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
     >
@@ -481,18 +491,19 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
-            className="rounded-lg border border-hairline bg-surface px-3.5 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
+            className="rounded-lg border border-hairline bg-surface px-3.5 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
           >
             取消
           </button>
           <button
             type="submit"
-            disabled={!cleanId || isDuplicateId || isRoleMissing}
+            disabled={submitting || !cleanId || isDuplicateId || isRoleMissing}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            添加节点
+            {submitting ? '创建中…' : '添加节点'}
           </button>
         </div>
       </form>

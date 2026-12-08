@@ -1691,33 +1691,31 @@ export const App: React.FC = () => {
   };
 
   // Spawn a child node dynamically
-  const handleSpawnNode = (newNode: MuhoNode, startupCommand?: string) => {
+  const handleSpawnNode = async (newNode: MuhoNode, startupCommand?: string) => {
     const missionId = activeMission.id;
     if (daemonConnected) {
-      void (async () => {
-        try {
-          const res = await daemonApi.addNode(missionId, newNode, true, startupCommand);
-          await refreshActiveMissionFromDaemon(missionId);
-          setSpawnParentId(undefined);
-          setSelectedNodeId(newNode.id);
-          setActivePane(newNode.id);
-          setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
-          const offline = res.node?.reconcileState === 'machine_offline';
-          pushToast({
-            tone: offline ? 'warning' : 'success',
-            title: offline ? `节点 ${newNode.id} 已写入配置，但目标机器离线` : `已派生并拉起节点 ${newNode.id}`,
-            description: offline
-              ? `请先执行 hc machine login ${newNode.hc.machine}，再点击 Reconcile 拉起`
-              : `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
-          });
-        } catch (err) {
-          pushToast({
-            tone: 'warning',
-            title: `派生节点 ${newNode.id} 失败`,
-            description: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
+      try {
+        const res = await daemonApi.addNode(missionId, newNode, true, startupCommand);
+        setSpawnParentId(undefined);
+        await refreshActiveMissionFromDaemon(missionId);
+        setSelectedNodeId(newNode.id);
+        setActivePane(newNode.id);
+        setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+        const offline = res.node?.reconcileState === 'machine_offline';
+        pushToast({
+          tone: offline ? 'warning' : 'success',
+          title: offline ? `节点 ${newNode.id} 已写入配置，但目标机器离线` : `已派生并拉起节点 ${newNode.id}`,
+          description: offline
+            ? `请先执行 hc machine login ${newNode.hc.machine}，再点击 Reconcile 拉起`
+            : `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `派生节点 ${newNode.id} 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
     const t = nowTimeStr();
