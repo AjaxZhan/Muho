@@ -28,6 +28,7 @@ import { AuditTab } from './components/AuditTab';
 import { MissionTreeDrawer } from './components/MissionTreeDrawer';
 import { PriorityInboxDrawer } from './components/PriorityInboxDrawer';
 import { SpawnNodeModal } from './components/SpawnNodeModal';
+import { EditNodeModal, NodeUpdatePayload } from './components/EditNodeModal';
 import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
   const [showReconcileModal, setShowReconcileModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
+  const [editTargetNodeId, setEditTargetNodeId] = useState<string | null>(null);
   const [deleteTargetNodeId, setDeleteTargetNodeId] = useState<string | null>(null);
   const [deleteKillTerminal, setDeleteKillTerminal] = useState(true);
   const [deletingNode, setDeletingNode] = useState(false);
@@ -1641,6 +1643,51 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleUpdateNode = async (nodeId: string, patch: NodeUpdatePayload) => {
+    if (!activeMission) return;
+    const missionId = activeMission.id;
+    if (daemonConnected) {
+      try {
+        await daemonApi.updateNode(missionId, nodeId, patch);
+        setEditTargetNodeId(null);
+        await refreshActiveMissionFromDaemon(missionId);
+        pushToast({
+          tone: 'success',
+          title: `已更新节点 ${nodeId}`,
+          description: '已同步写入 mission.yaml',
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `更新节点 ${nodeId} 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              description: patch.description,
+              parent: patch.parent,
+              hc: { ...n.hc, ...patch.hc },
+              workspace: { ...n.workspace, ...patch.workspace },
+              agent:
+                n.agent && patch.agent
+                  ? { ...n.agent, client: patch.agent.client, role: patch.agent.role }
+                  : n.agent,
+            }
+          : n
+      ),
+    }));
+    setEditTargetNodeId(null);
+    pushToast({ tone: 'success', title: `已更新节点 ${nodeId}` });
+  };
+
   const requestDeleteNode = (nodeId: string) => {
     setDeleteKillTerminal(true);
     setDeleteTargetNodeId(nodeId);
@@ -2412,6 +2459,7 @@ export const App: React.FC = () => {
           onSelectMission={handleSelectMission}
           onSelectMeta={handleActivateMeta}
           onSelectNode={handleJumpToNode}
+          onEditNode={(nid) => setEditTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
           onOpenWizard={() => {
             closeAllOverlays();
@@ -2473,6 +2521,7 @@ export const App: React.FC = () => {
                   onTerminalQuickCommand={handleTerminalQuickCommand}
                   onAppendTerminalLine={handleAppendTerminalLine}
                   onOpenSpawnModal={(pid) => setSpawnParentId(pid)}
+                  onEditNode={(nid) => setEditTargetNodeId(nid)}
                   onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
@@ -2633,6 +2682,22 @@ export const App: React.FC = () => {
           onSpawn={handleSpawnNode}
         />
       )}
+
+      {editTargetNodeId && activeMission && (() => {
+        const targetNode = activeMission.nodes.find((n) => n.id === editTargetNodeId);
+        if (!targetNode) return null;
+        return (
+          <EditNodeModal
+            missionId={activeMission.id}
+            node={targetNode}
+            existingNodes={activeMission.nodes}
+            availableMachines={daemonHealth?.machines ?? []}
+            herdrSpaces={daemonHealth?.herdrSpaces ?? []}
+            onClose={() => setEditTargetNodeId(null)}
+            onSave={handleUpdateNode}
+          />
+        );
+      })()}
 
       {deleteTargetNodeId && activeMission && (() => {
         const targetNode = activeMission.nodes.find((n) => n.id === deleteTargetNodeId);

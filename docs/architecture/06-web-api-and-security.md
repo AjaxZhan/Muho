@@ -19,7 +19,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET / POST /api/auth/bootstrap?code=<code>` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie |
 | `GET / POST /api/ui/missions`, `GET / PATCH /api/ui/missions/:id` | Mission 列表、向导初始化与元数据更新（兼容 `/api/missions*` 别名） |
 | `POST /api/ui/missions/:id/reconcile?dry_run=true\|false` | Reconcile 干跑预览与一键对齐 |
-| `POST /api/ui/missions/:id/nodes`, `POST .../nodes/:nid/resume` | 动态派生节点、一键重建与 `--resume` 复活 |
+| `POST /api/ui/missions/:id/nodes`, `PATCH /DELETE .../nodes/:nid`, `POST .../nodes/:nid/resume` | 动态派生、编辑、删除节点与一键 `--resume` 复活 |
 | `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |

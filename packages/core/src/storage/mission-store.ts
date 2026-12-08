@@ -367,6 +367,104 @@ export class MissionStore {
     return parsedAfter;
   }
 
+  /** Updates an existing Node in `mission.yaml` (preserving comments) and syncs SQLite. */
+  updateNodeInMission(
+    missionId: string,
+    nodeId: string,
+    patch: {
+      description?: string;
+      parent?: string | null;
+      hc?: Partial<Pick<NodeConfig['hc'], 'machine' | 'space' | 'tag'>>;
+      workspace?: Partial<Pick<NodeConfig['workspace'], 'path' | 'isolation' | 'inherit_from'>>;
+      agent?: Partial<Pick<NonNullable<NodeConfig['agent']>, 'client' | 'role' | 'config'>>;
+    },
+  ): MissionFile {
+    const yamlPath = this.missionYamlPath(missionId);
+    const current = readFileSync(yamlPath, 'utf8');
+    const parsedBefore = parseMissionYaml(current);
+    const existing = parsedBefore.nodes.find((n) => n.id === nodeId);
+    if (!existing) {
+      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
+    }
+
+    if (patch.parent !== undefined) {
+      if (patch.parent === nodeId) {
+        throw new Error(`Node "${nodeId}" cannot be its own parent`);
+      }
+      if (patch.parent !== null) {
+        if (!parsedBefore.nodes.some((n) => n.id === patch.parent)) {
+          throw new Error(`Parent node "${patch.parent}" not found in mission "${missionId}"`);
+        }
+        // Prevent cycles: walk ancestors of new parent
+        const byId = new Map(parsedBefore.nodes.map((n) => [n.id, n]));
+        let cursor: string | null = patch.parent;
+        const visited = new Set<string>();
+        while (cursor) {
+          if (cursor === nodeId) {
+            throw new Error(`Setting parent "${patch.parent}" on "${nodeId}" creates a cycle`);
+          }
+          if (visited.has(cursor)) break;
+          visited.add(cursor);
+          cursor = byId.get(cursor)?.parent ?? null;
+        }
+      }
+    }
+
+    const merged: NodeConfig = {
+      ...existing,
+      description: patch.description !== undefined ? patch.description : existing.description,
+      parent: patch.parent !== undefined ? patch.parent : existing.parent,
+      hc: {
+        ...existing.hc,
+        ...(patch.hc?.machine !== undefined ? { machine: patch.hc.machine } : {}),
+        ...(patch.hc?.space !== undefined ? { space: patch.hc.space } : {}),
+        ...(patch.hc?.tag !== undefined ? { tag: patch.hc.tag } : {}),
+      },
+      workspace: {
+        ...existing.workspace,
+        ...(patch.workspace?.path !== undefined ? { path: patch.workspace.path } : {}),
+        ...(patch.workspace?.isolation !== undefined
+          ? { isolation: patch.workspace.isolation }
+          : {}),
+        ...(patch.workspace?.inherit_from !== undefined
+          ? { inherit_from: patch.workspace.inherit_from }
+          : {}),
+      },
+      agent:
+        existing.agent && patch.agent
+          ? {
+              ...existing.agent,
+              ...(patch.agent.client !== undefined ? { client: patch.agent.client } : {}),
+              ...(patch.agent.role !== undefined ? { role: patch.agent.role } : {}),
+              ...(patch.agent.config !== undefined ? { config: patch.agent.config } : {}),
+            }
+          : existing.agent,
+    };
+
+    const doc = parseDocument(current);
+    const nodes = doc.get('nodes') as
+      | { items?: Array<{ get: (k: string) => unknown; set: (k: string, v: unknown) => void }> }
+      | undefined;
+    const item = nodes?.items?.find((it) => it.get('id') === nodeId);
+    if (!item) {
+      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
+    }
+
+    item.set('description', merged.description);
+    item.set('parent', merged.parent);
+    item.set('hc', doc.createNode(merged.hc));
+    item.set('workspace', doc.createNode(merged.workspace));
+    if (merged.agent) {
+      item.set('agent', doc.createNode(merged.agent));
+    }
+
+    const updatedYaml = doc.toString();
+    const parsedAfter = parseMissionYaml(updatedYaml);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+    this.syncNodesToDb(missionId, parsedAfter.nodes);
+    return parsedAfter;
+  }
+
   /** Removes a Node from `mission.yaml` (preserving comments) and SQLite. */
   removeNodeFromMission(missionId: string, nodeId: string): MissionFile {
     const yamlPath = this.missionYamlPath(missionId);

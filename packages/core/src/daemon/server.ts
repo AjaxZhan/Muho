@@ -887,6 +887,73 @@ export class MuhoDaemon {
         }
       });
 
+      app.patch(`${prefix}/missions/:id/nodes/:nid`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const existing = this.store.getNodeRow(id, nid);
+        if (!existing) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        try {
+          const body = (await c.req.json()) as {
+            description?: string;
+            parent?: string | null;
+            hc?: { machine?: string; space?: string; tag?: string };
+            workspace?: {
+              path?: string;
+              isolation?: 'none' | 'git-worktree';
+              inherit_from?: string;
+            };
+            agent?: {
+              client?: 'codex' | 'claude' | 'agy' | 'pi';
+              role?: string;
+              config?: { model?: string; effort?: 'low' | 'medium' | 'high' };
+            };
+          };
+          const updatedMission = this.store.updateNodeInMission(id, nid, body);
+          const updatedCfg = updatedMission.nodes.find((n) => n.id === nid);
+          if (updatedCfg && existing.hcAddress) {
+            if (updatedCfg.hc.machine !== existing.hcMachine) {
+              this.store.patchNodeRuntime(id, nid, { reconcileState: 'drifted' });
+            } else if (
+              updatedCfg.hc.space !== existing.hcSpace ||
+              updatedCfg.hc.tag !== existing.hcTag ||
+              (updatedCfg.parent ?? null) !== (existing.parentId ?? null)
+            ) {
+              const herdrSpaceByName = await this.getHerdrSpaceMap();
+              await this.hc
+                .terminalLabel(
+                  existing.hcAddress,
+                  buildManagedLabels(id, updatedCfg, {
+                    forLabelUpdate: true,
+                    herdrSpaceId: herdrSpaceByName[updatedCfg.hc.space],
+                  }),
+                )
+                .catch(() => {});
+            }
+          }
+          this.store.appendEvent({
+            missionId: id,
+            actorNode: 'operator:web',
+            targetNode: nid,
+            kind: 'node.updated',
+            payload: body as Record<string, unknown>,
+          });
+          this.broadcastMissionEvent(id, { type: 'node.updated', nodeId: nid });
+          return c.json({ ok: true, node: this.store.getNodeRow(id, nid) });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
       app.delete(`${prefix}/missions/:id/nodes/:nid`, async (c) => {
         const id = c.req.param('id');
         const nid = c.req.param('nid');

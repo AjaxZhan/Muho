@@ -16,6 +16,7 @@ import {
   Clock,
   Info,
   MoreHorizontal,
+  Pencil,
   Trash2,
   Terminal as TerminalIcon,
   Sparkles,
@@ -38,6 +39,7 @@ interface NodeTerminalPanelProps {
   onTerminalQuickCommand: (cmd: string) => void;
   onAppendTerminalLine: (text: string) => void;
   onOpenSpawnModal: () => void;
+  onEditNode?: () => void;
   onToggleWindowClose: () => void;
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
@@ -82,6 +84,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
+  onEditNode,
   onToggleWindowClose,
   onDeleteNode,
   onOpenSessionMirror,
@@ -391,6 +394,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           模拟窗口关闭
                         </>
                       )}
+                    </button>
+                  )}
+                  {onEditNode && (
+                    <button
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onEditNode();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-secondary" />
+                      编辑节点
                     </button>
                   )}
                   {onDeleteNode && (

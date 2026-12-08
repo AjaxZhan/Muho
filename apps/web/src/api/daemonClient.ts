@@ -761,6 +761,30 @@ export const daemonApi = {
     );
   },
 
+  updateNode(
+    missionId: string,
+    nodeId: string,
+    patch: {
+      description?: string;
+      parent?: string | null;
+      hc?: { machine?: string; space?: string; tag?: string };
+      workspace?: { path?: string; isolation?: 'none' | 'git-worktree'; inherit_from?: string };
+      agent?: {
+        client?: HarnessClient;
+        role?: string;
+        config?: { model?: string; effort?: string };
+      };
+    },
+  ): Promise<{ ok: boolean; node?: unknown }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
   deleteNode(
     missionId: string,
     nodeId: string,

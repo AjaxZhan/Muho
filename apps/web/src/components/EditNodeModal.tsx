@@ -1,0 +1,367 @@
+import React, { useMemo, useState } from 'react';
+import { X, Save, Bot, Terminal } from 'lucide-react';
+import { HarnessClient, MuhoNode } from '../types/muho';
+import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
+import { Select, SelectOption } from './Select';
+
+export interface NodeUpdatePayload {
+  description: string;
+  parent: string | null;
+  hc: { machine: string; space: string; tag: string };
+  workspace: { path: string; isolation: 'none' | 'git-worktree' };
+  agent?: { client: HarnessClient; role: string };
+}
+
+interface EditNodeModalProps {
+  missionId: string;
+  node: MuhoNode;
+  existingNodes: MuhoNode[];
+  availableMachines?: DaemonMachineInfo[];
+  herdrSpaces?: HerdrSpaceInfo[];
+  onClose: () => void;
+  onSave: (nodeId: string, patch: NodeUpdatePayload) => Promise<void> | void;
+}
+
+const HARNESS_OPTIONS: SelectOption[] = [
+  { value: 'codex', label: 'Codex', dotClass: 'bg-blue-500' },
+  { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
+  { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
+  { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
+];
+
+function collectDescendants(rootId: string, nodes: MuhoNode[]): Set<string> {
+  const blocked = new Set<string>([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of nodes) {
+      if (n.parent && blocked.has(n.parent) && !blocked.has(n.id)) {
+        blocked.add(n.id);
+        changed = true;
+      }
+    }
+  }
+  return blocked;
+}
+
+export const EditNodeModal: React.FC<EditNodeModalProps> = ({
+  missionId,
+  node,
+  existingNodes,
+  availableMachines = [],
+  herdrSpaces = [],
+  onClose,
+  onSave,
+}) => {
+  const isTerminal = node.agent === null;
+  const [description, setDescription] = useState(node.description);
+  const [parent, setParent] = useState(node.parent ?? '');
+  const [machine, setMachine] = useState(node.hc.machine);
+  const [space, setSpace] = useState(node.hc.space);
+  const [tag, setTag] = useState(node.hc.tag);
+  const [workspacePath, setWorkspacePath] = useState(node.workspace.path);
+  const [isolation, setIsolation] = useState<'none' | 'git-worktree'>(
+    node.workspace.isolation ?? 'none'
+  );
+  const [client, setClient] = useState<HarnessClient>(node.agent?.client ?? 'codex');
+  const [role, setRole] = useState(node.agent?.role ?? '');
+  const [saving, setSaving] = useState(false);
+
+  const blockedParents = useMemo(
+    () => collectDescendants(node.id, existingNodes),
+    [node.id, existingNodes]
+  );
+
+  const parentOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: '', label: '无（独立根节点）' },
+      ...existingNodes
+        .filter((n) => !blockedParents.has(n.id))
+        .map((n) => ({
+          value: n.id,
+          label: n.id,
+          meta: n.hc.machine,
+        })),
+    ],
+    [existingNodes, blockedParents]
+  );
+
+  const machineOptions = useMemo<SelectOption[]>(() => {
+    const map = new Map<string, SelectOption>();
+    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: '本机' });
+    for (const m of availableMachines) {
+      map.set(m.name, {
+        value: m.name,
+        label: m.name,
+        dotClass: m.state === 'connected' ? 'bg-emerald-500' : 'bg-rose-500',
+        meta: m.state === 'connected' ? '在线' : m.state,
+      });
+    }
+    for (const n of existingNodes) {
+      if (n.hc.machine && !map.has(n.hc.machine)) {
+        map.set(n.hc.machine, { value: n.hc.machine, label: n.hc.machine, dotClass: 'bg-zinc-400' });
+      }
+    }
+    if (machine.trim() && !map.has(machine.trim())) {
+      map.set(machine.trim(), {
+        value: machine.trim(),
+        label: machine.trim(),
+        dotClass: 'bg-zinc-400',
+        meta: '自定义',
+      });
+    }
+    return Array.from(map.values());
+  }, [availableMachines, existingNodes, machine]);
+
+  const spaceOptions = useMemo<SelectOption[]>(() => {
+    const map = new Map<string, SelectOption>();
+    for (const sp of herdrSpaces) {
+      map.set(sp.name, {
+        value: sp.name,
+        label: sp.name,
+        dotClass: 'bg-emerald-500',
+        meta: 'Herdr App',
+      });
+    }
+    if (!map.has(missionId)) {
+      map.set(missionId, {
+        value: missionId,
+        label: missionId,
+        dotClass: 'bg-zinc-400',
+        meta: 'Mission',
+      });
+    }
+    if (space.trim() && !map.has(space.trim())) {
+      map.set(space.trim(), {
+        value: space.trim(),
+        label: space.trim(),
+        dotClass: 'bg-zinc-400',
+        meta: '自定义',
+      });
+    }
+    return Array.from(map.values());
+  }, [herdrSpaces, missionId, space]);
+
+  const machineChanged = machine.trim() !== node.hc.machine;
+  const isRoleMissing = !isTerminal && !role.trim();
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving || isRoleMissing) return;
+    setSaving(true);
+    try {
+      await onSave(node.id, {
+        description: description.trim() || (isTerminal ? '受管纯终端' : '智能体节点'),
+        parent: parent || null,
+        hc: {
+          machine: machine.trim() || 'local',
+          space: space.trim() || missionId,
+          tag: tag.trim() || node.id,
+        },
+        workspace: {
+          path: workspacePath.trim() || node.workspace.path,
+          isolation: isTerminal ? 'none' : isolation,
+        },
+        ...(isTerminal ? {} : { agent: { client, role: role.trim() } }),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-lg rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
+          <div className="flex items-center gap-2">
+            {isTerminal ? (
+              <Terminal className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            ) : (
+              <Bot className="h-4 w-4 text-accent" />
+            )}
+            <h3 className="text-[16px] font-semibold text-primary">
+              编辑节点 <code className="font-mono-code text-[14.5px]">{node.id}</code>
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4 text-[13.5px] max-h-[75vh] overflow-y-auto">
+          <div>
+            <label className="block text-[11px] text-muted mb-1">职责简述</label>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 text-primary focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-muted mb-1">运行机器</label>
+              <Select
+                size="md"
+                mono
+                value={machine}
+                options={machineOptions}
+                allowCustom
+                customPlaceholder="输入机器名…"
+                onChange={setMachine}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-muted mb-1">父节点</label>
+              <Select
+                size="md"
+                mono
+                value={parent}
+                options={parentOptions}
+                onChange={setParent}
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          {machineChanged && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-800 dark:text-amber-300">
+              变更运行机器后需在 Reconcile 中重建终端生效。
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-muted mb-1">工作目录</label>
+              <input
+                value={workspacePath}
+                onChange={(e) => setWorkspacePath(e.target.value)}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-primary focus:border-accent focus:outline-none"
+              />
+            </div>
+            {!isTerminal ? (
+              <div>
+                <label className="block text-[11px] text-muted mb-1">Harness</label>
+                <Select
+                  size="md"
+                  value={client}
+                  options={HARNESS_OPTIONS}
+                  onChange={(v) => setClient(v as HarnessClient)}
+                  className="w-full"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-[11px] text-muted mb-1">Herdr tag</label>
+                <input
+                  value={tag}
+                  onChange={(e) => setTag(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-muted mb-1">Herdr Space</label>
+              <Select
+                size="md"
+                mono
+                value={space}
+                options={spaceOptions}
+                allowCustom
+                customPlaceholder="输入 Space 名…"
+                onChange={setSpace}
+                className="w-full"
+              />
+            </div>
+            {!isTerminal ? (
+              <div>
+                <label className="block text-[11px] text-muted mb-1">Herdr tag</label>
+                <input
+                  value={tag}
+                  onChange={(e) => setTag(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+            ) : (
+              <div />
+            )}
+          </div>
+
+          {!isTerminal && (
+            <>
+              <div>
+                <label className="block text-[11px] text-muted mb-1">角色说明</label>
+                <input
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-muted mb-1">工作区隔离</label>
+                <div className="inline-flex h-9 w-full rounded-lg border border-hairline bg-elevated/40 p-0.5 text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setIsolation('none')}
+                    className={`flex-1 rounded-md font-medium cursor-pointer ${
+                      isolation === 'none' ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
+                    }`}
+                  >
+                    共享目录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsolation('git-worktree')}
+                    className={`flex-1 rounded-md font-medium cursor-pointer ${
+                      isolation === 'git-worktree'
+                        ? 'bg-surface text-primary shadow-2xs'
+                        : 'text-secondary'
+                    }`}
+                  >
+                    git-worktree
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            disabled={saving || isRoleMissing}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saving ? '保存中…' : '保存修改'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

@@ -27,6 +27,7 @@ import {
   Cpu,
   Sparkles,
   Bot,
+  Pencil,
   Trash2,
 } from 'lucide-react';
 import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
@@ -40,6 +41,7 @@ interface MuhoNodeCardData extends Record<string, unknown> {
   selected: boolean;
   isOpenTab: boolean;
   onSpawnChild: (parentId: string) => void;
+  onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
 }
 
@@ -51,7 +53,7 @@ const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
 };
 
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
-  const { muhoNode, selected, isOpenTab, onSpawnChild, onDeleteNode } = data;
+  const { muhoNode, selected, isOpenTab, onSpawnChild, onEditNode, onDeleteNode } = data;
   const isTerminal = muhoNode.agent === null;
   const isNeedHuman = muhoNode.status === 'need_human' || muhoNode.status === 'blocked';
   const hasReconcileIssue =
@@ -124,6 +126,17 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           ) : (
             <span className="group-hover:hidden">{CLIENT_ICON[muhoNode.agent!.client]}</span>
           )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditNode(muhoNode.id);
+            }}
+            title={`编辑节点 ${muhoNode.id}`}
+            className="nodrag nopan hidden group-hover:flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
           <button
             type="button"
             onClick={(e) => {
@@ -257,6 +270,7 @@ export interface TopologyConsoleTabProps {
   onTerminalQuickCommand: (nodeId: string, cmd: string) => void;
   onAppendTerminalLine: (nodeId: string, text: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
   onOpenSessionMirror: (nodeId: string) => void;
@@ -269,6 +283,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet: Set<string>;
   onOpenNodeTab: (nodeId: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onActivateMeta: () => void;
 }> = ({
@@ -277,6 +292,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet,
   onOpenNodeTab,
   onOpenSpawnModal,
+  onEditNode,
   onDeleteNode,
   onActivateMeta,
 }) => {
@@ -307,6 +323,7 @@ const TopologyCanvasInner: React.FC<{
             selected: n.id === selectedNodeId,
             isOpenTab: openNodeTabSet.has(n.id),
             onSpawnChild: (pid: string) => onOpenSpawnModal(pid),
+            onEditNode: (nid: string) => onEditNode(nid),
             onDeleteNode: (nid: string) => onDeleteNode(nid),
           },
         };
@@ -329,6 +346,7 @@ const TopologyCanvasInner: React.FC<{
     setFlowNodes,
     fitView,
     onOpenSpawnModal,
+    onEditNode,
     onDeleteNode,
   ]);
 
@@ -552,6 +570,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
+  onEditNode,
   onDeleteNode,
   onToggleWindowClose,
   onOpenSessionMirror,
@@ -736,6 +755,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     openNodeTabSet={openNodeTabSet}
                     onOpenNodeTab={onOpenNodeTab}
                     onOpenSpawnModal={onOpenSpawnModal}
+                    onEditNode={onEditNode}
                     onDeleteNode={onDeleteNode}
                     onActivateMeta={onActivateMeta}
                   />
@@ -776,6 +796,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               openNodeTabSet={openNodeTabSet}
               onOpenNodeTab={onOpenNodeTab}
               onOpenSpawnModal={onOpenSpawnModal}
+              onEditNode={onEditNode}
               onDeleteNode={onDeleteNode}
               onActivateMeta={onActivateMeta}
             />
@@ -803,6 +824,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(tabNode.id, cmd)}
                 onAppendTerminalLine={(text) => onAppendTerminalLine(tabNode.id, text)}
                 onOpenSpawnModal={() => onOpenSpawnModal(tabNode.id)}
+                onEditNode={() => onEditNode(tabNode.id)}
                 onToggleWindowClose={() => onToggleWindowClose(tabNode.id)}
                 onDeleteNode={() => onDeleteNode(tabNode.id)}
                 onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
