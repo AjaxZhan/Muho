@@ -277,50 +277,63 @@ function mapHcStatusToNodeStatus(
 function mapEventKindToDeliveryType(kind: string): DeliveryType {
   if (kind.startsWith('kanban')) return 'kanban';
   if (kind.startsWith('reconcile')) return 'reconcile';
-  if (kind === 'node.delegated' || kind === 'node.added') return 'delegate';
+  if (kind === 'node.delegated') return 'delegate';
   if (kind === 'message.steer') return 'steer';
   if (kind === 'message.queued') return 'queued';
   return 'delivered';
 }
 
-function formatAuditSummary(kind: string, payload: Record<string, unknown>): string {
+function formatAuditSummary(
+  kind: string,
+  payload: Record<string, unknown>,
+  targetNode?: string | null,
+): string {
   const cardId = payload.cardId ? String(payload.cardId) : '';
   const title = payload.title ? String(payload.title) : '';
   const preview = payload.preview ? String(payload.preview) : '';
+  const target = targetNode || (payload.nodeId ? String(payload.nodeId) : '');
   switch (kind) {
     case 'message.delivered':
-      return preview ? `状态感知投递完成：${preview}` : '状态感知消息已投递';
+      return preview ? preview : '消息已直达';
     case 'message.queued':
-      return preview ? `目标忙碌，消息已安全入队：${preview}` : '目标忙碌，消息已进入状态感知队列';
+      return preview ? preview : '目标忙碌，已排队等待空闲投递';
     case 'message.steer':
-      return preview ? `紧急 Steer 注入：${preview}` : '已通过紧急 Steer 注入';
+      return preview ? preview : '已通过 Steer 立即注入';
     case 'mission.created':
-      return `创建 Mission${payload.name ? `「${String(payload.name)}」` : ''}`;
+      return `创建了 Mission「${payload.name ? String(payload.name) : target || '未命名'}」`;
     case 'kanban.upserted':
     case 'kanban.card_created':
     case 'kanban.card_updated':
       return `${kind === 'kanban.card_created' ? '新建' : '更新'}看板卡片 ${cardId}${title ? `「${title}」` : ''}${payload.status ? ` → ${String(payload.status)}` : ''}`;
     case 'kanban.schema_updated':
-      return '扩展看板自定义字段 (_schema.yaml)';
+      return '更新了看板字段结构';
     case 'inbox.created':
-      return `Priority Inbox 新待拍板事项${title ? `：${title}` : ''}`;
+      return title ? `待拍板：${title}` : '新增待确认事项';
     case 'inbox.resolved':
-      return `已处理 Priority Inbox 事项${payload.reply ? `：${String(payload.reply)}` : ''}`;
+      return payload.reply ? `已拍板：${String(payload.reply)}` : '已处理待确认事项';
     case 'reconcile.applied': {
       const count = Array.isArray(payload.applied)
         ? payload.applied.length
         : Number(payload.appliedCount ?? 0);
       return count > 0
-        ? `执行 Reconcile 拓扑对齐（变更 ${count} 个节点）`
-        : '执行 Reconcile 拓扑对齐（全部已对齐）';
+        ? `对齐拓扑（更新 ${count} 个节点）`
+        : '拓扑已对齐，无漂移';
     }
     case 'agents_md.updated':
-      return '更新并同步 Mission AGENTS.md';
-    case 'node.added':
+      return '更新了 Mission AGENTS.md';
+    case 'node.added': {
+      const machine = payload.machine ? String(payload.machine) : '';
+      const kindLabel = payload.agent ? String(payload.agent) : '纯终端';
+      return `添加节点 ${target}${machine ? ` (${machine} · ${kindLabel})` : ''}`.trim();
+    }
     case 'node.delegated':
-      return `派生受管节点 ${payload.nodeId ? String(payload.nodeId) : ''}`.trim();
+      return `派生子智能体 ${target}`.trim();
+    case 'node.updated':
+      return `更新节点 ${target} 配置`.trim();
+    case 'node.removed':
+      return `删除节点 ${target}${payload.killTerminal ? '（已终止终端）' : ''}`.trim();
     case 'node.resumed':
-      return `恢复节点窗口 (${payload.address ? String(payload.address) : 'synced'})`;
+      return `恢复节点 ${target}${payload.address ? ` (${String(payload.address)})` : ''}`.trim();
     default:
       return `${kind}${cardId ? ` (${cardId})` : ''}${title ? `: ${title}` : ''}`;
   }
@@ -481,7 +494,7 @@ export function mapDaemonSnapshotToMission(
       from: ev.actorNode,
       to: ev.targetNode ?? snap.mission.id,
       deliveryType: mapEventKindToDeliveryType(ev.kind),
-      summary: formatAuditSummary(ev.kind, payload),
+      summary: formatAuditSummary(ev.kind, payload, ev.targetNode),
       payload,
       hcTrace: {
         machine: 'hub',

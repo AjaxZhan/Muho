@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, FileDiff, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  FileDiff,
+  Sparkles,
+  PlusCircle,
+  Trash2,
+  Pencil,
+  RotateCcw,
+  Layers,
+  CheckCircle2,
+  MessageSquare,
+} from 'lucide-react';
 import { AuditEvent, Mission, MuhoNode, NodeStatus } from '../types/muho';
 import { StatusDot } from './StatusBadge';
 
@@ -18,12 +29,24 @@ interface DiffChip {
   deletions: number;
 }
 
-interface BubbleItem {
+type TimelineKind =
+  | 'comm'
+  | 'diff'
+  | 'node_add'
+  | 'node_remove'
+  | 'node_update'
+  | 'node_resume'
+  | 'mission'
+  | 'system';
+
+interface TimelineItem {
   id: string;
+  kind: TimelineKind;
   category: 'comm' | 'diff' | 'status';
   sortTime: string;
   time: string;
   actor: string;
+  actorDisplay: string;
   target?: string;
   actorStatus?: NodeStatus;
   badge?: { label: string; cls: string };
@@ -71,9 +94,41 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-/** Condense verbose audit event summaries into crisp 1-line dynamic updates */
+function formatActor(raw: string): string {
+  if (raw === 'human (Web 工作台)' || raw === 'operator:web') return '你';
+  if (raw === 'operator:cli') return 'CLI';
+  if (raw === 'muho-control' || raw === 'muho-reconciler') return '系统';
+  return raw;
+}
+
+function classifyEvent(ev: AuditEvent): { kind: TimelineKind; isComm: boolean } {
+  const action = ev.hcTrace?.action ?? '';
+  if (action === 'node.added') return { kind: 'node_add', isComm: false };
+  if (action === 'node.removed') return { kind: 'node_remove', isComm: false };
+  if (action === 'node.updated') return { kind: 'node_update', isComm: false };
+  if (action === 'node.resumed') return { kind: 'node_resume', isComm: false };
+  if (action === 'mission.created' || action === 'agents_md.updated') {
+    return { kind: 'mission', isComm: false };
+  }
+  if (action.startsWith('reconcile') || ev.deliveryType === 'reconcile') {
+    return { kind: 'system', isComm: false };
+  }
+  if (
+    action.startsWith('message.') ||
+    action === 'node.delegated' ||
+    action.startsWith('inbox.') ||
+    ev.deliveryType === 'queued' ||
+    ev.deliveryType === 'steer' ||
+    ev.deliveryType === 'delegate' ||
+    ev.deliveryType === 'delivered'
+  ) {
+    return { kind: 'comm', isComm: true };
+  }
+  return { kind: 'system', isComm: false };
+}
+
 function condenseEventText(ev: AuditEvent): string {
-  let text = ev.summary
+  const text = ev.summary
     .replace(/^状态感知暂存队列[：:]\s*/, '')
     .replace(/^横向通知暂存队列[：:]\s*/, '')
     .replace(/^排队消息已空闲直达[：:]\s*/, '')
@@ -88,8 +143,8 @@ function condenseEventText(ev: AuditEvent): string {
     .replace(/^紧急 Steer 直注[：:]\s*/, '')
     .trim();
 
-  if (text.length > 44) {
-    text = `${text.slice(0, 42).trimEnd()}…`;
+  if (text.length > 72) {
+    return `${text.slice(0, 70).trimEnd()}…`;
   }
   return text;
 }
@@ -111,13 +166,25 @@ function eventBadge(ev: AuditEvent): { label: string; cls: string } | undefined 
         label: '派发',
         cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/10',
       };
-    case 'reconcile':
-      return {
-        label: '恢复',
-        cls: 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/10',
-      };
     default:
       return undefined;
+  }
+}
+
+function renderSystemIcon(kind: TimelineKind) {
+  switch (kind) {
+    case 'node_add':
+      return <PlusCircle className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />;
+    case 'node_remove':
+      return <Trash2 className="h-3.5 w-3.5 text-rose-500 shrink-0" />;
+    case 'node_update':
+      return <Pencil className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />;
+    case 'node_resume':
+      return <RotateCcw className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />;
+    case 'mission':
+      return <Layers className="h-3.5 w-3.5 text-secondary shrink-0" />;
+    default:
+      return <CheckCircle2 className="h-3.5 w-3.5 text-muted shrink-0" />;
   }
 }
 
@@ -134,10 +201,10 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
     [mission.nodes]
   );
 
-  const bubbles = useMemo<BubbleItem[]>(() => {
-    const list: BubbleItem[] = [];
+  const items = useMemo<TimelineItem[]>(() => {
+    const list: TimelineItem[] = [];
 
-    // 1. Diff change bubbles from nodes that have live diffs
+    // 1. Live diff summaries from nodes with changes
     for (const node of mission.nodes) {
       const files = node.diffs?.lastTurn ?? [];
       if (files.length === 0) continue;
@@ -155,10 +222,12 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
       list.push({
         id: `diff-${node.id}`,
+        kind: 'diff',
         category: 'diff',
         sortTime: normalizeTime(latestLineTime) + '1',
         time: shortTime(latestLineTime),
         actor: node.id,
+        actorDisplay: node.id,
         actorStatus: node.status,
         badge: STATUS_CHIP[node.status],
         message: `更新了 ${files.length} 个文件`,
@@ -172,58 +241,56 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       });
     }
 
-    // 2. Concise communication & agent lifecycle bubbles (skip pure kanban bookkeeping noise)
+    // 2. Activity timeline & communication events
     for (const ev of mission.auditEvents) {
       if (ev.deliveryType === 'kanban') continue;
 
+      const { kind, isComm } = classifyEvent(ev);
       const isMeta =
         ev.from === 'meta-codex' || ev.from === 'muho-reconciler' || ev.from === 'muho-control';
-      const isComm =
-        ev.deliveryType === 'delegate' ||
-        ev.deliveryType === 'queued' ||
-        ev.deliveryType === 'delivered' ||
-        ev.deliveryType === 'steer';
-
       const fromNode = nodeMap.get(ev.from);
       const showTarget =
         ev.to &&
         ev.to !== 'shared/kanban/' &&
         ev.to !== ev.from &&
+        ev.to !== mission.id &&
         !ev.to.includes(',');
 
       list.push({
         id: `ev-${ev.id}`,
+        kind,
         category: isComm ? 'comm' : 'status',
         sortTime: normalizeTime(ev.timestamp),
         time: shortTime(ev.timestamp),
-        actor: ev.from === 'human (Web 工作台)' ? '你' : ev.from,
+        actor: ev.from,
+        actorDisplay: formatActor(ev.from),
         target: showTarget ? ev.to : undefined,
         actorStatus: fromNode?.status,
-        badge: eventBadge(ev),
+        badge: isComm ? eventBadge(ev) : undefined,
         message: condenseEventText(ev),
         isMeta,
       });
     }
 
     return list.sort((a, b) => b.sortTime.localeCompare(a.sortTime));
-  }, [mission.nodes, mission.auditEvents, nodeMap]);
+  }, [mission.id, mission.nodes, mission.auditEvents, nodeMap]);
 
-  const visibleBubbles = useMemo(() => {
-    if (filter === 'all') return bubbles;
-    if (filter === 'comm') return bubbles.filter((b) => b.category === 'comm');
-    return bubbles.filter((b) => b.category === 'diff');
-  }, [bubbles, filter]);
+  const visibleItems = useMemo(() => {
+    if (filter === 'all') return items;
+    if (filter === 'comm') return items.filter((b) => b.category === 'comm');
+    return items.filter((b) => b.category === 'diff');
+  }, [items, filter]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
-      {/* Ultra-minimal 40px Header */}
+      {/* Clean 40px Header */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3.5 select-none">
         <div className="flex items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          <span className="text-[12.5px] font-semibold text-primary">动态</span>
+          <span className="text-[13px] font-semibold text-primary">动态</span>
         </div>
 
-        <div className="flex items-center gap-0.5 text-[11px]">
+        <div className="flex items-center gap-0.5 text-[11.5px]">
           {(
             [
               { id: 'all', label: '全部' },
@@ -246,56 +313,86 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         </div>
       </div>
 
-      {/* Airy Real-Time Bubble Stream */}
-      <div className="flex-1 min-h-0 overflow-y-auto bg-canvas/55 px-3 py-3 space-y-3">
-        {visibleBubbles.length === 0 ? (
-          <div className="py-12 text-center text-[12px] text-muted">暂无动态</div>
+      {/* Crisp Timeline & Message Stream */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
+        {visibleItems.length === 0 ? (
+          <div className="py-12 text-center text-[12.5px] text-muted">暂无动态</div>
         ) : (
-          visibleBubbles.map((item) => {
+          visibleItems.map((item) => {
             const actorClickable = nodeMap.has(item.actor);
             const targetClickable = Boolean(item.target && nodeMap.has(item.target));
             const isRelatedToActive =
               activeNodeId !== null &&
               (item.actor === activeNodeId || item.target === activeNodeId);
 
+            // Compact 1-line timeline item for lifecycle / operational events (add/edit/delete/create)
+            if (item.category === 'status') {
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => {
+                    if (targetClickable && item.target) onSelectNode(item.target);
+                  }}
+                  className={`flex items-start justify-between gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
+                    targetClickable ? 'hover:bg-elevated/70 cursor-pointer' : ''
+                  } ${isRelatedToActive ? 'bg-elevated/55' : ''}`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="mt-0.5">{renderSystemIcon(item.kind)}</span>
+                    <div className="min-w-0 text-[13px] leading-snug text-primary">
+                      <span>{item.message}</span>
+                    </div>
+                  </div>
+                  <span className="font-mono-code text-[11px] text-muted shrink-0 mt-0.5">
+                    {item.time}
+                  </span>
+                </div>
+              );
+            }
+
+            // Rich card for actual Agent / Human messages and file diffs
             return (
-              <div key={item.id} className="space-y-1">
-                {/* Quiet Meta Row: Dot + Node(s) + Tiny Tag + Time */}
-                <div className="flex items-center justify-between gap-2 px-0.5">
+              <div
+                key={item.id}
+                className={`rounded-xl border px-3 py-2.5 bg-canvas/50 transition-colors ${
+                  isRelatedToActive ? 'border-accent' : 'border-hairline'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {item.isMeta ? (
                       <Sparkles className="h-3 w-3 text-accent shrink-0" />
                     ) : item.actorStatus ? (
                       <StatusDot status={item.actorStatus} size="sm" />
                     ) : (
-                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 shrink-0" />
+                      <MessageSquare className="h-3 w-3 text-muted shrink-0" />
                     )}
 
                     {actorClickable ? (
                       <button
                         onClick={() => onSelectNode(item.actor)}
-                        className="truncate font-mono-code text-[11px] font-semibold text-primary hover:text-accent transition-colors cursor-pointer"
+                        className="truncate font-mono-code text-[12px] font-semibold text-primary hover:text-accent transition-colors cursor-pointer"
                       >
-                        {item.actor}
+                        {item.actorDisplay}
                       </button>
                     ) : (
-                      <span className="truncate font-mono-code text-[11px] font-semibold text-primary">
-                        {item.actor}
+                      <span className="truncate text-[12px] font-semibold text-primary">
+                        {item.actorDisplay}
                       </span>
                     )}
 
                     {item.target && (
                       <>
-                        <ArrowRight className="h-2.5 w-2.5 text-muted shrink-0" />
+                        <ArrowRight className="h-3 w-3 text-muted shrink-0" />
                         {targetClickable ? (
                           <button
                             onClick={() => onSelectNode(item.target!)}
-                            className="truncate font-mono-code text-[11px] text-secondary hover:text-accent transition-colors cursor-pointer"
+                            className="truncate font-mono-code text-[12px] text-secondary hover:text-accent transition-colors cursor-pointer"
                           >
                             {item.target}
                           </button>
                         ) : (
-                          <span className="truncate font-mono-code text-[11px] text-secondary">
+                          <span className="truncate font-mono-code text-[12px] text-secondary">
                             {item.target}
                           </span>
                         )}
@@ -304,57 +401,49 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
                     {item.badge && (
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-medium ${item.badge.cls}`}
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${item.badge.cls}`}
                       >
                         {item.badge.label}
                       </span>
                     )}
                   </div>
 
-                  <span className="font-mono-code text-[10px] text-muted shrink-0">
+                  <span className="font-mono-code text-[11px] text-muted shrink-0">
                     {item.time}
                   </span>
                 </div>
 
-                {/* Clean Bubble Card */}
-                <div
-                  className={`rounded-2xl rounded-tl-sm border px-3 py-2 bg-surface shadow-2xs transition-colors ${
-                    isRelatedToActive ? 'border-accent' : 'border-hairline'
-                  }`}
-                >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <p className="text-[12px] text-primary leading-relaxed">
-                      {item.message}
-                    </p>
-                    {item.diffStats && (
-                      <span className="shrink-0 font-mono-code text-[10.5px]">
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          +{item.diffStats.additions}
-                        </span>{' '}
-                        <span className="text-rose-600 dark:text-rose-400">
-                          -{item.diffStats.deletions}
-                        </span>
+                <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                  <p className="text-[13px] text-primary leading-relaxed break-words">
+                    {item.message}
+                  </p>
+                  {item.diffStats && (
+                    <span className="shrink-0 font-mono-code text-[11px]">
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        +{item.diffStats.additions}
+                      </span>{' '}
+                      <span className="text-rose-600 dark:text-rose-400">
+                        -{item.diffStats.deletions}
                       </span>
-                    )}
-                  </div>
-
-                  {/* Clickable Diff File Pills */}
-                  {item.diffFiles && item.diffNodeId && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {item.diffFiles.map((f) => (
-                        <button
-                          key={f.name}
-                          onClick={() => onJumpToDiff(item.diffNodeId!)}
-                          title={`查看 ${f.name} 改动 (+${f.additions} -${f.deletions})`}
-                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-canvas px-1.5 py-0.5 font-mono-code text-[10.5px] text-secondary hover:border-accent hover:text-primary transition-colors cursor-pointer"
-                        >
-                          <FileDiff className="h-2.5 w-2.5 text-muted" />
-                          <span className="truncate max-w-[140px]">{f.name}</span>
-                        </button>
-                      ))}
-                    </div>
+                    </span>
                   )}
                 </div>
+
+                {item.diffFiles && item.diffNodeId && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {item.diffFiles.map((f) => (
+                      <button
+                        key={f.name}
+                        onClick={() => onJumpToDiff(item.diffNodeId!)}
+                        title={`查看 ${f.name} 改动 (+${f.additions} -${f.deletions})`}
+                        className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 py-0.5 font-mono-code text-[11px] text-secondary hover:border-accent hover:text-primary transition-colors cursor-pointer"
+                      >
+                        <FileDiff className="h-3 w-3 text-muted" />
+                        <span className="truncate max-w-[140px]">{f.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })
