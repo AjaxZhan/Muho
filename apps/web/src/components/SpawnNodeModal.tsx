@@ -187,8 +187,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         onSubmit={handleSubmit}
         className="w-full max-w-lg rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-          <h3 className="text-[14.5px] font-semibold text-primary">派生节点</h3>
+        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
+          <h3 className="text-[16px] font-semibold text-primary">添加节点</h3>
           <button
             type="button"
             onClick={onClose}
@@ -198,7 +198,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-3.5 text-[12px] max-h-[75vh] overflow-y-auto">
+        <div className="p-6 space-y-4 text-[13.5px] max-h-[75vh] overflow-y-auto">
           {/* Node type switcher */}
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -436,10 +436,10 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           <button
             type="submit"
             disabled={!cleanId || isDuplicateId || isRoleMissing}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Plus className="h-3.5 w-3.5" />
-            立即派生
+            <Plus className="h-4 w-4" />
+            添加节点
           </button>
         </div>
       </form>

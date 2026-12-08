@@ -2342,14 +2342,10 @@ export const App: React.FC = () => {
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
 
-  const openInboxCount = activeMission
-    ? activeMission.inboxItems.filter((i) => !i.resolved).length
-    : 0;
-
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary">
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Orca-style Far-Left Activity Bar + Collapsible Mission Sidebar */}
+        {/* Clean Single Spacious Sidebar */}
         <LeftRail
           missions={missions}
           activeView={effectiveView}
@@ -2358,28 +2354,14 @@ export const App: React.FC = () => {
           activePane={activePane}
           theme={theme}
           collapsed={railCollapsed}
-          openInboxCount={openInboxCount}
           onToggleCollapse={() => setRailCollapsed((v) => !v)}
           onSelectOverview={() => {
             closeAllOverlays();
             setActiveView('overview');
           }}
           onSelectMission={handleSelectMission}
-          onSelectTab={(tab) => {
-            closeAllOverlays();
-            setActiveView('console');
-            setActiveTab(tab);
-          }}
           onSelectMeta={handleActivateMeta}
           onSelectNode={handleJumpToNode}
-          onOpenInbox={() => {
-            closeAllOverlays();
-            setShowInbox(true);
-          }}
-          onOpenMissionTree={() => {
-            closeAllOverlays();
-            setShowMissionTree(true);
-          }}
           onOpenWizard={() => {
             closeAllOverlays();
             setWizardMode('agent');
@@ -2412,6 +2394,7 @@ export const App: React.FC = () => {
                 activeTab={activeTab}
                 liveMode={daemonConnected}
                 onOpenInbox={() => setShowInbox(true)}
+                onOpenMissionTree={() => setShowMissionTree(true)}
                 onChangeTab={setActiveTab}
                 onSimulateDrift={handleSimulateDrift}
                 onOpenReconcileModal={() => setShowReconcileModal(true)}

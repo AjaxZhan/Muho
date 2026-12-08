@@ -66,7 +66,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             }
           : undefined
       }
-      className={`group relative w-[240px] rounded-xl border px-3.5 py-2.5 transition-all duration-150 bg-surface cursor-pointer ${
+      className={`group relative w-[268px] rounded-xl border px-4 py-3.5 transition-all duration-150 bg-surface cursor-pointer ${
         selected
           ? ''
           : hasReconcileIssue
@@ -95,7 +95,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot status={muhoNode.status} />
-          <span className="truncate text-[13px] font-semibold text-primary">
+          <span className="truncate text-[14px] font-semibold text-primary">
             {muhoNode.id}
           </span>
         </div>
@@ -126,12 +126,12 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       </div>
 
       {/* Row 2: Role / status snippet */}
-      <div className="mt-1 truncate text-[12px] text-secondary">
+      <div className="mt-1.5 truncate text-[13px] text-secondary">
         {muhoNode.statusReason ?? muhoNode.description}
       </div>
 
       {/* Row 3: Compact coordinate + client/worktree micro-meta */}
-      <div className="mt-2 flex items-center justify-between gap-2 font-mono-code text-[11px] text-muted">
+      <div className="mt-2.5 flex items-center justify-between gap-2 font-mono-code text-[12px] text-muted">
         <span className="truncate">
           {shortHost(muhoNode.hc.machine)} · {muhoNode.hc.tag}/{muhoNode.hc.paneId ?? '—'}
         </span>
@@ -189,8 +189,8 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
     childrenMap.set(key, list);
   }
 
-  const NODE_W = 264;
-  const LEVEL_H = 158;
+  const NODE_W = 292;
+  const LEVEL_H = 172;
   const positions: Record<string, { x: number; y: number }> = {};
 
   function subtreeWidth(id: string): number {
@@ -406,30 +406,30 @@ const TopologyCanvasInner: React.FC<{
     return (
       <div className="relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center bg-canvas px-6 select-none">
         <div className="flex flex-col items-center text-center max-w-sm">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-hairline bg-rail text-secondary">
-            <GitFork className="h-5 w-5" />
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-hairline bg-rail text-secondary">
+            <GitFork className="h-6 w-6" />
           </div>
-          <h3 className="mt-3.5 text-[14.5px] font-semibold text-primary">
+          <h3 className="mt-4 text-[16px] font-semibold text-primary">
             在拓扑画布中添加首个节点
           </h3>
-          <p className="mt-1 text-[12.5px] text-secondary">
+          <p className="mt-1.5 text-[13.5px] text-secondary">
             添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点
           </p>
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-5 flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => onOpenSpawnModal(null)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
               添加首个节点
             </button>
             <button
               type="button"
               onClick={onActivateMeta}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3.5 text-[12.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-4 text-[13.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-4 w-4" />
               外部 Agent 编排
             </button>
           </div>

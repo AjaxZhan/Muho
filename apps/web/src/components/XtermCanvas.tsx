@@ -429,7 +429,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       cursorStyle: 'block',
       fontFamily:
         'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      fontSize: 12.5,
+      fontSize: 13.5,
       lineHeight: 1.5,
       letterSpacing: 0,
       scrollback: 2000,

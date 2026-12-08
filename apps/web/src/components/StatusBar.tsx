@@ -63,7 +63,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   };
 
   return (
-    <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-hairline bg-rail px-3 text-[11.5px] text-secondary select-none">
+    <footer className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-4 text-[12.5px] text-secondary select-none">
       {/* Left: Daemon connection & Reconcile status */}
       <div className="flex items-center gap-3">
         <div ref={connRef} className="relative">
@@ -79,7 +79,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             />
             <span>{liveMode ? 'Live' : 'Demo'}</span>
             {liveMode && daemonHealth?.hc?.version && (
-              <span className="font-mono-code text-[11px] text-muted">
+              <span className="font-mono-code text-[12px] text-muted">
                 hc {daemonHealth.hc.version}
               </span>
             )}
@@ -237,15 +237,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               <Inbox className="h-3 w-3" />
               <span>{openInboxCount}</span>
             </button>
-            <span className="hidden sm:inline font-mono-code text-[11px]">
+            <span className="hidden sm:inline font-mono-code text-[12px]">
               {mission.nodes.length} 节点 · 看板 {doneCards}/{mission.kanbanCards.length}
             </span>
             <button
               type="button"
               onClick={onOpenMissionTree}
-              className="hidden sm:inline-flex items-center gap-1 font-mono-code text-[11px] hover:text-primary transition-colors cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1 font-mono-code text-[12px] hover:text-primary transition-colors cursor-pointer"
             >
-              <FileCode2 className="h-3 w-3" />
+              <FileCode2 className="h-3.5 w-3.5" />
               <span>.muho</span>
             </button>
           </>

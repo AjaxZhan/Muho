@@ -10,6 +10,7 @@ import {
   WifiOff,
   AlertTriangle,
   Inbox,
+  FileCode2,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -21,6 +22,7 @@ interface ConsoleHeaderProps {
   activeTab: ConsoleTab;
   liveMode?: boolean;
   onOpenInbox?: () => void;
+  onOpenMissionTree: () => void;
   onChangeTab: (tab: ConsoleTab) => void;
   onSimulateDrift: (scenario: DriftScenario) => void;
   onOpenReconcileModal: () => void;
@@ -31,6 +33,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   activeTab,
   liveMode = false,
   onOpenInbox,
+  onOpenMissionTree,
   onChangeTab,
   onSimulateDrift,
   onOpenReconcileModal,
@@ -68,44 +71,44 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
       id: 'topology',
       label: '工作台',
       shortcut: '1',
-      icon: <GitFork className="h-3.5 w-3.5" />,
+      icon: <GitFork className="h-4 w-4" />,
       count: mission.nodes.length,
     },
     {
       id: 'kanban',
       label: '看板',
       shortcut: '2',
-      icon: <Kanban className="h-3.5 w-3.5" />,
+      icon: <Kanban className="h-4 w-4" />,
       count: mission.kanbanCards.length,
     },
     {
       id: 'diff',
       label: '改动',
       shortcut: '3',
-      icon: <FileDiff className="h-3.5 w-3.5" />,
+      icon: <FileDiff className="h-4 w-4" />,
       count: totalDiffFiles,
     },
     {
       id: 'audit',
       label: '通信',
       shortcut: '4',
-      icon: <ScrollText className="h-3.5 w-3.5" />,
+      icon: <ScrollText className="h-4 w-4" />,
       count: mission.auditEvents.length,
     },
   ];
 
   return (
-    <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-hairline bg-surface px-4 select-none">
-      {/* Left: Mission name + clean tabs */}
-      <div className="flex items-center gap-3 min-w-0 h-full">
+    <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none">
+      {/* Left: Mission ID + generous 14px navigation tabs */}
+      <div className="flex items-center gap-4 min-w-0 h-full">
         <span
           title={mission.name}
-          className="truncate text-[13px] font-semibold text-primary max-w-[180px]"
+          className="truncate text-[15px] font-semibold text-primary max-w-[220px]"
         >
           {mission.id}
         </span>
 
-        <span className="h-3.5 w-px bg-[var(--border-hairline)] shrink-0" />
+        <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
 
         <nav className="flex items-center h-full gap-1">
           {tabs.map((tab) => {
@@ -115,19 +118,19 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 key={tab.id}
                 onClick={() => onChangeTab(tab.id)}
                 title={`${tab.label} (${tab.shortcut})`}
-                className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                   active ? 'text-primary' : 'text-secondary hover:text-primary'
                 }`}
               >
                 <span className={active ? 'text-primary' : 'text-muted'}>{tab.icon}</span>
                 <span>{tab.label}</span>
                 {tab.count > 0 && (
-                  <span className="text-[11px] text-muted">{tab.count}</span>
+                  <span className="text-[12px] text-muted">{tab.count}</span>
                 )}
                 {active && (
                   <span
                     style={{ backgroundColor: 'var(--accent)' }}
-                    className="absolute inset-x-2 bottom-0 h-[1.5px] rounded-full"
+                    className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
                   />
                 )}
               </button>
@@ -136,19 +139,19 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
         </nav>
       </div>
 
-      {/* Right: ultra-quiet contextual actions only (status & theme live in bottom StatusBar / Activity Bar) */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Right: clean spacious actions */}
+      <div className="flex items-center gap-2 shrink-0">
         {reconcileIssues.length > 0 && (
           <button
             type="button"
             onClick={onOpenReconcileModal}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               hasOffline
                 ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
                 : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
             }`}
           >
-            <AlertTriangle className="h-3.5 w-3.5" />
+            <AlertTriangle className="h-4 w-4" />
             <span>{reconcileIssues.length} 项待对齐</span>
           </button>
         )}
@@ -158,22 +161,22 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             <button
               type="button"
               onClick={() => setSimMenuOpen((v) => !v)}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <span>模拟异常</span>
-              <ChevronDown className="h-3 w-3 text-muted" />
+              <ChevronDown className="h-3.5 w-3.5 text-muted" />
             </button>
 
             {simMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px]">
+              <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[13px]">
                 <button
                   onClick={() => {
                     setSimMenuOpen(false);
                     onSimulateDrift('stopped');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-primary hover:bg-elevated cursor-pointer"
                 >
-                  <PowerOff className="h-3.5 w-3.5 text-rose-500 shrink-0" />
+                  <PowerOff className="h-4 w-4 text-rose-500 shrink-0" />
                   <span>Pane 意外退出</span>
                 </button>
                 <button
@@ -181,9 +184,9 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                     setSimMenuOpen(false);
                     onSimulateDrift('drifted');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-primary hover:bg-elevated cursor-pointer"
                 >
-                  <Tag className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                  <Tag className="h-4 w-4 text-amber-500 shrink-0" />
                   <span>标签热漂移</span>
                 </button>
                 <button
@@ -191,9 +194,9 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                     setSimMenuOpen(false);
                     onSimulateDrift('machine_offline');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-primary hover:bg-elevated cursor-pointer"
                 >
-                  <WifiOff className="h-3.5 w-3.5 text-rose-500 shrink-0" />
+                  <WifiOff className="h-4 w-4 text-rose-500 shrink-0" />
                   <span>远端机器离线</span>
                 </button>
               </div>
@@ -201,17 +204,36 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           </div>
         )}
 
-        {onOpenInbox && openInboxCount > 0 && (
+        {onOpenInbox && (
           <button
             type="button"
             onClick={onOpenInbox}
-            title="打开 Priority Inbox (I)"
-            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-500/12 px-2 text-[12px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer"
+            title="Priority Inbox (I)"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              openInboxCount > 0
+                ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
           >
-            <Inbox className="h-3.5 w-3.5" />
-            <span>{openInboxCount} 待处理</span>
+            <Inbox className="h-4 w-4" />
+            <span>Inbox</span>
+            {openInboxCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11.5px] font-semibold text-zinc-950">
+                {openInboxCount}
+              </span>
+            )}
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenMissionTree}
+          title=".muho 控制树与 AGENTS.md (M)"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-mono-code text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+        >
+          <FileCode2 className="h-4 w-4" />
+          <span>.muho</span>
+        </button>
       </div>
     </header>
   );

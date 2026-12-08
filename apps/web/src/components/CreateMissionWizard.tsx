@@ -132,26 +132,26 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     >
       <div className="flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
         {/* Clean Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
           <div className="flex items-center gap-3">
-            <h2 className="text-[15px] font-semibold text-primary">新建 Mission</h2>
-            <div className="inline-flex items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[11.5px]">
+            <h2 className="text-[16px] font-semibold text-primary">新建 Mission</h2>
+            <div className="inline-flex items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[12.5px]">
               <button
                 type="button"
                 onClick={() => setCreateMode('agent')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
                   createMode === 'agent'
                     ? 'bg-surface text-primary shadow-2xs'
                     : 'text-secondary hover:text-primary'
                 }`}
               >
-                <Sparkles className="h-3 w-3" />
+                <Sparkles className="h-3.5 w-3.5" />
                 让 Agent 创建
               </button>
               <button
                 type="button"
                 onClick={() => setCreateMode('manual')}
-                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
+                className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
                   createMode === 'manual'
                     ? 'bg-surface text-primary shadow-2xs'
                     : 'text-secondary hover:text-primary'
@@ -446,10 +446,10 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 <button
                   type="submit"
                   disabled={missionIdInvalid}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   创建并进入画布
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
             </div>
