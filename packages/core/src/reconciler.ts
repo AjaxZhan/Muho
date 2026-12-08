@@ -1,5 +1,6 @@
-import type { HcMachine, HcTerminal } from '@muho/hc-client';
+import type { HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
 import type { NodeConfig, ReconcileState } from '@muho/shared';
+import { CodexAdapter, TerminalAdapter } from './harnesses/index.ts';
 
 export interface ReconcileEntry {
   nodeId: string;
@@ -9,10 +10,120 @@ export interface ReconcileEntry {
   detail: string;
 }
 
+export interface ReconcileLaunchSpec {
+  argv?: string[];
+  line?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  name?: string;
+  size?: { cols: number; rows: number };
+}
+
+export interface ReconcileAppliedAction {
+  nodeId: string;
+  action: 'spawn' | 'resume' | 'hot_label';
+  hcAddress: string;
+  effectiveWorkspacePath: string;
+}
+
+export interface ReconcileMissionOptions {
+  missionId: string;
+  desiredNodes: NodeConfig[];
+  hc: HcClient;
+  /** Compute plan without mutating hc-core (default: false). */
+  dryRun?: boolean;
+  /** Respawn/resume nodes in `stopped` state (default: false — requires explicit align). */
+  respawnStopped?: boolean;
+  /** Optional pre-resolved effective workspace paths keyed by nodeId (e.g. git worktrees). */
+  effectiveWorkspaces?: Record<string, string>;
+  /** Custom launch spec resolver; falls back to HarnessAdapter / plain shell when omitted. */
+  resolveLaunch?: (ctx: {
+    missionId: string;
+    node: NodeConfig;
+    action: 'spawn' | 'resume';
+    effectiveWorkspacePath: string;
+  }) => ReconcileLaunchSpec | Promise<ReconcileLaunchSpec>;
+}
+
+export interface ReconcileMissionResult {
+  before: ReconcileEntry[];
+  applied: ReconcileAppliedAction[];
+  after: ReconcileEntry[];
+  updatedNodes: NodeConfig[];
+  effectiveWorkspaces: Record<string, string>;
+}
+
+/**
+ * Builds canonical Muho labels for an hc-core terminal (see 02-hc-bridge-and-reconcile.md §2).
+ *
+ * When `forLabelUpdate` is true and `node.parent` is null, emits `'muho.parent': ''` so
+ * `hc terminal.label` removes any stale `muho.parent` label. On initial `terminal.run`,
+ * omits empty `muho.parent` to avoid passing empty label values.
+ */
+export function buildManagedLabels(
+  missionId: string,
+  node: NodeConfig,
+  options?: { forLabelUpdate?: boolean },
+): Record<string, string> {
+  const labels: Record<string, string> = {
+    'muho.managed': '1',
+    'muho.mission': missionId,
+    'muho.node': node.id,
+    'muho.space': node.hc.space,
+    'muho.tag': node.hc.tag,
+    where: `${node.hc.space} / ${node.hc.tag}:${node.id}`,
+  };
+  if (node.parent) {
+    labels['muho.parent'] = node.parent;
+  } else if (options?.forLabelUpdate) {
+    labels['muho.parent'] = '';
+  }
+  return labels;
+}
+
+/**
+ * Orders nodes topologically (parents before children) while preserving sibling order.
+ * Also accounts for `workspace.inherit_from` dependencies so parent workspaces resolve first.
+ */
+export function topologicalSortNodes(nodes: NodeConfig[]): NodeConfig[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const ordered: NodeConfig[] = [];
+
+  const visit = (node: NodeConfig) => {
+    if (visited.has(node.id)) return;
+    if (visiting.has(node.id)) {
+      throw new Error(`Cycle detected in mission node hierarchy involving "${node.id}"`);
+    }
+    visiting.add(node.id);
+    if (node.parent && byId.has(node.parent)) {
+      visit(byId.get(node.parent) as NodeConfig);
+    }
+    if (
+      node.workspace.inherit_from &&
+      node.workspace.inherit_from !== node.parent &&
+      byId.has(node.workspace.inherit_from)
+    ) {
+      visit(byId.get(node.workspace.inherit_from) as NodeConfig);
+    }
+    visiting.delete(node.id);
+    visited.add(node.id);
+    ordered.push(node);
+  };
+
+  for (const node of nodes) {
+    visit(node);
+  }
+  return ordered;
+}
+
 /**
  * Pure six-state Topology Reconciler (see docs/architecture/02-hc-bridge-and-reconcile.md).
- * Crucial invariant: nodes on offline machines (needs_login / unreachable) are classified
- * as `machine_offline`, NEVER `stopped`, so Reconciler never spawns duplicate remote nodes.
+ * Crucial invariants:
+ * - Nodes on offline machines (needs_login / unreachable) are classified as `machine_offline`,
+ *   NEVER `stopped`, so Reconciler never spawns duplicate remote nodes.
+ * - Live terminals take precedence over historical finished terminals carrying the same `muho.node`.
  */
 export function computeReconcilePlan(
   missionId: string,
@@ -22,11 +133,16 @@ export function computeReconcilePlan(
 ): ReconcileEntry[] {
   const machineMap = new Map(machines.map((m) => [m.name, m]));
   const terminalByAddr = new Map(observedTerminals.map((t) => [t.address, t]));
-  const terminalByNodeId = new Map<string, HcTerminal>();
+  const liveTerminalByNodeId = new Map<string, HcTerminal>();
+  const finishedTerminalByNodeId = new Map<string, HcTerminal>();
 
   for (const t of observedTerminals) {
     if (t.labels['muho.mission'] === missionId && t.labels['muho.node']) {
-      terminalByNodeId.set(t.labels['muho.node'], t);
+      if (t.state === 'live') {
+        liveTerminalByNodeId.set(t.labels['muho.node'], t);
+      } else if (!finishedTerminalByNodeId.has(t.labels['muho.node'])) {
+        finishedTerminalByNodeId.set(t.labels['muho.node'], t);
+      }
     }
   }
 
@@ -48,9 +164,12 @@ export function computeReconcilePlan(
       }
     }
 
+    const addrMatch = node.hc.address ? terminalByAddr.get(node.hc.address) : undefined;
     const matched =
-      (node.hc.address ? terminalByAddr.get(node.hc.address) : undefined) ??
-      terminalByNodeId.get(node.id);
+      (addrMatch?.state === 'live' ? addrMatch : undefined) ??
+      liveTerminalByNodeId.get(node.id) ??
+      addrMatch ??
+      finishedTerminalByNodeId.get(node.id);
 
     if (!matched) {
       results.push({
@@ -118,4 +237,194 @@ export function computeReconcilePlan(
   }
 
   return results;
+}
+
+async function fetchObservedTerminals(
+  hc: HcClient,
+  missionId: string,
+  nodes: NodeConfig[],
+): Promise<HcTerminal[]> {
+  const byAddr = new Map<string, HcTerminal>();
+  const listed = await hc.terminalList({
+    all: true,
+    labels: { 'muho.mission': missionId },
+  });
+  for (const t of listed) {
+    byAddr.set(t.address, t);
+  }
+  for (const node of nodes) {
+    if (node.hc.address && !byAddr.has(node.hc.address)) {
+      try {
+        const direct = await hc.terminalGet(node.hc.address);
+        byAddr.set(direct.address, direct);
+      } catch {
+        // Address no longer exists in hc-core; will classify as missing
+      }
+    }
+  }
+  return Array.from(byAddr.values());
+}
+
+function defaultResolveLaunch(ctx: {
+  missionId: string;
+  node: NodeConfig;
+  action: 'spawn' | 'resume';
+  effectiveWorkspacePath: string;
+}): ReconcileLaunchSpec {
+  const adapter = ctx.node.agent?.client === 'codex' ? new CodexAdapter() : new TerminalAdapter();
+  const launchCtx = {
+    missionId: ctx.missionId,
+    node: ctx.node,
+    effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    nodeToken: '',
+    developerInstructions: '',
+  };
+  const assets = { remoteBinDir: '$HOME/.muho/bin' };
+  const built =
+    ctx.action === 'resume' && ctx.node.agent?.session_id
+      ? adapter.buildResumeArgv(launchCtx, ctx.node.agent.session_id, assets)
+      : adapter.buildLaunchArgv(launchCtx, assets);
+  return {
+    argv: built.argv.length > 0 ? built.argv : undefined,
+    cwd: ctx.effectiveWorkspacePath,
+    env: built.env,
+  };
+}
+
+/**
+ * Live Topology Reconciler executor: compares desired Mission nodes against live `hc-core`
+ * state and converges non-destructively in parent-before-child topological order.
+ */
+export async function reconcileMission(
+  options: ReconcileMissionOptions,
+): Promise<ReconcileMissionResult> {
+  const {
+    missionId,
+    desiredNodes,
+    hc,
+    dryRun = false,
+    respawnStopped = false,
+    resolveLaunch = defaultResolveLaunch,
+  } = options;
+
+  const sortedNodes = topologicalSortNodes(desiredNodes);
+  const effectiveWorkspaces: Record<string, string> = { ...(options.effectiveWorkspaces ?? {}) };
+  for (const node of sortedNodes) {
+    if (!effectiveWorkspaces[node.id]) {
+      const inherited = node.workspace.inherit_from
+        ? effectiveWorkspaces[node.workspace.inherit_from]
+        : undefined;
+      effectiveWorkspaces[node.id] = inherited ?? node.workspace.path;
+    }
+  }
+
+  const [observedBefore, machinesBefore] = await Promise.all([
+    fetchObservedTerminals(hc, missionId, sortedNodes),
+    hc.machineList(),
+  ]);
+  const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore);
+
+  if (dryRun) {
+    return {
+      before,
+      applied: [],
+      after: before,
+      updatedNodes: desiredNodes.map((n) => ({ ...n, hc: { ...n.hc } })),
+      effectiveWorkspaces,
+    };
+  }
+
+  const planByNodeId = new Map(before.map((e) => [e.nodeId, e]));
+  const addressByNodeId = new Map<string, string>();
+  for (const entry of before) {
+    if ((entry.state === 'synced' || entry.state === 'drifted') && entry.hcAddress) {
+      addressByNodeId.set(entry.nodeId, entry.hcAddress);
+    }
+  }
+
+  const applied: ReconcileAppliedAction[] = [];
+
+  for (const node of sortedNodes) {
+    const entry = planByNodeId.get(node.id);
+    if (!entry) continue;
+
+    const effectiveWorkspacePath = effectiveWorkspaces[node.id] ?? node.workspace.path;
+
+    if (entry.state === 'drifted' && entry.action === 'hot_label' && entry.hcAddress) {
+      await hc.terminalLabel(
+        entry.hcAddress,
+        buildManagedLabels(missionId, node, { forLabelUpdate: true }),
+      );
+      addressByNodeId.set(node.id, entry.hcAddress);
+      applied.push({
+        nodeId: node.id,
+        action: 'hot_label',
+        hcAddress: entry.hcAddress,
+        effectiveWorkspacePath,
+      });
+      continue;
+    }
+
+    const shouldSpawn = entry.state === 'missing' || (entry.state === 'stopped' && respawnStopped);
+    if (!shouldSpawn) continue;
+
+    const action: 'spawn' | 'resume' = entry.state === 'stopped' && node.agent ? 'resume' : 'spawn';
+    const launch = await resolveLaunch({
+      missionId,
+      node,
+      action,
+      effectiveWorkspacePath,
+    });
+
+    const parentAddress = node.parent ? addressByNodeId.get(node.parent) : undefined;
+    const spawned = await hc.terminalRun({
+      on: node.hc.machine !== 'local' ? node.hc.machine : undefined,
+      name: launch.name,
+      cwd: launch.cwd ?? effectiveWorkspacePath,
+      argv: launch.argv,
+      line: launch.line,
+      env: launch.env,
+      labels: buildManagedLabels(missionId, node),
+      parent: parentAddress,
+      no_notify: true,
+      outlive_parent: true,
+      keep: true,
+      size: launch.size,
+    });
+
+    addressByNodeId.set(node.id, spawned.address);
+    applied.push({
+      nodeId: node.id,
+      action,
+      hcAddress: spawned.address,
+      effectiveWorkspacePath,
+    });
+  }
+
+  const updatedNodes = desiredNodes.map((n) => ({
+    ...n,
+    hc: {
+      ...n.hc,
+      address: addressByNodeId.get(n.id) ?? n.hc.address,
+    },
+  }));
+
+  const [observedAfter, machinesAfter] = await Promise.all([
+    fetchObservedTerminals(hc, missionId, updatedNodes),
+    hc.machineList(),
+  ]);
+  const after = computeReconcilePlan(
+    missionId,
+    topologicalSortNodes(updatedNodes),
+    observedAfter,
+    machinesAfter,
+  );
+
+  return {
+    before,
+    applied,
+    after,
+    updatedNodes,
+    effectiveWorkspaces,
+  };
 }

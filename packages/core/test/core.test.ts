@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import type { HcMachine, HcTerminal } from '@muho/hc-client';
+import { type HcMachine, type HcTerminal, MockHcClient } from '@muho/hc-client';
 import type { NodeConfig } from '@muho/shared';
-import { CodexAdapter, computeReconcilePlan, TerminalAdapter } from '../src/index.ts';
+import {
+  buildManagedLabels,
+  CodexAdapter,
+  computeReconcilePlan,
+  reconcileMission,
+  TerminalAdapter,
+  topologicalSortNodes,
+} from '../src/index.ts';
 
 describe('@muho/core reconciler & harnesses', () => {
   const writerNode: NodeConfig = {
@@ -106,6 +113,141 @@ describe('@muho/core reconciler & harnesses', () => {
     expect(byId.get('writer')?.action).toBe('hot_label');
     expect(byId.get('ghost')?.state).toBe('orphaned');
     expect(byId.get('ghost')?.action).toBe('adopt_or_kill');
+  });
+
+  test('prefers live terminal over historical finished terminal carrying same muho.node label', () => {
+    const terminals: HcTerminal[] = [
+      {
+        address: 't2',
+        name: null,
+        cwd: '~/papers/icse27',
+        state: 'live',
+        status: { state: 'idle' },
+        turn: 0,
+        parent: null,
+        labels: buildManagedLabels('icse27', writerNode),
+        keep: true,
+        notify: false,
+        exit_code: null,
+        reason: null,
+      },
+      {
+        address: 't1',
+        name: null,
+        cwd: '~/papers/icse27',
+        state: 'finished',
+        status: null,
+        turn: 1,
+        parent: null,
+        labels: buildManagedLabels('icse27', writerNode),
+        keep: true,
+        notify: false,
+        exit_code: 1,
+        reason: 'killed',
+      },
+    ];
+
+    const plan = computeReconcilePlan('icse27', [writerNode], terminals, []);
+    expect(plan[0].state).toBe('synced');
+    expect(plan[0].hcAddress).toBe('t2');
+  });
+
+  test('reconcileMission spawns parent before child, inherits effective workspace, hot-labels drift, and converges idempotently', async () => {
+    const hc = new MockHcClient({
+      machines: [{ name: 'gpu-offline', state: 'needs_login' }],
+    });
+
+    // Deliberately put child BEFORE parent in desiredNodes to verify topological sorting
+    const childRunner: NodeConfig = {
+      id: 'exp_runner',
+      description: 'pure terminal inheriting parent worktree',
+      parent: 'exp_lead',
+      hc: { machine: 'local', space: 'm1', tag: 'train', address: null },
+      workspace: { path: '/fallback', isolation: 'none', inherit_from: 'exp_lead' },
+      agent: null,
+    };
+    const parentLead: NodeConfig = {
+      id: 'exp_lead',
+      description: 'root node',
+      parent: null,
+      hc: { machine: 'local', space: 'm1', tag: 'lead', address: null },
+      workspace: { path: '/repo', isolation: 'git-worktree' },
+      agent: { client: 'codex', session_id: 'sess-1', role: 'lead' },
+    };
+    const offlineNode: NodeConfig = {
+      id: 'remote_off',
+      description: 'offline remote node',
+      parent: 'exp_lead',
+      hc: { machine: 'gpu-offline', space: 'm1', tag: 'remote', address: null },
+      workspace: { path: '/remote', isolation: 'none' },
+      agent: null,
+    };
+
+    const sorted = topologicalSortNodes([childRunner, offlineNode, parentLead]);
+    expect(sorted.map((n) => n.id)).toEqual(['exp_lead', 'exp_runner', 'remote_off']);
+
+    // Round 1: missing -> spawn in topological order; offline -> prompt_login (not spawned)
+    const r1 = await reconcileMission({
+      missionId: 'm1',
+      desiredNodes: [childRunner, offlineNode, parentLead],
+      hc,
+      effectiveWorkspaces: { exp_lead: '/repo/.muho-worktrees/m1/exp_lead' },
+    });
+
+    expect(r1.applied.map((a) => a.nodeId)).toEqual(['exp_lead', 'exp_runner']);
+    expect(r1.applied[1].effectiveWorkspacePath).toBe('/repo/.muho-worktrees/m1/exp_lead');
+
+    const childTerm = await hc.terminalGet(r1.applied[1].hcAddress);
+    expect(childTerm.parent).toBe(r1.applied[0].hcAddress);
+    expect(childTerm.cwd).toBe('/repo/.muho-worktrees/m1/exp_lead');
+    expect(childTerm.notify).toBe(false);
+    expect(childTerm.keep).toBe(true);
+    expect(childTerm.labels['muho.managed']).toBe('1');
+    expect(childTerm.labels['muho.parent']).toBe('exp_lead');
+
+    const afterById = new Map(r1.after.map((e) => [e.nodeId, e]));
+    expect(afterById.get('exp_lead')?.state).toBe('synced');
+    expect(afterById.get('exp_runner')?.state).toBe('synced');
+    expect(afterById.get('remote_off')?.state).toBe('machine_offline');
+
+    // Round 2: mutate tag & reparent childRunner -> hot-update via terminal.label (same hcAddress)
+    const driftedNodes = r1.updatedNodes.map((n) =>
+      n.id === 'exp_runner' ? { ...n, parent: null, hc: { ...n.hc, tag: 'eval' } } : n,
+    );
+    const r2 = await reconcileMission({
+      missionId: 'm1',
+      desiredNodes: driftedNodes,
+      hc,
+      effectiveWorkspaces: r1.effectiveWorkspaces,
+    });
+    expect(r2.applied).toHaveLength(1);
+    expect(r2.applied[0].action).toBe('hot_label');
+    expect(r2.applied[0].hcAddress).toBe(childTerm.address);
+    const updatedChild = await hc.terminalGet(childTerm.address);
+    expect(updatedChild.labels['muho.tag']).toBe('eval');
+    expect(updatedChild.labels['muho.parent']).toBeUndefined();
+    expect(r2.after.find((e) => e.nodeId === 'exp_runner')?.state).toBe('synced');
+
+    // Round 3: kill exp_lead -> detected as stopped; with respawnStopped=true resumes cleanly
+    await hc.terminalKill(r1.applied[0].hcAddress);
+    const r3Dry = await reconcileMission({
+      missionId: 'm1',
+      desiredNodes: r2.updatedNodes,
+      hc,
+      respawnStopped: false,
+    });
+    expect(r3Dry.before.find((e) => e.nodeId === 'exp_lead')?.state).toBe('stopped');
+    expect(r3Dry.applied).toHaveLength(0);
+
+    const r3Align = await reconcileMission({
+      missionId: 'm1',
+      desiredNodes: r2.updatedNodes,
+      hc,
+      respawnStopped: true,
+    });
+    expect(r3Align.applied).toHaveLength(1);
+    expect(r3Align.applied[0].action).toBe('resume');
+    expect(r3Align.after.find((e) => e.nodeId === 'exp_lead')?.state).toBe('synced');
   });
 
   test('CodexAdapter enforces --no-daemon, never sets CODEX_HOME, and wires unix socket --add-dir', () => {
