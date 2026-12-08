@@ -1,7 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { MuhoNode, TerminalLine, ThemeId } from '../types/muho';
+
+export interface XtermCanvasHandle {
+  /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
+  sendRaw: (data: string) => boolean;
+  focus: () => void;
+}
 
 interface XtermCanvasProps {
   node: MuhoNode;
@@ -13,6 +19,7 @@ interface XtermCanvasProps {
   liveWsUrl?: string;
   onModeSync?: (observe: boolean) => void;
   onWsStatusChange?: (status: 'idle' | 'connecting' | 'connected' | 'closed' | 'error') => void;
+  onBlockedInput?: () => void;
   onSubmitInput: (text: string) => void;
   onInterrupt?: () => void;
 }
@@ -325,7 +332,7 @@ function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boole
   }
 }
 
-export const XtermCanvas: React.FC<XtermCanvasProps> = ({
+export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   node,
   theme,
   disabled = false,
@@ -334,9 +341,10 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
   liveWsUrl,
   onModeSync,
   onWsStatusChange,
+  onBlockedInput,
   onSubmitInput,
   onInterrupt,
-}) => {
+}, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -364,6 +372,7 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     liveMode: Boolean(liveWsUrl),
     onModeSync,
     onWsStatusChange,
+    onBlockedInput,
     onSubmitInput,
     onInterrupt,
   });
@@ -374,9 +383,34 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     liveMode: Boolean(liveWsUrl),
     onModeSync,
     onWsStatusChange,
+    onBlockedInput,
     onSubmitInput,
     onInterrupt,
   };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      sendRaw: (data: string) => {
+        const ws = wsRef.current;
+        const term = termRef.current;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        if (latestRef.current.readOnly) {
+          ws.send(JSON.stringify({ type: 'takeover' }));
+          if (term) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          }
+          latestRef.current.onModeSync?.(false);
+        }
+        ws.send(JSON.stringify({ type: 'input', data }));
+        return true;
+      },
+      focus: () => {
+        termRef.current?.focus();
+      },
+    }),
+    []
+  );
 
   // Mount xterm.js once
   useEffect(() => {
@@ -421,7 +455,10 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
 
       // Real live PTY mode: forward raw keystrokes over WebSocket when active controller
       if (liveMode) {
-        if (isRo) return;
+        if (isRo) {
+          latestRef.current.onBlockedInput?.();
+          return;
+        }
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'input', data }));
@@ -514,12 +551,19 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     };
   }, []);
 
-  // Dynamically update xterm theme without resetting buffer
+  // Dynamically update xterm theme & convertEol without resetting buffer
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
     term.options.theme = XTERM_THEMES[theme];
   }, [theme]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    // Real PTY streams emit proper CRLF & ANSI cursor sequences; only Demo mode needs convertEol
+    term.options.convertEol = !liveWsUrl;
+  }, [liveWsUrl]);
 
   // Real Live PTY WebSocket stream when connected to Central Daemon
   useEffect(() => {
@@ -685,4 +729,6 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
       className="herdr-xterm-host flex-1 min-h-0 cursor-text"
     />
   );
-};
+});
+
+XtermCanvas.displayName = 'XtermCanvas';

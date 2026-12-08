@@ -7,6 +7,8 @@ import {
   ShieldCheck,
   Clock,
   Zap,
+  RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
 import { DiffComment, Mission } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -15,6 +17,9 @@ interface DiffReviewTabProps {
   mission: Mission;
   selectedNodeId: string;
   comments: DiffComment[];
+  liveMode?: boolean;
+  loading?: boolean;
+  onRefreshDiff?: () => void;
   onSelectNode: (nodeId: string) => void;
   onAddDiffComment: (
     nodeId: string,
@@ -48,16 +53,21 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
   mission,
   selectedNodeId,
   comments,
+  liveMode = false,
+  loading = false,
+  onRefreshDiff,
   onSelectNode,
   onAddDiffComment,
   onJumpToNode,
 }) => {
   const diffableNodes = useMemo(
     () =>
-      mission.nodes.filter(
-        (n) => n.diffs && (n.diffs.lastTurn.length > 0 || n.diffs.taskAll.length > 0)
-      ),
-    [mission.nodes]
+      liveMode
+        ? mission.nodes
+        : mission.nodes.filter(
+            (n) => n.diffs && (n.diffs.lastTurn.length > 0 || n.diffs.taskAll.length > 0)
+          ),
+    [liveMode, mission.nodes]
   );
 
   const activeNode =
@@ -141,14 +151,18 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
                     <StatusDot status={node.status} size="sm" />
                     <span className="truncate">{node.id}</span>
                   </span>
-                  <span className="font-mono-code text-[10px] shrink-0">
-                    <span className="text-emerald-600 dark:text-emerald-400">+{adds}</span>{' '}
-                    <span className="text-rose-600 dark:text-rose-400">-{dels}</span>
-                  </span>
+                  {node.diffs === undefined ? (
+                    <span className="font-mono-code text-[10px] text-muted shrink-0">—</span>
+                  ) : (
+                    <span className="font-mono-code text-[10px] shrink-0">
+                      <span className="text-emerald-600 dark:text-emerald-400">+{adds}</span>{' '}
+                      <span className="text-rose-600 dark:text-rose-400">-{dels}</span>
+                    </span>
+                  )}
                 </div>
                 <div className="mt-1 flex items-center justify-between font-mono-code text-[10px] text-muted pl-3">
                   <span>{shortHost(node.hc.machine)}</span>
-                  <span>{fList.length} files</span>
+                  <span>{node.diffs === undefined ? '待扫描' : `${fList.length} files`}</span>
                 </div>
               </button>
             );
@@ -209,6 +223,19 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
               </button>
             </div>
 
+            {liveMode && onRefreshDiff && (
+              <button
+                type="button"
+                onClick={onRefreshDiff}
+                disabled={loading}
+                title="重新扫描该节点工作区 Turn Diff"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                刷新
+              </button>
+            )}
+
             <button
               onClick={() => onJumpToNode(activeNode.id)}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
@@ -237,7 +264,7 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
             >
               <FileCode2 className="h-3 w-3 text-muted" />
               <span>{f.path}</span>
-              {f.fileStatus === 'untracked' && (
+              {(f.fileStatus === 'untracked' || f.fileStatus === 'added') && (
                 <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] leading-none font-semibold text-emerald-700 dark:text-emerald-300">
                   NEW
                 </span>
@@ -250,8 +277,39 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
           ))}
         </div>
 
-        {/* Unified Diff Viewer */}
-        {activeFile && (
+        {/* Unified Diff Viewer or Clean Empty State */}
+        {!activeFile ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center gap-2.5">
+            {loading ? (
+              <>
+                <RefreshCw className="h-5 w-5 animate-spin text-sky-500" />
+                <div className="text-[12.5px] text-secondary">
+                  正在采集 <code className="font-mono-code">{activeNode.id}</code> 的实时 Git Turn Diff…
+                </div>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+                <div className="text-[13px] font-medium text-primary">
+                  {scope === 'lastTurn' ? '本回合暂无文件改动' : '工作区暂无未提交改动'}
+                </div>
+                <p className="text-[12px] text-secondary max-w-md">
+                  点击「{scope === 'lastTurn' ? 'Task 全量' : 'Last Turn'}」切换对比范围，或在左侧选择其他受管节点审查改动。
+                </p>
+                {liveMode && onRefreshDiff && (
+                  <button
+                    type="button"
+                    onClick={onRefreshDiff}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[11.5px] text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    重新扫描工作区
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
           <div className="flex-1 min-h-0 overflow-auto p-4">
             <div className="rounded-xl border border-hairline bg-terminal overflow-hidden">
               <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-3.5 py-2 text-[11px]">

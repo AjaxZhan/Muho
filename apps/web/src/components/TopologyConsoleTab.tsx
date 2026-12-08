@@ -416,7 +416,7 @@ const TopologyCanvasInner: React.FC<{
 
       {/* Bottom-left calm legend + click hint */}
       <div className="pointer-events-none absolute bottom-3 left-12 z-10 hidden sm:flex items-center gap-3 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-3 py-1.5 text-[10.5px] text-secondary shadow-2xs">
-        <span className="text-primary font-medium">点击任意节点打开 Herdr 终端</span>
+        <span className="text-primary font-medium">点击任意节点打开受管终端</span>
         <span className="h-3 w-px bg-[var(--border-hairline)]" />
         <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
           <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />

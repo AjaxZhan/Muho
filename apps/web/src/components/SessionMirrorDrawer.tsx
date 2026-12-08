@@ -5,12 +5,18 @@ import { MuhoNode } from '../types/muho';
 interface SessionMirrorDrawerProps {
   missionId: string;
   node: MuhoNode;
+  liveMode?: boolean;
+  loading?: boolean;
+  onRefresh?: () => void;
   onClose: () => void;
 }
 
 export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
   missionId,
   node,
+  liveMode = false,
+  loading = false,
+  onRefresh,
   onClose,
 }) => {
   const sessionId = node.agent?.sessionId ?? 'none';
@@ -38,15 +44,29 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
             <p className="text-[11.5px] text-secondary mt-0.5">
               基于 <code className="font-mono-code">hc 0.1.23</code> 1-based{' '}
               <code className="font-mono-code">line_offset</code> 行级增量镜像 · 其他节点可调{' '}
-              <code className="font-mono-code">muho_read_session</code> 反查轨迹
+              <code className="font-mono-code">muho session read</code> 反查轨迹
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {liveMode && onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={loading}
+                title="拉取最新 line_offset 增量镜像"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                刷新
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between border-b border-hairline bg-elevated/40 px-5 py-2 text-[11px] font-mono-code text-secondary">

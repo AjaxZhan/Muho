@@ -912,6 +912,7 @@ export class MuhoDaemon {
           line?: number;
           snippet?: string;
           comment: string;
+          urgent?: boolean;
         };
         const header = body.line
           ? `[Diff Review] ${body.file}:${body.line}`
@@ -925,7 +926,8 @@ export class MuhoDaemon {
             fromNode: 'user:web',
             toNode: nid,
             relation: 'user',
-            kind: 'review',
+            kind: body.urgent ? 'steer' : 'review',
+            urgent: Boolean(body.urgent),
             expectsReply: false,
             content: formatted,
           });

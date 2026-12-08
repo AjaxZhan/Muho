@@ -31,7 +31,7 @@ import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
-import { buildWebSocketUrl, daemonApi } from './api/daemonClient';
+import { buildWebSocketUrl, daemonApi, DaemonHealthResult } from './api/daemonClient';
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
@@ -56,6 +56,11 @@ export const App: React.FC = () => {
 
   // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffRefreshTick, setDiffRefreshTick] = useState(0);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
 
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
@@ -131,20 +136,26 @@ export const App: React.FC = () => {
 
   // Connect / reconnect to local Central Daemon (auto-exchanges ?bootstrap=<code> for HttpOnly cookie)
   const connectToDaemon = useCallback(
-    async (silent = false) => {
+    async (silent = false, manualBootstrapCode?: string) => {
       try {
         const params = new URLSearchParams(window.location.search);
-        const bootCode = params.get('bootstrap');
+        const bootCode = manualBootstrapCode ?? params.get('bootstrap');
         if (bootCode) {
-          await daemonApi.exchangeBootstrap(bootCode);
-          params.delete('bootstrap');
-          const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
-          window.history.replaceState({}, '', cleanUrl);
+          const ok = await daemonApi.exchangeBootstrap(bootCode);
+          if (!ok && manualBootstrapCode) {
+            throw new Error('一次性登录码无效或已过期，请从 `muho serve` 输出重新复制');
+          }
+          if (params.has('bootstrap')) {
+            params.delete('bootstrap');
+            const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+            window.history.replaceState({}, '', cleanUrl);
+          }
         }
 
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
         const liveMissions = await daemonApi.listMissions();
+        setDaemonHealth(health);
         setDaemonConnected(true);
         if (liveMissions.length > 0) {
           setMissions(liveMissions);
@@ -170,13 +181,19 @@ export const App: React.FC = () => {
             description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
           });
         }
-      } catch {
+      } catch (err) {
         setDaemonConnected(false);
+        setDaemonHealth(null);
         if (!silent) {
           pushToast({
             tone: 'info',
-            title: '未检测到本地 Muho Daemon，保持 Demo 模式',
-            description: '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
+            title: manualBootstrapCode
+              ? '连接 Daemon 失败'
+              : '未检测到本地 Muho Daemon，保持 Demo 模式',
+            description:
+              manualBootstrapCode && err instanceof Error
+                ? err.message
+                : '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
           });
         }
       }
@@ -220,36 +237,50 @@ export const App: React.FC = () => {
     };
   }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon]);
 
-  // Live Diff fetch when viewing Diff tab in Daemon mode
+  // Live Diff fetch when viewing Diff tab in Daemon mode — batch-scan all mission nodes in parallel!
+  const activeMissionNodeIdsKey = activeMission?.nodes.map((n) => n.id).join(',') ?? '';
   useEffect(() => {
-    if (!daemonConnected || activeTab !== 'diff' || !activeMission?.id || !diffNodeId) return;
+    if (!daemonConnected || activeTab !== 'diff' || !activeMission?.id || !activeMissionNodeIdsKey) return;
     let cancelled = false;
+    setDiffLoading(true);
+    const nodeIds = activeMissionNodeIdsKey.split(',').filter(Boolean);
     void (async () => {
       try {
-        const [lastTurn, taskAll] = await Promise.all([
-          daemonApi.fetchNodeDiff(activeMission.id, diffNodeId, 'last_turn'),
-          daemonApi.fetchNodeDiff(activeMission.id, diffNodeId, 'full'),
-        ]);
+        const entries = await Promise.all(
+          nodeIds.map(async (nid): Promise<[string, NonNullable<MuhoNode['diffs']>]> => {
+            try {
+              const [lastTurn, taskAll] = await Promise.all([
+                daemonApi.fetchNodeDiff(activeMission.id, nid, 'last_turn'),
+                daemonApi.fetchNodeDiff(activeMission.id, nid, 'full'),
+              ]);
+              return [nid, { lastTurn, taskAll }];
+            } catch {
+              return [nid, { lastTurn: [], taskAll: [] }];
+            }
+          })
+        );
         if (cancelled) return;
+        const diffMap = new Map(entries);
         updateMissionById(activeMission.id, (m) => ({
           ...m,
           nodes: m.nodes.map((n) =>
-            n.id === diffNodeId ? { ...n, diffs: { lastTurn, taskAll } } : n
+            diffMap.has(n.id) ? { ...n, diffs: diffMap.get(n.id) } : n
           ),
         }));
-      } catch {
-        // Ignore diff fetch error on non-git workspaces
+      } finally {
+        if (!cancelled) setDiffLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [daemonConnected, activeTab, activeMission?.id, diffNodeId, updateMissionById]);
+  }, [daemonConnected, activeTab, activeMission?.id, activeMissionNodeIdsKey, diffRefreshTick, updateMissionById]);
 
-  // Live Session Mirror fetch when SessionMirrorDrawer opens
+  // Live Session Mirror fetch when SessionMirrorDrawer opens (also refreshes on manual tick)
   useEffect(() => {
     if (!daemonConnected || !mirrorNodeId || !activeMission?.id) return;
     let cancelled = false;
+    setSessionLoading(true);
     void (async () => {
       try {
         const turns = await daemonApi.fetchNodeSession(activeMission.id, mirrorNodeId, 40);
@@ -262,12 +293,14 @@ export const App: React.FC = () => {
         }));
       } catch {
         // Ignore session fetch errors
+      } finally {
+        if (!cancelled) setSessionLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [daemonConnected, mirrorNodeId, activeMission?.id, updateMissionById]);
+  }, [daemonConnected, mirrorNodeId, activeMission?.id, sessionRefreshTick, updateMissionById]);
 
   // Global keyboard shortcuts (Cmd+K, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
@@ -453,13 +486,13 @@ export const App: React.FC = () => {
 
   // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
   const executeReconcileForMission = useCallback(
-    (missionId: string) => {
+    (missionId: string, options?: { respawnStopped?: boolean }) => {
       if (daemonConnected) {
         void (async () => {
           try {
             const res = await daemonApi.reconcileMission(missionId, {
               dryRun: false,
-              respawnStopped: true,
+              respawnStopped: options?.respawnStopped ?? true,
             });
             await refreshActiveMissionFromDaemon(missionId);
             setShowReconcileModal(false);
@@ -1853,6 +1886,7 @@ export const App: React.FC = () => {
             file: filePath,
             line: lineNumber,
             comment: content,
+            urgent: forceSteer,
           });
           setDiffComments((prev) => [
             {
@@ -2148,6 +2182,7 @@ export const App: React.FC = () => {
         activeMissionId={activeMission?.id ?? ''}
         activePane={activePane}
         theme={theme}
+        liveMode={daemonConnected}
         collapsed={railCollapsed}
         onToggleCollapse={() => setRailCollapsed((v) => !v)}
         onSelectOverview={() => {
@@ -2171,6 +2206,8 @@ export const App: React.FC = () => {
           <MissionOverview
             missions={missions}
             theme={theme}
+            liveMode={daemonConnected}
+            onReconnectDaemon={() => void connectToDaemon(false)}
             onChangeTheme={setTheme}
             onSelectMission={handleSelectMission}
             onOpenWizard={() => setShowWizard(true)}
@@ -2182,7 +2219,8 @@ export const App: React.FC = () => {
               activeTab={activeTab}
               theme={theme}
               liveMode={daemonConnected}
-              onReconnectDaemon={() => void connectToDaemon(false)}
+              daemonHealth={daemonHealth}
+              onReconnectDaemon={(code) => void connectToDaemon(false, code)}
               onOpenInbox={() => setShowInbox(true)}
               onChangeTab={setActiveTab}
               onChangeTheme={setTheme}
@@ -2234,6 +2272,9 @@ export const App: React.FC = () => {
                   mission={activeMission}
                   selectedNodeId={diffNodeId}
                   comments={diffComments}
+                  liveMode={daemonConnected}
+                  loading={diffLoading}
+                  onRefreshDiff={() => setDiffRefreshTick((v) => v + 1)}
                   onSelectNode={setDiffNodeId}
                   onAddDiffComment={handleAddDiffComment}
                   onJumpToNode={handleJumpToNode}
@@ -2255,6 +2296,7 @@ export const App: React.FC = () => {
       {showWizard && (
         <CreateMissionWizard
           existingMissionIds={missions.map((m) => m.id)}
+          liveMode={daemonConnected}
           onClose={() => setShowWizard(false)}
           onCreate={handleCreateMission}
         />
@@ -2281,8 +2323,9 @@ export const App: React.FC = () => {
       {showReconcileModal && activeMission && (
         <ReconcileModal
           mission={activeMission}
+          liveMode={daemonConnected}
           onClose={() => setShowReconcileModal(false)}
-          onExecuteReconcile={() => executeReconcileForMission(activeMission.id)}
+          onExecuteReconcile={(opts) => executeReconcileForMission(activeMission.id, opts)}
         />
       )}
 
@@ -2333,6 +2376,9 @@ export const App: React.FC = () => {
         <SessionMirrorDrawer
           missionId={activeMission.id}
           node={mirrorNode}
+          liveMode={daemonConnected}
+          loading={sessionLoading}
+          onRefresh={() => setSessionRefreshTick((v) => v + 1)}
           onClose={() => setMirrorNodeId(null)}
         />
       )}

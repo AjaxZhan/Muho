@@ -144,8 +144,14 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
       const additions = files.reduce((s, f) => s + f.additions, 0);
       const deletions = files.reduce((s, f) => s + f.deletions, 0);
+      const latestAuditForNode = mission.auditEvents.find(
+        (ev) => ev.relatedNodeId === node.id || ev.from === node.id || ev.to === node.id
+      );
       const latestLineTime =
-        node.terminalLines[node.terminalLines.length - 1]?.time ?? '14:30:00';
+        node.terminalLines[node.terminalLines.length - 1]?.time ??
+        latestAuditForNode?.timestamp ??
+        mission.auditEvents[0]?.timestamp ??
+        'now';
 
       list.push({
         id: `diff-${node.id}`,

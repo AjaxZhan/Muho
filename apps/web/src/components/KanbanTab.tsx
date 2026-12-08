@@ -72,7 +72,10 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
   const primaryDimensionField = mission.kanbanFields.find((f) => f.options && f.options.length > 0);
   const agentNodes = useMemo(
-    () => mission.nodes.filter((n) => n.agent !== null),
+    () => [
+      ...mission.nodes.filter((n) => n.agent !== null),
+      ...mission.nodes.filter((n) => n.agent === null),
+    ],
     [mission.nodes]
   );
 

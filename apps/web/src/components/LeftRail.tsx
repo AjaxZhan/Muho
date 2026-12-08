@@ -19,6 +19,7 @@ interface LeftRailProps {
   activeMissionId: string;
   activePane: 'topology' | 'meta' | string;
   theme: ThemeId;
+  liveMode?: boolean;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectOverview: () => void;
@@ -56,6 +57,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeMissionId,
   activePane,
   theme,
+  liveMode = false,
   collapsed,
   onToggleCollapse,
   onSelectOverview,
@@ -242,7 +244,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           key={node.id}
                           onClick={() => onSelectNode(node.id)}
                           style={{ paddingLeft: `${8 + depth * 10}px` }}
-                          title={`${node.id} · ${node.hc.machine} (${node.status}) — 点击打开 Herdr 终端`}
+                          title={`${node.id} · ${node.hc.machine} (${node.status}) — 点击打开受管终端`}
                           className={`group flex w-full items-center justify-between gap-1.5 rounded-md pr-2 py-1 text-left transition-colors cursor-pointer ${
                             activeNode
                               ? 'bg-surface border border-hairline text-primary shadow-2xs font-medium'
@@ -281,8 +283,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         {!collapsed ? (
           <>
             <span className="inline-flex items-center gap-1.5 font-mono-code text-[10.5px] text-muted">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              hc · online
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  liveMode ? 'bg-emerald-500' : 'bg-zinc-400'
+                }`}
+              />
+              {liveMode ? 'hc · live' : 'demo · offline'}
             </span>
             <div className="flex items-center gap-1">
               <ThemePicker

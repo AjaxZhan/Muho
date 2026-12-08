@@ -80,7 +80,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                 </span>
               </div>
               <p className="text-[11.5px] text-secondary mt-0.5">
-                聚合 <code className="font-mono-code">muho_request_human</code> 决策与{' '}
+                聚合 <code className="font-mono-code">muho ask-human</code> 决策与{' '}
                 <code className="font-mono-code">hc-core</code> 机器健康告警
               </p>
             </div>

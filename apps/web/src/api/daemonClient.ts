@@ -235,7 +235,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
 
     const st = statusByPath.get(path) ?? 'M';
     const fileStatus: DiffFile['fileStatus'] =
-      st === '?' ? 'untracked' : st === 'A' ? 'added' : 'modified';
+      st === '?' || st === '??' ? 'untracked' : st === 'A' ? 'added' : 'modified';
 
     result.push({
       path,
@@ -273,6 +273,49 @@ function mapEventKindToDeliveryType(kind: string): DeliveryType {
   if (kind === 'message.steer') return 'steer';
   if (kind === 'message.queued') return 'queued';
   return 'delivered';
+}
+
+function formatAuditSummary(kind: string, payload: Record<string, unknown>): string {
+  const cardId = payload.cardId ? String(payload.cardId) : '';
+  const title = payload.title ? String(payload.title) : '';
+  const preview = payload.preview ? String(payload.preview) : '';
+  switch (kind) {
+    case 'message.delivered':
+      return preview ? `状态感知投递完成：${preview}` : '状态感知消息已投递';
+    case 'message.queued':
+      return preview ? `目标忙碌，消息已安全入队：${preview}` : '目标忙碌，消息已进入状态感知队列';
+    case 'message.steer':
+      return preview ? `紧急 Steer 注入：${preview}` : '已通过紧急 Steer 注入';
+    case 'mission.created':
+      return `创建 Mission${payload.name ? `「${String(payload.name)}」` : ''}`;
+    case 'kanban.upserted':
+    case 'kanban.card_created':
+    case 'kanban.card_updated':
+      return `${kind === 'kanban.card_created' ? '新建' : '更新'}看板卡片 ${cardId}${title ? `「${title}」` : ''}${payload.status ? ` → ${String(payload.status)}` : ''}`;
+    case 'kanban.schema_updated':
+      return '扩展看板自定义字段 (_schema.yaml)';
+    case 'inbox.created':
+      return `Priority Inbox 新待拍板事项${title ? `：${title}` : ''}`;
+    case 'inbox.resolved':
+      return `已处理 Priority Inbox 事项${payload.reply ? `：${String(payload.reply)}` : ''}`;
+    case 'reconcile.applied': {
+      const count = Array.isArray(payload.applied)
+        ? payload.applied.length
+        : Number(payload.appliedCount ?? 0);
+      return count > 0
+        ? `执行 Reconcile 拓扑对齐（变更 ${count} 个节点）`
+        : '执行 Reconcile 拓扑对齐（全部已对齐）';
+    }
+    case 'agents_md.updated':
+      return '更新并同步 Mission AGENTS.md';
+    case 'node.added':
+    case 'node.delegated':
+      return `派生受管节点 ${payload.nodeId ? String(payload.nodeId) : ''}`.trim();
+    case 'node.resumed':
+      return `恢复节点窗口 (${payload.address ? String(payload.address) : 'synced'})`;
+    default:
+      return `${kind}${cardId ? ` (${cardId})` : ''}${title ? `: ${title}` : ''}`;
+  }
 }
 
 export function mapDaemonSnapshotToMission(
@@ -405,7 +448,7 @@ export function mapDaemonSnapshotToMission(
       from: ev.actorNode,
       to: ev.targetNode ?? snap.mission.id,
       deliveryType: mapEventKindToDeliveryType(ev.kind),
-      summary: `${ev.kind}${payload.cardId ? ` (${String(payload.cardId)})` : ''}${payload.title ? `: ${String(payload.title)}` : ''}`,
+      summary: formatAuditSummary(ev.kind, payload),
       payload,
       hcTrace: {
         machine: 'hub',
@@ -513,7 +556,7 @@ export const daemonApi = {
             machine: n.hc.machine,
             space: n.hc.space,
             tag: n.hc.tag,
-            address: n.hc.paneId,
+            address: null,
           },
           workspace: {
             path: n.workspace.path,
@@ -523,7 +566,7 @@ export const daemonApi = {
           agent: n.agent
             ? {
                 client: n.agent.client,
-                session_id: n.agent.sessionId || null,
+                session_id: null,
                 role: n.agent.role,
                 config: n.agent.config,
               }
@@ -619,7 +662,7 @@ export const daemonApi = {
   postDiffComment(
     missionId: string,
     nodeId: string,
-    payload: { file: string; line?: number; snippet?: string; comment: string },
+    payload: { file: string; line?: number; snippet?: string; comment: string; urgent?: boolean },
   ): Promise<{ message_id: string; status: string }> {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/diff-comments`,

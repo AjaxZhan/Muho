@@ -17,6 +17,7 @@ import { generateControlTree, generateMissionYaml, nowTimeStr } from '../utils/m
 
 interface CreateMissionWizardProps {
   existingMissionIds: string[];
+  liveMode?: boolean;
   onClose: () => void;
   onCreate: (mission: Mission) => void;
 }
@@ -36,85 +37,158 @@ interface DraftNode {
   role: string;
 }
 
+function buildLocalPreset(): {
+  id: string;
+  name: string;
+  background: string;
+  knowledge: KnowledgeLink[];
+  nodes: DraftNode[];
+} {
+  return {
+    id: 'local-collab',
+    name: '本机多智能体快速协同',
+    background: '本机快速启动的受管节点拓扑：一个主终端与一个受管协作子节点，立即可体验实时 PTY、看板与状态感知投递。',
+    knowledge: [{ name: '共享协作目录', location: 'shared/' }],
+    nodes: [
+      {
+        key: 'loc-1',
+        id: 'lead',
+        description: '本机主控 Shell / 协作者节点',
+        parent: null,
+        machine: 'local',
+        space: 'local-collab',
+        tag: 'lead',
+        workspacePath: '.',
+        isolation: 'none',
+        isTerminal: true,
+        client: 'codex',
+        role: '',
+      },
+      {
+        key: 'loc-2',
+        id: 'worker_1',
+        description: '本机受管执行终端子节点',
+        parent: 'lead',
+        machine: 'local',
+        space: 'local-collab',
+        tag: 'worker',
+        workspacePath: '.',
+        isolation: 'none',
+        isTerminal: true,
+        client: 'codex',
+        role: '',
+      },
+    ],
+  };
+}
+
+function buildUc01Preset(): {
+  id: string;
+  name: string;
+  background: string;
+  knowledge: KnowledgeLink[];
+  nodes: DraftNode[];
+} {
+  return {
+    id: 'neurips27-ablation',
+    name: 'NeurIPS 2027 论文补充实验与修稿',
+    background:
+      '本地 Mac 负责论文修订与回复信编写，远端 gpu1.tailnet 负责并行消融实验与推理延迟压测，所有结果通过 shared/kanban/ 闭环。',
+    knowledge: [
+      { name: '审稿意见汇总', location: 'shared/reviews/' },
+      { name: '实验代码主仓库', location: 'https://github.com/org/neurips27-code' },
+    ],
+    nodes: [
+      {
+        key: 'dn-1',
+        id: 'writer',
+        description: '本机论文写作与回复信节点',
+        parent: null,
+        machine: 'local',
+        space: 'neurips27-ablation',
+        tag: 'writing',
+        workspacePath: '~/papers/neurips27',
+        isolation: 'none',
+        isTerminal: false,
+        client: 'codex',
+        role: '负责论文修订与回复信撰写，等待用户确认后落稿',
+      },
+      {
+        key: 'dn-2',
+        id: 'exp_manager',
+        description: '实验总管节点（分派与核验）',
+        parent: null,
+        machine: 'local',
+        space: 'neurips27-ablation',
+        tag: 'exp-mgmt',
+        workspacePath: '~/papers/neurips27',
+        isolation: 'none',
+        isTerminal: false,
+        client: 'codex',
+        role: '统筹实验计划、派发远端执行节点并回填看板',
+      },
+      {
+        key: 'dn-3',
+        id: 'exp_worker_1',
+        description: '远端 GPU 实验执行节点',
+        parent: 'exp_manager',
+        machine: 'gpu1.tailnet',
+        space: 'neurips27-ablation',
+        tag: 'exp-1',
+        workspacePath: '/data/work/neurips27-code',
+        isolation: 'git-worktree',
+        isTerminal: false,
+        client: 'codex',
+        role: '执行消融实验并向 exp_manager 汇报结果',
+      },
+      {
+        key: 'dn-4',
+        id: 'gpu_runner',
+        description: '纯 Terminal 节点（自动继承父节点 Worktree）',
+        parent: 'exp_worker_1',
+        machine: 'gpu1.tailnet',
+        space: 'neurips27-ablation',
+        tag: 'exp-1',
+        workspacePath: '/data/work/neurips27-code',
+        isolation: 'none',
+        isTerminal: true,
+        client: 'codex',
+        role: '',
+      },
+    ],
+  };
+}
+
 export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   existingMissionIds,
+  liveMode = false,
   onClose,
   onCreate,
 }) => {
+  const initialPreset = liveMode ? buildLocalPreset() : buildUc01Preset();
+  const [preset, setPreset] = useState<'local' | 'uc01'>(liveMode ? 'local' : 'uc01');
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1 state
-  const [missionId, setMissionId] = useState('neurips27-ablation');
-  const [missionName, setMissionName] = useState('NeurIPS 2027 论文补充实验与修稿');
-  const [background, setBackground] = useState(
-    '本地 Mac 负责论文修订与回复信编写，远端 gpu1.tailnet 负责并行消融实验与推理延迟压测，所有结果通过 shared/kanban/ 闭环。'
-  );
-  const [knowledge, setKnowledge] = useState<KnowledgeLink[]>([
-    { name: '审稿意见汇总', location: 'shared/reviews/' },
-    { name: '实验代码主仓库', location: 'https://github.com/org/neurips27-code' },
-  ]);
+  const [missionId, setMissionId] = useState(initialPreset.id);
+  const [missionName, setMissionName] = useState(initialPreset.name);
+  const [background, setBackground] = useState(initialPreset.background);
+  const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(initialPreset.knowledge);
   const [newKnowName, setNewKnowName] = useState('');
   const [newKnowLoc, setNewKnowLoc] = useState('');
 
   // Step 2 state
-  const [draftNodes, setDraftNodes] = useState<DraftNode[]>([
-    {
-      key: 'dn-1',
-      id: 'writer',
-      description: '本机论文写作与回复信节点',
-      parent: null,
-      machine: 'local',
-      space: 'neurips27-ablation',
-      tag: 'writing',
-      workspacePath: '~/papers/neurips27',
-      isolation: 'none',
-      isTerminal: false,
-      client: 'codex',
-      role: '负责论文修订与回复信撰写，等待用户确认后落稿',
-    },
-    {
-      key: 'dn-2',
-      id: 'exp_manager',
-      description: '实验总管节点（分派与核验）',
-      parent: null,
-      machine: 'local',
-      space: 'neurips27-ablation',
-      tag: 'exp-mgmt',
-      workspacePath: '~/papers/neurips27',
-      isolation: 'none',
-      isTerminal: false,
-      client: 'codex',
-      role: '统筹实验计划、派发远端执行节点并回填看板',
-    },
-    {
-      key: 'dn-3',
-      id: 'exp_worker_1',
-      description: '远端 GPU 实验执行节点',
-      parent: 'exp_manager',
-      machine: 'gpu1.tailnet',
-      space: 'neurips27-ablation',
-      tag: 'exp-1',
-      workspacePath: '/data/work/neurips27-code',
-      isolation: 'git-worktree',
-      isTerminal: false,
-      client: 'codex',
-      role: '执行消融实验并向 exp_manager 汇报结果',
-    },
-    {
-      key: 'dn-4',
-      id: 'gpu_runner',
-      description: '纯 Terminal 节点（自动继承父节点 Worktree）',
-      parent: 'exp_worker_1',
-      machine: 'gpu1.tailnet',
-      space: 'neurips27-ablation',
-      tag: 'exp-1',
-      workspacePath: '/data/work/neurips27-code',
-      isolation: 'none',
-      isTerminal: true,
-      client: 'codex',
-      role: '',
-    },
-  ]);
+  const [draftNodes, setDraftNodes] = useState<DraftNode[]>(initialPreset.nodes);
+
+  const applyPreset = (next: 'local' | 'uc01') => {
+    const data = next === 'local' ? buildLocalPreset() : buildUc01Preset();
+    setPreset(next);
+    setMissionId(data.id);
+    setMissionName(data.name);
+    setBackground(data.background);
+    setKnowledge(data.knowledge);
+    setDraftNodes(data.nodes);
+  };
 
   const sanitizedId = missionId.trim().replace(/[^a-zA-Z0-9_-]/g, '-');
   const missionIdDuplicate = existingMissionIds.includes(sanitizedId);
@@ -228,7 +302,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
       id: idForBuild,
       name: missionName.trim() || idForBuild,
       background: background.trim() || '新建跨机多智能体协同任务。',
-      agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展必须及时回填至 \`shared/kanban/\`。\n2. 子节点遇阻超出权限时默认向父节点汇报，或调用 \`muho_request_human\` 冒泡至 Priority Inbox。`,
+      agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展必须及时回填至 \`shared/kanban/\`。\n2. 子节点遇阻超出权限时默认向父节点汇报，或执行 \`muho ask-human\` 冒泡至 Priority Inbox。`,
       knowledge,
       nodes,
       kanbanFields: [
@@ -404,6 +478,42 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {step === 1 && (
             <div className="space-y-4">
+              {/* Starter preset selector for zero-friction setup */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => applyPreset('local')}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                    preset === 'local'
+                      ? 'border-accent bg-accent-soft'
+                      : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
+                  }`}
+                >
+                  <div className="text-[12.5px] font-semibold text-primary">
+                    本机双节点快速起步 (Local)
+                  </div>
+                  <div className="text-[11px] text-secondary mt-0.5">
+                    开箱即用，无需远端 GPU，立即在 local 启动受管窗口
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset('uc01')}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                    preset === 'uc01'
+                      ? 'border-accent bg-accent-soft'
+                      : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
+                  }`}
+                >
+                  <div className="text-[12.5px] font-semibold text-primary">
+                    跨机论文 / 实验协同 (UC-01)
+                  </div>
+                  <div className="text-[11px] text-secondary mt-0.5">
+                    本机写作 + 远端 gpu1 worktree 实验 + 继承日志终端
+                  </div>
+                </button>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1.5">

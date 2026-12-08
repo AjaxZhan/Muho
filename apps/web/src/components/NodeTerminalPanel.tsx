@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { HarnessClient, MuhoNode, ThemeId } from '../types/muho';
 import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
-import { XtermCanvas } from './XtermCanvas';
+import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
 
 interface NodeTerminalPanelProps {
   missionId: string;
@@ -90,8 +90,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [pulseTakeover, setPulseTakeover] = useState(false);
 
   const moreRef = useRef<HTMLDivElement>(null);
+  const xtermRef = useRef<XtermCanvasHandle>(null);
 
   const isTerminal = node.agent === null;
   const isDisconnected =
@@ -143,12 +145,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     return () => window.clearInterval(timer);
   }, [isTerminal, liveTail, isDisconnected, isOffline, onAppendTerminalLine]);
 
+  const triggerPulseTakeover = () => {
+    setPulseTakeover(true);
+    window.setTimeout(() => setPulseTakeover(false), 1200);
+  };
+
+  const sendLiveOrDemoTerminalCommand = (raw: string) => {
+    if (liveWsUrl && xtermRef.current) {
+      const payload = raw === 'Ctrl+C' ? '\x03' : `${raw}\r`;
+      setObserveOnly(false);
+      xtermRef.current.sendRaw(payload);
+      xtermRef.current.focus();
+      return;
+    }
+    onTerminalQuickCommand(raw);
+  };
+
   const submitText = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed || isDisconnected || isOffline) return;
     if (isTerminal) {
-      if (observeOnly) return;
-      onTerminalQuickCommand(trimmed);
+      if (!liveWsUrl && observeOnly) return;
+      sendLiveOrDemoTerminalCommand(trimmed);
     } else {
       onSendMessage(node.id, trimmed, deliveryMode);
     }
@@ -251,7 +269,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
-            {!isTerminal && node.status === 'working' && !isOffline && (
+            {!liveMode && !isTerminal && node.status === 'working' && !isOffline && (
               <button
                 onClick={onCompleteTurnFlush}
                 title="模拟完成当前回合 → done（自动合并投递队列消息）"
@@ -267,7 +285,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
-            {isTerminal && (
+            {!liveMode && isTerminal && (
               <button
                 type="button"
                 onClick={() => setLiveTail((v) => !v)}
@@ -350,7 +368,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       sessions/*.jsonl 镜像
                     </button>
                   )}
-                  {!isTerminal && node.status === 'working' && !isOffline && (
+                  {!liveMode && !isTerminal && node.status === 'working' && !isOffline && (
                     <button
                       onClick={() => {
                         setShowMoreMenu(false);
@@ -362,25 +380,27 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       模拟完成回合 → done
                     </button>
                   )}
-                  <button
-                    onClick={() => {
-                      setShowMoreMenu(false);
-                      onToggleWindowClose();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
-                  >
-                    {isDisconnected ? (
-                      <>
-                        <RotateCcw className="h-3.5 w-3.5 text-emerald-500" />
-                        {node.agent ? '一键恢复 (--resume)' : '重建纯终端窗口'}
-                      </>
-                    ) : (
-                      <>
-                        <PowerOff className="h-3.5 w-3.5 text-rose-500" />
-                        模拟窗口关闭
-                      </>
-                    )}
-                  </button>
+                  {(isDisconnected || !liveMode) && (
+                    <button
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onToggleWindowClose();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                    >
+                      {isDisconnected ? (
+                        <>
+                          <RotateCcw className="h-3.5 w-3.5 text-emerald-500" />
+                          {node.agent ? '一键恢复 (--resume)' : '重建纯终端窗口'}
+                        </>
+                      ) : (
+                        <>
+                          <PowerOff className="h-3.5 w-3.5 text-rose-500" />
+                          模拟窗口关闭
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -427,6 +447,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           }`}
         >
           <XtermCanvas
+            ref={xtermRef}
             node={node}
             theme={theme}
             disabled={isDisconnected || isOffline}
@@ -434,11 +455,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             liveWsUrl={liveWsUrl}
             onModeSync={(obs) => setObserveOnly(obs)}
             onWsStatusChange={(st) => setWsStatus(st)}
+            onBlockedInput={triggerPulseTakeover}
             onSubmitInput={submitText}
             onInterrupt={
-              isTerminal ? () => onTerminalQuickCommand('Ctrl+C') : undefined
+              isTerminal ? () => sendLiveOrDemoTerminalCommand('Ctrl+C') : undefined
             }
           />
+
+          {/* Subtle floating takeover cue when observing a live PTY (eliminates "why can't I type?" friction) */}
+          {liveWsUrl && observeOnly && wsStatus === 'connected' && (
+            <button
+              type="button"
+              onClick={() => setObserveOnly(false)}
+              className={`absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
+                pulseTakeover
+                  ? 'border-emerald-500 bg-emerald-500 text-zinc-950 scale-105'
+                  : 'border-strong bg-surface/90 text-secondary hover:border-emerald-500/50 hover:text-primary'
+              }`}
+            >
+              <Keyboard className="h-3 w-3" />
+              <span>{pulseTakeover ? '点此接管键盘输入' : '只读观察中 · 点击接管输入'}</span>
+            </button>
+          )}
 
           {/* Offline / Disconnected minimal alert banner */}
           {isOffline && (
@@ -478,7 +516,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 状态感知队列 {node.queuedMessages.length} 条（节点空闲后自动合并投递）
               </span>
               <div className="flex items-center gap-1.5">
-                {node.status === 'working' && (
+                {!liveMode && node.status === 'working' && (
                   <button
                     type="button"
                     onClick={onCompleteTurnFlush}
@@ -487,13 +525,15 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     模拟 flush
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onFlushQueuedSteer}
-                  className="rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-                >
-                  Steer 强推
-                </button>
+                {!liveMode && (
+                  <button
+                    type="button"
+                    onClick={onFlushQueuedSteer}
+                    className="rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    Steer 强推
+                  </button>
+                )}
               </div>
             </div>
 
@@ -518,58 +558,69 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         >
           {isTerminal ? (
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setObserveOnly(true)}
-                  title="只读观察 (observe: true)，避免多端 PTY 尺寸冲突"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
-                    observeOnly ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
-                  }`}
-                >
-                  <Eye className="h-3 w-3" />
-                  只读
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setObserveOnly(false)}
-                  title="接管 PTY 输入 (observe: false)"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
-                    !observeOnly
-                      ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
-                      : 'text-secondary'
-                  }`}
-                >
-                  <Keyboard className="h-3 w-3" />
-                  输入
-                </button>
-              </div>
+              {!liveWsUrl && (
+                <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setObserveOnly(true)}
+                    title="只读观察 (observe: true)，避免多端 PTY 尺寸冲突"
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
+                      observeOnly ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" />
+                    只读
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setObserveOnly(false)}
+                    title="接管 PTY 输入 (observe: false)"
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
+                      !observeOnly
+                        ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
+                        : 'text-secondary'
+                    }`}
+                  >
+                    <Keyboard className="h-3 w-3" />
+                    输入
+                  </button>
+                </div>
+              )}
 
               <input
                 value={input}
-                disabled={isDisconnected || isOffline || observeOnly}
+                disabled={isDisconnected || isOffline || (!liveWsUrl && observeOnly)}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
-                  observeOnly
+                  !liveWsUrl && observeOnly
                     ? '只读观察中，切换「输入」可在终端直接打字或在此执行命令…'
+                    : liveWsUrl && observeOnly
+                    ? `快捷发送命令至 ${node.id}（回车将自动接管并执行）…`
                     : `输入命令至 ${node.id}（或直接点击上方终端键入）…`
                 }
                 className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />
 
               <div className="flex items-center gap-1 shrink-0">
-                {[
-                  { label: 'nvidia-smi', cmd: 'nvidia-smi' },
-                  { label: 'tail', cmd: 'tail -n 20 logs/train.log' },
-                  { label: '^C', cmd: 'Ctrl+C' },
-                ].map((item) => (
+                {(liveMode
+                  ? [
+                      { label: 'pwd', cmd: 'pwd' },
+                      { label: 'git status', cmd: 'git status -s' },
+                      { label: '^C', cmd: 'Ctrl+C' },
+                    ]
+                  : [
+                      { label: 'nvidia-smi', cmd: 'nvidia-smi' },
+                      { label: 'tail', cmd: 'tail -n 20 logs/train.log' },
+                      { label: '^C', cmd: 'Ctrl+C' },
+                    ]
+                ).map((item) => (
                   <button
                     key={item.label}
                     type="button"
                     disabled={isDisconnected || isOffline}
                     onClick={() => {
                       setObserveOnly(false);
-                      onTerminalQuickCommand(item.cmd);
+                      sendLiveOrDemoTerminalCommand(item.cmd);
                     }}
                     className="rounded-md border border-hairline bg-elevated/60 px-2 py-1 font-mono-code text-[10.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-40 cursor-pointer"
                   >
@@ -578,7 +629,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 ))}
                 <button
                   type="submit"
-                  disabled={!input.trim() || isDisconnected || isOffline || observeOnly}
+                  disabled={!input.trim() || isDisconnected || isOffline || (!liveWsUrl && observeOnly)}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
                   title="执行"
                 >
