@@ -761,6 +761,17 @@ export const daemonApi = {
     );
   },
 
+  deleteNode(
+    missionId: string,
+    nodeId: string,
+    killTerminal = true,
+  ): Promise<{ ok: boolean; removed: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}?kill_terminal=${killTerminal ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    );
+  },
+
   addKanbanField(
     missionId: string,
     field: { name: string; type: 'text' | 'enum'; values?: string[] },

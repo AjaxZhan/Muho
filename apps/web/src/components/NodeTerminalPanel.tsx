@@ -16,6 +16,7 @@ import {
   Clock,
   Info,
   MoreHorizontal,
+  Trash2,
   Terminal as TerminalIcon,
   Sparkles,
   Bot,
@@ -29,6 +30,7 @@ interface NodeTerminalPanelProps {
   missionId: string;
   node: MuhoNode;
   theme: ThemeId;
+  visible?: boolean;
   liveMode?: boolean;
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: () => void;
@@ -37,6 +39,7 @@ interface NodeTerminalPanelProps {
   onAppendTerminalLine: (text: string) => void;
   onOpenSpawnModal: () => void;
   onToggleWindowClose: () => void;
+  onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
   onJumpToDiff: () => void;
 }
@@ -71,6 +74,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   missionId,
   node,
   theme,
+  visible = true,
   liveMode = false,
   onSendMessage,
   onCompleteTurnFlush,
@@ -79,6 +83,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onAppendTerminalLine,
   onOpenSpawnModal,
   onToggleWindowClose,
+  onDeleteNode,
   onOpenSessionMirror,
   onJumpToDiff,
 }) => {
@@ -388,6 +393,21 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       )}
                     </button>
                   )}
+                  {onDeleteNode && (
+                    <>
+                      <div className="my-1 h-px bg-[var(--border-hairline)]" />
+                      <button
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          onDeleteNode();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除节点
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -433,6 +453,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             ref={xtermRef}
             node={node}
             theme={theme}
+            visible={visible}
             disabled={isDisconnected || isOffline}
             readOnly={liveWsUrl ? observeOnly : isTerminal && observeOnly}
             liveWsUrl={liveWsUrl}

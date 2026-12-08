@@ -56,6 +56,9 @@ export const App: React.FC = () => {
   const [showReconcileModal, setShowReconcileModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
+  const [deleteTargetNodeId, setDeleteTargetNodeId] = useState<string | null>(null);
+  const [deleteKillTerminal, setDeleteKillTerminal] = useState(true);
+  const [deletingNode, setDeletingNode] = useState(false);
   const [mirrorNodeId, setMirrorNodeId] = useState<string | null>(null);
 
   // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
@@ -1638,6 +1641,55 @@ export const App: React.FC = () => {
     });
   };
 
+  const requestDeleteNode = (nodeId: string) => {
+    setDeleteKillTerminal(true);
+    setDeleteTargetNodeId(nodeId);
+  };
+
+  const handleConfirmDeleteNode = async () => {
+    if (!activeMission || !deleteTargetNodeId || deletingNode) return;
+    const missionId = activeMission.id;
+    const nodeId = deleteTargetNodeId;
+    const childNodes = activeMission.nodes.filter((n) => n.parent === nodeId);
+    if (childNodes.length > 0) return;
+
+    if (daemonConnected) {
+      setDeletingNode(true);
+      try {
+        await daemonApi.deleteNode(missionId, nodeId, deleteKillTerminal);
+        await refreshActiveMissionFromDaemon(missionId);
+        setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
+        if (activePane === nodeId) setActivePane('topology');
+        if (selectedNodeId === nodeId) setSelectedNodeId('');
+        setDeleteTargetNodeId(null);
+        pushToast({
+          tone: 'success',
+          title: `已删除节点 ${nodeId}`,
+          description: deleteKillTerminal ? '已同步关闭 hc-core 终端进程' : '已从 mission.yaml 移除',
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `删除节点 ${nodeId} 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setDeletingNode(false);
+      }
+      return;
+    }
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.filter((n) => n.id !== nodeId),
+    }));
+    setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
+    if (activePane === nodeId) setActivePane('topology');
+    if (selectedNodeId === nodeId) setSelectedNodeId('');
+    setDeleteTargetNodeId(null);
+    pushToast({ tone: 'success', title: `已删除节点 ${nodeId}` });
+  };
+
   // Spawn a child node dynamically
   const handleSpawnNode = (newNode: MuhoNode, startupCommand?: string) => {
     const missionId = activeMission.id;
@@ -2362,6 +2414,7 @@ export const App: React.FC = () => {
           onSelectMission={handleSelectMission}
           onSelectMeta={handleActivateMeta}
           onSelectNode={handleJumpToNode}
+          onDeleteNode={requestDeleteNode}
           onOpenWizard={() => {
             closeAllOverlays();
             setWizardMode('agent');
@@ -2422,6 +2475,7 @@ export const App: React.FC = () => {
                   onTerminalQuickCommand={handleTerminalQuickCommand}
                   onAppendTerminalLine={handleAppendTerminalLine}
                   onOpenSpawnModal={(pid) => setSpawnParentId(pid)}
+                  onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
@@ -2581,6 +2635,74 @@ export const App: React.FC = () => {
           onSpawn={handleSpawnNode}
         />
       )}
+
+      {deleteTargetNodeId && activeMission && (() => {
+        const targetNode = activeMission.nodes.find((n) => n.id === deleteTargetNodeId);
+        if (!targetNode) return null;
+        const childNodes = activeMission.nodes.filter((n) => n.parent === targetNode.id);
+        return (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !deletingNode) setDeleteTargetNodeId(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden">
+              <div className="px-6 pt-5 pb-4 space-y-3">
+                <h3 className="text-[16px] font-semibold text-primary">
+                  删除节点 <code className="font-mono-code">{targetNode.id}</code>
+                </h3>
+                {childNodes.length > 0 ? (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[13px] text-amber-800 dark:text-amber-300">
+                    请先删除其子节点：
+                    <span className="font-mono-code font-medium">
+                      {childNodes.map((c) => c.id).join(', ')}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-[13.5px] text-secondary">
+                      将从 <code className="font-mono-code">mission.yaml</code> 中移除该节点。
+                    </p>
+                    {daemonConnected && targetNode.hc.paneId && (
+                      <label className="flex items-center gap-2.5 rounded-lg border border-hairline bg-elevated/50 px-3 py-2.5 text-[13px] text-primary cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deleteKillTerminal}
+                          onChange={(e) => setDeleteKillTerminal(e.target.checked)}
+                          className="accent-rose-600"
+                        />
+                        <span>
+                          同时终止终端进程{' '}
+                          <code className="font-mono-code text-muted">{targetNode.hc.paneId}</code>
+                        </span>
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+                <button
+                  type="button"
+                  disabled={deletingNode}
+                  onClick={() => setDeleteTargetNodeId(null)}
+                  className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:text-primary cursor-pointer disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingNode || childNodes.length > 0}
+                  onClick={() => void handleConfirmDeleteNode()}
+                  className="h-9 rounded-lg bg-rose-600 px-4 text-[13.5px] font-medium text-white hover:bg-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {deletingNode ? '删除中…' : '删除节点'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {mirrorNode && activeMission && (
         <SessionMirrorDrawer

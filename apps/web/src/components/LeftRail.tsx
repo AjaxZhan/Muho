@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -25,6 +26,7 @@ interface LeftRailProps {
   onSelectMission: (missionId: string) => void;
   onSelectMeta: () => void;
   onSelectNode: (nodeId: string) => void;
+  onDeleteNode?: (nodeId: string) => void;
   onOpenWizard: () => void;
   onOpenAgentGuide: () => void;
   onOpenCommandPalette: () => void;
@@ -69,6 +71,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectMission,
   onSelectMeta,
   onSelectNode,
+  onDeleteNode,
   onOpenWizard,
   onOpenAgentGuide,
   onOpenCommandPalette,
@@ -259,13 +262,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         const activeNode =
                           activeTab === 'topology' && activePane === node.id;
                         return (
-                          <button
+                          <div
                             key={node.id}
-                            type="button"
                             onClick={() => onSelectNode(node.id)}
                             style={{ paddingLeft: `${12 + depth * 14}px` }}
                             title={`${node.id} · ${node.hc.machine} (${node.status})`}
-                            className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2.5 py-1.5 text-left transition-colors cursor-pointer ${
+                            className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                               activeNode
                                 ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                                 : 'text-secondary hover:bg-elevated/60 hover:text-primary'
@@ -275,10 +277,27 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               <StatusDot status={node.status} size="sm" />
                               <span className="truncate text-[13.5px]">{node.id}</span>
                             </span>
-                            <span className="text-[12px] text-muted shrink-0">
+                            <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
                               {shortHost(node.hc.machine)}
                             </span>
-                          </button>
+                            {onDeleteNode ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteNode(node.id);
+                                }}
+                                title={`删除节点 ${node.id}`}
+                                className="hidden group-hover:flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ) : (
+                              <span className="hidden group-hover:inline text-[12px] text-muted shrink-0">
+                                {shortHost(node.hc.machine)}
+                              </span>
+                            )}
+                          </div>
                         );
                       })}
 

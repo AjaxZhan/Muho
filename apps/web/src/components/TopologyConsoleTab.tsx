@@ -27,6 +27,7 @@ import {
   Cpu,
   Sparkles,
   Bot,
+  Trash2,
 } from 'lucide-react';
 import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -39,6 +40,7 @@ interface MuhoNodeCardData extends Record<string, unknown> {
   selected: boolean;
   isOpenTab: boolean;
   onSpawnChild: (parentId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
 }
 
 const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
@@ -49,7 +51,7 @@ const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
 };
 
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
-  const { muhoNode, selected, isOpenTab, onSpawnChild } = data;
+  const { muhoNode, selected, isOpenTab, onSpawnChild, onDeleteNode } = data;
   const isTerminal = muhoNode.agent === null;
   const isNeedHuman = muhoNode.status === 'need_human' || muhoNode.status === 'blocked';
   const hasReconcileIssue =
@@ -116,12 +118,23 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             </span>
           )}
           {isTerminal ? (
-            <span title="纯终端">
+            <span title="纯终端" className="group-hover:hidden">
               <Terminal className="h-3.5 w-3.5 text-muted" />
             </span>
           ) : (
-            CLIENT_ICON[muhoNode.agent!.client]
+            <span className="group-hover:hidden">{CLIENT_ICON[muhoNode.agent!.client]}</span>
           )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteNode(muhoNode.id);
+            }}
+            title={`删除节点 ${muhoNode.id}`}
+            className="nodrag nopan hidden group-hover:flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
@@ -244,6 +257,7 @@ export interface TopologyConsoleTabProps {
   onTerminalQuickCommand: (nodeId: string, cmd: string) => void;
   onAppendTerminalLine: (nodeId: string, text: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
@@ -255,6 +269,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet: Set<string>;
   onOpenNodeTab: (nodeId: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onDeleteNode: (nodeId: string) => void;
   onActivateMeta: () => void;
 }> = ({
   mission,
@@ -262,6 +277,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet,
   onOpenNodeTab,
   onOpenSpawnModal,
+  onDeleteNode,
   onActivateMeta,
 }) => {
   const { fitView } = useReactFlow();
@@ -291,6 +307,7 @@ const TopologyCanvasInner: React.FC<{
             selected: n.id === selectedNodeId,
             isOpenTab: openNodeTabSet.has(n.id),
             onSpawnChild: (pid: string) => onOpenSpawnModal(pid),
+            onDeleteNode: (nid: string) => onDeleteNode(nid),
           },
         };
       });
@@ -312,6 +329,7 @@ const TopologyCanvasInner: React.FC<{
     setFlowNodes,
     fitView,
     onOpenSpawnModal,
+    onDeleteNode,
   ]);
 
   const handleResetLayout = useCallback(() => {
@@ -534,6 +552,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
+  onDeleteNode,
   onToggleWindowClose,
   onOpenSessionMirror,
   onJumpToDiff,
@@ -705,8 +724,8 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           </div>
         </div>
 
-        {/* Main Left Pane Content: Topology | Meta-Agent (full or split) | Node Herdr Terminal */}
-        {activePane === 'meta' ? (
+        {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
+        {activePane === 'meta' && (
           splitTopologyInMeta ? (
             <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
               <div className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-hairline">
@@ -717,6 +736,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     openNodeTabSet={openNodeTabSet}
                     onOpenNodeTab={onOpenNodeTab}
                     onOpenSpawnModal={onOpenSpawnModal}
+                    onDeleteNode={onDeleteNode}
                     onActivateMeta={onActivateMeta}
                   />
                 </ReactFlowProvider>
@@ -746,23 +766,9 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               onOpenSpawnModal={() => onOpenSpawnModal(selectedNodeId || null)}
             />
           )
-        ) : activeNode ? (
-          <NodeTerminalPanel
-            missionId={mission.id}
-            node={activeNode}
-            theme={theme}
-            liveMode={liveMode}
-            onSendMessage={onSendMessage}
-            onCompleteTurnFlush={() => onCompleteTurnFlush(activeNode.id)}
-            onFlushQueuedSteer={() => onFlushQueuedSteer(activeNode.id)}
-            onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(activeNode.id, cmd)}
-            onAppendTerminalLine={(text) => onAppendTerminalLine(activeNode.id, text)}
-            onOpenSpawnModal={() => onOpenSpawnModal(activeNode.id)}
-            onToggleWindowClose={() => onToggleWindowClose(activeNode.id)}
-            onOpenSessionMirror={() => onOpenSessionMirror(activeNode.id)}
-            onJumpToDiff={() => onJumpToDiff(activeNode.id)}
-          />
-        ) : (
+        )}
+
+        {activePane !== 'meta' && !activeNode && (
           <ReactFlowProvider>
             <TopologyCanvasInner
               mission={mission}
@@ -770,10 +776,41 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               openNodeTabSet={openNodeTabSet}
               onOpenNodeTab={onOpenNodeTab}
               onOpenSpawnModal={onOpenSpawnModal}
+              onDeleteNode={onDeleteNode}
               onActivateMeta={onActivateMeta}
             />
           </ReactFlowProvider>
         )}
+
+        {/* Persistent mounted terminal tabs: switching tabs never drops WebSocket or replays history */}
+        {validOpenTabs.map((nodeId) => {
+          const tabNode = nodeMap.get(nodeId)!;
+          const isVisible = activePane === nodeId;
+          return (
+            <div
+              key={`${mission.id}:${nodeId}`}
+              className={isVisible ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}
+            >
+              <NodeTerminalPanel
+                missionId={mission.id}
+                node={tabNode}
+                theme={theme}
+                visible={isVisible}
+                liveMode={liveMode}
+                onSendMessage={onSendMessage}
+                onCompleteTurnFlush={() => onCompleteTurnFlush(tabNode.id)}
+                onFlushQueuedSteer={() => onFlushQueuedSteer(tabNode.id)}
+                onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(tabNode.id, cmd)}
+                onAppendTerminalLine={(text) => onAppendTerminalLine(tabNode.id, text)}
+                onOpenSpawnModal={() => onOpenSpawnModal(tabNode.id)}
+                onToggleWindowClose={() => onToggleWindowClose(tabNode.id)}
+                onDeleteNode={() => onDeleteNode(tabNode.id)}
+                onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
+                onJumpToDiff={() => onJumpToDiff(tabNode.id)}
+              />
+            </div>
+          );
+        })}
       </div>
 
       {/* Right Panel: Minimalist Real-Time Activity Bubble Stream */}

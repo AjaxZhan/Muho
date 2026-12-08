@@ -1,7 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { MuhoNode, TerminalLine, ThemeId } from '../types/muho';
+
+const UTF8_ENCODER = new TextEncoder();
 
 export interface XtermCanvasHandle {
   /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
@@ -12,6 +17,7 @@ export interface XtermCanvasHandle {
 interface XtermCanvasProps {
   node: MuhoNode;
   theme: ThemeId;
+  visible?: boolean;
   disabled?: boolean;
   readOnly?: boolean;
   bannerSubtitle?: string;
@@ -335,6 +341,7 @@ function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boole
 export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   node,
   theme,
+  visible = true,
   disabled = false,
   readOnly = false,
   bannerSubtitle,
@@ -349,6 +356,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
   const serverObserveRef = useRef<boolean>(false);
   const inputBufferRef = useRef<string>('');
@@ -425,6 +433,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     if (!el) return;
 
     const term = new Terminal({
+      allowProposedApi: true,
       cursorBlink: true,
       cursorStyle: 'bar',
       fontFamily:
@@ -433,36 +442,98 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       lineHeight: 1.45,
       letterSpacing: 0,
       scrollback: 5000,
+      scrollSensitivity: 1,
+      fastScrollSensitivity: 5,
+      smoothScrollDuration: 0,
+      macOptionIsMeta: true,
+      macOptionClickForcesSelection: true,
       convertEol: true,
       theme: XTERM_THEMES[theme],
     });
 
     const fit = new FitAddon();
+    const webLinks = new WebLinksAddon();
+    const unicode11 = new Unicode11Addon();
     term.loadAddon(fit);
+    term.loadAddon(webLinks);
+    term.loadAddon(unicode11);
+    term.unicode.activeVersion = '11';
     term.open(el);
+
+    // GPU-accelerated WebGL renderer for Herdr / Orca-level 60-120fps smoothness (graceful fallback on context loss)
+    let webgl: WebglAddon | null = null;
     try {
-      fit.fit();
-    } catch {
-      // ignore initial fit race
-    }
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        try {
-          fit.fit();
-          const ws = wsRef.current;
-          if (
-            latestRef.current.liveMode &&
-            !serverObserveRef.current &&
-            ws &&
-            ws.readyState === WebSocket.OPEN
-          ) {
-            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-          }
-        } catch {
-          // ignore if disposed
-        }
+      webgl = new WebglAddon();
+      webgl.onContextLoss(() => {
+        webgl?.dispose();
+        webgl = null;
       });
+      term.loadAddon(webgl);
+    } catch {
+      webgl = null;
     }
+
+    // Native macOS terminal shortcuts: Cmd+K clear, Cmd+C copy when selected, Cmd+V native paste
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        const key = ev.key.toLowerCase();
+        if (key === 'k') {
+          ev.preventDefault();
+          term.clear();
+          return false;
+        }
+        if (key === 'c' && term.hasSelection()) {
+          void navigator.clipboard?.writeText(term.getSelection());
+          return false;
+        }
+        if (key === 'v') {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const syncFitAndResize = () => {
+      if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
+      try {
+        fit.fit();
+        const ws = wsRef.current;
+        if (
+          latestRef.current.liveMode &&
+          !serverObserveRef.current &&
+          ws &&
+          ws.readyState === WebSocket.OPEN &&
+          (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows)
+        ) {
+          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      } catch {
+        // ignore if disposed
+      }
+    };
+
+    syncFitAndResize();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(syncFitAndResize);
+    }
+
+    // Report real focus/blur events to hc-core for TUI apps (vim, Codex, Claude Code, tmux)
+    const onTextareaFocus = () => {
+      const ws = wsRef.current;
+      if (latestRef.current.liveMode && !serverObserveRef.current && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'focus', focused: true }));
+      }
+    };
+    const onTextareaBlur = () => {
+      const ws = wsRef.current;
+      if (latestRef.current.liveMode && !serverObserveRef.current && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'focus', focused: false }));
+      }
+    };
+    term.textarea?.addEventListener('focus', onTextareaFocus);
+    term.textarea?.addEventListener('blur', onTextareaBlur);
 
     termRef.current = term;
     fitRef.current = fit;
@@ -478,12 +549,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       } = latestRef.current;
       if (isDis) return;
 
-      // Real live PTY mode: forward raw keystrokes over WebSocket; auto-takeover if observing
+      // Real live PTY mode: send raw binary UTF-8 bytes directly over WebSocket (zero JSON overhead)
       if (liveMode) {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         if (serverObserveRef.current) {
           serverObserveRef.current = false;
+          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
           ws.send(
             JSON.stringify({
               type: 'takeover',
@@ -493,7 +565,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           );
           latestRef.current.onModeSync?.(false);
         }
-        ws.send(JSON.stringify({ type: 'input', data }));
+        ws.send(UTF8_ENCODER.encode(data));
         return;
       }
 
@@ -546,29 +618,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     let rafId = 0;
     const resizeObserver = new ResizeObserver(() => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        try {
-          fit.fit();
-          const ws = wsRef.current;
-          if (
-            latestRef.current.liveMode &&
-            !serverObserveRef.current &&
-            ws &&
-            ws.readyState === WebSocket.OPEN
-          ) {
-            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-          }
-        } catch {
-          // ignore
-        }
-      });
+      rafId = requestAnimationFrame(syncFitAndResize);
     });
     resizeObserver.observe(el);
 
     return () => {
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      term.textarea?.removeEventListener('focus', onTextareaFocus);
+      term.textarea?.removeEventListener('blur', onTextareaBlur);
       dataDisposable.dispose();
+      webgl?.dispose();
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -581,6 +641,35 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       };
     };
   }, []);
+
+  // Re-fit & auto-focus immediately when switching back to a kept-alive terminal tab
+  useEffect(() => {
+    if (!visible) return;
+    const raf = requestAnimationFrame(() => {
+      const el = containerRef.current;
+      const term = termRef.current;
+      const fit = fitRef.current;
+      if (!el || !term || !fit || el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
+      try {
+        fit.fit();
+        const ws = wsRef.current;
+        if (
+          latestRef.current.liveMode &&
+          !serverObserveRef.current &&
+          ws &&
+          ws.readyState === WebSocket.OPEN &&
+          (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows)
+        ) {
+          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+        term.focus();
+      } catch {
+        // ignore
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [visible]);
 
   // Dynamically update xterm theme & convertEol without resetting buffer
   useEffect(() => {
@@ -615,6 +704,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const cols = Math.max(40, term.cols || 120);
     const rows = Math.max(12, term.rows || 36);
+    lastSentSizeRef.current = { cols, rows };
     const sep = liveWsUrl.includes('?') ? '&' : '?';
     // Attach directly in interactive mode; daemon automatically falls back to observe=true if another tab holds control
     const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false`;
@@ -653,10 +743,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               latestRef.current.onModeSync?.(msg.observe);
             }
             if (!msg.observe) {
+              if (msg.cols && msg.rows) {
+                lastSentSizeRef.current = { cols: msg.cols, rows: msg.rows };
+              }
               try {
-                fit?.fit();
-                if (term.cols !== msg.cols || term.rows !== msg.rows) {
-                  ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                const el = containerRef.current;
+                if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+                  fit?.fit();
+                  if (term.cols !== msg.cols || term.rows !== msg.rows) {
+                    lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+                    ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                  }
                 }
               } catch {
                 // ignore
