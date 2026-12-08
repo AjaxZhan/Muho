@@ -112,6 +112,9 @@ export class MissionStore {
   }
 
   missionRoot(missionId: string): string {
+    if (!/^[a-zA-Z0-9_-]+$/.test(missionId)) {
+      throw new Error(`Invalid mission ID: "${missionId}"`);
+    }
     return join(this.muhoHome, 'missions', missionId);
   }
 
@@ -156,14 +159,14 @@ export class MissionStore {
     mission: MissionFile;
     rootPath: string;
   } {
-    const id = missionFile.mission.id;
+    const yamlText = options?.rawYaml ?? stringify(missionFile);
+    const parsed = parseMissionYaml(yamlText);
+    const id = parsed.mission.id;
     const rootPath = this.missionRoot(id);
     mkdirSync(join(rootPath, 'skills'), { recursive: true });
     mkdirSync(join(rootPath, 'sessions'), { recursive: true });
     mkdirSync(join(rootPath, 'shared', 'kanban', 'cards'), { recursive: true });
 
-    const yamlText = options?.rawYaml ?? stringify(missionFile);
-    const parsed = parseMissionYaml(yamlText);
     const yamlPath = this.missionYamlPath(id);
     this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, yamlText));
 

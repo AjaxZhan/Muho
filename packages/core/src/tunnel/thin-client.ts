@@ -1,167 +1,335 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: POSIX shell script intentionally contains ${VAR} syntax
 import type { HcClient } from '@muho/hc-client';
 import { syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
+
+const THIN_CLIENT_LINES: string[] = [
+  '#!/bin/sh',
+  '# Muho v1.0 Remote Thin Client (POSIX sh + curl, zero Bun/Node runtime dependency)',
+  'set -eu',
+  '',
+  'if [ -z "${MUHO_NODE_TOKEN-}" ]; then',
+  '  printf \'{"error":{"kind":"forbidden","message":"MUHO_NODE_TOKEN is not set on this remote node"}}\\n\' >&2',
+  '  exit 4',
+  'fi',
+  '',
+  'json_escape() {',
+  '  if command -v python3 >/dev/null 2>&1; then',
+  "    python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'",
+  '  else',
+  '    awk \'BEGIN{ORS=""; printf "\\""} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\\t/,"\\\\t"); gsub(/\\r/,"\\\\r"); if(NR>1) printf "\\\\n"; printf "%s",$0} END{printf "\\""}\'',
+  '  fi',
+  '}',
+  '',
+  'map_http_exit() {',
+  '  case "$1" in',
+  '    200|201|202|204) return 0 ;;',
+  '    400) return 2 ;;',
+  '    404) return 3 ;;',
+  '    401|403) return 4 ;;',
+  '    409) return 5 ;;',
+  '    429) return 6 ;;',
+  '    *) return 7 ;;',
+  '  esac',
+  '}',
+  '',
+  'api_post() {',
+  '  endpoint="$1"',
+  '  payload="$2"',
+  '  if [ -n "${MUHO_HUB_SOCK-}" ]; then',
+  '    raw="$(curl -sS --unix-socket "$MUHO_HUB_SOCK" \\',
+  '      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\',
+  '      -H "Content-Type: application/json" \\',
+  "      -w '\\n%{http_code}' \\",
+  '      -X POST -d "$payload" "http://localhost$endpoint")" || {',
+  '      printf \'{"error":{"kind":"daemon_unreachable","message":"Failed to reach hub unix socket"}}\\n\' >&2',
+  '      exit 7',
+  '    }',
+  '  elif [ -n "${MUHO_HUB_URL-}" ]; then',
+  '    raw="$(curl -sS \\',
+  '      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\',
+  '      -H "Content-Type: application/json" \\',
+  "      -w '\\n%{http_code}' \\",
+  '      -X POST -d "$payload" "${MUHO_HUB_URL%/}$endpoint")" || {',
+  '      printf \'{"error":{"kind":"daemon_unreachable","message":"Failed to reach hub URL"}}\\n\' >&2',
+  '      exit 7',
+  '    }',
+  '  else',
+  '    printf \'{"error":{"kind":"daemon_unreachable","message":"Neither MUHO_HUB_SOCK nor MUHO_HUB_URL is configured"}}\\n\' >&2',
+  '    exit 7',
+  '  fi',
+  '',
+  '  http_code="$(printf \'%s\\n\' "$raw" | tail -n 1)"',
+  '  body="$(printf \'%s\\n\' "$raw" | sed \'$d\')"',
+  '  if map_http_exit "$http_code"; then',
+  '    printf \'%s\\n\' "$body"',
+  '    exit 0',
+  '  else',
+  '    rc=$?',
+  '    printf \'%s\\n\' "$body" >&2',
+  '    exit "$rc"',
+  '  fi',
+  '}',
+  '',
+  'cmd="${1-}"',
+  'if [ -z "$cmd" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ]; then',
+  "  printf 'muho thin-client v1.0 (Node mode): context | send | ask-human | delegate | spawn-terminal | kanban | shared | session\\n'",
+  '  exit 0',
+  'fi',
+  'shift',
+  '',
+  'case "$cmd" in',
+  '  context)',
+  '    api_post "/api/agent/context" "{}"',
+  '    ;;',
+  '  send)',
+  '    to="${1-}"; shift || true',
+  '    msg="${1-}"; shift || true',
+  '    if [ "$msg" = "-" ]; then msg="$(cat)"; fi',
+  '    urgent="false"; expects_reply="false"; kind=""',
+  '    while [ "$#" -gt 0 ]; do',
+  '      case "$1" in',
+  '        --urgent) urgent="true" ;;',
+  '        --expects-reply) expects_reply="true" ;;',
+  '        --kind) shift; kind="${1-}" ;;',
+  '      esac',
+  '      shift || true',
+  '    done',
+  '    body_json="$(printf \'%s\' "$msg" | json_escape)"',
+  '    to_json="$(printf \'%s\' "$to" | json_escape)"',
+  '    if [ -n "$kind" ]; then',
+  '      kind_json="$(printf \'%s\' "$kind" | json_escape)"',
+  '      api_post "/api/agent/send" "{\\"to\\":$to_json,\\"content\\":$body_json,\\"urgent\\":$urgent,\\"expects_reply\\":$expects_reply,\\"kind\\":$kind_json}"',
+  '    else',
+  '      api_post "/api/agent/send" "{\\"to\\":$to_json,\\"content\\":$body_json,\\"urgent\\":$urgent,\\"expects_reply\\":$expects_reply}"',
+  '    fi',
+  '    ;;',
+  '  ask-human)',
+  '    title=""; summary=""; question=""; options_json=""',
+  '    while [ "$#" -gt 0 ]; do',
+  '      case "$1" in',
+  '        --title) shift; title="${1-}" ;;',
+  '        --summary) shift; summary="${1-}" ;;',
+  '        --question) shift; question="${1-}" ;;',
+  '        --option)',
+  '          shift',
+  '          opt_esc="$(printf \'%s\' "${1-}" | json_escape)"',
+  '          if [ -z "$options_json" ]; then options_json="$opt_esc"; else options_json="$options_json,$opt_esc"; fi',
+  '          ;;',
+  '      esac',
+  '      shift || true',
+  '    done',
+  '    api_post "/api/agent/ask-human" "{\\"title\\":$(printf \'%s\' "$title" | json_escape),\\"summary\\":$(printf \'%s\' "$summary" | json_escape),\\"question\\":$(printf \'%s\' "$question" | json_escape),\\"options\\":[$options_json]}"',
+  '    ;;',
+  '  delegate)',
+  '    node_id="${1-}"; shift || true',
+  '    machine=""; workspace=""; role=""; task=""; client="codex"; tag=""; space=""; worktree="false"; model=""; effort=""',
+  '    while [ "$#" -gt 0 ]; do',
+  '      case "$1" in',
+  '        --machine) shift; machine="${1-}" ;;',
+  '        --workspace) shift; workspace="${1-}" ;;',
+  '        --role) shift; role="${1-}" ;;',
+  '        --task) shift; task="${1-}"; if [ "$task" = "-" ]; then task="$(cat)"; fi ;;',
+  '        --client) shift; client="${1-}" ;;',
+  '        --tag) shift; tag="${1-}" ;;',
+  '        --space) shift; space="${1-}" ;;',
+  '        --worktree) worktree="true" ;;',
+  '        --model) shift; model="${1-}" ;;',
+  '        --effort) shift; effort="${1-}" ;;',
+  '      esac',
+  '      shift || true',
+  '    done',
+  '    extra=""',
+  '    [ -n "$tag" ] && extra="$extra,\\"tag\\":$(printf \'%s\' "$tag" | json_escape)"',
+  '    [ -n "$space" ] && extra="$extra,\\"space\\":$(printf \'%s\' "$space" | json_escape)"',
+  '    [ -n "$model" ] && extra="$extra,\\"model\\":$(printf \'%s\' "$model" | json_escape)"',
+  '    [ -n "$effort" ] && extra="$extra,\\"effort\\":$(printf \'%s\' "$effort" | json_escape)"',
+  '    [ -n "$task" ] && extra="$extra,\\"task\\":$(printf \'%s\' "$task" | json_escape)"',
+  '    api_post "/api/agent/delegate" "{\\"node_id\\":$(printf \'%s\' "$node_id" | json_escape),\\"machine\\":$(printf \'%s\' "$machine" | json_escape),\\"workspace\\":$(printf \'%s\' "$workspace" | json_escape),\\"role\\":$(printf \'%s\' "$role" | json_escape),\\"client\\":$(printf \'%s\' "$client" | json_escape),\\"worktree\\":$worktree$extra}"',
+  '    ;;',
+  '  spawn-terminal)',
+  '    node_id="${1-}"; shift || true',
+  '    machine=""; workspace=""; inherit="false"; tag=""; shell_cmd=""',
+  '    while [ "$#" -gt 0 ]; do',
+  '      case "$1" in',
+  '        --machine) shift; machine="${1-}" ;;',
+  '        --workspace) shift; workspace="${1-}" ;;',
+  '        --inherit-workspace) inherit="true" ;;',
+  '        --tag) shift; tag="${1-}" ;;',
+  '        --cmd) shift; shell_cmd="${1-}" ;;',
+  '      esac',
+  '      shift || true',
+  '    done',
+  '    extra=""',
+  '    [ -n "$machine" ] && extra="$extra,\\"machine\\":$(printf \'%s\' "$machine" | json_escape)"',
+  '    [ -n "$workspace" ] && extra="$extra,\\"workspace\\":$(printf \'%s\' "$workspace" | json_escape)"',
+  '    [ -n "$tag" ] && extra="$extra,\\"tag\\":$(printf \'%s\' "$tag" | json_escape)"',
+  '    [ -n "$shell_cmd" ] && extra="$extra,\\"cmd\\":$(printf \'%s\' "$shell_cmd" | json_escape)"',
+  '    api_post "/api/agent/spawn-terminal" "{\\"node_id\\":$(printf \'%s\' "$node_id" | json_escape),\\"inherit_workspace\\":$inherit$extra}"',
+  '    ;;',
+  '  kanban)',
+  '    sub="${1-}"; shift || true',
+  '    case "$sub" in',
+  '      ls)',
+  '        status=""; assignee=""',
+  '        while [ "$#" -gt 0 ]; do',
+  '          case "$1" in',
+  '            --status) shift; status="${1-}" ;;',
+  '            --assignee) shift; assignee="${1-}" ;;',
+  '          esac',
+  '          shift || true',
+  '        done',
+  '        body="{"; sep=""',
+  '        if [ -n "$status" ]; then body="$body${sep}\\"status\\":$(printf \'%s\' "$status" | json_escape)"; sep=","; fi',
+  '        if [ -n "$assignee" ]; then body="$body${sep}\\"assignee\\":$(printf \'%s\' "$assignee" | json_escape)"; sep=","; fi',
+  '        body="$body}"',
+  '        api_post "/api/agent/kanban/ls" "$body"',
+  '        ;;',
+  '      upsert)',
+  '        card_id=""',
+  '        if [ -n "${1-}" ] && [ "${1#--}" = "$1" ]; then card_id="$1"; shift; fi',
+  '        title=""; status=""; priority=""; assignee=""; version=""; artifacts_json=""',
+  '        while [ "$#" -gt 0 ]; do',
+  '          case "$1" in',
+  '            --title) shift; title="${1-}" ;;',
+  '            --status) shift; status="${1-}" ;;',
+  '            --priority) shift; priority="${1-}" ;;',
+  '            --assignee) shift; assignee="${1-}" ;;',
+  '            --version) shift; version="${1-}" ;;',
+  '            --artifact)',
+  '              shift',
+  '              a_esc="$(printf \'%s\' "${1-}" | json_escape)"',
+  '              if [ -z "$artifacts_json" ]; then artifacts_json="$a_esc"; else artifacts_json="$artifacts_json,$a_esc"; fi',
+  '              ;;',
+  '          esac',
+  '          shift || true',
+  '        done',
+  '        body="{"; sep=""',
+  '        if [ -n "$card_id" ]; then body="$body${sep}\\"id\\":$(printf \'%s\' "$card_id" | json_escape)"; sep=","; fi',
+  '        if [ -n "$title" ]; then body="$body${sep}\\"title\\":$(printf \'%s\' "$title" | json_escape)"; sep=","; fi',
+  '        if [ -n "$status" ]; then body="$body${sep}\\"status\\":$(printf \'%s\' "$status" | json_escape)"; sep=","; fi',
+  '        if [ -n "$priority" ]; then body="$body${sep}\\"priority\\":$(printf \'%s\' "$priority" | json_escape)"; sep=","; fi',
+  '        if [ -n "$assignee" ]; then body="$body${sep}\\"assignee_node\\":$(printf \'%s\' "$assignee" | json_escape)"; sep=","; fi',
+  '        if [ -n "$version" ]; then body="$body${sep}\\"version\\":$version"; sep=","; fi',
+  '        if [ -n "$artifacts_json" ]; then body="$body${sep}\\"artifacts\\":[$artifacts_json]"; sep=","; fi',
+  '        body="$body}"',
+  '        api_post "/api/agent/kanban/upsert" "$body"',
+  '        ;;',
+  '      schema)',
+  '        action="${1-}"; shift || true',
+  '        if [ "$action" = "show" ]; then',
+  '          api_post "/api/agent/kanban/schema" "{}"',
+  '        elif [ "$action" = "add-field" ]; then',
+  '          fname="${1-}"; shift || true',
+  '          ftype="text"',
+  '          while [ "$#" -gt 0 ]; do',
+  '            case "$1" in',
+  '              --type) shift; ftype="${1-}" ;;',
+  '            esac',
+  '            shift || true',
+  '          done',
+  '          api_post "/api/agent/kanban/schema" "{\\"addField\\":{\\"name\\":$(printf \'%s\' "$fname" | json_escape),\\"type\\":$(printf \'%s\' "$ftype" | json_escape)}}"',
+  '        else',
+  '          printf \'{"error":{"kind":"invalid_args","message":"Unknown kanban schema action"}}\\n\' >&2',
+  '          exit 2',
+  '        fi',
+  '        ;;',
+  '      *)',
+  '        printf \'{"error":{"kind":"invalid_args","message":"Unknown kanban subcommand"}}\\n\' >&2',
+  '        exit 2',
+  '        ;;',
+  '    esac',
+  '    ;;',
+  '  shared)',
+  '    sub="${1-}"; shift || true',
+  '    case "$sub" in',
+  '      ls)',
+  '        subdir="${1-}"',
+  '        api_post "/api/agent/shared/ls" "{\\"subdir\\":$(printf \'%s\' "$subdir" | json_escape)}"',
+  '        ;;',
+  '      read)',
+  '        rel="${1-}"; shift || true',
+  '        offset=""; limit=""',
+  '        while [ "$#" -gt 0 ]; do',
+  '          case "$1" in',
+  '            --offset) shift; offset="${1-}" ;;',
+  '            --limit) shift; limit="${1-}" ;;',
+  '          esac',
+  '          shift || true',
+  '        done',
+  '        extra=""',
+  '        [ -n "$offset" ] && extra="$extra,\\"offset\\":$offset"',
+  '        [ -n "$limit" ] && extra="$extra,\\"limit\\":$limit"',
+  '        api_post "/api/agent/shared/read" "{\\"path\\":$(printf \'%s\' "$rel" | json_escape)$extra}"',
+  '        ;;',
+  '      write)',
+  '        rel="${1-}"; shift || true',
+  '        content="${1-}"; shift || true',
+  '        if [ "$content" = "-" ]; then content="$(cat)"; fi',
+  '        mode=""; sha=""',
+  '        while [ "$#" -gt 0 ]; do',
+  '          case "$1" in',
+  '            --mode) shift; mode="${1-}" ;;',
+  '            --sha256) shift; sha="${1-}" ;;',
+  '          esac',
+  '          shift || true',
+  '        done',
+  '        extra=""',
+  '        [ -n "$mode" ] && extra="$extra,\\"mode\\":$(printf \'%s\' "$mode" | json_escape)"',
+  '        [ -n "$sha" ] && extra="$extra,\\"sha256\\":$(printf \'%s\' "$sha" | json_escape)"',
+  '        api_post "/api/agent/shared/write" "{\\"path\\":$(printf \'%s\' "$rel" | json_escape),\\"content\\":$(printf \'%s\' "$content" | json_escape)$extra}"',
+  '        ;;',
+  '      stage)',
+  '        rel="${1-}"; shift || true',
+  '        dest=""',
+  '        while [ "$#" -gt 0 ]; do',
+  '          case "$1" in',
+  '            --dest) shift; dest="${1-}" ;;',
+  '          esac',
+  '          shift || true',
+  '        done',
+  '        api_post "/api/agent/shared/stage" "{\\"path\\":$(printf \'%s\' "$rel" | json_escape),\\"dest\\":$(printf \'%s\' "$dest" | json_escape)}"',
+  '        ;;',
+  '      *)',
+  '        printf \'{"error":{"kind":"invalid_args","message":"Unknown shared subcommand"}}\\n\' >&2',
+  '        exit 2',
+  '        ;;',
+  '    esac',
+  '    ;;',
+  '  session)',
+  '    sub="${1-}"; shift || true',
+  '    if [ "$sub" = "read" ]; then',
+  '      target="${1-}"; shift || true',
+  '      tail_n="10"',
+  '      while [ "$#" -gt 0 ]; do',
+  '        case "$1" in',
+  '          --tail) shift; tail_n="${1-10}" ;;',
+  '        esac',
+  '        shift || true',
+  '      done',
+  '      api_post "/api/agent/session/read" "{\\"target\\":$(printf \'%s\' "$target" | json_escape),\\"tail\\":$tail_n}"',
+  '    else',
+  '      printf \'{"error":{"kind":"invalid_args","message":"Unknown session subcommand"}}\\n\' >&2',
+  '      exit 2',
+  '    fi',
+  '    ;;',
+  '  _hook)',
+  '    hook_kind="${1-}"',
+  '    payload="$(cat || true)"',
+  '    api_post "/api/agent/hook/$hook_kind" "${payload:-{}}"',
+  '    ;;',
+  '  *)',
+  '    printf \'{"error":{"kind":"forbidden","message":"Command %s is not available in Node mode"}}\\n\' "$cmd" >&2',
+  '    exit 4',
+  '    ;;',
+  'esac',
+];
 
 /**
  * Generates a zero-dependency POSIX `sh + curl` thin client script pushed automatically
  * to remote `~/.muho/bin/muho` via `hc file.write` (docs/architecture/07-cli-spec.md §6).
- *
- * Supports:
- * - `MUHO_HUB_SOCK` (`curl --unix-socket`) or `MUHO_HUB_URL`
- * - `Authorization: Bearer $MUHO_NODE_TOKEN`
- * - Group B agent commands: `context`, `send`, `ask-human`, `delegate`, `spawn-terminal`,
- *   `kanban`, `shared`, `session`, plus internal `_hook` callbacks
  */
 export function buildThinClientScript(): string {
-  return `#!/bin/sh
-# Muho v1.0 Remote Thin Client (POSIX sh + curl, zero Bun/Node runtime dependency)
-set -eu
-
-if [ -z "\${MUHO_NODE_TOKEN-}" ]; then
-  printf '{"error":{"kind":"forbidden","message":"MUHO_NODE_TOKEN is not set on this remote node"}}\n' >&2
-  exit 4
-fi
-
-api_post() {
-  endpoint="$1"
-  payload="$2"
-  if [ -n "\${MUHO_HUB_SOCK-}" ]; then
-    curl -sS --unix-socket "$MUHO_HUB_SOCK" \\
-      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\
-      -H "Content-Type: application/json" \\
-      -X POST -d "$payload" "http://localhost$endpoint"
-  elif [ -n "\${MUHO_HUB_URL-}" ]; then
-    curl -sS \\
-      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\
-      -H "Content-Type: application/json" \\
-      -X POST -d "$payload" "\${MUHO_HUB_URL%/}$endpoint"
-  else
-    printf '{"error":{"kind":"daemon_unreachable","message":"Neither MUHO_HUB_SOCK nor MUHO_HUB_URL is configured"}}\n' >&2
-    exit 7
-  fi
-}
-
-json_escape() {
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'
-  else
-    sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g' | awk 'BEGIN{printf """} {if(NR>1) printf "\\n"; printf "%s",$0} END{printf """}'
-  fi
-}
-
-cmd="\${1-}"
-if [ -z "$cmd" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ]; then
-  printf 'muho thin-client v1.0 (Node mode): context | send | ask-human | delegate | spawn-terminal | kanban | shared | session\n'
-  exit 0
-fi
-shift
-
-case "$cmd" in
-  context)
-    api_post "/api/agent/context" "{}"
-    ;;
-  send)
-    to="\${1-}"; shift || true
-    msg="\${1-}"; shift || true
-    if [ "$msg" = "-" ]; then msg="$(cat)"; fi
-    urgent="false"; expects_reply="false"; kind=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --urgent) urgent="true" ;;
-        --expects-reply) expects_reply="true" ;;
-        --kind) shift; kind="\${1-}" ;;
-      esac
-      shift || true
-    done
-    body_json="$(printf '%s' "$msg" | json_escape)"
-    to_json="$(printf '%s' "$to" | json_escape)"
-    if [ -n "$kind" ]; then
-      kind_json="$(printf '%s' "$kind" | json_escape)"
-      api_post "/api/agent/send" "{\\"to\\":$to_json,\\"content\\":$body_json,\\"urgent\\":$urgent,\\"expects_reply\\":$expects_reply,\\"kind\\":$kind_json}"
-    else
-      api_post "/api/agent/send" "{\\"to\\":$to_json,\\"content\\":$body_json,\\"urgent\\":$urgent,\\"expects_reply\\":$expects_reply}"
-    fi
-    ;;
-  ask-human)
-    title=""; summary=""; question=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --title) shift; title="\${1-}" ;;
-        --summary) shift; summary="\${1-}" ;;
-        --question) shift; question="\${1-}" ;;
-      esac
-      shift || true
-    done
-    api_post "/api/agent/ask-human" "{\\"title\\":$(printf '%s' "$title" | json_escape),\\"summary\\":$(printf '%s' "$summary" | json_escape),\\"question\\":$(printf '%s' "$question" | json_escape)}"
-    ;;
-  kanban)
-    sub="\${1-}"; shift || true
-    case "$sub" in
-      ls) api_post "/api/agent/kanban/ls" "{}" ;;
-      upsert)
-        card_id=""
-        if [ -n "\${1-}" ] && [ "\${1#--}" = "$1" ]; then card_id="$1"; shift; fi
-        title=""; status=""; priority=""; assignee=""
-        while [ "$#" -gt 0 ]; do
-          case "$1" in
-            --title) shift; title="\${1-}" ;;
-            --status) shift; status="\${1-}" ;;
-            --priority) shift; priority="\${1-}" ;;
-            --assignee) shift; assignee="\${1-}" ;;
-          esac
-          shift || true
-        done
-        api_post "/api/agent/kanban/upsert" "{\\"id\\":$(printf '%s' "$card_id" | json_escape),\\"title\\":$(printf '%s' "$title" | json_escape),\\"status\\":$(printf '%s' "$status" | json_escape)}"
-        ;;
-      *)
-        printf '{"error":{"kind":"invalid_args","message":"Unknown kanban subcommand"}}\n' >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  shared)
-    sub="\${1-}"; shift || true
-    case "$sub" in
-      ls)
-        subdir="\${1-}"
-        api_post "/api/agent/shared/ls" "{\\"subdir\\":$(printf '%s' "$subdir" | json_escape)}"
-        ;;
-      read)
-        rel="\${1-}"
-        api_post "/api/agent/shared/read" "{\\"path\\":$(printf '%s' "$rel" | json_escape)}"
-        ;;
-      write)
-        rel="\${1-}"; shift || true
-        content="\${1-}"; shift || true
-        if [ "$content" = "-" ]; then content="$(cat)"; fi
-        api_post "/api/agent/shared/write" "{\\"path\\":$(printf '%s' "$rel" | json_escape),\\"content\\":$(printf '%s' "$content" | json_escape)}"
-        ;;
-      *)
-        printf '{"error":{"kind":"invalid_args","message":"Unknown shared subcommand"}}\n' >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  session)
-    sub="\${1-}"; shift || true
-    if [ "$sub" = "read" ]; then
-      target="\${1-}"
-      api_post "/api/agent/session/read" "{\\"target\\":$(printf '%s' "$target" | json_escape)}"
-    else
-      printf '{"error":{"kind":"invalid_args","message":"Unknown session subcommand"}}\n' >&2
-      exit 2
-    fi
-    ;;
-  _hook)
-    hook_kind="\${1-}"
-    payload="$(cat || true)"
-    api_post "/api/agent/hook/$hook_kind" "\${payload:-{}}"
-    ;;
-  *)
-    printf '{"error":{"kind":"forbidden","message":"Command %s is not available in Node mode"}}\n' "$cmd" >&2
-    exit 4
-    ;;
-esac
-`;
+  return `${THIN_CLIENT_LINES.join('\n')}\n`;
 }
 
 /**

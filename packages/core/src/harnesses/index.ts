@@ -5,6 +5,7 @@ import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import {
   discoverCodexSessionFromStateDb,
   mergeGatedCodexHooks,
+  resolveMachineEnv,
   syncRemoteFileIfChanged,
 } from './codex-assets.ts';
 
@@ -20,6 +21,7 @@ export interface NodeLaunchContext {
 
 export interface PreparedAssets {
   remoteBinDir: string;
+  basePath?: string;
 }
 
 export interface NormalizedTurn {
@@ -60,7 +62,11 @@ export interface HarnessAdapter {
 }
 
 function buildMuhoEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
+  const basePath = assets.basePath ?? process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
   const env: Record<string, string> = {
+    PATH: basePath.split(':').includes(assets.remoteBinDir)
+      ? basePath
+      : `${assets.remoteBinDir}:${basePath}`,
     MUHO_MISSION: ctx.missionId,
     MUHO_NODE: ctx.node.id,
     MUHO_NODE_TOKEN: ctx.nodeToken,
@@ -93,11 +99,18 @@ export class CodexAdapter implements HarnessAdapter {
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
     const machine = ctx.node.hc.machine;
-    await pushThinClientIfChanged({ hc, machine });
+    const { homeDir, basePath } = await resolveMachineEnv(hc, machine);
+    const joinHome = (rel: string) => (homeDir ? `${homeDir}/${rel}` : rel);
+
+    const binPath = joinHome('.muho/bin/muho');
+    const skillPath = joinHome('.agents/skills/muho/SKILL.md');
+    const hooksPath = joinHome('.codex/hooks.json');
+
+    await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
     await syncRemoteFileIfChanged({
       hc,
       machine,
-      remotePath: '.agents/skills/muho/SKILL.md',
+      remotePath: skillPath,
       content: GLOBAL_MUHO_SKILL_MD,
     });
 
@@ -105,7 +118,7 @@ export class CodexAdapter implements HarnessAdapter {
     const on = machine !== 'local' ? machine : undefined;
     let existingHooks: string | null = null;
     try {
-      const read = await hc.fileRead({ on, path: '.codex/hooks.json' });
+      const read = await hc.fileRead({ on, path: hooksPath });
       existingHooks = read.text;
     } catch {
       existingHooks = null;
@@ -114,11 +127,14 @@ export class CodexAdapter implements HarnessAdapter {
     await syncRemoteFileIfChanged({
       hc,
       machine,
-      remotePath: '.codex/hooks.json',
+      remotePath: hooksPath,
       content: `${JSON.stringify(merged, null, 2)}\n`,
     });
 
-    return { remoteBinDir: '$HOME/.muho/bin' };
+    return {
+      remoteBinDir: joinHome('.muho/bin'),
+      basePath,
+    };
   }
 
   private buildConfigFlags(ctx: NodeLaunchContext): string[] {

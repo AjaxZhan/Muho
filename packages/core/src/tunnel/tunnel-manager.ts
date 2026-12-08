@@ -41,6 +41,7 @@ export class TunnelManager {
   private readonly preferUnixSocket: boolean;
   private readonly spawnSsh: (args: string[]) => { kill(): void; exited: Promise<number> };
   private readonly tunnels = new Map<string, SupervisedTunnel>();
+  private readonly inflightRoutes = new Map<string, Promise<MachineTunnelRoute>>();
 
   constructor(options: TunnelManagerOptions) {
     this.hc = options.hc;
@@ -124,6 +125,17 @@ export class TunnelManager {
     const existing = this.tunnels.get(machineName);
     if (existing) return existing.route;
 
+    const inflight = this.inflightRoutes.get(machineName);
+    if (inflight) return inflight;
+
+    const promise = this.establishRoute(machineName).finally(() => {
+      this.inflightRoutes.delete(machineName);
+    });
+    this.inflightRoutes.set(machineName, promise);
+    return promise;
+  }
+
+  private async establishRoute(machineName: string): Promise<MachineTunnelRoute> {
     const machines = await this.hc.machineList();
     const machine = machines.find((m) => m.name === machineName);
     if (!machine) {
@@ -140,17 +152,26 @@ export class TunnelManager {
       return route;
     }
 
-    // Prepare remote unix socket directory & clean stale socket before binding `-R`
-    if (route.hubSock) {
+    const prepareRemoteSocket = async () => {
+      if (!route.hubSock) return;
       const sockDir = route.hubSock.slice(0, route.hubSock.lastIndexOf('/'));
       await this.hc
         .machineExec({
           on: machine.name,
-          line: `mkdir -p "${sockDir}" && chmod 700 "${sockDir}" && rm -f "${route.hubSock}"`,
+          argv: [
+            '/bin/sh',
+            '-c',
+            'mkdir -p "$1" && chmod 700 "$1" && rm -f "$2"',
+            '--',
+            sockDir,
+            route.hubSock,
+          ],
           timeout: 10,
         })
         .catch(() => {});
-    }
+    };
+
+    await prepareRemoteSocket();
 
     const forwardSpec = route.hubSock
       ? `${route.hubSock}:127.0.0.1:${this.localPort}`
@@ -181,9 +202,12 @@ export class TunnelManager {
         route.active = false;
         setTimeout(() => {
           if (stopped) return;
-          currentProc = this.spawnSsh(sshArgs);
-          route.active = true;
-          supervise();
+          void prepareRemoteSocket().finally(() => {
+            if (stopped) return;
+            currentProc = this.spawnSsh(sshArgs);
+            route.active = true;
+            supervise();
+          });
         }, 1500);
       });
     };

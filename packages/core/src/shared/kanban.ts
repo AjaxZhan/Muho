@@ -249,15 +249,31 @@ export class KanbanService {
       .from(schema.kanbanCards)
       .where(and(eq(schema.kanbanCards.missionId, missionId), eq(schema.kanbanCards.id, cardId)))
       .get();
-    return row ? this.rowToCard(row) : null;
+    if (!row) return null;
+    const card = this.rowToCard(row);
+    const boardSchema = this.getSchema(missionId);
+    const hydratedFields = { ...card.fields };
+    for (const f of boardSchema.fields) {
+      if (hydratedFields[f.name] === undefined && f.default !== undefined) {
+        hydratedFields[f.name] = f.default;
+      }
+    }
+    return { ...card, fields: hydratedFields };
   }
 
   async upsertCard(missionId: string, input: KanbanUpsertInput): Promise<KanbanCard> {
     this.ensureKanbanLayout(missionId);
-    const cardId = input.id?.trim() || this.nextCardId(missionId);
-    const lockKey = `${missionId}:${cardId}`;
+    const explicitId = input.id?.trim();
+    if (explicitId) {
+      // Validate cardId format BEFORE any lock or DB write
+      this.cardPath(missionId, explicitId);
+    }
+    // Use per-mission allocation lock when auto-generating IDs to eliminate concurrent overwrite races
+    const lockKey = explicitId ? `${missionId}:${explicitId}` : `${missionId}:__auto_id__`;
 
     return this.withCardLock(lockKey, () => {
+      const cardId = explicitId || this.nextCardId(missionId);
+      const filePath = this.cardPath(missionId, cardId);
       const existing = this.store.db
         .select()
         .from(schema.kanbanCards)
@@ -328,7 +344,6 @@ export class KanbanService {
         })
         .run();
 
-      const filePath = this.cardPath(missionId, card.id);
       const hash = writeAtomicFile(filePath, stringify(card));
       this.store.recordWrittenHash(filePath, hash);
 
@@ -387,28 +402,17 @@ export class KanbanService {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.yaml') || name.startsWith('.tmp.')) continue;
       const fullPath = join(dir, name);
-      const raw = readFileSync(fullPath, 'utf8');
-      if (this.store.isSelfWrite(fullPath, raw)) continue;
+      try {
+        const raw = readFileSync(fullPath, 'utf8');
+        if (this.store.isSelfWrite(fullPath, raw)) continue;
 
-      const parsed = KanbanCardSchema.parse(parse(raw));
-      const updatedAtMs = Date.parse(parsed.updated_at) || Date.now();
-      this.store.db
-        .insert(schema.kanbanCards)
-        .values({
-          id: parsed.id,
-          missionId,
-          title: parsed.title,
-          status: parsed.status,
-          priority: parsed.priority,
-          assigneeNode: parsed.assignee_node,
-          fieldsJson: JSON.stringify(parsed.fields),
-          artifactsJson: JSON.stringify(parsed.artifacts),
-          version: parsed.version,
-          updatedAt: updatedAtMs,
-        })
-        .onConflictDoUpdate({
-          target: [schema.kanbanCards.missionId, schema.kanbanCards.id],
-          set: {
+        const parsed = KanbanCardSchema.parse(parse(raw));
+        const updatedAtMs = Date.parse(parsed.updated_at) || Date.now();
+        this.store.db
+          .insert(schema.kanbanCards)
+          .values({
+            id: parsed.id,
+            missionId,
             title: parsed.title,
             status: parsed.status,
             priority: parsed.priority,
@@ -417,11 +421,26 @@ export class KanbanService {
             artifactsJson: JSON.stringify(parsed.artifacts),
             version: parsed.version,
             updatedAt: updatedAtMs,
-          },
-        })
-        .run();
-      this.store.recordWrittenHash(fullPath, sha256Hex(raw));
-      synced.push(parsed.id);
+          })
+          .onConflictDoUpdate({
+            target: [schema.kanbanCards.missionId, schema.kanbanCards.id],
+            set: {
+              title: parsed.title,
+              status: parsed.status,
+              priority: parsed.priority,
+              assigneeNode: parsed.assignee_node,
+              fieldsJson: JSON.stringify(parsed.fields),
+              artifactsJson: JSON.stringify(parsed.artifacts),
+              version: parsed.version,
+              updatedAt: updatedAtMs,
+            },
+          })
+          .run();
+        this.store.recordWrittenHash(fullPath, sha256Hex(raw));
+        synced.push(parsed.id);
+      } catch {
+        // Safely ignore partially written or transiently malformed manual YAML edits
+      }
     }
     return { synced };
   }

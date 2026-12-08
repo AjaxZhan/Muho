@@ -68,8 +68,12 @@ interface StoredMessagePayload {
   reply: string;
 }
 
+function isHuman(actor: string): boolean {
+  return actor.startsWith('user:') || actor.startsWith('operator:');
+}
+
 function isHumanOrSystem(actor: string): boolean {
-  return actor.startsWith('user:') || actor.startsWith('operator:') || actor.startsWith('system:');
+  return isHuman(actor) || actor.startsWith('system:');
 }
 
 /**
@@ -215,8 +219,11 @@ export class DeliveryEngine {
     let alternatingTurns = 0;
     let expectedSender = toNode;
     for (const msg of recentPair) {
-      if (isHumanOrSystem(msg.fromNode)) {
+      if (isHuman(msg.fromNode)) {
         break;
+      }
+      if (msg.fromNode.startsWith('system:')) {
+        continue;
       }
       if (
         (msg.fromNode === fromNode && msg.toNode === toNode) ||
@@ -254,7 +261,11 @@ export class DeliveryEngine {
       inferMessageRelation(this.store, input.missionId, input.fromNode, input.toNode);
     const kind = input.kind ?? inferMessageKind(relation, input.urgent);
     const expectsReply = Boolean(input.expectsReply);
-    const reply = expectsReply ? `muho send ${input.fromNode} "<reply>"` : 'none';
+    const reply = expectsReply
+      ? isHuman(input.fromNode)
+        ? 'muho ask-human --title "Reply" --question "<reply>"'
+        : `muho send ${input.fromNode} "<reply>"`
+      : 'none';
 
     let body = input.content;
     let spilledPath: string | undefined;

@@ -302,15 +302,15 @@ export class SubscriptionAndInboxService {
 
     if (triggerKind) {
       const matchingSubs = subs.filter((s) => s.events.includes(triggerKind));
+      const detail =
+        triggerKind === 'blocked'
+          ? `blocked (${input.status?.kind ?? 'dialog'}): ${input.status?.msg ?? 'waiting for interactive input'}`
+          : triggerKind === 'error'
+            ? `error: ${input.status?.msg ?? 'runtime error'}`
+            : 'terminal finished';
+
       if (matchingSubs.length > 0) {
         for (const sub of matchingSubs) {
-          const detail =
-            triggerKind === 'blocked'
-              ? `blocked (${input.status?.kind ?? 'dialog'}): ${input.status?.msg ?? 'waiting for interactive input'}`
-              : triggerKind === 'error'
-                ? `error: ${input.status?.msg ?? 'runtime error'}`
-                : 'terminal finished';
-
           this.delivery.enqueueMessage({
             missionId: input.missionId,
             fromNode: 'system:watchdog',
@@ -322,8 +322,20 @@ export class SubscriptionAndInboxService {
           });
           notifiedParents.push(sub.parentNode);
         }
-      } else if (!nodeRow?.parentId) {
-        // Root node escalation straight to Priority Inbox
+      } else if (nodeRow?.parentId && this.store.getNodeRow(input.missionId, nodeRow.parentId)) {
+        // Static child in mission.yaml without an explicit subscriptions row still notifies its parent
+        this.delivery.enqueueMessage({
+          missionId: input.missionId,
+          fromNode: 'system:watchdog',
+          toNode: nodeRow.parentId,
+          relation: 'system',
+          kind: 'notice',
+          expectsReply: false,
+          content: `[Child Watchdog] Node "${input.nodeId}" entered ${detail}.`,
+        });
+        notifiedParents.push(nodeRow.parentId);
+      } else {
+        // Root node (or missing parent) escalates straight to Priority Inbox
         const item = this.createInboxItem({
           missionId: input.missionId,
           nodeId: input.nodeId,

@@ -142,6 +142,9 @@ describe('@muho/core M2 engine', () => {
       expect(jsonl).not.toContain('sk-1234567890abcdef123456');
       expect(jsonl).toContain('[REDACTED]');
       expect(redactSecrets('MUHO_NODE_TOKEN=abc123456')).toBe('MUHO_NODE_TOKEN=[REDACTED]');
+      expect(redactSecrets('MUHO_NODE_TOKEN="quoted-secret-999"')).toBe(
+        'MUHO_NODE_TOKEN=[REDACTED]',
+      );
     } finally {
       env.cleanup();
     }
@@ -259,6 +262,23 @@ describe('@muho/core M2 engine', () => {
       writeFileSync(cardFile, edited, 'utf8');
       expect(env.kanban.syncFromDisk('icse27').synced).toEqual(['KB-01']);
       expect(env.kanban.getCard('icse27', 'KB-01')?.status).toBe('review');
+      expect(env.kanban.getCard('icse27', 'KB-01')?.fields.reviewer).toBe('R2');
+
+      // Concurrent auto-ID creation MUST allocate distinct IDs without overwriting
+      const [autoA, autoB] = await Promise.all([
+        env.kanban.upsertCard('icse27', { title: 'Concurrent Task A' }),
+        env.kanban.upsertCard('icse27', { title: 'Concurrent Task B' }),
+      ]);
+      expect(autoA.id).not.toBe(autoB.id);
+      expect(new Set([autoA.id, autoB.id])).toEqual(new Set(['KB-02', 'KB-03']));
+
+      // Malformed transient manual YAML must not crash syncFromDisk
+      writeFileSync(
+        join(env.store.missionSharedDir('icse27'), 'kanban', 'cards', 'KB-broken.yaml'),
+        ': [invalid yaml',
+        'utf8',
+      );
+      expect(() => env.kanban.syncFromDisk('icse27')).not.toThrow();
     } finally {
       env.cleanup();
     }
@@ -464,14 +484,18 @@ describe('@muho/core M2 engine', () => {
       const reMerged = mergeGatedCodexHooks(JSON.stringify(merged));
       expect(reMerged.hooks?.SessionStart).toHaveLength(2);
 
-      // Command-aware PreToolUse guard
+      // Command-aware PreToolUse guard (including pipe, wrapper, and global flag bypasses)
       expect(evaluatePreToolUseCommand('hc send t2 "bypass"').allowed).toBe(false);
+      expect(evaluatePreToolUseCommand('echo hi | hc send t2 -').allowed).toBe(false);
+      expect(evaluatePreToolUseCommand('hc --json send t2 hi').allowed).toBe(false);
+      expect(evaluatePreToolUseCommand('env hc kill t3').allowed).toBe(false);
       expect(evaluatePreToolUseCommand('hc run codex').allowed).toBe(false);
       expect(evaluatePreToolUseCommand('hc kill t3').allowed).toBe(false);
       expect(evaluatePreToolUseCommand('herdr-app do something').allowed).toBe(false);
       expect(evaluatePreToolUseCommand('hc ls --json').allowed).toBe(true);
       expect(evaluatePreToolUseCommand('hc exec --on gpu1 nvidia-smi').allowed).toBe(true);
       expect(evaluatePreToolUseCommand('hc file read --on gpu1 /tmp/a.log').allowed).toBe(true);
+      expect(evaluatePreToolUseCommand('hc file --json read /tmp/a.log').allowed).toBe(true);
       expect(evaluatePreToolUseCommand('hc read t2').allowed).toBe(true);
       expect(evaluatePreToolUseCommand('hc machine ls').allowed).toBe(true);
 
@@ -585,10 +609,14 @@ describe('@muho/core M2 engine', () => {
       expect(diff.files.some((f) => f.path === 'weights.pt')).toBe(false);
       expect(diff.diff).toContain('+R2 ablation improves +3.4%.');
 
-      // Thin client script generation & delta push
+      // Thin client script generation, POSIX sh -n syntax check, & delta push
       const thinScript = buildThinClientScript();
       expect(thinScript).toContain('--unix-socket');
       expect(thinScript).toContain('MUHO_NODE_TOKEN');
+      const syntaxCheck = Bun.spawnSync(['/bin/sh', '-n'], {
+        stdin: new TextEncoder().encode(thinScript),
+      });
+      expect(syntaxCheck.exitCode).toBe(0);
       const pushRes = await pushThinClientIfChanged({
         hc: env.hc,
         machine: 'gpu1',
@@ -639,7 +667,7 @@ describe('@muho/core M2 engine', () => {
         active: true,
       });
 
-      // CodexAdapter.prepareRemoteAssets writes thin client, skill, and gated hooks
+      // CodexAdapter.prepareRemoteAssets writes thin client, skill, and gated hooks, and prepends PATH
       const adapter = new CodexAdapter();
       const assets = await adapter.prepareRemoteAssets(
         {
@@ -652,13 +680,27 @@ describe('@muho/core M2 engine', () => {
         },
         env.hc,
       );
-      expect(assets.remoteBinDir).toBe('$HOME/.muho/bin');
+      expect(assets.remoteBinDir).toContain('.muho/bin');
+      const launched = adapter.buildLaunchArgv(
+        {
+          missionId: 'icse27',
+          node: env.sampleMission.nodes[2],
+          effectiveWorkspacePath: wtPath,
+          nodeToken: 'tok',
+          hubSock: '/tmp/muho-gpu1/hub.sock',
+          developerInstructions: 'rules',
+        },
+        assets,
+      );
+      expect(launched.env.PATH.startsWith(`${assets.remoteBinDir}:`)).toBe(true);
+      const skillPath = assets.remoteBinDir.replace(/\.muho\/bin$/, '.agents/skills/muho/SKILL.md');
+      const hooksPath = assets.remoteBinDir.replace(/\.muho\/bin$/, '.codex/hooks.json');
       const remoteSkill = await env.hc.fileRead({
         on: 'gpu1',
-        path: '.agents/skills/muho/SKILL.md',
+        path: skillPath,
       });
       expect(remoteSkill.text).toContain('Muho Coordination Skill');
-      const remoteHooks = await env.hc.fileRead({ on: 'gpu1', path: '.codex/hooks.json' });
+      const remoteHooks = await env.hc.fileRead({ on: 'gpu1', path: hooksPath });
       expect(remoteHooks.text).toContain('MUHO_NODE_TOKEN');
       mkdirSync(join(env.tempDir, 'noop'), { recursive: true });
       tm.stopAll();

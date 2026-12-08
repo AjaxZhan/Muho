@@ -6,7 +6,7 @@
 const REDACTION_PATTERNS: Array<[RegExp, string]> = [
   [/Bearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi, 'Bearer [REDACTED]'],
   [
-    /\b(MUHO_NODE_TOKEN|MUHO_UI_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)\s*=\s*[^\s"'`]+/g,
+    /\b(MUHO_NODE_TOKEN|MUHO_UI_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'`]+)/g,
     '$1=[REDACTED]',
   ],
   [

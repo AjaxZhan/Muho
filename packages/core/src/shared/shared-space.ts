@@ -7,7 +7,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import { type MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 
@@ -49,6 +49,10 @@ export interface SharedWriteOptions {
   actorNode?: string;
 }
 
+function escapesRoot(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel);
+}
+
 /**
  * Sandboxed `missions/<id>/shared/` file service with strict `realpath` escape checks
  * and mandatory Event Ledger auditing. See docs/architecture/05-shared-and-kanban.md §1.
@@ -71,7 +75,7 @@ export class SharedSpaceService {
     const cleaned = relPath.replace(/^\/+/, '');
     const candidate = resolve(realRoot, cleaned);
     const relFromRoot = relative(realRoot, candidate);
-    if (relFromRoot.startsWith('..') || relFromRoot === '..' || resolve(candidate) !== candidate) {
+    if (escapesRoot(relFromRoot)) {
       throw new SharedSpaceError(
         'invalid_path',
         `Path "${relPath}" escapes shared/ sandbox`,
@@ -89,7 +93,7 @@ export class SharedSpaceService {
     if (existsSync(probe)) {
       const realProbe = realpathSync(probe);
       const probeRel = relative(realRoot, realProbe);
-      if (probeRel.startsWith('..') || probeRel === '..') {
+      if (escapesRoot(probeRel)) {
         throw new SharedSpaceError(
           'invalid_path',
           `Symlink path "${relPath}" escapes shared/ sandbox`,

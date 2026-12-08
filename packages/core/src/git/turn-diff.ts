@@ -18,8 +18,8 @@ const EXCLUDED_WEIGHT_GLOBS = [
 
 /**
  * Creates or reuses an isolated git worktree at `<repo>/.muho-worktrees/<missionId>/<nodeId>`
- * via `hc machine.exec` and registers `.muho-worktrees/` in `.git/info/exclude` so git status
- * stays clean (see docs/architecture/02-hc-bridge-and-reconcile.md §3).
+ * via `hc machine.exec` (positional argv, zero shell interpolation) and registers
+ * `.muho-worktrees/` in `.git/info/exclude` so git status stays clean.
  */
 export async function ensureNodeWorktree(options: {
   hc: HcClient;
@@ -32,16 +32,22 @@ export async function ensureNodeWorktree(options: {
   const worktreeRel = `.muho-worktrees/${options.missionId}/${options.nodeId}`;
   const script = [
     'set -e',
-    `cd "${options.repoPath}"`,
+    'REPO="$1"',
+    'WT_REL="$2"',
+    'cd "$REPO"',
     'GIT_DIR=$(git rev-parse --git-common-dir)',
     'mkdir -p "$GIT_DIR/info"',
     'if ! grep -qxF ".muho-worktrees/" "$GIT_DIR/info/exclude" 2>/dev/null; then printf "\\n.muho-worktrees/\\n" >> "$GIT_DIR/info/exclude"; fi',
-    `WT_PATH="${options.repoPath}/${worktreeRel}"`,
+    'WT_PATH="$REPO/$WT_REL"',
     'if [ ! -d "$WT_PATH" ]; then mkdir -p "$(dirname "$WT_PATH")" && git worktree add --detach "$WT_PATH" HEAD >/dev/null; fi',
     'cd "$WT_PATH" && pwd -P',
   ].join('\n');
 
-  const res = await options.hc.machineExec({ on, line: script, timeout: 30 });
+  const res = await options.hc.machineExec({
+    on,
+    argv: ['/bin/sh', '-c', script, '--', options.repoPath, worktreeRel],
+    timeout: 30,
+  });
   if (res.code !== 0) {
     const stderr = Buffer.from(res.stderr, 'base64').toString('utf8').trim();
     throw new Error(`Failed to prepare git worktree at ${options.repoPath}: ${stderr}`);
@@ -53,7 +59,6 @@ export async function ensureNodeWorktree(options: {
  * Captures untracked-file-preserving Turn Diff snapshots via an isolated temporary git index
  * (`GIT_INDEX_FILE`) + large-file exclusion (`*.pt`, `*.pth`, `*.ckpt`, `*.safetensors`, `>5MB`).
  * Never uses `git stash create` (which drops untracked files like newly created `rebuttal.md`).
- * See docs/architecture/02-hc-bridge-and-reconcile.md §5.
  */
 export class TurnDiffService {
   private readonly hc: HcClient;
@@ -70,25 +75,26 @@ export class TurnDiffService {
     return `refs/muho/${missionId}/${nodeId}/turn-${turn}`;
   }
 
-  private buildSnapshotTreeScript(workspacePath: string, targetRef?: string): string {
+  private buildSnapshotArgv(workspacePath: string, targetRef?: string): string[] {
     const excludeArgs = EXCLUDED_WEIGHT_GLOBS.map((g) => `'${g}'`).join(' ');
-    return [
+    const script = [
       'set -e',
-      `cd "${workspacePath}"`,
+      'WS="$1"',
+      'REF="$2"',
+      'cd "$WS"',
       'if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 0; fi',
       'IDX=$(mktemp /tmp/muho-idx-XXXXXX)',
       'rm -f "$IDX"',
       'trap \'rm -f "$IDX"\' EXIT',
       'export GIT_INDEX_FILE="$IDX"',
       'git read-tree HEAD 2>/dev/null || true',
-      // Add tracked & untracked files excluding large checkpoint extensions
-      `git add -A -- . ${excludeArgs} 2>/dev/null || git add -A`,
-      // Remove any staged file larger than 5 MiB from the temp index
+      `git add -A -- . ${excludeArgs}`,
       'git ls-files -s | while read -r mode obj stage path; do sz=$(git cat-file -s "$obj" 2>/dev/null || echo 0); if [ "$sz" -gt 5242880 ]; then git rm --cached -q -- "$path" 2>/dev/null || true; fi; done',
       'TREE=$(git write-tree)',
-      targetRef ? `git update-ref "${targetRef}" "$TREE"` : ':',
+      'if [ -n "$REF" ]; then git update-ref "$REF" "$TREE"; fi',
       'printf "%s" "$TREE"',
     ].join('\n');
+    return ['/bin/sh', '-c', script, '--', workspacePath, targetRef ?? ''];
   }
 
   async captureBaseSnapshot(options: {
@@ -100,7 +106,7 @@ export class TurnDiffService {
     const ref = this.refBase(options.missionId, options.nodeId);
     const res = await this.hc.machineExec({
       on: options.machine !== 'local' ? options.machine : undefined,
-      line: this.buildSnapshotTreeScript(options.workspacePath, ref),
+      argv: this.buildSnapshotArgv(options.workspacePath, ref),
       timeout: 30,
     });
     if (res.code !== 0) return null;
@@ -118,7 +124,7 @@ export class TurnDiffService {
     const ref = this.refTurn(options.missionId, options.nodeId, options.turn);
     const res = await this.hc.machineExec({
       on: options.machine !== 'local' ? options.machine : undefined,
-      line: this.buildSnapshotTreeScript(options.workspacePath, ref),
+      argv: this.buildSnapshotArgv(options.workspacePath, ref),
       timeout: 30,
     });
     if (res.code !== 0) return null;
@@ -137,10 +143,9 @@ export class TurnDiffService {
     const on = options.machine !== 'local' ? options.machine : undefined;
     const baseRef = this.refBase(options.missionId, options.nodeId);
 
-    // Capture live temporary tree for full diff or fallback when turn ref missing
     const liveRes = await this.hc.machineExec({
       on,
-      line: this.buildSnapshotTreeScript(options.workspacePath),
+      argv: this.buildSnapshotArgv(options.workspacePath),
       timeout: 30,
     });
     const liveTree = Buffer.from(liveRes.stdout, 'base64').toString('utf8').trim();
@@ -159,17 +164,23 @@ export class TurnDiffService {
 
     const diffScript = [
       'set -e',
-      `cd "${options.workspacePath}"`,
-      `FROM="${fromRef}"`,
-      `TO="${toRef}"`,
+      'WS="$1"',
+      'FROM="$2"',
+      'TO="$3"',
+      'LIVE="$4"',
+      'cd "$WS"',
       'if ! git rev-parse --verify "$FROM" >/dev/null 2>&1; then FROM="HEAD"; fi',
-      `if ! git rev-parse --verify "$TO" >/dev/null 2>&1; then TO="${liveTree}"; fi`,
+      'if ! git rev-parse --verify "$TO" >/dev/null 2>&1; then TO="$LIVE"; fi',
       'git diff --name-status "$FROM" "$TO"',
       'printf "\\n__MUHO_DIFF_SPLIT__\\n"',
       'git diff "$FROM" "$TO"',
     ].join('\n');
 
-    const res = await this.hc.machineExec({ on, line: diffScript, timeout: 30 });
+    const res = await this.hc.machineExec({
+      on,
+      argv: ['/bin/sh', '-c', diffScript, '--', options.workspacePath, fromRef, toRef, liveTree],
+      timeout: 30,
+    });
     const combined = Buffer.from(res.stdout, 'base64').toString('utf8');
     const [statusPart = '', diffPart = ''] = combined.split('\n__MUHO_DIFF_SPLIT__\n');
 

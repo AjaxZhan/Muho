@@ -28,6 +28,7 @@ export class SessionMirrorService {
   private readonly store: MissionStore;
   private readonly hc: HcClient;
   private readonly codexAdapter = new CodexAdapter();
+  private readonly syncLocks = new Map<string, Promise<void>>();
 
   constructor(options: { store: MissionStore; hc: HcClient }) {
     this.store = options.store;
@@ -93,6 +94,30 @@ export class SessionMirrorService {
 
   /** Pulls all new lines from `line_offset` in chunks of 500 lines and appends redacted JSONL. */
   async syncNodeSession(
+    missionId: string,
+    nodeId: string,
+    chunkLimit = 500,
+  ): Promise<SessionMirrorSyncResult | null> {
+    const key = `${missionId}:${nodeId}`;
+    const prev = this.syncLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.syncLocks.set(key, tail);
+    await prev;
+    try {
+      return await this.syncNodeSessionUnlocked(missionId, nodeId, chunkLimit);
+    } finally {
+      release();
+      if (this.syncLocks.get(key) === tail) {
+        this.syncLocks.delete(key);
+      }
+    }
+  }
+
+  private async syncNodeSessionUnlocked(
     missionId: string,
     nodeId: string,
     chunkLimit = 500,
