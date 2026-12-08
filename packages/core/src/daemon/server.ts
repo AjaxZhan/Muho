@@ -114,6 +114,7 @@ export class MuhoDaemon {
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
   private runtimeInfo: DaemonRuntimeInfo | null = null;
 
   constructor(options: MuhoDaemonOptions) {
@@ -2109,17 +2110,111 @@ export class MuhoDaemon {
     try {
       const sub = await this.hc.eventsSubscribe({ labels: { 'muho.managed': '1' } });
       this.hcEventSub = sub;
+      for (const t of sub.initialTerminals) {
+        this.applyTerminalSnapshot(t);
+      }
       sub.onEvent((ev) => {
         void this.handleHcEvent(ev);
+      });
+      sub.onMissed((snap) => {
+        for (const t of snap.terminals) {
+          this.applyTerminalSnapshot(t);
+        }
       });
     } catch {
       // Allow daemon to start even if hc server is temporarily unreachable
     }
   }
 
-  private async handleHcEvent(ev: { terminal?: string | HcTerminal }): Promise<void> {
+  private applyTerminalSnapshot(term: HcTerminal): void {
+    const missionId = term.labels['muho.mission'];
+    const nodeId = term.labels['muho.node'];
+    if (!missionId || !nodeId) return;
+    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
+
+    const prevNode = this.store.getNodeRow(missionId, nodeId);
+    if (!prevNode) return;
+    const nextHcStatus = term.status?.state ?? null;
+    const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';
+    if (
+      prevNode.hcStatus === nextHcStatus &&
+      prevNode.lastTurn === term.turn &&
+      prevNode.reconcileState === nextReconcile
+    ) {
+      return;
+    }
+
+    this.store.patchNodeRuntime(missionId, nodeId, {
+      hcStatus: nextHcStatus,
+      lastTurn: term.turn,
+      reconcileState: nextReconcile,
+    });
+    this.broadcastMissionEvent(missionId, {
+      type: 'node.status',
+      nodeId,
+      hcStatus: nextHcStatus,
+      hcStatusDetail: term.status,
+      turn: term.turn,
+      state: term.state,
+    });
+  }
+
+  private async handleHcEvent(ev: {
+    type?: string;
+    terminal?: string | HcTerminal;
+    data?: Record<string, unknown>;
+  }): Promise<void> {
+    // Drop high-frequency non-status noise (e.g. Codex 10Hz spinner title updates) that never affect node state
+    if (
+      ev.type === 'title' ||
+      ev.type === 'foreground' ||
+      ev.type === 'bell' ||
+      ev.type === 'cwd'
+    ) {
+      return;
+    }
+
     const addr = typeof ev.terminal === 'string' ? ev.terminal : ev.terminal?.address;
     if (!addr) return;
+
+    // Fast path for `status` events: use payload directly without extra hc.terminalGet RPC round-trip
+    if (ev.type === 'status' && ev.data && 'status' in ev.data) {
+      const cached = this.terminalAddrToNode.get(addr);
+      if (cached) {
+        const prevNode = this.store.getNodeRow(cached.missionId, cached.nodeId);
+        if (prevNode) {
+          const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
+          const nextHcStatus = statusObj?.state ?? null;
+          this.store.patchNodeRuntime(cached.missionId, cached.nodeId, {
+            hcStatus: nextHcStatus,
+            reconcileState: 'synced',
+          });
+          this.broadcastMissionEvent(cached.missionId, {
+            type: 'node.status',
+            nodeId: cached.nodeId,
+            hcStatus: nextHcStatus,
+            hcStatusDetail: statusObj,
+            turn: prevNode.lastTurn,
+            state: 'live',
+          });
+          if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
+            void this.delivery.flushTarget(cached.missionId, cached.nodeId);
+          }
+          void this.subs
+            .handleNodeTransition({
+              missionId: cached.missionId,
+              nodeId: cached.nodeId,
+              state: 'live',
+              status: statusObj,
+              previousTurn: prevNode.lastTurn,
+              currentTurn: prevNode.lastTurn,
+            })
+            .catch(() => {});
+          return;
+        }
+      }
+    }
+
     let term: HcTerminal;
     try {
       term = await this.hc.terminalGet(addr);
@@ -2129,28 +2224,31 @@ export class MuhoDaemon {
     const missionId = term.labels['muho.mission'];
     const nodeId = term.labels['muho.node'];
     if (!missionId || !nodeId) return;
+    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
 
     const prevNode = this.store.getNodeRow(missionId, nodeId);
     if (!prevNode) return;
     const prevTurn = prevNode.lastTurn;
+    const nextHcStatus = term.status?.state ?? null;
+    const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';
 
     this.store.patchNodeRuntime(missionId, nodeId, {
-      hcStatus: term.status?.state ?? null,
+      hcStatus: nextHcStatus,
       lastTurn: term.turn,
-      reconcileState: term.state === 'live' ? 'synced' : 'stopped',
+      reconcileState: nextReconcile,
     });
 
     this.broadcastMissionEvent(missionId, {
       type: 'node.status',
       nodeId,
-      hcStatus: term.status?.state ?? null,
+      hcStatus: nextHcStatus,
       hcStatusDetail: term.status,
       turn: term.turn,
       state: term.state,
     });
 
     // Trigger state-aware delivery flush when target enters idle or done
-    if (term.state === 'live' && (term.status?.state === 'idle' || term.status?.state === 'done')) {
+    if (term.state === 'live' && (nextHcStatus === 'idle' || nextHcStatus === 'done')) {
       void this.delivery.flushTarget(missionId, nodeId);
     }
 

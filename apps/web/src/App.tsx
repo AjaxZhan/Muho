@@ -9,7 +9,9 @@ import {
   KanbanField,
   Mission,
   MuhoNode,
+  NodeStatus,
   QueuedMessage,
+  ReconcileState,
   ThemeId,
   ToastNotice,
 } from './types/muho';
@@ -245,8 +247,9 @@ export const App: React.FC = () => {
     let debounceTimer: number | null = null;
     let retryCount = 0;
 
+    // Non-starving throttle: never reset an already-pending refresh timer under event bursts
     const scheduleRefresh = () => {
-      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (debounceTimer !== null) return;
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
         void refreshActiveMissionFromDaemon(activeMission.id);
@@ -263,8 +266,48 @@ export const App: React.FC = () => {
       };
       ws.onmessage = (ev) => {
         try {
-          const parsed = JSON.parse(String(ev.data)) as { type?: string };
+          const parsed = JSON.parse(String(ev.data)) as {
+            type?: string;
+            nodeId?: string;
+            hcStatus?: string | null;
+            hcStatusDetail?: { state?: string; kind?: string | null; msg?: string } | null;
+            state?: string;
+          };
           if (parsed.type === 'connected') return;
+          if (parsed.type === 'node.status' && parsed.nodeId) {
+            const targetId = parsed.nodeId;
+            const nextReconcile: ReconcileState = parsed.state === 'live' ? 'synced' : 'stopped';
+            const nextStatus: NodeStatus =
+              nextReconcile === 'stopped'
+                ? 'disconnected'
+                : parsed.hcStatus === 'blocked'
+                  ? 'blocked'
+                  : parsed.hcStatus === 'working'
+                    ? 'working'
+                    : parsed.hcStatus === 'done'
+                      ? 'done'
+                      : 'idle';
+            const nextReason = parsed.hcStatusDetail?.msg;
+            setMissions((prev) =>
+              prev.map((m) => {
+                if (m.id !== activeMission.id) return m;
+                return {
+                  ...m,
+                  nodes: m.nodes.map((n) =>
+                    n.id === targetId
+                      ? {
+                          ...n,
+                          status: nextStatus,
+                          reconcileState: nextReconcile,
+                          ...(nextReason ? { statusReason: nextReason } : {}),
+                        }
+                      : n
+                  ),
+                };
+              })
+            );
+            return;
+          }
         } catch {
           // Non-JSON event still triggers refresh
         }
