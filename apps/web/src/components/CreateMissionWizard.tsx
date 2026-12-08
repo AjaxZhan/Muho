@@ -5,19 +5,25 @@ import {
   Trash2,
   ChevronRight,
   ChevronLeft,
+  ChevronDown,
   Check,
   Terminal,
   Bot,
   FileCode2,
-  FolderTree,
   AlertCircle,
+  Sparkles,
+  GitBranch,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { HarnessClient, KnowledgeLink, Mission, MuhoNode } from '../types/muho';
-import { generateControlTree, generateMissionYaml, nowTimeStr } from '../utils/missionYaml';
+import { DaemonMachineInfo } from '../api/daemonClient';
+import { generateMissionYaml, nowTimeStr } from '../utils/missionYaml';
+import { Select, SelectOption } from './Select';
 
 interface CreateMissionWizardProps {
   existingMissionIds: string[];
   liveMode?: boolean;
+  availableMachines?: DaemonMachineInfo[];
   onClose: () => void;
   onCreate: (mission: Mission) => void;
 }
@@ -28,7 +34,6 @@ interface DraftNode {
   description: string;
   parent: string | null;
   machine: string;
-  space: string;
   tag: string;
   workspacePath: string;
   isolation: 'none' | 'git-worktree';
@@ -37,161 +42,124 @@ interface DraftNode {
   role: string;
 }
 
-function buildLocalPreset(): {
-  id: string;
-  name: string;
-  background: string;
-  knowledge: KnowledgeLink[];
-  nodes: DraftNode[];
-} {
-  return {
-    id: 'local-collab',
-    name: '本机多智能体快速协同',
-    background: '本机快速启动的受管节点拓扑：一个主终端与一个受管协作子节点，立即可体验实时 PTY、看板与状态感知投递。',
-    knowledge: [{ name: '共享协作目录', location: 'shared/' }],
-    nodes: [
-      {
-        key: 'loc-1',
-        id: 'lead',
-        description: '本机主控 Shell / 协作者节点',
-        parent: null,
-        machine: 'local',
-        space: 'local-collab',
-        tag: 'lead',
-        workspacePath: '.',
-        isolation: 'none',
-        isTerminal: true,
-        client: 'codex',
-        role: '',
-      },
-      {
-        key: 'loc-2',
-        id: 'worker_1',
-        description: '本机受管执行终端子节点',
-        parent: 'lead',
-        machine: 'local',
-        space: 'local-collab',
-        tag: 'worker',
-        workspacePath: '.',
-        isolation: 'none',
-        isTerminal: true,
-        client: 'codex',
-        role: '',
-      },
-    ],
-  };
-}
-
-function buildUc01Preset(): {
-  id: string;
-  name: string;
-  background: string;
-  knowledge: KnowledgeLink[];
-  nodes: DraftNode[];
-} {
-  return {
-    id: 'neurips27-ablation',
-    name: 'NeurIPS 2027 论文补充实验与修稿',
-    background:
-      '本地 Mac 负责论文修订与回复信编写，远端 gpu1.tailnet 负责并行消融实验与推理延迟压测，所有结果通过 shared/kanban/ 闭环。',
-    knowledge: [
-      { name: '审稿意见汇总', location: 'shared/reviews/' },
-      { name: '实验代码主仓库', location: 'https://github.com/org/neurips27-code' },
-    ],
-    nodes: [
-      {
-        key: 'dn-1',
-        id: 'writer',
-        description: '本机论文写作与回复信节点',
-        parent: null,
-        machine: 'local',
-        space: 'neurips27-ablation',
-        tag: 'writing',
-        workspacePath: '~/papers/neurips27',
-        isolation: 'none',
-        isTerminal: false,
-        client: 'codex',
-        role: '负责论文修订与回复信撰写，等待用户确认后落稿',
-      },
-      {
-        key: 'dn-2',
-        id: 'exp_manager',
-        description: '实验总管节点（分派与核验）',
-        parent: null,
-        machine: 'local',
-        space: 'neurips27-ablation',
-        tag: 'exp-mgmt',
-        workspacePath: '~/papers/neurips27',
-        isolation: 'none',
-        isTerminal: false,
-        client: 'codex',
-        role: '统筹实验计划、派发远端执行节点并回填看板',
-      },
-      {
-        key: 'dn-3',
-        id: 'exp_worker_1',
-        description: '远端 GPU 实验执行节点',
-        parent: 'exp_manager',
-        machine: 'gpu1.tailnet',
-        space: 'neurips27-ablation',
-        tag: 'exp-1',
-        workspacePath: '/data/work/neurips27-code',
-        isolation: 'git-worktree',
-        isTerminal: false,
-        client: 'codex',
-        role: '执行消融实验并向 exp_manager 汇报结果',
-      },
-      {
-        key: 'dn-4',
-        id: 'gpu_runner',
-        description: '纯 Terminal 节点（自动继承父节点 Worktree）',
-        parent: 'exp_worker_1',
-        machine: 'gpu1.tailnet',
-        space: 'neurips27-ablation',
-        tag: 'exp-1',
-        workspacePath: '/data/work/neurips27-code',
-        isolation: 'none',
-        isTerminal: true,
-        client: 'codex',
-        role: '',
-      },
-    ],
-  };
-}
+const HARNESS_OPTIONS: SelectOption[] = [
+  { value: 'codex', label: 'Codex', dotClass: 'bg-blue-500' },
+  { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
+  { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
+  { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
+];
 
 export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   existingMissionIds,
   liveMode = false,
+  availableMachines = [],
   onClose,
   onCreate,
 }) => {
-  const initialPreset = liveMode ? buildLocalPreset() : buildUc01Preset();
-  const [preset, setPreset] = useState<'local' | 'uc01'>(liveMode ? 'local' : 'uc01');
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [showYamlPreview, setShowYamlPreview] = useState(false);
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [showKnowledge, setShowKnowledge] = useState(false);
 
-  // Step 1 state
-  const [missionId, setMissionId] = useState(initialPreset.id);
-  const [missionName, setMissionName] = useState(initialPreset.name);
-  const [background, setBackground] = useState(initialPreset.background);
-  const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(initialPreset.knowledge);
+  // Step 1 — clean blank defaults (no fake text to manually clear)
+  const [missionId, setMissionId] = useState('');
+  const [missionName, setMissionName] = useState('');
+  const [background, setBackground] = useState('');
+  const [knowledge, setKnowledge] = useState<KnowledgeLink[]>([]);
   const [newKnowName, setNewKnowName] = useState('');
   const [newKnowLoc, setNewKnowLoc] = useState('');
 
-  // Step 2 state
-  const [draftNodes, setDraftNodes] = useState<DraftNode[]>(initialPreset.nodes);
+  // Step 2 — starts with 1 clean local node so creating a mission takes seconds
+  const [draftNodes, setDraftNodes] = useState<DraftNode[]>([
+    {
+      key: 'dn-1',
+      id: 'lead',
+      description: '',
+      parent: null,
+      machine: 'local',
+      tag: 'lead',
+      workspacePath: liveMode ? '.' : '~/workspace',
+      isolation: 'none',
+      isTerminal: false,
+      client: 'codex',
+      role: '负责当前 Mission 的主控推进与结果汇总',
+    },
+  ]);
 
-  const applyPreset = (next: 'local' | 'uc01') => {
-    const data = next === 'local' ? buildLocalPreset() : buildUc01Preset();
-    setPreset(next);
-    setMissionId(data.id);
-    setMissionName(data.name);
-    setBackground(data.background);
-    setKnowledge(data.knowledge);
-    setDraftNodes(data.nodes);
+  const machineOptions = useMemo<SelectOption[]>(() => {
+    const map = new Map<string, SelectOption>();
+    map.set('local', {
+      value: 'local',
+      label: 'local',
+      dotClass: 'bg-emerald-500',
+      meta: '本机',
+    });
+    for (const m of availableMachines) {
+      map.set(m.name, {
+        value: m.name,
+        label: m.name,
+        dotClass: m.state === 'connected' ? 'bg-emerald-500' : 'bg-rose-500',
+        meta: m.state === 'connected' ? '在线' : m.state,
+      });
+    }
+    for (const n of draftNodes) {
+      if (n.machine && !map.has(n.machine)) {
+        map.set(n.machine, {
+          value: n.machine,
+          label: n.machine,
+          dotClass: 'bg-zinc-400',
+          meta: '自定义',
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [availableMachines, draftNodes]);
+
+  const fillExample = () => {
+    const baseId = existingMissionIds.includes('icse27-rebuttal')
+      ? `rebuttal-${Date.now().toString().slice(-3)}`
+      : 'icse27-rebuttal';
+    const remoteHost = availableMachines[0]?.name ?? 'gpu1.tailnet';
+    setMissionId(baseId);
+    setMissionName('ICSE 2027 论文补充实验与修稿');
+    setBackground('本机负责论文修订与回复信，远端负责消融实验，结果汇总到 shared/kanban/。');
+    setKnowledge([
+      { name: '审稿意见', location: 'shared/reviews/' },
+      { name: '代码仓库', location: '~/projects/icse27-code' },
+    ]);
+    setShowKnowledge(true);
+    setDraftNodes([
+      {
+        key: 'ex-1',
+        id: 'writer',
+        description: '论文与回复信主控',
+        parent: null,
+        machine: 'local',
+        tag: 'writing',
+        workspacePath: '~/papers/icse27',
+        isolation: 'none',
+        isTerminal: false,
+        client: 'codex',
+        role: '负责论文修订与回复信撰写',
+      },
+      {
+        key: 'ex-2',
+        id: 'exp_worker',
+        description: '消融实验节点',
+        parent: 'writer',
+        machine: remoteHost,
+        tag: 'exp',
+        workspacePath: '/data/work/icse27-code',
+        isolation: 'git-worktree',
+        isTerminal: false,
+        client: 'codex',
+        role: '执行消融实验并汇报结果',
+      },
+    ]);
   };
 
   const sanitizedId = missionId.trim().replace(/[^a-zA-Z0-9_-]/g, '-');
-  const missionIdDuplicate = existingMissionIds.includes(sanitizedId);
+  const missionIdDuplicate = Boolean(sanitizedId) && existingMissionIds.includes(sanitizedId);
   const missionIdInvalid = !sanitizedId || missionIdDuplicate;
 
   const duplicateNodeIds = useMemo(() => {
@@ -223,27 +191,28 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
     const nodes: MuhoNode[] = draftNodes.map((dn, idx) => {
       const paneId = `p${idx + 1}`;
+      const cleanNodeId = dn.id.trim() || `node_${idx + 1}`;
       const sessionId = `${dn.client.slice(0, 3)}_${idForBuild.slice(0, 3)}${idx + 1}a9`;
-      const basePath = dn.workspacePath || '~/workspace';
+      const basePath = dn.workspacePath.trim() || '.';
       let effectivePath = basePath;
       let inheritFrom: string | undefined;
 
       if (!dn.isTerminal && dn.isolation === 'git-worktree') {
-        effectivePath = `${basePath}/.muho-worktrees/${idForBuild}/${dn.id}`;
+        effectivePath = `${basePath}/.muho-worktrees/${idForBuild}/${cleanNodeId}`;
       } else if (dn.isTerminal && dn.parent && effectiveMap.has(dn.parent)) {
         effectivePath = effectiveMap.get(dn.parent)!;
         inheritFrom = dn.parent;
       }
-      effectiveMap.set(dn.id, effectivePath);
+      effectiveMap.set(cleanNodeId, effectivePath);
 
       return {
-        id: dn.id.trim() || `node_${idx + 1}`,
-        description: dn.description || '受管拓扑节点',
+        id: cleanNodeId,
+        description: dn.description.trim() || (dn.isTerminal ? '受管终端' : '受管智能体'),
         parent: dn.parent,
         hc: {
-          machine: dn.machine || 'local',
-          space: dn.space || idForBuild,
-          tag: dn.tag || 'default',
+          machine: dn.machine.trim() || 'local',
+          space: idForBuild,
+          tag: dn.tag.trim() || cleanNodeId,
           paneId,
         },
         workspace: {
@@ -251,21 +220,21 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
           effectivePath,
           inheritFrom,
           isolation: dn.isTerminal ? 'none' : dn.isolation,
-          description: dn.description || '节点工作区',
+          description: dn.description.trim() || '节点工作区',
         },
         agent: dn.isTerminal
           ? null
           : {
               client: dn.client,
               sessionId,
-              role: dn.role || '协同执行当前 Mission 分配的任务',
+              role: dn.role.trim() || '协同推进当前 Mission 任务',
               config: {
                 model: dn.client === 'claude' ? 'claude-4.5-sonnet' : 'gpt-5-codex',
                 effort: 'high',
               },
             },
         status: dn.isTerminal ? 'idle' : idx === 0 ? 'idle' : 'working',
-        statusReason: dn.isTerminal ? '纯 Terminal 就绪' : '已由 Muho 控制面初始化并同步 Skill',
+        statusReason: dn.isTerminal ? '纯终端就绪' : '已初始化',
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -273,89 +242,29 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
             id: `init-${idx}-1`,
             time: t,
             kind: 'muho',
-            text: `[hc-core] 已在 ${dn.machine} 创建窗口 ${dn.space}/${dn.tag}/${paneId} (cwd=${effectivePath})`,
-          },
-          {
-            id: `init-${idx}-2`,
-            time: t,
-            kind: dn.isTerminal ? 'prompt' : 'success',
-            text: dn.isTerminal
-              ? `user@${dn.machine}:${effectivePath}$ # 纯 Terminal 节点已就绪`
-              : `[muho-sync] 已无损注入全局 Muho Skill 与 .muho/missions/${idForBuild}/AGENTS.md (${dn.client} session ${sessionId})`,
+            text: `[hc-core] ${dn.machine || 'local'}:${idForBuild}/${dn.tag || cleanNodeId} (cwd=${effectivePath})`,
           },
         ],
-        sessionMirror: dn.isTerminal
-          ? []
-          : [
-              {
-                lineOffset: 1,
-                timestamp: t,
-                type: 'session_meta',
-                summary: `SessionStart Hook bound ${dn.client} session ${sessionId} on ${dn.machine}`,
-                rawJson: JSON.stringify({
-                  event: 'session_init',
-                  session_id: sessionId,
-                  machine: dn.machine,
-                  mission: idForBuild,
-                }),
-              },
-            ],
+        sessionMirror: [],
       };
     });
 
     return {
       id: idForBuild,
       name: missionName.trim() || idForBuild,
-      background: background.trim() || '新建跨机多智能体协同任务。',
-      agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展必须及时回填至 \`shared/kanban/\`。\n2. 子节点遇阻超出权限时默认向父节点汇报，或执行 \`muho ask-human\` 冒泡至 Priority Inbox。`,
+      background: background.trim() || `${missionName.trim() || idForBuild} 协同任务`,
+      agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展及时回填至 \`shared/kanban/\`。\n2. 遇阻超出权限时向父节点汇报，或执行 \`muho ask-human\` 推送至 Priority Inbox。`,
       knowledge,
       nodes,
-      kanbanFields: [
-        { key: 'category', label: '任务维度', options: ['实验', '写作', '验证'] },
-        { key: 'artifact', label: '关联产出' },
-      ],
-      kanbanCards: [
-        {
-          id: 'KB-01',
-          title: `初始化 ${idForBuild} 实验基线与共享资料`,
-          status: 'todo',
-          priority: 'P0',
-          assigneeNodeId: nodes[1]?.id ?? nodes[0]?.id ?? null,
-          summary: '由新建向导自动生成的初始看板任务卡片',
-          updatedAt: t.slice(0, 5),
-          version: 1,
-          customValues: { category: '实验', artifact: 'shared/' },
-        },
-      ],
-      auditEvents: [
-        {
-          id: `init-ev-${Date.now()}`,
-          timestamp: t,
-          from: 'muho-control',
-          to: nodes.map((n) => n.id).join(', '),
-          deliveryType: 'reconcile',
-          summary: `初始化 Mission ${idForBuild}，完成 ${nodes.length} 个跨机节点与 hc-core 首次拓扑对齐`,
-          payload: {
-            mission_id: idForBuild,
-            nodes_created: nodes.length,
-            control_tree: `.muho/missions/${idForBuild}/`,
-          },
-          hcTrace: {
-            machine: 'multi-host',
-            pane: nodes.map((n) => `${n.hc.machine}:${n.hc.paneId}`).join(', '),
-            statusAtSend: 'bootstrapped',
-            action: 'muho mission create + hc-core reconcile',
-          },
-          relatedNodeId: nodes[0]?.id,
-        },
-      ],
+      kanbanFields: [],
+      kanbanCards: [],
+      auditEvents: [],
       inboxItems: [],
       createdAt: `2026-12-08 ${t.slice(0, 5)}`,
     };
   }, [sanitizedId, missionName, background, knowledge, draftNodes]);
 
   const yamlPreview = useMemo(() => generateMissionYaml(previewMission), [previewMission]);
-  const treePreview = useMemo(() => generateControlTree(previewMission), [previewMission]);
 
   const addKnowledge = () => {
     if (!newKnowName.trim() || !newKnowLoc.trim()) return;
@@ -364,22 +273,23 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     setNewKnowLoc('');
   };
 
-  const addDraftNode = (isTerminal: boolean) => {
+  const addDraftNode = (isTerminal: boolean, parentOverride?: string | null) => {
     const idx = draftNodes.length + 1;
-    const candidateBase = isTerminal ? `term_runner_${idx}` : `agent_node_${idx}`;
-    const useLocal = liveMode || preset === 'local';
+    const base = isTerminal ? `shell_${idx}` : `worker_${idx}`;
+    const parentNode = parentOverride
+      ? draftNodes.find((n) => n.id === parentOverride)
+      : null;
     setDraftNodes((prev) => [
       ...prev,
       {
         key: `dn-${Date.now()}-${idx}`,
-        id: candidateBase,
-        description: isTerminal ? '受管纯 Terminal 日志与执行窗口' : '新增协同智能体节点',
-        parent: prev[prev.length - 1]?.id ?? null,
-        machine: useLocal ? 'local' : 'gpu1.tailnet',
-        space: sanitizedId || 'new-mission',
-        tag: isTerminal ? 'runner' : `worker-${idx}`,
-        workspacePath: useLocal ? '.' : '/data/work/project',
-        isolation: isTerminal || useLocal ? 'none' : 'git-worktree',
+        id: base,
+        description: '',
+        parent: parentOverride !== undefined ? parentOverride : null,
+        machine: parentNode?.machine ?? 'local',
+        tag: base,
+        workspacePath: parentNode?.workspacePath ?? (liveMode ? '.' : '~/workspace'),
+        isolation: 'none',
         isTerminal,
         client: 'codex',
         role: isTerminal ? '' : '执行分配的子任务并向父节点汇报',
@@ -392,8 +302,11 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
       const oldId = prev[index].id;
       const newId = patch.id !== undefined ? patch.id : oldId;
       return prev.map((n, i) => {
-        if (i === index) return { ...n, ...patch };
-        // Keep children's parent reference synced when a node is renamed!
+        if (i === index) {
+          const nextTag =
+            patch.id !== undefined && (n.tag === oldId || !n.tag) ? newId : (patch.tag ?? n.tag);
+          return { ...n, ...patch, tag: nextTag };
+        }
         if (patch.id !== undefined && oldId && n.parent === oldId) {
           return { ...n, parent: newId };
         }
@@ -411,8 +324,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     );
   };
 
-  const canAdvanceFromStep1 = !missionIdInvalid;
-  const canAdvanceFromStep2 = !nodesInvalid;
+  const canCreate = !missionIdInvalid && !nodesInvalid;
 
   return (
     <div
@@ -421,119 +333,105 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
     >
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-6 py-3.5">
-          <h2 className="text-[15px] font-semibold text-primary">新建 Mission</h2>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Stepper */}
-        <div className="flex items-center gap-2 border-b border-hairline bg-elevated/40 px-6 py-2.5 text-[12px]">
-          {[
-            { num: 1, title: '基本信息' },
-            { num: 2, title: '节点拓扑' },
-            { num: 3, title: '预览确认' },
-          ].map((s, idx) => (
-            <React.Fragment key={s.num}>
+      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
+        {/* Clean Header */}
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+          <div className="flex items-center gap-3">
+            <h2 className="text-[15px] font-semibold text-primary">新建 Mission</h2>
+            <div className="inline-flex items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[11.5px]">
               <button
+                type="button"
                 onClick={() => {
-                  if (s.num === 2 && !canAdvanceFromStep1) return;
-                  if (s.num === 3 && (!canAdvanceFromStep1 || !canAdvanceFromStep2)) return;
-                  setStep(s.num as 1 | 2 | 3);
+                  setShowYamlPreview(false);
+                  setStep(1);
                 }}
-                className={`flex items-center gap-2 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                  step === s.num
-                    ? 'bg-surface text-primary border border-hairline shadow-2xs'
-                    : step > s.num
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-muted hover:text-secondary'
+                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
+                  step === 1 && !showYamlPreview
+                    ? 'bg-surface text-primary shadow-2xs'
+                    : 'text-secondary hover:text-primary'
                 }`}
               >
-                <span
-                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-mono-code ${
-                    step === s.num
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                      : step > s.num
-                      ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-zinc-500/15 text-muted'
-                  }`}
-                >
-                  {step > s.num ? <Check className="h-2.5 w-2.5" /> : s.num}
-                </span>
-                {s.title}
+                1. 基本信息
               </button>
-              {idx < 2 && <ChevronRight className="h-3.5 w-3.5 text-muted" />}
-            </React.Fragment>
-          ))}
+              <button
+                type="button"
+                disabled={missionIdInvalid}
+                onClick={() => {
+                  setShowYamlPreview(false);
+                  setStep(2);
+                }}
+                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  step === 2 && !showYamlPreview
+                    ? 'bg-surface text-primary shadow-2xs'
+                    : 'text-secondary hover:text-primary'
+                }`}
+              >
+                2. 节点 ({draftNodes.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={fillExample}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Sparkles className="h-3 w-3 text-accent" />
+              填入示例
+            </button>
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          {step === 1 && (
-            <div className="space-y-4">
-              {/* Starter preset selector */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          {showYamlPreview ? (
+            <div className="flex flex-col rounded-xl border border-hairline bg-terminal overflow-hidden">
+              <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11.5px] text-zinc-300">
+                <span className="flex items-center gap-1.5 font-mono-code">
+                  <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
+                  .muho/missions/{sanitizedId || 'new-mission'}/mission.yaml
+                </span>
                 <button
                   type="button"
-                  onClick={() => applyPreset('local')}
-                  className={`rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer ${
-                    preset === 'local'
-                      ? 'border-accent bg-accent-soft'
-                      : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
-                  }`}
+                  onClick={() => setShowYamlPreview(false)}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-100 cursor-pointer"
                 >
-                  <div className="text-[12.5px] font-semibold text-primary">
-                    本机双节点 (Local)
-                  </div>
-                  <div className="text-[11px] text-muted mt-0.5">本机开箱即用</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset('uc01')}
-                  className={`rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer ${
-                    preset === 'uc01'
-                      ? 'border-accent bg-accent-soft'
-                      : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
-                  }`}
-                >
-                  <div className="text-[12.5px] font-semibold text-primary">
-                    跨机论文 / 实验协同
-                  </div>
-                  <div className="text-[11px] text-muted mt-0.5">本机 + 远端 GPU 模板</div>
+                  返回编辑
                 </button>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <pre className="overflow-auto p-3.5 font-mono-code text-[11.5px] leading-relaxed text-zinc-200 max-h-[420px]">
+                {yamlPreview}
+              </pre>
+            </div>
+          ) : step === 1 ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                    Mission ID
+                    Mission ID <span className="text-rose-500">*</span>
                   </label>
                   <input
+                    autoFocus
                     value={missionId}
                     onChange={(e) => setMissionId(e.target.value)}
-                    placeholder="e.g. neurips27-ablation"
-                    className={`w-full rounded-lg border bg-canvas px-3 py-2 font-mono-code text-[12.5px] text-primary focus:outline-none ${
-                      missionIdInvalid
+                    placeholder="例如：icse27-rebuttal"
+                    className={`w-full rounded-lg border bg-canvas px-3 py-2 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:outline-none ${
+                      missionIdDuplicate
                         ? 'border-rose-500 focus:border-rose-500'
-                        : 'border-hairline focus:border-sky-500'
+                        : 'border-hairline focus:border-accent'
                     }`}
                   />
                   {missionIdDuplicate && (
                     <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
                       <AlertCircle className="h-3 w-3" />
-                      Mission ID「{sanitizedId}」已存在，请更换唯一标识
-                    </div>
-                  )}
-                  {!sanitizedId && (
-                    <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
-                      <AlertCircle className="h-3 w-3" />
-                      请输入有效的 Mission ID（字母/数字/连字符）
+                      ID「{sanitizedId}」已存在
                     </div>
                   )}
                 </div>
@@ -544,7 +442,8 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                   <input
                     value={missionName}
                     onChange={(e) => setMissionName(e.target.value)}
-                    className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary focus:border-sky-500 focus:outline-none"
+                    placeholder="可选，默认同 ID"
+                    className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                   />
                 </div>
               </div>
@@ -554,81 +453,110 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                   任务背景
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={background}
                   onChange={(e) => setBackground(e.target.value)}
-                  className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary focus:border-sky-500 focus:outline-none"
+                  placeholder="可选，简述目标与分工，将共享给所有节点"
+                  className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                 />
               </div>
 
-              {/* Knowledge list */}
-              <div className="rounded-xl border border-hairline bg-elevated/35 p-4 space-y-3">
-                <div className="text-[12.5px] font-medium text-primary">共用知识位置</div>
+              {/* Collapsible optional Knowledge links */}
+              <div className="rounded-xl border border-hairline bg-elevated/30 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowKnowledge((v) => !v)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12px] font-medium text-secondary hover:text-primary cursor-pointer"
+                >
+                  <span>
+                    参考资料{knowledge.length > 0 ? ` (${knowledge.length})` : '（可选）'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${
+                      showKnowledge ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-                <div className="space-y-1.5">
-                  {knowledge.map((k, idx) => (
-                    <div
-                      key={`${k.name}-${idx}`}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-3 py-2 text-[12px]"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="font-medium text-primary shrink-0">{k.name}</span>
-                        <span className="truncate font-mono-code text-[11.5px] text-sky-700 dark:text-sky-400">
-                          {k.location}
-                        </span>
-                      </div>
-                      <button
-                        onClick={() => setKnowledge((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-muted hover:text-rose-500 transition-colors cursor-pointer"
+                {showKnowledge && (
+                  <div className="border-t border-hairline px-3.5 py-3 space-y-2">
+                    {knowledge.map((k, idx) => (
+                      <div
+                        key={`${k.name}-${idx}`}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px]"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-medium text-primary shrink-0">{k.name}</span>
+                          <span className="truncate font-mono-code text-[11.5px] text-accent">
+                            {k.location}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setKnowledge((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-muted hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={newKnowName}
+                        onChange={(e) => setNewKnowName(e.target.value)}
+                        placeholder="名称"
+                        className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      />
+                      <input
+                        value={newKnowLoc}
+                        onChange={(e) => setNewKnowLoc(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addKnowledge();
+                          }
+                        }}
+                        placeholder="路径或 URL"
+                        className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={addKnowledge}
+                        disabled={!newKnowName.trim() || !newKnowLoc.trim()}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加
                       </button>
                     </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                  <input
-                    value={newKnowName}
-                    onChange={(e) => setNewKnowName(e.target.value)}
-                    placeholder="资料名称（如：Overleaf 论文链接）"
-                    className="flex-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-primary focus:border-sky-500 focus:outline-none"
-                  />
-                  <input
-                    value={newKnowLoc}
-                    onChange={(e) => setNewKnowLoc(e.target.value)}
-                    placeholder="路径或 URL（如：shared/reviews/）"
-                    className="flex-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 font-mono-code text-[12px] text-primary focus:border-sky-500 focus:outline-none"
-                  />
-                  <button
-                    onClick={addKnowledge}
-                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    添加
-                  </button>
-                </div>
+                  </div>
+                )}
               </div>
             </div>
-          )}
-
-          {step === 2 && (
+          ) : (
+            /* Step 2: Streamlined Node List (essentials visible, advanced tucked away) */
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-secondary">
+                  受管节点（创建后随时可在工作台继续增删）
+                </span>
+                <div className="flex items-center gap-1.5">
                   <button
+                    type="button"
                     onClick={() => addDraftNode(false)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated cursor-pointer"
                   >
-                    <Bot className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                    + 智能体节点
+                    <Bot className="h-3.5 w-3.5 text-accent" />
+                    + 智能体
                   </button>
                   <button
+                    type="button"
                     onClick={() => addDraftNode(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[12px] font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-500/15 transition-colors cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated cursor-pointer"
                   >
-                    <Terminal className="h-3.5 w-3.5" />
-                    + 纯 Terminal 节点
+                    <Terminal className="h-3.5 w-3.5 text-violet-500" />
+                    + 纯终端
                   </button>
                 </div>
               </div>
@@ -636,70 +564,137 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
               {nodesInvalid && (
                 <div className="flex items-center gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  存在空节点 ID 或重复的节点 ID，请确保每个节点的 ID 唯一。
+                  节点 ID 仅支持字母、数字、下划线或连字符，且不能重复。
                 </div>
               )}
 
               <div className="space-y-2.5">
                 {draftNodes.map((node, idx) => {
-                  const isDupId = !node.id.trim() || duplicateNodeIds.has(node.id.trim());
+                  const isDupOrBadId =
+                    !node.id.trim() ||
+                    !/^[a-zA-Z0-9_-]+$/.test(node.id.trim()) ||
+                    duplicateNodeIds.has(node.id.trim());
+                  const isExpanded = Boolean(expandedKeys[node.key]);
+                  const parentOptions: SelectOption[] = [
+                    { value: '', label: '无（根节点）' },
+                    ...draftNodes
+                      .filter((other) => other.key !== node.key && other.id.trim())
+                      .map((other) => ({
+                        value: other.id,
+                        label: other.id,
+                        meta: other.machine,
+                      })),
+                  ];
+
                   return (
                     <div
                       key={node.key}
-                      className={`rounded-xl border p-3.5 space-y-2.5 ${
-                        isDupId
+                      className={`rounded-xl border p-3 space-y-2.5 ${
+                        isDupOrBadId
                           ? 'border-rose-500/50 bg-rose-500/5'
-                          : 'border-hairline bg-elevated/35'
+                          : 'border-hairline bg-elevated/30'
                       }`}
                     >
+                      {/* Row 1: Type segmented pill + Node ID + Harness picker + quick actions */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] font-medium ${
-                              node.isTerminal
-                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                                : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                            }`}
-                          >
-                            {node.isTerminal ? (
-                              <>
-                                <Terminal className="h-3 w-3" /> 纯 Terminal (agent: null)
-                              </>
-                            ) : (
-                              <>
-                                <Bot className="h-3 w-3" /> 智能体节点
-                              </>
-                            )}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <div className="inline-flex rounded-lg border border-hairline bg-surface p-0.5 text-[11px] shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => updateDraftNode(idx, { isTerminal: false })}
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                                !node.isTerminal
+                                  ? 'bg-accent-soft text-accent'
+                                  : 'text-secondary hover:text-primary'
+                              }`}
+                            >
+                              <Bot className="h-3 w-3" />
+                              智能体
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateDraftNode(idx, { isTerminal: true })}
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                                node.isTerminal
+                                  ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                                  : 'text-secondary hover:text-primary'
+                              }`}
+                            >
+                              <Terminal className="h-3 w-3" />
+                              纯终端
+                            </button>
+                          </div>
+
                           <input
                             value={node.id}
                             onChange={(e) => updateDraftNode(idx, { id: e.target.value })}
                             placeholder="节点 ID"
-                            className={`w-36 rounded border bg-surface px-2 py-0.5 font-mono-code text-[12px] font-medium text-primary focus:outline-none ${
-                              isDupId
+                            className={`h-7 w-32 rounded-lg border bg-surface px-2 font-mono-code text-[12px] font-medium text-primary focus:outline-none ${
+                              isDupOrBadId
                                 ? 'border-rose-500'
-                                : 'border-hairline focus:border-sky-500'
+                                : 'border-hairline focus:border-accent'
                             }`}
                           />
-                          <input
-                            value={node.description}
-                            onChange={(e) => updateDraftNode(idx, { description: e.target.value })}
-                            placeholder="节点职责简述"
-                            className="w-56 sm:w-64 rounded border border-hairline bg-surface px-2 py-0.5 text-[12px] text-secondary focus:border-sky-500 focus:outline-none"
-                          />
+
+                          {!node.isTerminal && (
+                            <Select
+                              size="sm"
+                              value={node.client}
+                              options={HARNESS_OPTIONS}
+                              onChange={(v) =>
+                                updateDraftNode(idx, { client: v as HarnessClient })
+                              }
+                              className="w-28"
+                            />
+                          )}
+
+                          {/* Quiet chips for non-default advanced settings */}
+                          {node.parent && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-surface border border-hairline px-1.5 py-0.5 font-mono-code text-[10.5px] text-secondary">
+                              <GitBranch className="h-2.5 w-2.5 text-muted" />
+                              {node.parent}
+                            </span>
+                          )}
+                          {!node.isTerminal && node.isolation === 'git-worktree' && (
+                            <span className="rounded-md bg-sky-500/10 border border-sky-500/25 px-1.5 py-0.5 font-mono-code text-[10.5px] text-sky-700 dark:text-sky-300">
+                              worktree
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
-                            onClick={() => updateDraftNode(idx, { isTerminal: !node.isTerminal })}
-                            className="rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] text-secondary hover:text-primary cursor-pointer"
+                            type="button"
+                            onClick={() => addDraftNode(false, node.id)}
+                            title={`在 ${node.id} 下添加子节点`}
+                            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-secondary hover:bg-surface hover:text-primary cursor-pointer"
                           >
-                            切换为{node.isTerminal ? '智能体' : '纯终端'}
+                            <GitBranch className="h-3 w-3" />
+                            <span>+ 子节点</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedKeys((prev) => ({
+                                ...prev,
+                                [node.key]: !prev[node.key],
+                              }))
+                            }
+                            title="更多选项（父节点、Worktree 隔离、角色）"
+                            className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                              isExpanded
+                                ? 'bg-accent-soft text-accent'
+                                : 'text-secondary hover:bg-surface hover:text-primary'
+                            }`}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
                           </button>
                           {draftNodes.length > 1 && (
                             <button
+                              type="button"
                               onClick={() => removeDraftNode(idx)}
-                              className="text-muted hover:text-rose-500 cursor-pointer"
+                              title="移除节点"
+                              className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-rose-500 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -707,176 +702,165 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11.5px]">
-                        <div>
-                          <span className="text-[10.5px] text-muted">hc.machine</span>
-                          <input
-                            value={node.machine}
-                            onChange={(e) => updateDraftNode(idx, { machine: e.target.value })}
-                            className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10.5px] text-muted">hc.space</span>
-                          <input
-                            value={node.space}
-                            onChange={(e) => updateDraftNode(idx, { space: e.target.value })}
-                            className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10.5px] text-muted">hc.tag</span>
-                          <input
-                            value={node.tag}
-                            onChange={(e) => updateDraftNode(idx, { tag: e.target.value })}
-                            className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10.5px] text-muted">parent 父节点</span>
-                          <select
-                            value={node.parent ?? ''}
-                            onChange={(e) =>
-                              updateDraftNode(idx, { parent: e.target.value || null })
-                            }
-                            className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                          >
-                            <option value="">null (根节点)</option>
-                            {draftNodes
-                              .filter((other) => other.key !== node.key && other.id.trim())
-                              .map((other) => (
-                                <option key={other.key} value={other.id}>
-                                  {other.id}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
+                      {/* Row 2: Machine Picker + Workspace Path */}
+                      <div className="grid grid-cols-1 sm:grid-cols-[190px_1fr] gap-2">
+                        <Select
+                          size="md"
+                          mono
+                          value={node.machine}
+                          options={machineOptions}
+                          allowCustom
+                          customPlaceholder="输入机器名，如 gpu1…"
+                          onChange={(v) => updateDraftNode(idx, { machine: v })}
+                          className="w-full"
+                        />
+                        <input
+                          value={node.workspacePath}
+                          onChange={(e) => updateDraftNode(idx, { workspacePath: e.target.value })}
+                          placeholder="工作目录，如 ~/projects/demo"
+                          className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                        />
                       </div>
 
-                      {/* Always show workspacePath + isolation + Harness client */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11.5px]">
-                        <div>
-                          <span className="text-[10.5px] text-muted">
-                            workspace.path
-                            {node.isTerminal && node.parent ? ' (默认继承父节点 effective_path)' : ''}
-                          </span>
-                          <input
-                            value={node.workspacePath}
-                            onChange={(e) =>
-                              updateDraftNode(idx, { workspacePath: e.target.value })
-                            }
-                            className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                          />
+                      {/* Collapsible Advanced Drawer */}
+                      {isExpanded && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-hairline pt-2.5 text-[11.5px]">
+                          <div>
+                            <label className="block text-[10.5px] text-muted mb-1">父节点</label>
+                            <Select
+                              size="sm"
+                              mono
+                              value={node.parent ?? ''}
+                              options={parentOptions}
+                              onChange={(v) => updateDraftNode(idx, { parent: v || null })}
+                              className="w-full"
+                            />
+                          </div>
+
+                          {!node.isTerminal ? (
+                            <div>
+                              <label className="block text-[10.5px] text-muted mb-1">工作区隔离</label>
+                              <div className="inline-flex h-7 w-full rounded-lg border border-hairline bg-surface p-0.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => updateDraftNode(idx, { isolation: 'none' })}
+                                  className={`flex-1 rounded-md font-medium cursor-pointer ${
+                                    node.isolation === 'none'
+                                      ? 'bg-elevated text-primary'
+                                      : 'text-secondary'
+                                  }`}
+                                >
+                                  共享目录
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDraftNode(idx, { isolation: 'git-worktree' })
+                                  }
+                                  className={`flex-1 rounded-md font-medium cursor-pointer ${
+                                    node.isolation === 'git-worktree'
+                                      ? 'bg-accent-soft text-accent'
+                                      : 'text-secondary'
+                                  }`}
+                                >
+                                  git-worktree
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <label className="block text-[10.5px] text-muted mb-1">hc.tag</label>
+                              <input
+                                value={node.tag}
+                                onChange={(e) => updateDraftNode(idx, { tag: e.target.value })}
+                                className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary focus:border-accent focus:outline-none"
+                              />
+                            </div>
+                          )}
+
+                          {!node.isTerminal && (
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10.5px] text-muted mb-1">
+                                节点角色说明（可选）
+                              </label>
+                              <input
+                                value={node.role}
+                                onChange={(e) => updateDraftNode(idx, { role: e.target.value })}
+                                placeholder="例如：负责论文修订与回复信撰写"
+                                className="h-7 w-full rounded-lg border border-hairline bg-surface px-2.5 text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                              />
+                            </div>
+                          )}
                         </div>
-                        {!node.isTerminal && (
-                          <>
-                            <div>
-                              <span className="text-[10.5px] text-muted">workspace.isolation</span>
-                              <select
-                                value={node.isolation}
-                                onChange={(e) =>
-                                  updateDraftNode(idx, {
-                                    isolation: e.target.value as 'none' | 'git-worktree',
-                                  })
-                                }
-                                className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                              >
-                                <option value="none">none（直接使用主目录）</option>
-                                <option value="git-worktree">git-worktree（自动隔离）</option>
-                              </select>
-                            </div>
-                            <div>
-                              <span className="text-[10.5px] text-muted">Harness client</span>
-                              <select
-                                value={node.client}
-                                onChange={(e) =>
-                                  updateDraftNode(idx, {
-                                    client: e.target.value as HarnessClient,
-                                  })
-                                }
-                                className="mt-0.5 w-full rounded border border-hairline bg-surface px-2 py-1 font-mono-code text-primary focus:border-sky-500 focus:outline-none"
-                              >
-                                <option value="codex">codex</option>
-                                <option value="claude">claude</option>
-                                <option value="agy">agy</option>
-                                <option value="pi">pi</option>
-                              </select>
-                            </div>
-                          </>
-                        )}
-                      </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             </div>
           )}
-
-          {step === 3 && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="flex flex-col rounded-xl border border-hairline bg-terminal overflow-hidden">
-                <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11.5px] text-zinc-300">
-                  <span className="flex items-center gap-1.5 font-mono-code">
-                    <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
-                    .muho/missions/{sanitizedId || 'new-mission'}/mission.yaml
-                  </span>
-                  <span className="text-[10px] text-emerald-400 font-mono-code">实时生成</span>
-                </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono-code text-[11px] leading-relaxed text-zinc-200 max-h-[380px]">
-                  {yamlPreview}
-                </pre>
-              </div>
-
-              <div className="flex flex-col rounded-xl border border-hairline bg-terminal overflow-hidden">
-                <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11.5px] text-zinc-300">
-                  <span className="flex items-center gap-1.5 font-mono-code">
-                    <FolderTree className="h-3.5 w-3.5 text-violet-400" />
-                    本地 .muho/ 控制树预览
-                  </span>
-                  <span className="text-[10px] text-zinc-400 font-mono-code">无 FUSE · 仅控制面</span>
-                </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono-code text-[11px] leading-relaxed text-zinc-300 max-h-[380px]">
-                  {treePreview}
-                </pre>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-6 py-3.5">
-          <button
-            onClick={() => (step > 1 ? setStep((step - 1) as 1 | 2) : onClose())}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 py-1.5 text-[12.5px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
-          >
-            {step > 1 ? (
-              <>
-                <ChevronLeft className="h-3.5 w-3.5" />
-                上一步
-              </>
-            ) : (
-              '取消'
+        <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => (step === 2 ? setStep(1) : onClose())}
+              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
+            >
+              {step === 2 ? (
+                <>
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  上一步
+                </>
+              ) : (
+                '取消'
+              )}
+            </button>
+
+            {step === 2 && !missionIdInvalid && (
+              <button
+                type="button"
+                onClick={() => setShowYamlPreview((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                {showYamlPreview ? '返回编辑' : '预览 YAML'}
+              </button>
             )}
-          </button>
+          </div>
 
           <div className="flex items-center gap-2">
-            {step < 3 ? (
-              <button
-                disabled={(step === 1 && !canAdvanceFromStep1) || (step === 2 && !canAdvanceFromStep2)}
-                onClick={() => setStep((step + 1) as 2 | 3)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                下一步
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+            {step === 1 ? (
+              <>
+                <button
+                  type="button"
+                  disabled={!canCreate}
+                  onClick={() => onCreate(previewMission)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  直接创建
+                </button>
+                <button
+                  type="button"
+                  disabled={missionIdInvalid}
+                  onClick={() => setStep(2)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  配置节点
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </>
             ) : (
               <button
-                disabled={!canAdvanceFromStep1 || !canAdvanceFromStep2}
+                type="button"
+                disabled={!canCreate}
                 onClick={() => onCreate(previewMission)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-sky-500 shadow-xs disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Check className="h-4 w-4" />
-                创建并进入控制台
+                <Check className="h-3.5 w-3.5" />
+                创建并启动 ({draftNodes.length})
               </button>
             )}
           </div>

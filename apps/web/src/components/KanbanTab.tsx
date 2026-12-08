@@ -18,6 +18,7 @@ import {
   nowTimeStr,
 } from '../utils/missionYaml';
 import { StatusDot } from './StatusBadge';
+import { Select, SelectOption } from './Select';
 
 interface KanbanTabProps {
   mission: Mission;
@@ -80,6 +81,26 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       ...mission.nodes.filter((n) => n.agent === null),
     ],
     [mission.nodes]
+  );
+
+  const statusOptions = useMemo<SelectOption[]>(
+    () => COLUMNS.map((c) => ({ value: c.id, label: c.label, dotClass: c.dotClass })),
+    []
+  );
+  const priorityOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: 'P0', label: 'P0', dotClass: PRIORITY_DOT.P0 },
+      { value: 'P1', label: 'P1', dotClass: PRIORITY_DOT.P1 },
+      { value: 'P2', label: 'P2', dotClass: PRIORITY_DOT.P2 },
+    ],
+    []
+  );
+  const assigneeOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: '', label: '未认领' },
+      ...agentNodes.map((n) => ({ value: n.id, label: n.id, meta: n.hc.machine })),
+    ],
+    [agentNodes]
   );
 
   const inspectedCard = useMemo(
@@ -196,43 +217,37 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
           </div>
 
           {primaryDimensionField && (
-            <select
+            <Select
+              size="sm"
               value={reviewerFilter}
-              onChange={(e) => setReviewerFilter(e.target.value)}
-              className="h-7 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary focus:border-accent focus:outline-none"
-            >
-              <option value="ALL">{primaryDimensionField.label}</option>
-              {primaryDimensionField.options?.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'ALL', label: primaryDimensionField.label },
+                ...(primaryDimensionField.options?.map((opt) => ({ value: opt, label: opt })) ?? []),
+              ]}
+              onChange={setReviewerFilter}
+              className="min-w-[92px]"
+            />
           )}
 
-          <select
+          <Select
+            size="sm"
             value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value)}
-            className="h-7 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary focus:border-accent focus:outline-none"
-          >
-            <option value="ALL">优先级</option>
-            <option value="P0">P0</option>
-            <option value="P1">P1</option>
-            <option value="P2">P2</option>
-          </select>
+            options={[{ value: 'ALL', label: '优先级' }, ...priorityOptions]}
+            onChange={setPriorityFilter}
+            className="min-w-[84px]"
+          />
 
-          <select
+          <Select
+            size="sm"
+            mono
             value={nodeFilter}
-            onChange={(e) => setNodeFilter(e.target.value)}
-            className="h-7 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary focus:border-accent focus:outline-none"
-          >
-            <option value="ALL">节点</option>
-            {agentNodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.id}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: 'ALL', label: '节点' },
+              ...agentNodes.map((n) => ({ value: n.id, label: n.id })),
+            ]}
+            onChange={setNodeFilter}
+            className="min-w-[92px]"
+          />
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -366,22 +381,17 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                             onClick={(e) => e.stopPropagation()}
                             className="flex items-center justify-between gap-2 pt-1 text-[10.5px]"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="flex items-center gap-1 min-w-0">
                               {assignee && <StatusDot status={assignee.status} size="sm" />}
-                              <select
+                              <Select
+                                size="xs"
+                                variant="ghost"
+                                mono
                                 value={card.assigneeNodeId ?? ''}
-                                onChange={(e) =>
-                                  patchCard(card, { assigneeNodeId: e.target.value || null })
-                                }
-                                className="max-w-[130px] truncate bg-transparent font-mono-code text-[10.5px] text-secondary hover:text-primary focus:outline-none cursor-pointer"
-                              >
-                                <option value="">未认领</option>
-                                {agentNodes.map((n) => (
-                                  <option key={n.id} value={n.id}>
-                                    {n.id}
-                                  </option>
-                                ))}
-                              </select>
+                                options={assigneeOptions}
+                                onChange={(v) => patchCard(card, { assigneeNodeId: v || null })}
+                                className="max-w-[140px]"
+                              />
                             </div>
 
                             {card.assigneeNodeId && (
@@ -447,19 +457,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       </button>
                     </td>
                     <td className="px-3 py-2">
-                      <select
+                      <Select
+                        size="xs"
+                        mono
                         value={card.status}
-                        onChange={(e) =>
-                          patchCard(card, { status: e.target.value as KanbanStatus })
-                        }
-                        className="rounded border border-hairline bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-primary"
-                      >
-                        {COLUMNS.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.label}
-                          </option>
-                        ))}
-                      </select>
+                        options={statusOptions}
+                        onChange={(v) => patchCard(card, { status: v as KanbanStatus })}
+                        className="w-24"
+                      />
                     </td>
                     <td className="px-3 py-2 font-mono-code text-[11px]">
                       <span className="inline-flex items-center gap-1.5">
@@ -469,20 +474,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-1.5">
-                        <select
+                        <Select
+                          size="xs"
+                          mono
                           value={card.assigneeNodeId ?? ''}
-                          onChange={(e) =>
-                            patchCard(card, { assigneeNodeId: e.target.value || null })
-                          }
-                          className="rounded border border-hairline bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-primary"
-                        >
-                          <option value="">未认领</option>
-                          {agentNodes.map((n) => (
-                            <option key={n.id} value={n.id}>
-                              {n.id}
-                            </option>
-                          ))}
-                        </select>
+                          options={assigneeOptions}
+                          onChange={(v) => patchCard(card, { assigneeNodeId: v || null })}
+                          className="w-32"
+                        />
                         {card.assigneeNodeId && (
                           <button
                             onClick={() => onJumpToNode(card.assigneeNodeId!)}
@@ -497,25 +496,23 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     {mission.kanbanFields.map((f) => (
                       <td key={f.key} className="px-3 py-2">
                         {f.options ? (
-                          <select
+                          <Select
+                            size="xs"
                             value={card.customValues[f.key] ?? ''}
-                            onChange={(e) =>
+                            options={[
+                              { value: '', label: '-' },
+                              ...f.options.map((opt) => ({ value: opt, label: opt })),
+                            ]}
+                            onChange={(v) =>
                               patchCard(card, {
                                 customValues: {
                                   ...card.customValues,
-                                  [f.key]: e.target.value,
+                                  [f.key]: v,
                                 },
                               })
                             }
-                            className="rounded border border-hairline bg-canvas px-1.5 py-0.5 text-[11px] text-primary"
-                          >
-                            <option value="">-</option>
-                            {f.options.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
+                            className="min-w-[72px]"
+                          />
                         ) : (
                           <input
                             key={`${card.id}-${f.key}-v${card.version}`}
@@ -636,79 +633,62 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[11px] text-muted">状态</label>
-                    <select
+                    <label className="block text-[11px] text-muted mb-1">状态</label>
+                    <Select
+                      size="md"
                       value={inspectedCard.status}
-                      onChange={(e) =>
-                        patchCard(inspectedCard, { status: e.target.value as KanbanStatus })
-                      }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
-                    >
-                      {COLUMNS.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
+                      options={statusOptions}
+                      onChange={(v) => patchCard(inspectedCard, { status: v as KanbanStatus })}
+                      className="w-full"
+                    />
                   </div>
                   <div>
-                    <label className="text-[11px] text-muted">优先级</label>
-                    <select
+                    <label className="block text-[11px] text-muted mb-1">优先级</label>
+                    <Select
+                      size="md"
                       value={inspectedCard.priority}
-                      onChange={(e) =>
-                        patchCard(inspectedCard, {
-                          priority: e.target.value as 'P0' | 'P1' | 'P2',
-                        })
+                      options={priorityOptions}
+                      onChange={(v) =>
+                        patchCard(inspectedCard, { priority: v as 'P0' | 'P1' | 'P2' })
                       }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
-                    >
-                      <option value="P0">P0</option>
-                      <option value="P1">P1</option>
-                      <option value="P2">P2</option>
-                    </select>
+                      className="w-full"
+                    />
                   </div>
                   <div>
-                    <label className="text-[11px] text-muted">认领节点</label>
-                    <select
+                    <label className="block text-[11px] text-muted mb-1">认领节点</label>
+                    <Select
+                      size="md"
+                      mono
                       value={inspectedCard.assigneeNodeId ?? ''}
-                      onChange={(e) =>
-                        patchCard(inspectedCard, { assigneeNodeId: e.target.value || null })
-                      }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 font-mono-code text-primary"
-                    >
-                      <option value="">未认领</option>
-                      {agentNodes.map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.id}
-                        </option>
-                      ))}
-                    </select>
+                      options={assigneeOptions}
+                      onChange={(v) => patchCard(inspectedCard, { assigneeNodeId: v || null })}
+                      align="right"
+                      className="w-full"
+                    />
                   </div>
                 </div>
 
                 {mission.kanbanFields.map((field) => (
                   <div key={field.key}>
-                    <label className="text-[11px] text-muted">{field.label}</label>
+                    <label className="block text-[11px] text-muted mb-1">{field.label}</label>
                     {field.options ? (
-                      <select
+                      <Select
+                        size="md"
                         value={inspectedCard.customValues[field.key] ?? ''}
-                        onChange={(e) =>
+                        options={[
+                          { value: '', label: '-' },
+                          ...field.options.map((opt) => ({ value: opt, label: opt })),
+                        ]}
+                        onChange={(v) =>
                           patchCard(inspectedCard, {
                             customValues: {
                               ...inspectedCard.customValues,
-                              [field.key]: e.target.value,
+                              [field.key]: v,
                             },
                           })
                         }
-                        className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
-                      >
-                        <option value="">-</option>
-                        {field.options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
+                        className="w-full"
+                      />
                     ) : (
                       <input
                         key={`field-${inspectedCard.id}-${field.key}-v${inspectedCard.version}`}
@@ -852,66 +832,55 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="text-[11px] text-muted">状态</label>
-                  <select
+                  <label className="block text-[11px] text-muted mb-1">状态</label>
+                  <Select
+                    size="md"
                     value={cardStatus}
-                    onChange={(e) => setCardStatus(e.target.value as KanbanStatus)}
-                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
-                  >
-                    {COLUMNS.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={statusOptions}
+                    onChange={(v) => setCardStatus(v as KanbanStatus)}
+                    className="w-full"
+                  />
                 </div>
                 <div>
-                  <label className="text-[11px] text-muted">优先级</label>
-                  <select
+                  <label className="block text-[11px] text-muted mb-1">优先级</label>
+                  <Select
+                    size="md"
                     value={cardPriority}
-                    onChange={(e) => setCardPriority(e.target.value as 'P0' | 'P1' | 'P2')}
-                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
-                  >
-                    <option value="P0">P0</option>
-                    <option value="P1">P1</option>
-                    <option value="P2">P2</option>
-                  </select>
+                    options={priorityOptions}
+                    onChange={(v) => setCardPriority(v as 'P0' | 'P1' | 'P2')}
+                    className="w-full"
+                  />
                 </div>
                 <div>
-                  <label className="text-[11px] text-muted">认领节点</label>
-                  <select
+                  <label className="block text-[11px] text-muted mb-1">认领节点</label>
+                  <Select
+                    size="md"
+                    mono
                     value={cardAssignee}
-                    onChange={(e) => setCardAssignee(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 font-mono-code text-primary"
-                  >
-                    <option value="">未认领</option>
-                    {agentNodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.id}
-                      </option>
-                    ))}
-                  </select>
+                    options={assigneeOptions}
+                    onChange={setCardAssignee}
+                    align="right"
+                    className="w-full"
+                  />
                 </div>
               </div>
 
               {mission.kanbanFields.map((field) => (
                 <div key={field.key}>
-                  <label className="text-[11px] text-muted">{field.label}</label>
+                  <label className="block text-[11px] text-muted mb-1">{field.label}</label>
                   {field.options ? (
-                    <select
+                    <Select
+                      size="md"
                       value={cardCustomValues[field.key] ?? ''}
-                      onChange={(e) =>
-                        setCardCustomValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                      options={[
+                        { value: '', label: '-' },
+                        ...field.options.map((opt) => ({ value: opt, label: opt })),
+                      ]}
+                      onChange={(v) =>
+                        setCardCustomValues((prev) => ({ ...prev, [field.key]: v }))
                       }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
-                    >
-                      <option value="">-</option>
-                      {field.options.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                      className="w-full"
+                    />
                   ) : (
                     <input
                       value={cardCustomValues[field.key] ?? ''}

@@ -2436,6 +2436,7 @@ export const App: React.FC = () => {
         <CreateMissionWizard
           existingMissionIds={missions.map((m) => m.id)}
           liveMode={daemonConnected}
+          availableMachines={daemonHealth?.machines ?? []}
           onClose={() => setShowWizard(false)}
           onCreate={handleCreateMission}
         />
@@ -2507,6 +2508,7 @@ export const App: React.FC = () => {
           existingNodes={activeMission.nodes}
           defaultParentId={spawnParentId}
           liveMode={daemonConnected}
+          availableMachines={daemonHealth?.machines ?? []}
           onClose={() => setSpawnParentId(undefined)}
           onSpawn={handleSpawnNode}
         />

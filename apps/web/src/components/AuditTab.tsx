@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuditEvent, DeliveryType, Mission } from '../types/muho';
+import { Select } from './Select';
 
 interface AuditTabProps {
   mission: Mission;
@@ -140,31 +141,31 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
             )}
           </div>
 
-          <select
+          <Select
+            size="sm"
+            mono
             value={senderFilter}
-            onChange={(e) => setSenderFilter(e.target.value)}
-            className="h-7 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary focus:border-accent focus:outline-none"
-          >
-            <option value="ALL">from</option>
-            {senders.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: 'ALL', label: 'from: 全部' },
+              ...senders.map((s) => ({ value: s, label: s })),
+            ]}
+            onChange={setSenderFilter}
+            align="right"
+            className="min-w-[104px]"
+          />
 
-          <select
+          <Select
+            size="sm"
+            mono
             value={receiverFilter}
-            onChange={(e) => setReceiverFilter(e.target.value)}
-            className="h-7 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary focus:border-accent focus:outline-none"
-          >
-            <option value="ALL">to</option>
-            {receivers.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: 'ALL', label: 'to: 全部' },
+              ...receivers.map((r) => ({ value: r, label: r })),
+            ]}
+            onChange={setReceiverFilter}
+            align="right"
+            className="min-w-[96px]"
+          />
         </div>
       </div>
 
