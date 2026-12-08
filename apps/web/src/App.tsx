@@ -31,6 +31,7 @@ import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
+import { buildWebSocketUrl, daemonApi } from './api/daemonClient';
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
@@ -52,6 +53,9 @@ export const App: React.FC = () => {
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
   const [mirrorNodeId, setMirrorNodeId] = useState<string | null>(null);
+
+  // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
+  const [daemonConnected, setDaemonConnected] = useState(false);
 
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
@@ -94,6 +98,176 @@ export const App: React.FC = () => {
     },
     []
   );
+
+  // Refresh a single Mission snapshot from the real Central Daemon
+  const refreshActiveMissionFromDaemon = useCallback(async (missionId: string) => {
+    try {
+      const { mission: latest } = await daemonApi.getMission(missionId);
+      setMissions((prev) => {
+        const exists = prev.some((m) => m.id === missionId);
+        if (!exists) return [latest, ...prev];
+        return prev.map((m) => {
+          if (m.id !== missionId) return m;
+          // Preserve locally loaded diffs & sessionMirror until explicitly refetched
+          const oldNodes = new Map(m.nodes.map((n) => [n.id, n]));
+          return {
+            ...latest,
+            nodes: latest.nodes.map((n) => {
+              const old = oldNodes.get(n.id);
+              return {
+                ...n,
+                diffs: n.diffs ?? old?.diffs,
+                sessionMirror: n.sessionMirror.length > 0 ? n.sessionMirror : (old?.sessionMirror ?? []),
+                terminalLines: n.terminalLines.length > 0 ? n.terminalLines : (old?.terminalLines ?? []),
+              };
+            }),
+          };
+        });
+      });
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }, []);
+
+  // Connect / reconnect to local Central Daemon (auto-exchanges ?bootstrap=<code> for HttpOnly cookie)
+  const connectToDaemon = useCallback(
+    async (silent = false) => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const bootCode = params.get('bootstrap');
+        if (bootCode) {
+          await daemonApi.exchangeBootstrap(bootCode);
+          params.delete('bootstrap');
+          const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', cleanUrl);
+        }
+
+        const health = await daemonApi.checkHealth();
+        if (!health.ok) throw new Error('Daemon unhealthy');
+        const liveMissions = await daemonApi.listMissions();
+        setDaemonConnected(true);
+        if (liveMissions.length > 0) {
+          setMissions(liveMissions);
+          setActiveMissionId((prevId) =>
+            liveMissions.some((m) => m.id === prevId) ? prevId : liveMissions[0].id
+          );
+          setSelectedNodeId((prevNode) => {
+            const m = liveMissions.find((x) => x.id === activeMissionId) ?? liveMissions[0];
+            return m.nodes.some((n) => n.id === prevNode) ? prevNode : (m.nodes[0]?.id ?? '');
+          });
+          setDiffNodeId((prevDiff) => {
+            const m = liveMissions.find((x) => x.id === activeMissionId) ?? liveMissions[0];
+            return m.nodes.some((n) => n.id === prevDiff) ? prevDiff : (m.nodes[0]?.id ?? '');
+          });
+        } else {
+          setMissions([]);
+          setActiveView('overview');
+        }
+        if (!silent) {
+          pushToast({
+            tone: 'success',
+            title: '已连接本地 Muho Central Daemon',
+            description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
+          });
+        }
+      } catch {
+        setDaemonConnected(false);
+        if (!silent) {
+          pushToast({
+            tone: 'info',
+            title: '未检测到本地 Muho Daemon，保持 Demo 模式',
+            description: '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
+          });
+        }
+      }
+    },
+    [activeMissionId, pushToast]
+  );
+
+  // Auto-detect Central Daemon on startup
+  useEffect(() => {
+    void connectToDaemon(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon
+  useEffect(() => {
+    if (!daemonConnected || !activeMission?.id) return;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+
+    const openWs = () => {
+      if (closed) return;
+      ws = new WebSocket(
+        buildWebSocketUrl(`/ws/missions/${encodeURIComponent(activeMission.id)}/events`)
+      );
+      ws.onmessage = () => {
+        void refreshActiveMissionFromDaemon(activeMission.id);
+      };
+      ws.onclose = () => {
+        if (!closed) {
+          reconnectTimer = window.setTimeout(openWs, 2000);
+        }
+      };
+    };
+    openWs();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon]);
+
+  // Live Diff fetch when viewing Diff tab in Daemon mode
+  useEffect(() => {
+    if (!daemonConnected || activeTab !== 'diff' || !activeMission?.id || !diffNodeId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [lastTurn, taskAll] = await Promise.all([
+          daemonApi.fetchNodeDiff(activeMission.id, diffNodeId, 'last_turn'),
+          daemonApi.fetchNodeDiff(activeMission.id, diffNodeId, 'full'),
+        ]);
+        if (cancelled) return;
+        updateMissionById(activeMission.id, (m) => ({
+          ...m,
+          nodes: m.nodes.map((n) =>
+            n.id === diffNodeId ? { ...n, diffs: { lastTurn, taskAll } } : n
+          ),
+        }));
+      } catch {
+        // Ignore diff fetch error on non-git workspaces
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [daemonConnected, activeTab, activeMission?.id, diffNodeId, updateMissionById]);
+
+  // Live Session Mirror fetch when SessionMirrorDrawer opens
+  useEffect(() => {
+    if (!daemonConnected || !mirrorNodeId || !activeMission?.id) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const turns = await daemonApi.fetchNodeSession(activeMission.id, mirrorNodeId, 40);
+        if (cancelled) return;
+        updateMissionById(activeMission.id, (m) => ({
+          ...m,
+          nodes: m.nodes.map((n) =>
+            n.id === mirrorNodeId ? { ...n, sessionMirror: turns } : n
+          ),
+        }));
+      } catch {
+        // Ignore session fetch errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [daemonConnected, mirrorNodeId, activeMission?.id, updateMissionById]);
 
   // Global keyboard shortcuts (Cmd+K, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
@@ -175,6 +349,35 @@ export const App: React.FC = () => {
 
   const handleCreateMission = (newMission: Mission) => {
     closeAllOverlays();
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          const created = await daemonApi.createMission(newMission);
+          await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
+          const { mission: synced } = await daemonApi.getMission(created.id);
+          setMissions((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
+          setActiveMissionId(synced.id);
+          setActiveView('console');
+          setActiveTab('topology');
+          setActivePane('topology');
+          setOpenNodeTabs([]);
+          setSelectedNodeId(synced.nodes[0]?.id ?? '');
+          setDiffNodeId(synced.nodes[0]?.id ?? '');
+          pushToast({
+            tone: 'success',
+            title: `Mission ${synced.id} 已创建并对齐 hc-core`,
+            description: `已落盘 mission.yaml 并启动 ${synced.nodes.length} 个受管节点`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '创建 Mission 失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     setMissions((prev) => [newMission, ...prev]);
     setActiveMissionId(newMission.id);
     setActiveView('console');
@@ -248,9 +451,36 @@ export const App: React.FC = () => {
     [closeAllOverlays]
   );
 
-  // Execute Reconcile (functional state update — zero stale closure!)
+  // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
   const executeReconcileForMission = useCallback(
     (missionId: string) => {
+      if (daemonConnected) {
+        void (async () => {
+          try {
+            const res = await daemonApi.reconcileMission(missionId, {
+              dryRun: false,
+              respawnStopped: true,
+            });
+            await refreshActiveMissionFromDaemon(missionId);
+            setShowReconcileModal(false);
+            pushToast({
+              tone: 'success',
+              title: `Reconcile 已执行（对齐 ${res.applied.length} 个节点）`,
+              description:
+                res.applied.length > 0
+                  ? res.applied.map((a) => `${a.nodeId}(${a.action})`).join(', ')
+                  : '所有节点均已处于最新对齐状态',
+            });
+          } catch (err) {
+            pushToast({
+              tone: 'warning',
+              title: 'Reconcile 执行失败',
+              description: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return;
+      }
       const t = nowTimeStr();
       let recoveredSummary = '';
 
@@ -360,7 +590,7 @@ export const App: React.FC = () => {
         description: recoveredSummary || '所有受管节点均已恢复 synced 状态',
       });
     },
-    [pushToast]
+    [daemonConnected, pushToast, refreshActiveMissionFromDaemon]
   );
 
   // Meta-Agent (Codex) interactive command handler — live updates topology & activity bubbles
@@ -800,6 +1030,33 @@ export const App: React.FC = () => {
     const missionId = activeMission.id;
     const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
     if (!targetNode) return;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          const receipt = await daemonApi.sendMessage(missionId, nodeId, {
+            content: text,
+            urgent: mode === 'steer',
+            expects_reply: false,
+          });
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: receipt.delivery_mode === 'steer' ? 'warning' : 'success',
+            title:
+              receipt.delivery_mode === 'steer'
+                ? `已通过紧急 Steer 注入 ${nodeId}`
+                : `消息已进入 ${nodeId} 状态感知投递通道`,
+            description: `ID: ${receipt.message_id} · ${receipt.status}`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: `发送至 ${nodeId} 失败`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
     const isBusy = targetNode.status === 'working' || targetNode.status === 'blocked';
     const isQueued = mode === 'aware' && isBusy;
@@ -1150,6 +1407,26 @@ export const App: React.FC = () => {
   // Save Mission AGENTS.md & push live sync notice to active Agent nodes
   const handleSaveAgentsMd = (newAgentsMd: string) => {
     const missionId = activeMission.id;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.saveAgentsMd(missionId, newAgentsMd, true);
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'success',
+            title: 'Mission AGENTS.md 已保存并广播',
+            description: '已落盘至 .muho/missions/<id>/AGENTS.md 并推送通知至活跃节点',
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '保存 AGENTS.md 失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
     const activeAgents = activeMission.nodes.filter(
       (n) => n.agent !== null && n.status !== 'disconnected' && n.reconcileState !== 'machine_offline'
@@ -1207,6 +1484,30 @@ export const App: React.FC = () => {
   // Spawn a child node dynamically
   const handleSpawnNode = (newNode: MuhoNode) => {
     const missionId = activeMission.id;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.addNode(missionId, newNode, true);
+          await refreshActiveMissionFromDaemon(missionId);
+          setSpawnParentId(undefined);
+          setSelectedNodeId(newNode.id);
+          setActivePane(newNode.id);
+          setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+          pushToast({
+            tone: 'success',
+            title: `已派生并拉起节点 ${newNode.id}`,
+            description: `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: `派生节点 ${newNode.id} 失败`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
     const ev: AuditEvent = {
       id: `ev-sp-${Date.now()}`,
@@ -1256,6 +1557,26 @@ export const App: React.FC = () => {
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          const res = await daemonApi.resumeNode(missionId, nodeId);
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'success',
+            title: `节点 ${nodeId} 已恢复`,
+            description: `新 hc 地址: ${res.address}`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: `恢复节点 ${nodeId} 失败`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
 
     if (node.status === 'disconnected' || node.reconcileState === 'stopped') {
@@ -1355,6 +1676,30 @@ export const App: React.FC = () => {
   const handleUpdateCard = (cardId: string, patch: Partial<KanbanCard>) => {
     const missionId = activeMission.id;
     const existing = activeMission.kanbanCards.find((c) => c.id === cardId);
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.upsertKanbanCard(missionId, {
+            id: cardId,
+            title: patch.title,
+            status: patch.status,
+            priority: patch.priority,
+            assignee_node: patch.assigneeNodeId,
+            fields: patch.customValues,
+            version: existing?.version,
+          });
+          await refreshActiveMissionFromDaemon(missionId);
+        } catch (err) {
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'warning',
+            title: `更新看板卡片 ${cardId} 冲突/失败`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
     const shouldAudit =
       (patch.status && patch.status !== existing?.status) ||
@@ -1395,6 +1740,33 @@ export const App: React.FC = () => {
 
   const handleCreateCard = (card: KanbanCard) => {
     const missionId = activeMission.id;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.upsertKanbanCard(missionId, {
+            id: card.id || undefined,
+            title: card.title,
+            status: card.status,
+            priority: card.priority,
+            assignee_node: card.assigneeNodeId,
+            fields: card.customValues,
+          });
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'success',
+            title: `已新增看板任务「${card.title}」`,
+            description: '已写入 shared/kanban/cards/*.yaml 并同步 SQLite',
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '新建看板任务失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
     const ev: AuditEvent = {
       id: `ev-kbc-${Date.now()}`,
@@ -1427,6 +1799,30 @@ export const App: React.FC = () => {
   };
 
   const handleAddField = (field: KanbanField) => {
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          await daemonApi.addKanbanField(activeMission.id, {
+            name: field.key,
+            type: field.options && field.options.length > 0 ? 'enum' : 'text',
+            values: field.options,
+          });
+          await refreshActiveMissionFromDaemon(activeMission.id);
+          pushToast({
+            tone: 'success',
+            title: `已扩展自定义字段「${field.label}」`,
+            description: '已原子更新 shared/kanban/_schema.yaml',
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '扩展字段失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     updateMissionById(activeMission.id, (m) => ({
       ...m,
       kanbanFields: [...m.kanbanFields, field],
@@ -1450,6 +1846,46 @@ export const App: React.FC = () => {
     const missionId = activeMission.id;
     const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
     if (!targetNode) return;
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          const receipt = await daemonApi.postDiffComment(missionId, nodeId, {
+            file: filePath,
+            line: lineNumber,
+            comment: content,
+          });
+          setDiffComments((prev) => [
+            {
+              id: receipt.message_id,
+              missionId,
+              nodeId,
+              filePath,
+              side,
+              lineNumber,
+              content,
+              timestamp: nowTimeStr(),
+              deliveryStatus: forceSteer ? 'steer' : receipt.status === 'queued' ? 'queued' : 'delivered',
+            },
+            ...prev,
+          ]);
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'success',
+            title: `Diff 批注已投递至 ${nodeId}`,
+            description: `${filePath}:L${lineNumber} · 已落盘审计`,
+            actionLabel: '打开节点终端',
+            onAction: () => handleJumpToNode(nodeId),
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '发送 Diff 批注失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
     const t = nowTimeStr();
 
     const targetIsBusy =
@@ -1574,12 +2010,36 @@ export const App: React.FC = () => {
     machineLoginTarget?: string
   ) => {
     const missionId = activeMission.id;
-    const t = nowTimeStr();
-
     if (machineLoginTarget) {
       executeReconcileForMission(missionId);
       return;
     }
+    if (daemonConnected) {
+      void (async () => {
+        try {
+          if (appendAgentsMd) {
+            await daemonApi.saveAgentsMd(missionId, `${activeMission.agentsMd}${appendAgentsMd}`, true);
+          }
+          await daemonApi.resolveInboxItem(missionId, item.id, replyText);
+          await refreshActiveMissionFromDaemon(missionId);
+          pushToast({
+            tone: 'success',
+            title: `已处理 ${item.nodeId} 的待拍板事项`,
+            description: appendAgentsMd
+              ? '回复已投递并同步更新项目 AGENTS.md'
+              : '回复已通过状态感知通道投递至对应节点',
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '处理 Inbox 事项失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
+      return;
+    }
+    const t = nowTimeStr();
 
     const targetNode = activeMission.nodes.find((n) => n.id === item.nodeId);
 
@@ -1673,17 +2133,19 @@ export const App: React.FC = () => {
     });
   };
 
-  const mirrorNode = mirrorNodeId
-    ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
-    : null;
+  const effectiveView = !activeMission ? 'overview' : activeView;
+  const mirrorNode =
+    mirrorNodeId && activeMission
+      ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
+      : null;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-primary">
       {/* Left Slim Agent-Aware Rail */}
       <LeftRail
         missions={missions}
-        activeView={activeView}
-        activeMissionId={activeMission.id}
+        activeView={effectiveView}
+        activeMissionId={activeMission?.id ?? ''}
         activePane={activePane}
         theme={theme}
         collapsed={railCollapsed}
@@ -1705,7 +2167,7 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
-        {activeView === 'overview' ? (
+        {effectiveView === 'overview' || !activeMission ? (
           <MissionOverview
             missions={missions}
             theme={theme}
@@ -1719,6 +2181,9 @@ export const App: React.FC = () => {
               mission={activeMission}
               activeTab={activeTab}
               theme={theme}
+              liveMode={daemonConnected}
+              onReconnectDaemon={() => void connectToDaemon(false)}
+              onOpenInbox={() => setShowInbox(true)}
               onChangeTab={setActiveTab}
               onChangeTheme={setTheme}
               onOpenMissionTree={() => setShowMissionTree(true)}
@@ -1732,6 +2197,7 @@ export const App: React.FC = () => {
                 <TopologyConsoleTab
                   mission={activeMission}
                   theme={theme}
+                  liveMode={daemonConnected}
                   activePane={activePane}
                   openNodeTabs={openNodeTabs}
                   selectedNodeId={selectedNodeId}
@@ -1794,7 +2260,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showMissionTree && (
+      {showMissionTree && activeMission && (
         <MissionTreeDrawer
           mission={activeMission}
           onClose={() => setShowMissionTree(false)}
@@ -1802,7 +2268,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showInbox && (
+      {showInbox && activeMission && (
         <PriorityInboxDrawer
           mission={activeMission}
           onClose={() => setShowInbox(false)}
@@ -1812,7 +2278,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showReconcileModal && (
+      {showReconcileModal && activeMission && (
         <ReconcileModal
           mission={activeMission}
           onClose={() => setShowReconcileModal(false)}
@@ -1820,7 +2286,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showCommandPalette && (
+      {showCommandPalette && activeMission && (
         <CommandPaletteModal
           missions={missions}
           activeMission={activeMission}
@@ -1853,7 +2319,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {spawnParentId !== undefined && (
+      {spawnParentId !== undefined && activeMission && (
         <SpawnNodeModal
           missionId={activeMission.id}
           existingNodes={activeMission.nodes}
@@ -1863,7 +2329,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {mirrorNode && (
+      {mirrorNode && activeMission && (
         <SessionMirrorDrawer
           missionId={activeMission.id}
           node={mirrorNode}

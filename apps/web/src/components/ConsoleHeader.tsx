@@ -10,6 +10,8 @@ import {
   Tag,
   WifiOff,
   AlertTriangle,
+  Inbox,
+  Radio,
 } from 'lucide-react';
 import { ConsoleTab, Mission, ThemeId } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -21,6 +23,9 @@ interface ConsoleHeaderProps {
   mission: Mission;
   activeTab: ConsoleTab;
   theme: ThemeId;
+  liveMode?: boolean;
+  onReconnectDaemon?: () => void;
+  onOpenInbox?: () => void;
   onChangeTab: (tab: ConsoleTab) => void;
   onChangeTheme: (theme: ThemeId) => void;
   onOpenMissionTree: () => void;
@@ -32,6 +37,9 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   mission,
   activeTab,
   theme,
+  liveMode = false,
+  onReconnectDaemon,
+  onOpenInbox,
   onChangeTab,
   onChangeTheme,
   onOpenMissionTree,
@@ -58,6 +66,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   );
   const reconcileIssues = computeMissionReconcileIssues(mission.nodes);
   const hasOffline = reconcileIssues.some((i) => i.state === 'machine_offline');
+  const openInboxCount = mission.inboxItems.filter((i) => !i.resolved).length;
 
   const tabs: {
     id: ConsoleTab;
@@ -138,6 +147,45 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
 
       {/* Right: compact quiet controls */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {/* Live Daemon vs Demo Mode indicator */}
+        <button
+          onClick={onReconnectDaemon}
+          title={
+            liveMode
+              ? '已连接本地 Muho Central Daemon（实时 REST/WS + hc-core PTY），点击刷新连接'
+              : '当前为离线 Demo 模式；启动 `muho serve` 后点击连接真实 Daemon'
+          }
+          className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+            liveMode
+              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              : 'border-hairline bg-surface text-muted hover:text-primary hover:bg-elevated'
+          }`}
+        >
+          <Radio className={`h-3 w-3 ${liveMode ? 'text-emerald-500' : 'text-muted'}`} />
+          <span className="hidden lg:inline">{liveMode ? 'Live' : 'Demo'}</span>
+        </button>
+
+        {/* Priority Inbox quick entry (always 1 click away, pulses softly when action needed) */}
+        {onOpenInbox && (
+          <button
+            onClick={onOpenInbox}
+            title="打开 Priority Inbox 处理待拍板事项 (I)"
+            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+              openInboxCount > 0
+                ? 'border-amber-500/45 bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
+                : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Inbox className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Inbox</span>
+            {openInboxCount > 0 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono-code text-[10px] font-bold text-zinc-950">
+                {openInboxCount}
+              </span>
+            )}
+          </button>
+        )}
+
         {/* Sync status pill + chevron for drift simulation */}
         <div ref={menuRef} className="relative inline-flex items-center">
           <div

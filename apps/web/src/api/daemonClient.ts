@@ -1,0 +1,699 @@
+import {
+  AuditEvent,
+  DeliveryType,
+  DiffFile,
+  DiffLine,
+  HarnessClient,
+  InboxItem,
+  KanbanCard,
+  KanbanField,
+  KanbanStatus,
+  Mission,
+  MuhoNode,
+  NodeStatus,
+  QueuedMessage,
+  ReconcileState,
+  SessionMirrorEvent,
+} from '../types/muho';
+
+export interface DaemonMachineInfo {
+  name: string;
+  state: 'connecting' | 'connected' | 'needs_login' | 'unreachable';
+  target?: string | null;
+  why?: string | null;
+}
+
+export interface DaemonHealthResult {
+  ok: boolean;
+  hc?: { version: string; live: number; finished: number; pid: number } | null;
+  machines: DaemonMachineInfo[];
+}
+
+export interface DaemonReconcileEntry {
+  nodeId: string;
+  state: ReconcileState;
+  hcAddress: string | null;
+  action: string;
+  detail: string;
+}
+
+export interface DaemonReconcileResult {
+  before: DaemonReconcileEntry[];
+  applied: Array<{ nodeId: string; action: string; hcAddress: string }>;
+  after: DaemonReconcileEntry[];
+}
+
+export interface DaemonTurnDiffResponse {
+  scope: 'last_turn' | 'full';
+  baseRef: string;
+  headRef: string;
+  diff: string;
+  files: Array<{ status: string; path: string }>;
+}
+
+interface RawDaemonSnapshot {
+  mission: {
+    id: string;
+    name: string;
+    rootPath: string;
+    status: string;
+    background: string;
+    knowledge: Array<{ name: string; location: string }>;
+    createdAt: number;
+    updatedAt: number;
+  };
+  nodes: Array<{
+    id: string;
+    parent: string | null;
+    description: string;
+    hc: { machine: string; space: string; tag: string; address: string | null };
+    workspace: {
+      path: string;
+      effective_path: string;
+      isolation: 'none' | 'git-worktree';
+      inherit_from: string | null;
+    };
+    agent: {
+      client: HarnessClient;
+      session_id: string | null;
+      role: string;
+      config?: { model?: string; effort?: string };
+    } | null;
+    session_id: string | null;
+    reconcile_state: ReconcileState;
+    hc_status: string | null;
+    hc_status_detail?: { state?: string; kind?: string | null; msg?: string } | null;
+    hc_live?: boolean;
+    last_turn: number;
+    queued_messages: number;
+  }>;
+  kanban: {
+    schema: {
+      columns: string[];
+      fields: Array<{ name: string; type: 'text' | 'enum'; values?: string[]; default?: string }>;
+    };
+    cards: Array<{
+      id: string;
+      title: string;
+      status: string;
+      priority: 'P0' | 'P1' | 'P2';
+      assignee_node: string | null;
+      fields: Record<string, unknown>;
+      artifacts: string[];
+      version: number;
+      updated_at: string;
+    }>;
+  };
+  inbox: Array<{
+    id: string;
+    nodeId: string | null;
+    kind: string;
+    title: string;
+    summary: string;
+    question: string;
+    options: string[];
+    status: 'open' | 'resolved';
+    resolutionText: string | null;
+    createdAt: number;
+  }>;
+  messages: Array<{
+    id: string;
+    fromNode: string;
+    toNode: string;
+    body: string;
+    kind: string;
+    relation: string;
+    deliveryMode: string;
+    expectsReply: boolean;
+    status: string;
+    createdAt: number;
+  }>;
+  events: Array<{
+    id: string;
+    ts: number;
+    actorNode: string;
+    targetNode: string | null;
+    kind: string;
+    payloadJson: string;
+  }>;
+  agentsMd: string;
+  machines?: DaemonMachineInfo[];
+}
+
+function fmtClock(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function inferLang(filePath: string): string {
+  const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
+  const map: Record<string, string> = {
+    ts: 'typescript',
+    tsx: 'typescript',
+    js: 'javascript',
+    py: 'python',
+    tex: 'latex',
+    md: 'markdown',
+    yaml: 'yaml',
+    yml: 'yaml',
+    json: 'json',
+    sh: 'shell',
+    rs: 'rust',
+  };
+  return map[ext] ?? 'text';
+}
+
+/**
+ * Parses unified `git diff` output returned by `/api/ui/missions/:id/nodes/:nid/diff`
+ * into structured `DiffFile[]` consumed by `DiffReviewTab`.
+ */
+export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[] {
+  const statusByPath = new Map(resp.files.map((f) => [f.path, f.status]));
+  const raw = resp.diff ?? '';
+  if (!raw.trim()) return [];
+
+  const fileBlocks = raw.split(/^diff --git /m).filter((b) => b.trim().length > 0);
+  const result: DiffFile[] = [];
+
+  for (const block of fileBlocks) {
+    const rawLines = block.split('\n');
+    const header = rawLines[0] ?? '';
+    const match = /a\/(.+?)\s+b\/(.+)$/.exec(header);
+    const path = match ? match[2] : 'unknown';
+
+    let oldLine = 0;
+    let newLine = 0;
+    let additions = 0;
+    let deletions = 0;
+    const lines: DiffLine[] = [];
+
+    for (let i = 1; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      if (
+        line.startsWith('index ') ||
+        line.startsWith('--- ') ||
+        line.startsWith('+++ ') ||
+        line.startsWith('new file mode') ||
+        line.startsWith('deleted file mode')
+      ) {
+        continue;
+      }
+      if (line.startsWith('@@')) {
+        const hunk = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+        if (hunk) {
+          oldLine = Number.parseInt(hunk[1], 10);
+          newLine = Number.parseInt(hunk[2], 10);
+        }
+        lines.push({ lineNumOld: null, lineNumNew: null, type: 'hunk', content: line });
+        continue;
+      }
+      if (line.startsWith('+')) {
+        additions += 1;
+        lines.push({
+          lineNumOld: null,
+          lineNumNew: newLine++,
+          type: 'add',
+          content: line.slice(1),
+        });
+      } else if (line.startsWith('-')) {
+        deletions += 1;
+        lines.push({
+          lineNumOld: oldLine++,
+          lineNumNew: null,
+          type: 'del',
+          content: line.slice(1),
+        });
+      } else if (line.startsWith(' ')) {
+        lines.push({
+          lineNumOld: oldLine++,
+          lineNumNew: newLine++,
+          type: 'context',
+          content: line.slice(1),
+        });
+      }
+    }
+
+    const st = statusByPath.get(path) ?? 'M';
+    const fileStatus: DiffFile['fileStatus'] =
+      st === '?' ? 'untracked' : st === 'A' ? 'added' : 'modified';
+
+    result.push({
+      path,
+      language: inferLang(path),
+      fileStatus,
+      additions,
+      deletions,
+      summary: `${fileStatus === 'added' || fileStatus === 'untracked' ? '新增文件' : '修改文件'} (+${additions} / -${deletions})`,
+      lines,
+    });
+  }
+
+  return result;
+}
+
+function mapHcStatusToNodeStatus(
+  hcStatus: string | null,
+  reconcileState: ReconcileState,
+  hasOpenInbox: boolean,
+): NodeStatus {
+  if (reconcileState === 'stopped' || reconcileState === 'missing' || reconcileState === 'machine_offline') {
+    return 'disconnected';
+  }
+  if (hcStatus === 'blocked') return 'blocked';
+  if (hasOpenInbox) return 'need_human';
+  if (hcStatus === 'working') return 'working';
+  if (hcStatus === 'done') return 'done';
+  return 'idle';
+}
+
+function mapEventKindToDeliveryType(kind: string): DeliveryType {
+  if (kind.startsWith('kanban')) return 'kanban';
+  if (kind.startsWith('reconcile')) return 'reconcile';
+  if (kind === 'node.delegated' || kind === 'node.added') return 'delegate';
+  if (kind === 'message.steer') return 'steer';
+  if (kind === 'message.queued') return 'queued';
+  return 'delivered';
+}
+
+export function mapDaemonSnapshotToMission(
+  snap: RawDaemonSnapshot,
+  existing?: Mission,
+): Mission {
+  const existingNodesById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
+  const openInboxByNode = new Set(
+    snap.inbox.filter((i) => i.status === 'open' && i.nodeId).map((i) => i.nodeId as string),
+  );
+
+  const queuedByNode = new Map<string, QueuedMessage[]>();
+  for (const m of snap.messages) {
+    if (m.status === 'pending' || m.status === 'queued' || m.status === 'delivering') {
+      const list = queuedByNode.get(m.toNode) ?? [];
+      list.push({
+        id: m.id,
+        from: m.fromNode,
+        text: m.body,
+        timestamp: fmtClock(m.createdAt),
+        expectsReply: m.expectsReply,
+        source: m.kind === 'review' ? 'diff_comment' : m.fromNode.startsWith('user:') ? 'terminal' : 'agent',
+      });
+      queuedByNode.set(m.toNode, list);
+    }
+  }
+
+  const nodes: MuhoNode[] = snap.nodes.map((n) => {
+    const prev = existingNodesById.get(n.id);
+    const hasInbox = openInboxByNode.has(n.id);
+    const status = mapHcStatusToNodeStatus(n.hc_status, n.reconcile_state, hasInbox);
+
+    return {
+      id: n.id,
+      description: n.description || n.agent?.role || 'Managed hc node',
+      parent: n.parent,
+      hc: {
+        machine: n.hc.machine,
+        space: n.hc.space,
+        tag: n.hc.tag,
+        paneId: n.hc.address,
+      },
+      workspace: {
+        path: n.workspace.path,
+        effectivePath: n.workspace.effective_path,
+        isolation: n.workspace.isolation,
+        inheritFrom: n.workspace.inherit_from ?? undefined,
+        description: n.description || '',
+      },
+      agent: n.agent
+        ? {
+            client: n.agent.client,
+            sessionId: n.session_id ?? n.agent.session_id ?? 'pending',
+            role: n.agent.role,
+            config: n.agent.config,
+          }
+        : null,
+      status,
+      statusReason: n.hc_status_detail?.msg ?? prev?.statusReason,
+      reconcileState: n.reconcile_state,
+      queuedMessages: queuedByNode.get(n.id) ?? [],
+      terminalLines: prev?.terminalLines ?? [],
+      sessionMirror: prev?.sessionMirror ?? [],
+      diffs: prev?.diffs,
+    };
+  });
+
+  const kanbanFields: KanbanField[] = snap.kanban.schema.fields.map((f) => ({
+    key: f.name,
+    label: f.name,
+    options: f.values,
+  }));
+
+  const kanbanCards: KanbanCard[] = snap.kanban.cards.map((c) => ({
+    id: c.id,
+    title: c.title,
+    status: (['todo', 'running', 'review', 'done'].includes(c.status)
+      ? c.status
+      : 'todo') as KanbanStatus,
+    priority: c.priority,
+    assigneeNodeId: c.assignee_node,
+    summary: c.artifacts.length > 0 ? `Artifacts: ${c.artifacts.join(', ')}` : '',
+    updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
+    version: c.version,
+    customValues: Object.fromEntries(
+      Object.entries(c.fields ?? {}).map(([k, v]) => [k, String(v ?? '')]),
+    ),
+  }));
+
+  const inboxItems: InboxItem[] = snap.inbox.map((it) => ({
+    id: it.id,
+    nodeId: it.nodeId ?? snap.nodes[0]?.id ?? 'mission',
+    kind:
+      it.kind === 'machine_offline' || it.kind === 'drift' ? it.kind : 'need_human',
+    title: it.title,
+    summary: it.summary || it.question,
+    detail: it.question || it.summary,
+    severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
+    timestamp: fmtClock(it.createdAt),
+    resolved: it.status === 'resolved',
+    resolvedNote: it.resolutionText ?? undefined,
+    quickActions:
+      it.options.length > 0
+        ? it.options.map((opt, idx) => ({
+            id: `opt-${idx}`,
+            label: opt,
+            primary: idx === 0,
+            replyText: opt,
+          }))
+        : [
+            {
+              id: 'approve',
+              label: '确认继续',
+              primary: true,
+              replyText: '已确认，请继续执行。',
+            },
+          ],
+  }));
+
+  const auditEvents: AuditEvent[] = snap.events.map((ev) => {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(ev.payloadJson) as Record<string, unknown>;
+    } catch {
+      payload = { raw: ev.payloadJson };
+    }
+    return {
+      id: ev.id,
+      timestamp: fmtClock(ev.ts),
+      from: ev.actorNode,
+      to: ev.targetNode ?? snap.mission.id,
+      deliveryType: mapEventKindToDeliveryType(ev.kind),
+      summary: `${ev.kind}${payload.cardId ? ` (${String(payload.cardId)})` : ''}${payload.title ? `: ${String(payload.title)}` : ''}`,
+      payload,
+      hcTrace: {
+        machine: 'hub',
+        pane: ev.targetNode ?? ev.actorNode,
+        statusAtSend: ev.kind,
+        action: ev.kind,
+      },
+      relatedNodeId: ev.targetNode ?? ev.actorNode,
+    };
+  });
+
+  return {
+    id: snap.mission.id,
+    name: snap.mission.name,
+    background: snap.mission.background,
+    agentsMd: snap.agentsMd,
+    knowledge: snap.mission.knowledge ?? [],
+    metaAgent: existing?.metaAgent,
+    nodes,
+    kanbanFields,
+    kanbanCards,
+    auditEvents,
+    inboxItems,
+    createdAt: new Date(snap.mission.createdAt).toLocaleDateString(),
+  };
+}
+
+async function daemonFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: { kind?: string; message?: string; hint?: string };
+  };
+  if (!res.ok) {
+    const err = new Error(data.error?.message ?? `HTTP ${res.status}`) as Error & {
+      kind?: string;
+      status?: number;
+      hint?: string;
+    };
+    err.kind = data.error?.kind;
+    err.status = res.status;
+    err.hint = data.error?.hint;
+    throw err;
+  }
+  return data;
+}
+
+export function buildWebSocketUrl(path: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export const daemonApi = {
+  /** Exchanges a one-time `?bootstrap=<code>` parameter for an HttpOnly SameSite=Strict Cookie. */
+  async exchangeBootstrap(code: string): Promise<boolean> {
+    try {
+      await daemonFetch<{ ok: boolean }>(`/api/auth/bootstrap?code=${encodeURIComponent(code)}`, {
+        method: 'POST',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  checkHealth(): Promise<DaemonHealthResult> {
+    return daemonFetch<DaemonHealthResult>('/api/ui/health');
+  },
+
+  async listMissions(existing: Mission[] = []): Promise<Mission[]> {
+    const existingMap = new Map(existing.map((m) => [m.id, m]));
+    const data = await daemonFetch<{ missions: RawDaemonSnapshot[] }>('/api/ui/missions');
+    return data.missions.map((s) => mapDaemonSnapshotToMission(s, existingMap.get(s.mission.id)));
+  },
+
+  async getMission(missionId: string, existing?: Mission): Promise<{ mission: Mission; machines: DaemonMachineInfo[] }> {
+    const snap = await daemonFetch<RawDaemonSnapshot>(`/api/ui/missions/${encodeURIComponent(missionId)}`);
+    return {
+      mission: mapDaemonSnapshotToMission(snap, existing),
+      machines: snap.machines ?? [],
+    };
+  },
+
+  async createMission(mission: Mission): Promise<Mission> {
+    const payload = {
+      mission: {
+        version: 1,
+        mission: {
+          id: mission.id,
+          name: mission.name,
+          background: mission.background,
+          knowledge: mission.knowledge,
+        },
+        nodes: mission.nodes.map((n) => ({
+          id: n.id,
+          description: n.description,
+          parent: n.parent,
+          hc: {
+            machine: n.hc.machine,
+            space: n.hc.space,
+            tag: n.hc.tag,
+            address: n.hc.paneId,
+          },
+          workspace: {
+            path: n.workspace.path,
+            isolation: n.workspace.isolation ?? 'none',
+            ...(n.workspace.inheritFrom ? { inherit_from: n.workspace.inheritFrom } : {}),
+          },
+          agent: n.agent
+            ? {
+                client: n.agent.client,
+                session_id: n.agent.sessionId || null,
+                role: n.agent.role,
+                config: n.agent.config,
+              }
+            : null,
+        })),
+        shared: { dir: 'shared' },
+      },
+      agentsMd: mission.agentsMd,
+    };
+    const snap = await daemonFetch<RawDaemonSnapshot>('/api/ui/missions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return mapDaemonSnapshotToMission(snap);
+  },
+
+  reconcileMission(
+    missionId: string,
+    options: { dryRun: boolean; respawnStopped?: boolean },
+  ): Promise<DaemonReconcileResult> {
+    const qs = new URLSearchParams({
+      dry_run: String(options.dryRun),
+      respawn_stopped: String(options.respawnStopped ?? true),
+    });
+    return daemonFetch<DaemonReconcileResult>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/reconcile?${qs.toString()}`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  addNode(missionId: string, node: MuhoNode, spawn = true): Promise<unknown> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/nodes`, {
+      method: 'POST',
+      body: JSON.stringify({
+        spawn,
+        node: {
+          id: node.id,
+          description: node.description,
+          parent: node.parent,
+          hc: {
+            machine: node.hc.machine,
+            space: node.hc.space,
+            tag: node.hc.tag,
+            address: null,
+          },
+          workspace: {
+            path: node.workspace.path,
+            isolation: node.workspace.isolation ?? 'none',
+            ...(node.workspace.inheritFrom ? { inherit_from: node.workspace.inheritFrom } : {}),
+          },
+          agent: node.agent
+            ? {
+                client: node.agent.client,
+                session_id: null,
+                role: node.agent.role,
+                config: node.agent.config,
+              }
+            : null,
+        },
+      }),
+    });
+  },
+
+  resumeNode(missionId: string, nodeId: string): Promise<{ ok: boolean; address: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/resume`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  sendMessage(
+    missionId: string,
+    nodeId: string,
+    payload: { content: string; urgent?: boolean; expects_reply?: boolean },
+  ): Promise<{ message_id: string; status: string; delivery_mode: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/send`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+
+  async fetchNodeDiff(
+    missionId: string,
+    nodeId: string,
+    scope: 'last_turn' | 'full',
+  ): Promise<DiffFile[]> {
+    const resp = await daemonFetch<DaemonTurnDiffResponse>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/diff?scope=${scope}`,
+    );
+    return parseUnifiedDiffToFiles(resp);
+  },
+
+  postDiffComment(
+    missionId: string,
+    nodeId: string,
+    payload: { file: string; line?: number; snippet?: string; comment: string },
+  ): Promise<{ message_id: string; status: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/diff-comments`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+
+  async fetchNodeSession(
+    missionId: string,
+    nodeId: string,
+    tail = 40,
+  ): Promise<SessionMirrorEvent[]> {
+    const resp = await daemonFetch<{
+      sessionId: string;
+      turns: Array<{ index: number; role: 'user' | 'assistant' | 'tool'; text: string; timestamp?: string }>;
+    }>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/session?tail=${tail}`,
+    );
+    return resp.turns.map((t) => ({
+      lineOffset: t.index,
+      timestamp: t.timestamp ?? '',
+      type: t.role === 'user' ? 'user' : t.role === 'tool' ? 'tool_call' : 'assistant',
+      summary: t.text,
+      rawJson: JSON.stringify(t),
+    }));
+  },
+
+  upsertKanbanCard(
+    missionId: string,
+    card: {
+      id?: string;
+      title?: string;
+      status?: string;
+      priority?: 'P0' | 'P1' | 'P2';
+      assignee_node?: string | null;
+      fields?: Record<string, unknown>;
+      version?: number;
+    },
+  ): Promise<{ card: unknown }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards`, {
+      method: 'POST',
+      body: JSON.stringify(card),
+    });
+  },
+
+  addKanbanField(
+    missionId: string,
+    field: { name: string; type: 'text' | 'enum'; values?: string[] },
+  ): Promise<{ schema: unknown }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/kanban/schema`, {
+      method: 'PATCH',
+      body: JSON.stringify({ addField: field }),
+    });
+  },
+
+  resolveInboxItem(
+    missionId: string,
+    itemId: string,
+    reply: string,
+  ): Promise<{ item: unknown; deliveryMessageId?: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/inbox/${encodeURIComponent(itemId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ reply }) },
+    );
+  },
+
+  saveAgentsMd(
+    missionId: string,
+    content: string,
+    broadcast = true,
+  ): Promise<{ ok: boolean; sha256: string }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/agents-md`, {
+      method: 'PUT',
+      body: JSON.stringify({ content, broadcast }),
+    });
+  },
+};

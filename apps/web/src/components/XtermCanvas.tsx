@@ -9,6 +9,10 @@ interface XtermCanvasProps {
   disabled?: boolean;
   readOnly?: boolean;
   bannerSubtitle?: string;
+  /** When set, attaches to a real Central Daemon `/ws/nodes/:nid/terminal` PTY WebSocket. */
+  liveWsUrl?: string;
+  onModeSync?: (observe: boolean) => void;
+  onWsStatusChange?: (status: 'idle' | 'connecting' | 'connected' | 'closed' | 'error') => void;
   onSubmitInput: (text: string) => void;
   onInterrupt?: () => void;
 }
@@ -327,12 +331,16 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
   disabled = false,
   readOnly = false,
   bannerSubtitle,
+  liveWsUrl,
+  onModeSync,
+  onWsStatusChange,
   onSubmitInput,
   onInterrupt,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const inputBufferRef = useRef<string>('');
   const renderStateRef = useRef<{
     nodeId: string;
@@ -353,6 +361,9 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     disabled,
     readOnly,
     isTerminal: node.agent === null,
+    liveMode: Boolean(liveWsUrl),
+    onModeSync,
+    onWsStatusChange,
     onSubmitInput,
     onInterrupt,
   });
@@ -360,6 +371,9 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     disabled,
     readOnly,
     isTerminal: node.agent === null,
+    liveMode: Boolean(liveWsUrl),
+    onModeSync,
+    onWsStatusChange,
     onSubmitInput,
     onInterrupt,
   };
@@ -395,9 +409,27 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     fitRef.current = fit;
 
     const dataDisposable = term.onData((data) => {
-      const { disabled: isDis, readOnly: isRo, isTerminal, onSubmitInput: submit, onInterrupt: intr } =
-        latestRef.current;
-      if (isDis || (isTerminal && isRo)) return;
+      const {
+        disabled: isDis,
+        readOnly: isRo,
+        isTerminal,
+        liveMode,
+        onSubmitInput: submit,
+        onInterrupt: intr,
+      } = latestRef.current;
+      if (isDis) return;
+
+      // Real live PTY mode: forward raw keystrokes over WebSocket when active controller
+      if (liveMode) {
+        if (isRo) return;
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'input', data }));
+        }
+        return;
+      }
+
+      if (isTerminal && isRo) return;
 
       // Ctrl+C
       if (data === '\x03') {
@@ -449,6 +481,15 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
       rafId = requestAnimationFrame(() => {
         try {
           fit.fit();
+          const ws = wsRef.current;
+          if (
+            latestRef.current.liveMode &&
+            !latestRef.current.readOnly &&
+            ws &&
+            ws.readyState === WebSocket.OPEN
+          ) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          }
         } catch {
           // ignore
         }
@@ -480,8 +521,113 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
     term.options.theme = XTERM_THEMES[theme];
   }, [theme]);
 
-  // Render node TUI content & incremental updates
+  // Real Live PTY WebSocket stream when connected to Central Daemon
   useEffect(() => {
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!liveWsUrl || !term) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      latestRef.current.onWsStatusChange?.('idle');
+      return;
+    }
+
+    try {
+      fit?.fit();
+    } catch {
+      // ignore
+    }
+
+    const cols = Math.max(40, term.cols || 120);
+    const rows = Math.max(12, term.rows || 36);
+    const sep = liveWsUrl.includes('?') ? '&' : '?';
+    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=true`;
+
+    term.reset();
+    term.writeln(`${DIM}▸ 正在连接 hc-core 实时 PTY (${node.hc.machine}/${node.hc.paneId ?? node.id})…${RST}`);
+    latestRef.current.onWsStatusChange?.('connecting');
+
+    const ws = new WebSocket(fullUrl);
+    ws.binaryType = 'arraybuffer';
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      latestRef.current.onWsStatusChange?.('connected');
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(ev.data));
+        return;
+      }
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            observe?: boolean;
+            cols?: number;
+            rows?: number;
+            reason?: string;
+            message?: string;
+          };
+          if (msg.type === 'attached') {
+            term.reset();
+            if (typeof msg.observe === 'boolean') {
+              latestRef.current.onModeSync?.(msg.observe);
+            }
+          } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
+            latestRef.current.onModeSync?.(msg.observe);
+          } else if (msg.type === 'resize' && msg.cols && msg.rows) {
+            term.resize(msg.cols, msg.rows);
+          } else if (msg.type === 'closed') {
+            term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
+            latestRef.current.onWsStatusChange?.('closed');
+          } else if (msg.type === 'error') {
+            term.writeln(`\r\n${RED}[PTY 错误] ${msg.message ?? 'unknown'}${RST}`);
+            latestRef.current.onWsStatusChange?.('error');
+          }
+        } catch {
+          term.write(ev.data);
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      latestRef.current.onWsStatusChange?.('error');
+    };
+
+    ws.onclose = () => {
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+        latestRef.current.onWsStatusChange?.('closed');
+      }
+    };
+
+    return () => {
+      ws.close();
+      if (wsRef.current === ws) wsRef.current = null;
+    };
+  }, [liveWsUrl, node.hc.machine, node.hc.paneId, node.id]);
+
+  // Synchronize readOnly <-> takeover/release control frames on live PTY WebSocket
+  useEffect(() => {
+    const ws = wsRef.current;
+    const term = termRef.current;
+    if (!liveWsUrl || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (readOnly) {
+      ws.send(JSON.stringify({ type: 'release' }));
+    } else {
+      ws.send(JSON.stringify({ type: 'takeover' }));
+      if (term) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        term.focus();
+      }
+    }
+  }, [readOnly, liveWsUrl]);
+
+  // Render node TUI content & incremental updates (Demo / offline mode only)
+  useEffect(() => {
+    if (liveWsUrl) return;
     const term = termRef.current;
     const fit = fitRef.current;
     if (!term) return;
@@ -530,7 +676,7 @@ export const XtermCanvas: React.FC<XtermCanvasProps> = ({
       reconcileState: node.reconcileState,
       readOnly,
     };
-  }, [node.id, node.terminalLines, node.status, node.reconcileState, readOnly, bannerSubtitle]);
+  }, [node.id, node.terminalLines, node.status, node.reconcileState, readOnly, bannerSubtitle, liveWsUrl]);
 
   return (
     <div

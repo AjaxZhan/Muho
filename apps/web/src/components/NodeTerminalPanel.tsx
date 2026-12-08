@@ -26,8 +26,10 @@ import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
 import { XtermCanvas } from './XtermCanvas';
 
 interface NodeTerminalPanelProps {
+  missionId: string;
   node: MuhoNode;
   theme: ThemeId;
+  liveMode?: boolean;
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: () => void;
   onFlushQueuedSteer: () => void;
@@ -66,8 +68,10 @@ const HARNESS_META: Record<
 };
 
 export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
+  missionId,
   node,
   theme,
+  liveMode = false,
   onSendMessage,
   onCompleteTurnFlush,
   onFlushQueuedSteer,
@@ -82,6 +86,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
   const [copiedCoord, setCopiedCoord] = useState(false);
   const [observeOnly, setObserveOnly] = useState(true);
+  const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -90,12 +95,16 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
   const isTerminal = node.agent === null;
   const isDisconnected =
-    node.status === 'disconnected' || node.reconcileState === 'stopped';
+    node.status === 'disconnected' || node.reconcileState === 'stopped' || node.reconcileState === 'missing';
   const isOffline = node.reconcileState === 'machine_offline';
   const diffCount = node.diffs?.lastTurn.length ?? 0;
   const fullCoord = `${node.hc.machine} · ${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'none'}`;
   const effectiveCwd = node.workspace.effectivePath ?? node.workspace.path;
   const harness = node.agent ? HARNESS_META[node.agent.client] : null;
+  const liveWsUrl =
+    liveMode && !isDisconnected && !isOffline && node.hc.paneId
+      ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/nodes/${encodeURIComponent(node.id)}/terminal?mission=${encodeURIComponent(missionId)}`
+      : undefined;
 
   useEffect(() => {
     setInput('');
@@ -205,6 +214,33 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
           {/* Right inline Herdr pane controls */}
           <div className="flex items-center gap-1 shrink-0">
+            {/* Live PTY single-controller takeover toggle (for ALL live nodes — prevents multi-tab RESIZE clashes) */}
+            {liveWsUrl && (
+              <button
+                type="button"
+                onClick={() => setObserveOnly((v) => !v)}
+                title={
+                  observeOnly
+                    ? '当前为只读观察 (observe: true)，点击接管唯一键盘与尺寸控制权'
+                    : '已接管 PTY 控制权，点击切回只读观察'
+                }
+                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  observeOnly
+                    ? 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {observeOnly ? <Eye className="h-3 w-3" /> : <Keyboard className="h-3 w-3" />}
+                <span>
+                  {wsStatus === 'connecting'
+                    ? '连接 PTY…'
+                    : observeOnly
+                      ? '只读观察 · 接管'
+                      : '已接管输入'}
+                </span>
+              </button>
+            )}
+
             {isDisconnected && !isOffline && (
               <button
                 onClick={onToggleWindowClose}
@@ -385,12 +421,19 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         )}
 
         {/* Real xterm.js Terminal Canvas */}
-        <div className="relative flex-1 min-h-0 flex flex-col bg-herdr-pane">
+        <div
+          className={`relative flex-1 min-h-0 flex flex-col bg-herdr-pane ${
+            liveWsUrl && !observeOnly ? 'ring-1 ring-inset ring-emerald-500/35' : ''
+          }`}
+        >
           <XtermCanvas
             node={node}
             theme={theme}
             disabled={isDisconnected || isOffline}
-            readOnly={isTerminal && observeOnly}
+            readOnly={liveWsUrl ? observeOnly : isTerminal && observeOnly}
+            liveWsUrl={liveWsUrl}
+            onModeSync={(obs) => setObserveOnly(obs)}
+            onWsStatusChange={(st) => setWsStatus(st)}
             onSubmitInput={submitText}
             onInterrupt={
               isTerminal ? () => onTerminalQuickCommand('Ctrl+C') : undefined
@@ -580,10 +623,14 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   isOffline
-                    ? '机器离线…'
+                    ? '机器离线，请先执行 hc machine login 恢复…'
                     : isDisconnected
-                    ? '窗口已关闭…'
-                    : `向 ${node.id} 发送消息（或直接点击上方终端键入）…`
+                    ? '窗口已关闭，点击上方「恢复」重建…'
+                    : deliveryMode === 'steer'
+                    ? `紧急 Steer：跳过队列直接注入 ${node.id}…`
+                    : node.status === 'working' || node.status === 'blocked'
+                    ? `${node.id} 忙碌中：发送后将自动排队，待空闲/完工合并投递…`
+                    : `${node.id} 就绪：发送后将立即直达（不打断）…`
                 }
                 className="flex-1 min-w-0 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />

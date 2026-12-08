@@ -214,6 +214,7 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
 export interface TopologyConsoleTabProps {
   mission: Mission;
   theme: ThemeId;
+  liveMode?: boolean;
   activePane: 'topology' | 'meta' | string;
   openNodeTabs: string[];
   selectedNodeId: string;
@@ -457,6 +458,7 @@ const TopologyCanvasInner: React.FC<{
 export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   mission,
   theme,
+  liveMode = false,
   activePane,
   openNodeTabs,
   selectedNodeId,
@@ -681,8 +683,10 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           )
         ) : activeNode ? (
           <NodeTerminalPanel
+            missionId={mission.id}
             node={activeNode}
             theme={theme}
+            liveMode={liveMode}
             onSendMessage={onSendMessage}
             onCompleteTurnFlush={() => onCompleteTurnFlush(activeNode.id)}
             onFlushQueuedSteer={() => onFlushQueuedSteer(activeNode.id)}
