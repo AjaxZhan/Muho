@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Plus,
@@ -14,18 +14,30 @@ import {
   Sparkles,
   GitBranch,
   SlidersHorizontal,
+  Copy,
+  RefreshCw,
+  ArrowRight,
+  CheckCircle2,
 } from 'lucide-react';
 import { HarnessClient, KnowledgeLink, Mission, MuhoNode } from '../types/muho';
-import { DaemonMachineInfo } from '../api/daemonClient';
+import { daemonApi, DaemonMachineInfo } from '../api/daemonClient';
 import { generateMissionYaml, nowTimeStr } from '../utils/missionYaml';
 import { Select, SelectOption } from './Select';
+import {
+  AGENT_CLIENT_GUIDES,
+  buildAgentCreateMissionPrompt,
+  GuideClientId,
+} from './AgentGuideModal';
 
 interface CreateMissionWizardProps {
   existingMissionIds: string[];
   liveMode?: boolean;
+  defaultMode?: 'agent' | 'manual';
   availableMachines?: DaemonMachineInfo[];
   onClose: () => void;
   onCreate: (mission: Mission) => void;
+  onOpenDetectedMission?: (missionId: string) => void;
+  onOpenAgentGuide?: () => void;
 }
 
 interface DraftNode {
@@ -52,14 +64,56 @@ const HARNESS_OPTIONS: SelectOption[] = [
 export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   existingMissionIds,
   liveMode = false,
+  defaultMode = 'agent',
   availableMachines = [],
   onClose,
   onCreate,
+  onOpenDetectedMission,
+  onOpenAgentGuide,
 }) => {
+  const [createMode, setCreateMode] = useState<'agent' | 'manual'>(defaultMode);
   const [step, setStep] = useState<1 | 2>(1);
   const [showYamlPreview, setShowYamlPreview] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [showKnowledge, setShowKnowledge] = useState(false);
+
+  // Agent-assisted creation state
+  const [agentClient, setAgentClient] = useState<GuideClientId>('codex');
+  const [agentGoal, setAgentGoal] = useState('');
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [checkingLive, setCheckingLive] = useState(false);
+  const [detectedMissionId, setDetectedMissionId] = useState<string | null>(null);
+
+  const initialIdsRef = React.useRef<Set<string>>(new Set(existingMissionIds));
+  const agentPrompt = useMemo(
+    () => buildAgentCreateMissionPrompt(agentGoal, availableMachines, agentClient),
+    [agentGoal, availableMachines, agentClient]
+  );
+
+  // Auto-detect new missions created externally by the user's Agent via `muho mission create`
+  const checkForNewMission = React.useCallback(async () => {
+    if (!liveMode) return;
+    setCheckingLive(true);
+    try {
+      const latest = await daemonApi.listMissions();
+      const newlyCreated = latest.find((m) => !initialIdsRef.current.has(m.id));
+      if (newlyCreated) {
+        setDetectedMissionId(newlyCreated.id);
+      }
+    } catch {
+      // Ignore transient poll failure
+    } finally {
+      setCheckingLive(false);
+    }
+  }, [liveMode]);
+
+  useEffect(() => {
+    if (!liveMode || createMode !== 'agent' || detectedMissionId) return;
+    const timer = window.setInterval(() => {
+      void checkForNewMission();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [liveMode, createMode, detectedMissionId, checkForNewMission]);
 
   // Step 1 — clean blank defaults (no fake text to manually clear)
   const [missionId, setMissionId] = useState('');
@@ -343,43 +397,58 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 type="button"
                 onClick={() => {
                   setShowYamlPreview(false);
-                  setStep(1);
+                  setCreateMode('agent');
                 }}
-                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
-                  step === 1 && !showYamlPreview
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
+                  createMode === 'agent'
                     ? 'bg-surface text-primary shadow-2xs'
                     : 'text-secondary hover:text-primary'
                 }`}
               >
-                1. 基本信息
+                <Sparkles className="h-3 w-3 text-accent" />
+                让 Agent 创建
               </button>
               <button
                 type="button"
-                disabled={missionIdInvalid}
                 onClick={() => {
                   setShowYamlPreview(false);
-                  setStep(2);
+                  setCreateMode('manual');
                 }}
-                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  step === 2 && !showYamlPreview
+                className={`rounded-md px-2.5 py-0.5 font-medium transition-colors cursor-pointer ${
+                  createMode === 'manual'
                     ? 'bg-surface text-primary shadow-2xs'
                     : 'text-secondary hover:text-primary'
                 }`}
               >
-                2. 节点 ({draftNodes.length})
+                手动表单
               </button>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={fillExample}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Sparkles className="h-3 w-3 text-accent" />
-              填入示例
-            </button>
+            {createMode === 'manual' ? (
+              <button
+                type="button"
+                onClick={fillExample}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3 text-accent" />
+                填入示例
+              </button>
+            ) : (
+              onOpenAgentGuide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAgentGuide();
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  客户端配置引导
+                </button>
+              )
+            )}
             <button
               onClick={onClose}
               className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
@@ -389,9 +458,124 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
           </div>
         </div>
 
+        {/* Manual Sub-step strip (only shown in manual mode) */}
+        {createMode === 'manual' && !showYamlPreview && (
+          <div className="flex items-center gap-2 border-b border-hairline bg-elevated/30 px-5 py-2 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className={`rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                step === 1 ? 'bg-surface text-primary border border-hairline' : 'text-secondary hover:text-primary'
+              }`}
+            >
+              1. 基本信息
+            </button>
+            <ChevronRight className="h-3 w-3 text-muted" />
+            <button
+              type="button"
+              disabled={missionIdInvalid}
+              onClick={() => setStep(2)}
+              className={`rounded-md px-2 py-0.5 font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                step === 2 ? 'bg-surface text-primary border border-hairline' : 'text-secondary hover:text-primary'
+              }`}
+            >
+              2. 节点 ({draftNodes.length})
+            </button>
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {showYamlPreview ? (
+          {createMode === 'agent' ? (
+            <div className="space-y-4">
+              {detectedMissionId && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-[12.5px]">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-medium">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>
+                      已检测到 Agent 新建的 Mission：
+                      <code className="ml-1 font-mono-code font-semibold">{detectedMissionId}</code>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenDetectedMission?.(detectedMissionId);
+                      onClose();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11.5px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                  >
+                    立即进入
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[11.5px]">
+                  {AGENT_CLIENT_GUIDES.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setAgentClient(c.id)}
+                      className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                        agentClient === c.id
+                          ? 'bg-surface text-primary shadow-2xs'
+                          : 'text-secondary hover:text-primary'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11.5px] text-secondary">
+                  复制下方指令发给你的 Agent，自动创建并拉起节点
+                </span>
+              </div>
+
+              <input
+                autoFocus
+                value={agentGoal}
+                onChange={(e) => setAgentGoal(e.target.value)}
+                placeholder="一句话描述想做的事（可选），如：本机写论文，devcloud 跑消融实验"
+                className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+              />
+
+              <div className="rounded-xl border border-hairline bg-terminal overflow-hidden">
+                <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5 font-mono-code">
+                    <Terminal className="h-3 w-3 text-sky-400" />
+                    Prompt · 可直接粘贴至{' '}
+                    {AGENT_CLIENT_GUIDES.find((c) => c.id === agentClient)?.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(agentPrompt);
+                      setCopiedPrompt(true);
+                      window.setTimeout(() => setCopiedPrompt(false), 1600);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-sky-400 cursor-pointer"
+                  >
+                    {copiedPrompt ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        复制 Prompt
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap break-words p-3.5 font-mono-code text-[11.5px] leading-relaxed text-zinc-200 max-h-72 overflow-y-auto">
+                  {agentPrompt}
+                </pre>
+              </div>
+            </div>
+          ) : showYamlPreview ? (
             <div className="flex flex-col rounded-xl border border-hairline bg-terminal overflow-hidden">
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11.5px] text-zinc-300">
                 <span className="flex items-center gap-1.5 font-mono-code">
@@ -802,69 +986,103 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => (step === 2 ? setStep(1) : onClose())}
-              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
-            >
-              {step === 2 ? (
+        {createMode === 'agent' ? (
+          <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3">
+            <div className="flex items-center gap-2 text-[11.5px] text-muted">
+              {liveMode ? (
                 <>
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  上一步
+                  <RefreshCw className={`h-3 w-3 ${checkingLive ? 'animate-spin text-accent' : ''}`} />
+                  <span>正在自动监听新 Mission…</span>
                 </>
               ) : (
-                '取消'
+                <span>未连接 Daemon 时可先切到「手动表单」体验</span>
               )}
-            </button>
-
-            {step === 2 && !missionIdInvalid && (
+            </div>
+            <div className="flex items-center gap-2">
+              {liveMode && (
+                <button
+                  type="button"
+                  onClick={() => void checkForNewMission()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-primary hover:bg-elevated cursor-pointer"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingLive ? 'animate-spin' : ''}`} />
+                  立即检测
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setShowYamlPreview((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                onClick={onClose}
+                className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
               >
-                <FileCode2 className="h-3.5 w-3.5" />
-                {showYamlPreview ? '返回编辑' : '预览 YAML'}
+                关闭
               </button>
-            )}
+            </div>
           </div>
+        ) : (
+          <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => (step === 2 ? setStep(1) : onClose())}
+                className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
+              >
+                {step === 2 ? (
+                  <>
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    上一步
+                  </>
+                ) : (
+                  '取消'
+                )}
+              </button>
 
-          <div className="flex items-center gap-2">
-            {step === 1 ? (
-              <>
+              {step === 2 && !missionIdInvalid && (
+                <button
+                  type="button"
+                  onClick={() => setShowYamlPreview((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  {showYamlPreview ? '返回编辑' : '预览 YAML'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {step === 1 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!canCreate}
+                    onClick={() => onCreate(previewMission)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    直接创建
+                  </button>
+                  <button
+                    type="button"
+                    disabled={missionIdInvalid}
+                    onClick={() => setStep(2)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    配置节点
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
                   disabled={!canCreate}
                   onClick={() => onCreate(previewMission)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  直接创建
+                  <Check className="h-3.5 w-3.5" />
+                  创建并启动 ({draftNodes.length})
                 </button>
-                <button
-                  type="button"
-                  disabled={missionIdInvalid}
-                  onClick={() => setStep(2)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  配置节点
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={!canCreate}
-                onClick={() => onCreate(previewMission)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" />
-                创建并启动 ({draftNodes.length})
-              </button>
-            )}
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

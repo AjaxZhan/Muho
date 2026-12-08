@@ -8,6 +8,7 @@ import {
   Command,
   Terminal,
   Sparkles,
+  BookOpen,
 } from 'lucide-react';
 import { Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -27,6 +28,7 @@ interface LeftRailProps {
   onSelectMeta: () => void;
   onSelectNode: (nodeId: string) => void;
   onOpenWizard: () => void;
+  onOpenAgentGuide: () => void;
   onOpenCommandPalette: () => void;
   onChangeTheme: (theme: ThemeId) => void;
 }
@@ -65,6 +67,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectMeta,
   onSelectNode,
   onOpenWizard,
+  onOpenAgentGuide,
   onOpenCommandPalette,
   onChangeTheme,
 }) => {
@@ -291,6 +294,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               {liveMode ? 'hc · live' : 'demo · offline'}
             </span>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onOpenAgentGuide}
+                title="在 Agent 客户端中使用 Muho"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+              </button>
               <ThemePicker
                 theme={theme}
                 onChange={onChangeTheme}
@@ -309,6 +320,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           </>
         ) : (
           <>
+            <button
+              type="button"
+              onClick={onOpenAgentGuide}
+              title="在 Agent 客户端中使用 Muho"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+            </button>
             <ThemePicker
               theme={theme}
               onChange={onChangeTheme}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, ArrowRight, AlertTriangle, Radio, RefreshCw, GitFork } from 'lucide-react';
+import { Plus, ArrowRight, AlertTriangle, Radio, RefreshCw, GitFork, Sparkles, BookOpen } from 'lucide-react';
 import { Mission, ThemeId } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -12,7 +12,8 @@ interface MissionOverviewProps {
   onReconnectDaemon?: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onSelectMission: (missionId: string) => void;
-  onOpenWizard: () => void;
+  onOpenWizard: (mode?: 'agent' | 'manual') => void;
+  onOpenAgentGuide: () => void;
 }
 
 export const MissionOverview: React.FC<MissionOverviewProps> = ({
@@ -23,6 +24,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   onChangeTheme,
   onSelectMission,
   onOpenWizard,
+  onOpenAgentGuide,
 }) => {
   const totalNodes = missions.reduce((sum, m) => sum + m.nodes.length, 0);
   const totalPending = missions.reduce(
@@ -61,9 +63,17 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
               <span>{liveMode ? 'Live' : 'Demo'}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenAgentGuide}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-accent" />
+            <span>Agent 引导</span>
+          </button>
           <ThemePicker theme={theme} onChange={onChangeTheme} align="right" />
           <button
-            onClick={onOpenWizard}
+            onClick={() => onOpenWizard('agent')}
             className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -86,23 +96,39 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                 创建一个 Mission，统一编排本地与远端 Agent 节点。
               </p>
             </div>
-            <div className="flex items-center justify-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={onOpenWizard}
+                onClick={() => onOpenWizard('agent')}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
               >
+                <Sparkles className="h-4 w-4" />
+                让 Agent 创建
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenWizard('manual')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 py-2 text-[12.5px] text-primary hover:bg-elevated cursor-pointer"
+              >
                 <Plus className="h-4 w-4" />
-                创建首个 Mission
+                手动新建
+              </button>
+              <button
+                type="button"
+                onClick={onOpenAgentGuide}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 py-2 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                客户端配置引导
               </button>
               {onReconnectDaemon && (
                 <button
                   type="button"
                   onClick={onReconnectDaemon}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 py-2 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  title="刷新列表"
+                  className="inline-flex items-center justify-center rounded-lg border border-hairline bg-surface p-2 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  刷新列表
                 </button>
               )}
             </div>

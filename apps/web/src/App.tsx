@@ -30,6 +30,7 @@ import { SpawnNodeModal } from './components/SpawnNodeModal';
 import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { AgentGuideModal } from './components/AgentGuideModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
 import { buildWebSocketUrl, daemonApi, DaemonHealthResult } from './api/daemonClient';
 
@@ -47,6 +48,8 @@ export const App: React.FC = () => {
 
   // Modals & Drawers
   const [showWizard, setShowWizard] = useState(false);
+  const [wizardMode, setWizardMode] = useState<'agent' | 'manual'>('agent');
+  const [showAgentGuide, setShowAgentGuide] = useState(false);
   const [showMissionTree, setShowMissionTree] = useState(false);
   const [showInbox, setShowInbox] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
@@ -84,6 +87,7 @@ export const App: React.FC = () => {
 
   const closeAllOverlays = useCallback(() => {
     setShowWizard(false);
+    setShowAgentGuide(false);
     setShowMissionTree(false);
     setShowInbox(false);
     setShowReconcileModal(false);
@@ -376,6 +380,7 @@ export const App: React.FC = () => {
         (e.target as HTMLElement | null)?.isContentEditable;
       const anyModalOpen =
         showWizard ||
+        showAgentGuide ||
         showMissionTree ||
         showInbox ||
         showReconcileModal ||
@@ -400,6 +405,7 @@ export const App: React.FC = () => {
     activeView,
     closeAllOverlays,
     showWizard,
+    showAgentGuide,
     showMissionTree,
     showInbox,
     showReconcileModal,
@@ -2332,7 +2338,12 @@ export const App: React.FC = () => {
         onSelectNode={handleJumpToNode}
         onOpenWizard={() => {
           closeAllOverlays();
+          setWizardMode('agent');
           setShowWizard(true);
+        }}
+        onOpenAgentGuide={() => {
+          closeAllOverlays();
+          setShowAgentGuide(true);
         }}
         onOpenCommandPalette={() => setShowCommandPalette(true)}
         onChangeTheme={setTheme}
@@ -2348,7 +2359,11 @@ export const App: React.FC = () => {
             onReconnectDaemon={() => void connectToDaemon(false)}
             onChangeTheme={setTheme}
             onSelectMission={handleSelectMission}
-            onOpenWizard={() => setShowWizard(true)}
+            onOpenWizard={(mode = 'agent') => {
+              setWizardMode(mode);
+              setShowWizard(true);
+            }}
+            onOpenAgentGuide={() => setShowAgentGuide(true)}
           />
         ) : (
           <>
@@ -2436,9 +2451,29 @@ export const App: React.FC = () => {
         <CreateMissionWizard
           existingMissionIds={missions.map((m) => m.id)}
           liveMode={daemonConnected}
+          defaultMode={wizardMode}
           availableMachines={daemonHealth?.machines ?? []}
           onClose={() => setShowWizard(false)}
           onCreate={handleCreateMission}
+          onOpenDetectedMission={(id) => {
+            void (async () => {
+              await connectToDaemon(true);
+              setActiveMissionId(id);
+              setActiveView('console');
+              setActiveTab('topology');
+              setActivePane('topology');
+            })();
+          }}
+          onOpenAgentGuide={() => setShowAgentGuide(true)}
+        />
+      )}
+
+      {showAgentGuide && (
+        <AgentGuideModal
+          availableMachines={daemonHealth?.machines ?? []}
+          liveMode={daemonConnected}
+          onRefreshMissions={() => void connectToDaemon(false)}
+          onClose={() => setShowAgentGuide(false)}
         />
       )}
 
