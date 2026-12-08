@@ -1,0 +1,44 @@
+---
+version: v1.0
+status: draft
+implements: [Global, NFR]
+related_adrs: [0001, 0002, 0003]
+diagram: ../diagrams/01-system-architecture.html
+---
+
+# 00 · 系统总览与 Monorepo 边界（v1.0）
+
+## 1. 技术栈与实测底座
+- **语言与运行时**：TypeScript 全栈 Monorepo（**Bun 1.4+ / Hono / SQLite WAL + Drizzle**）。
+- **Web 工作台**：**React 19 + Vite + Tailwind CSS v4 + `@xyflow/react` + `xterm.js`**（已有极简 5 主题交互原型位于 `apps/web/`）。
+- **物理执行底座**：原生复用本机实测的 **`hc 0.1.23`（herdr-core, OpenRPC 1.3.2）**，面向 **`codex-cli 0.174.0`** 为首要一等公民，同时抽象支持 `claude`、`agy`、`pi` 及纯 Terminal 节点。
+- **统一交互协议（ADR-0006）**：v1.0 不内置 MCP Server；人、Meta Agent 与所有本地/远端执行节点**统一使用 `muho` CLI（纯薄客户端）+ 全局 Muho Skill** 调用中心 Daemon REST API。远端机器无需手动安装 `muho`，由本机 Daemon 经 `hc file.write` 自动下发单文件薄客户端至 `~/.muho/bin/muho` 并注入受管终端 `PATH`。
+
+## 2. 四层职责边界
+1. **外部控制面入口（External Operators）**：Web 工作台、`muho` CLI，以及**直接打开在 Mission `root_path`（`.muho/missions/<id>/`）的 Meta Agent** 三者平级。该 Meta Agent 天然拥有 `mission.yaml`、`AGENTS.md`、`shared/`、`sessions/` 与 `events.jsonl` 的全局视野，可通过 `muho` CLI 与全局 Skill 完成初始化、动态调整拓扑、Reconcile 与向任意节点发送受审计消息；**所有写操作统一经 Daemon REST/WS API 鉴权执行**，不直接竞争写 SQLite 或 `mission.yaml`。
+2. **Muho Core Daemon（单进程控制面）**：承载 `Auth Guard`、`HTTP/WS API（含 Web 端与 /api/agent/* 节点端）`、`Topology Reconciler`、`Async Delivery Engine`、`Subscription & Watchdog`、`Kanban & Shared Engine`、`TunnelManager` 与 `Session Collector`。
+3. **存储与控制树**：SQLite WAL（`$MUHO_HOME/muho.db`）作结构化索引与账本主存；`$MUHO_HOME/`（默认 `~/.muho/`）存放极简 `.muho/` 控制树（绝不挂载 FUSE、绝不投影远端业务源码）。
+4. **物理运行时（`hc-core`）**：单条 `hc connect` Framed JSON-RPC 长连接统一代理本地与远端机器（如 `gpu-box` / `gpu1.tailnet`）的 PTY、状态流、文件原子写与命令执行。
+
+## 3. Monorepo 目录规划
+```text
+muho/
+├── PRD.md                       # v1.0 需求入口（与 docs/prd/v1.0-mvp.md 同步）
+├── GLOSSARY.md                  # 领域词汇表
+├── AGENTS.md                    # 仓库开发地图与 ADR 红线
+├── docs/                        # v1.0 模块化文档与 diagram-design 架构图集
+├── apps/
+│   └── web/                     # Web 工作台（React 19 + Vite + 5 套主题）
+├── packages/
+│   ├── shared/                  # Zod Schema、TS 类型、AST 保留注释的 mission.yaml 编解码
+│   ├── hc-client/               # hc connect Framed JSON-RPC 2.0 + CREDIT 流控 + 监督器
+│   ├── core/                    # Reconciler / Delivery / Subscriptions / Harnesses / Kanban / Sync / Tunnel
+│   └── cli/                     # 统一 muho CLI（本机运维 + 自动下发至远端的 Thin Client）
+└── templates/
+    └── muho-global/             # 内置全局 .muho/AGENTS.md 与 .muho/skills/muho/SKILL.md
+```
+
+## 4. 关键非功能约束（NFR）
+- **零内核依赖**：不依赖 macFUSE / Linux FUSE，macOS Apple Silicon 与 Linux 开箱即用。
+- **配置与日志位置**：默认 `MUHO_HOME = ~/.muho`（可通过环境变量或项目级 `.muho/` 覆盖）；`$MUHO_HOME/daemon.json` 与 `auth.json` 强制 `0600` 权限。
+- **跨机容错**：远端机器断开或 2FA 过期标为 `machine_offline` 而非 `stopped`，暂停投递与镜像并在 Inbox 提示 `hc machine login`；`hc connect` 断连自动指数退避重连。

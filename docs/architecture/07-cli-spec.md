@@ -1,0 +1,170 @@
+---
+version: v1.0
+status: draft
+implements: [FR-01, FR-02, FR-03, FR-04, FR-06]
+related_adrs: [0001, 0005, 0006]
+---
+
+# 07 · 统一 `muho` CLI 语法与协议规范（v1.0）
+
+> 依据 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)，`muho` CLI 是人类、打开在 Mission `root_path` 的 Meta Agent、以及所有本地/远端受管节点的**唯一统一命令行接口**；所有写操作均经中心 Muho Daemon REST API 执行并强制落盘审计。
+
+---
+
+## 1. 双运行模式与上下文自动推断
+
+CLI 启动时自动判定调用身份，避免每次重复传参：
+
+| 模式 | 判定条件 | 鉴权与目标端点 | 权限范围 |
+| :--- | :--- | :--- | :--- |
+| **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN` | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B），调用运维管理命令返回退出码 `4 (forbidden)` |
+| **Operator 模式（人类 / Meta Agent）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token → `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:cli"` |
+
+### Mission ID 自动推断顺序（Operator 模式）
+1. 显式参数 `-m, --mission <id>`；
+2. 环境变量 `MUHO_MISSION`；
+3. **当前工作目录自动识别**：若 `cwd` 位于 `.muho/missions/<id>/` 及其子目录内（向上找到 `mission.yaml`），自动锁定该 `<id>`——打开在 Mission `root_path` 的 Meta Agent 敲命令**全程免写 `-m`**。
+
+### Hub 连接解析优先级（远端 Thin Client & 本地通用）
+1. `MUHO_HUB_SOCK`（Unix Domain Socket，经 `ssh -R` 转发，穿透严格禁网沙箱，`curl --unix-socket` / Bun fetch `unix`）；
+2. `MUHO_HUB_URL`（Direct Tailscale/LAN 或 `ssh -R 127.0.0.1:<rport>`）；
+3. `$MUHO_HOME/daemon.json`（本地直连）；
+4. `MUHO_TRANSPORT=hc-relay`（兜底经 `hc doc` 中继）。
+
+---
+
+## 2. 输入管道、输出格式与错误契约
+
+- **双态输出**：输出到 TTY 时打印简洁人类可读摘要/表格；被管道捕获或传 `--json` 时输出单行/紧凑 JSON（与 `hc` 习惯一致）。
+- **长文本标准输入 `-`**：凡接受 `<message | ->`、`<content | ->`、`<task | ->` 的命令，传入 `-` 即从 `stdin` 读取全文，彻底避免 Shell 引号转义出错。
+- **统一错误格式（`stderr`）**：
+  ```json
+  { "error": { "kind": "rate_limited", "message": "edge exp_manager->writer exceeded 6 msgs/5m", "hint": "Consolidate updates or call `muho ask-human`" } }
+  ```
+- **标准退出码**：
+  `0` 成功 · `2` 参数错误 · `3` 资源不存在 · `4` 权限/作用域拒绝 · `5` 版本/并发冲突 · `6` 频控/熔断触发 · `7` Daemon 不可达 · `8` 远端 `hc` 机器离线（`machine_offline`）。
+- **抗压缩状态页脚（Node 模式）**：JSON 响应附带 `_state: { mission, node, parent, open_cards }`；文本模式末行打印 `[muho_state: mission=... node=... parent=... open_cards=...]`。
+
+---
+
+## 3. Group A：Daemon、Mission 与拓扑管理（Operator 模式）
+
+```text
+# 守护进程
+muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>]
+
+# Mission 生命周期
+muho mission create <id> [--name <name>] [--bg <text | ->] [--from-file <mission.yaml>]
+muho mission ls
+muho mission show [-m <id>]
+
+# 动态节点树管理（所有变更原子写回 mission.yaml 并保留注释）
+muho node add <node_id> [-m <id>] \
+  --machine <hc_machine> --workspace <path> \
+  [--parent <parent_node_id>] [--space <hc_space>] [--tag <hc_tag>] \
+  [--client codex|claude|pi|agy|none] [--model <model>] [--effort low|medium|high] \
+  [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
+
+muho node ls [-m <id>]
+muho node rm <node_id> [-m <id>] [--kill-terminal]
+muho node resume <node_id> [-m <id>]              # 原坐标重建并 --resume 复活
+muho node attach <node_id> [-m <id>] [--observe] # 本地终端直连 hc attach
+
+# 拓扑对齐、同步与全局状态
+muho reconcile [-m <id>] [--dry-run]             # 默认 --dry-run 预览；或 --apply 执行对齐
+muho sync [-m <id>] [--push-cli]                 # 差量同步薄客户端、全局 Skill 与 AGENTS.md
+muho status [-m <id>]                            # 节点树实时状态、排队数、漂移与 Inbox 概览
+
+# Priority Inbox 处理
+muho inbox ls [-m <id>] [--all]
+muho inbox resolve <item_id> <reply | -> [-m <id>]
+```
+
+---
+
+## 4. Group B：跨节点协作原语（Operator / Meta Agent 与受管 Node 通用）
+
+```text
+# 1. 上下文对齐
+muho context [-m <id>]
+# 返回: mission.background, knowledge[], nodes[](含 effective_workspace_path 与 hc_status), self{id, parent, role}
+
+# 2. 状态感知发消息（默认不打断：idle/done 直达，working/blocked 排队合并 <muho_inbox>）
+muho send <to_node> <message | -> [-m <id>] \
+  [--urgent]                                     # 紧急 Steer，跳过队列直接注入
+  [--expects-reply]                              # 缺省 false -> 接收方信封带 reply="none" 防乒乓
+  [--kind report|request|task|review|steer]      # 默认按双方关系自动推断
+
+# 3. 显式触发人类拍板/验收（直推 Priority Inbox）
+muho ask-human --title <title> --question <question> \
+  [--summary <summary>] [--option <opt>]...      # --option 可重复多次提供快捷选项
+
+# 4. 节点级委托（自动设 parent=当前节点、写回 mission.yaml、注册父节点订阅并等待就绪投递首条任务）
+muho delegate <node_id> \
+  --machine <hc_machine> --workspace <path> \
+  --role <role> --task <prompt | -> \
+  [--client codex|claude|pi|agy] [--tag <hc_tag>] [--space <hc_space>] \
+  [--worktree] [--model <model>] [--effort low|medium|high]
+
+# 5. 挂载纯 Terminal 子节点（agent: null，默认继承父节点 effective_workspace_path）
+muho spawn-terminal <node_id> \
+  [--machine <hc_machine>] [--workspace <path> | --inherit-workspace] \
+  [--tag <hc_tag>] [--cmd <shell_command>]
+
+# 6. 内置 shared/kanban/（1-Card-1-File + 乐观锁）
+muho kanban ls [-m <id>] [--status <s>] [--assignee <nid>] [--field k=v]...
+muho kanban upsert [card_id] [-m <id>] \
+  [--title <title>] [--status todo|running|review|done] [--priority P0|P1|P2] \
+  [--assignee <nid>] [--field k=v]... [--artifact <path>]... [--version <int>]
+muho kanban schema show [-m <id>]
+muho kanban schema add-field <name> --type text|enum [--values a,b,c] [-m <id>]
+
+# 7. 跨机沙箱访问 shared/（远端节点零 FUSE 读写）
+muho shared ls [subdir] [-m <id>]
+muho shared read <rel_path> [-m <id>] [--offset <line>] [--limit <lines>]
+muho shared write <rel_path> <content | -> [-m <id>] \
+  [--mode overwrite|append|create_only] [--sha256 <expected_hex>]
+muho shared stage <rel_path> [--dest <remote_dir>] [-m <id>]   # 大文件经 hc 分片投送至本机目录
+
+# 8. 跨机会话镜像按需查阅
+muho session read <node_or_session_id> [-m <id>] [--tail 10]
+```
+
+---
+
+## 5. 常用实战示例（ICSE 2027 Rebuttal）
+
+```sh
+# 1) 打开在 ~/.muho/missions/icse27-rebuttal 的 Meta Agent 直接查看全局并新增节点（免写 -m）
+muho status
+muho node add exp_verifier --machine gpu1.tailnet --workspace /data/work/icse27-code \
+  --parent exp_manager --tag verify --client codex --role "核验实验改动与结果"
+muho reconcile --apply
+
+# 2) exp_manager 并行委托远端消融实验，并传长任务说明
+muho delegate exp_executor_r2 --machine gpu1.tailnet --workspace /data/work/icse27-code \
+  --worktree --tag exp-r2 --role "R2 核心消融实验" --task - <<'EOF'
+去掉 Module-X 复现 Table 2 主指标，结果写入 shared/r2_results.md 并在完成后汇报。
+EOF
+
+# 3) exp_executor_r2 挂载纯 Terminal 跑训练（自动继承自己的 worktree 路径）
+muho spawn-terminal exp_runner_r2 --inherit-workspace --cmd "conda activate pt24 && python train.py --ablate module_x"
+
+# 4) exp_manager 遇口径决策，向用户推送结构化 Inbox 卡片
+muho ask-human \
+  --title "R3 评测 batch=64 触发 CUDA OOM" \
+  --summary "80GB A100 在 seq=8192 下显存溢出，降为 batch=32 预计峰值 53GB" \
+  --question "是否同意改用 batch=32 重跑并将该限制写入项目 AGENTS.md？" \
+  --option "批准改 batch=32 并写入 AGENTS.md" \
+  --option "保持 batch=64 改用梯度累积"
+
+# 5) 实验验证通过后，更新看板并横向不打断通知 writer
+muho kanban upsert KB-02 --status done --artifact shared/r2_results.md
+muho send writer "R2 消融已通过 exp_verifier 核验，结论见 shared/r2_results.md，可以开始起草 Section 4.3。"
+```
+
+---
+
+## 6. 远端 Thin Client（`~/.muho/bin/muho`）实现约束
+- **零外部运行时依赖**：优先编译极小单文件静态薄客户端，同时提供零依赖 POSIX `sh + curl` 兜底脚本；只负责解析 Group B 参数、拼装 JSON 并携带 `Authorization: Bearer $MUHO_NODE_TOKEN` 经 `MUHO_HUB_SOCK` 或 `MUHO_HUB_URL` 发起请求。
+- **自动热更新**：本机 Daemon 在 `prepareRemoteAssets` / `muho sync` 中对比 SHA-256，仅当版本变化时通过 `hc file.write` 原子覆盖远端 `~/.muho/bin/muho`（`chmod +x`），用户全程零手工维护。

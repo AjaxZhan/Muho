@@ -1,0 +1,30 @@
+# Dependencies & builds
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Local runtime & SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.muho/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+auth.json
+daemon.json
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

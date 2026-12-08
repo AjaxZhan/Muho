@@ -1,0 +1,78 @@
+---
+version: v1.0
+status: draft
+implements: [FR-03, FR-04]
+related_adrs: [0001, 0005, 0006]
+diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
+---
+
+# 03 · 统一 `muho` CLI 通信协议、状态感知投递与跨机隧道（v1.0）
+
+> 依据 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)，v1.0 **不内置 MCP Server**，所有本地/远端执行节点、外部 Meta Agent 与人类均通过**唯一一套 `muho` CLI** 与中心 Muho Daemon REST API 通信，全链路 100% 鉴权与落盘审计。
+
+## 1. 远端薄客户端自动下发与三模式跨机隧道（`TunnelManager`）
+1. **远端免手动安装（Auto-Pushed Thin Client）**：远端机器无需安装 Bun、Node 或 SQLite。首次连上远端机器或 `reconcile` 时，本机 Daemon 直接通过 `hc file.write` 将零依赖轻量薄客户端（如 POSIX `sh + curl` 脚本或预编译静态薄二进制）原子推送至远端 `~/.muho/bin/muho`，并在 `hc terminal.run` 启动受管节点时将 `~/.muho/bin` 拼入 `PATH`。
+2. **三模式自适应回连中心 Daemon**（根据 `hc machine.list()` 自动选路）：
+   - **Mode A (`direct`)**：Tailscale / 可达内网直连中心 Daemon URL（`MUHO_HUB_URL=http(s)://<tailnet-host>:3721`）。
+   - **Mode B (`ssh-reverse`，SSH 机器默认)**：Daemon 为每台 SSH 机器监督一条独立反向隧道，支持 **TCP 端口转发**（`-R 127.0.0.1:<rport>:127.0.0.1:3721`）或 **Unix Domain Socket 转发**（`-R /tmp/muho-<m>.sock:127.0.0.1:3721`，配合 Codex `--add-dir /tmp/muho-<m>` 可在不开 TCP 网络的情况下穿透严格禁网沙箱！）。
+   - **Mode C (`hc-relay`，兜底)**：面向 `--via` 非标准传输或禁转发机器，薄客户端借 `hc` `doc.set` + `events.subscribe(docs: ["muho.rpc.*"])` 中继请求。
+
+## 2. 统一 Agent CLI 命令面（均映射中心 `/api/agent/*` REST API）
+受管节点由 `hc` 启动时注入 `MUHO_HUB_URL`（或 `MUHO_HUB_SOCK`）、`MUHO_MISSION`、`MUHO_NODE` 与节点级 Bearer Token `MUHO_NODE_TOKEN`。薄客户端自动附带 `Authorization: Bearer $MUHO_NODE_TOKEN`，Server 不可伪造地解析 `(mission_id, from_node)` 并写入审计账本；所有命令均返回紧凑 JSON（含结构化错误 `{error: {kind, message, hint}}` 与 1 行抗压缩 `[muho_state]` 提示）：
+
+| 分组 | `muho` CLI 命令 | 语义 |
+| :--- | :--- | :--- |
+| **上下文** | `muho context` | 返回当前 Mission 背景、`knowledge`、实时节点树（含 `effective_workspace_path`）与自身定位 |
+| **通信** | `muho send <to> <text> [--urgent] [--expects-reply]` | 落盘审计 + 异步状态感知投递；默认 `expects_reply=false` 附加 `reply="none"` 防乒乓 |
+| **人类介入** | **`muho ask-human --title ... --question ... [--options ...]`** | 补齐对话式人工确认（突破 OSC 7501 `blocked` 仅覆盖弹窗的限制），直推 Priority Inbox |
+| **委托/终端** | `muho delegate <id> --machine <m> --workspace <p> --role ... --task ...` / `muho spawn-terminal <id> ...` | 派发受管子节点（自动设 `parent` + 写 `mission.yaml` + 注册订阅）/ 挂载继承工作区的纯终端 |
+| **看板** | `muho kanban ls` / `muho kanban upsert ...` / `muho kanban schema ...` | 读写认领看板卡片及动态扩展字段 |
+| **共享区** | `muho shared ls` / `muho shared read <p>` / `muho shared write <p>` / `muho shared stage <p>` | 远端沙箱读写 `shared/`，大文件按需经 `hc` 分片 `terminal.put_*` 投送 |
+| **轨迹** | `muho session read <node_or_session> [--tail N]` | 从 Hub `sessions/` 镜像读取最近 N 轮结构化轨迹 |
+
+## 3. 异步状态感知投递引擎（修复 `done` 状态死锁）
+实测 `hc 0.1.23` 中 `terminal.send` 的 `if` 参数仅支持 `idle | working`，而 Codex 回合结束常停在 **`status.state = "done"`**：
+1. **永不阻塞 CLI 调用**：`muho send` 写 SQLite 后立即返回 `{ message_id, status: "queued" | "delivering" }`，不阻塞等待 `hc` 的 `draft_wait=60s`。
+2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。
+3. **回执核验与合并**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；除 `events.subscribe` 触发外设 15s 清扫兜底。
+4. **防乒乓熔断**：单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
+
+## 4. 消息线协议（`<muho_msg>` / `<muho_inbox>`）与防坑规范
+
+虽然跨窗口消息底层经 `hc` `terminal.send` 以文本形式投递，但 Muho 定义统一的轻量 XML 信封（借鉴 `hc` 原生 `<hc from="..." reach="...">` 风格），让接收方准确区分发送方权威边界与是否需要回复：
+
+### 4.1 单条消息信封（`<muho_msg>`）
+```xml
+<muho_msg id="M-019" mission="icse27-rebuttal" from="exp_manager" relation="peer" kind="report" reply="none">
+R2 消融实验已通过 exp_verifier 核验，结论见 shared/r2_results.md，看板 KB-02 已更新，可以开始起草 Section 4.3。
+</muho_msg>
+```
+- **`id`**：审计账本消息 ID（`messages.id`），便于引用与回溯。
+- **`mission`**：所属 Mission ID，防跨项目混淆。
+- **`from`**：发送方逻辑身份（节点 ID 如 `exp_manager`，或外部操作者 `user:web` / `operator:meta` / `system:watchdog`）。
+- **`relation`**：发送方相对接收方的关系——`user` | `operator` | `parent` | `child` | `peer` | `system`（用于权威边界区分：`child` 视为报告而非用户指令，须核实产物后再采信）。
+- **`kind`**：消息意图——`task`（委托）| `report`（进度/完工）| `request`（请示/提问）| `review`（Diff 批注）| `steer`（紧急纠偏）| `notice`（系统事件如 `AGENTS.md` 更新）。
+- **`reply`**：`none`（单向通知/汇报，明确禁止回复“收到/谢谢”）或具体回复指引（如 `muho send exp_manager "<reply>"`）。关联文件路径直接在正文中提及即可，不额外冗余属性。
+
+### 4.2 多条排队合并投递（`<muho_inbox>`）
+当目标节点处于 `working` / `blocked` 导致多条消息排队时，在目标进入 `idle` / `done` 瞬间合并为**单次 `terminal.send`** 一次性投递，避免多次唤醒空转：
+```xml
+<muho_inbox mission="icse27-rebuttal" count="2">
+<muho_msg id="M-019" from="exp_manager" relation="peer" kind="report" reply="none">
+R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.3。
+</muho_msg>
+<muho_msg id="M-020" from="user:web" relation="user" kind="review" reply="none">
+[Diff Review] rebuttal.md:42 > \draft{We further evaluate...}
+批注: 补上 R2 表 2 的具体提升百分比。
+</muho_msg>
+</muho_inbox>
+```
+
+### 4.3 三条工程防坑约束
+1. **不传 `hc` `caller`**：Daemon 调用 `hc` `terminal.send` 时**省略 `caller`**，避免 `hc` 自动在 `<muho_msg>` 外再嵌套一层 `<hc from="...">...</hc>`。
+2. **正文闭合标签转义**：序列化前若正文包含 `</muho_msg>` 或 `</muho_inbox>` 字面量，自动转义为 `&lt;/muho_msg&gt;` / `&lt;/muho_inbox&gt;`，防止正文提前闭合信封导致提示词注入。
+3. **长消息自动溢写**：正文超过 `2 KB` 时自动落盘至 `shared/.messages/<id>.md`，信封正文仅粘贴前 500 字符摘要并附文件路径，防止向 PTY 粘贴超长文本导致终端卡顿或撑爆上下文。
+
+## 5. 父节点自动订阅与安全首条投递
+- `muho delegate` 向 `subscriptions` 表写入 `(parent_node, child_node, ["finished", "blocked", "error", "idle_unreported"])`，子节点异常/完工自动通知 `parent`（根节点则冒泡至 Priority Inbox）；子节点完成一轮却未汇报也未更新看板时触发轻提醒并按需向父节点上报末尾 30 行屏幕。
+- **安全首条投递**：新建 Agent 时通过启动 Prompt 或等待 `SessionStart` / 首个 `idle|done` 事件再投递首条任务，防止启动期丢消息；强制校验 `max_nodes_per_mission`（默认 16）与 `max_tree_depth`（默认 4）。

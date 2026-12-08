@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muho v1.0 · 跨机 CLI 隧道与状态感知投递时序</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Serif+SC:wght@400&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --color-paper:       #f4f1ea;
+      --color-paper-2:     #ece7dc;
+      --color-ink:         #221f1a;
+      --color-ink-strong:  #111111;
+      --color-muted:       #575046;
+      --color-soft:        #5e564b;
+      --color-rule:        rgba(34,31,26,0.12);
+      --color-rule-solid:  #c9c1b4;
+      --color-accent:      #1b6b5b;
+      --color-accent-tint: rgba(27,107,91,0.09);
+      --color-link:        #2c528c;
+      --font-serif: 'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-sans:  'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+      --font-mono:  'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+    }
+
+    .container { max-width: 1200px; margin: 0 auto; }
+
+    .header { margin-bottom: 2rem; }
+
+    .header-eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.6rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 2.8vw + 0.85rem, 2.4rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.18;
+      color: var(--color-ink);
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      font-family: var(--font-sans);
+      font-size: 0.95rem;
+      line-height: 1.6;
+      color: var(--color-muted);
+      max-width: 68ch;
+    }
+
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    svg { width: 100%; min-width: 1160px; display: block; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.95fr;
+      gap: 1rem;
+      margin-top: 1.75rem;
+    }
+
+    @media (max-width: 840px) {
+      .cards { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+
+    .card .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.45rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      margin-bottom: 0.8rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid rgba(34,31,26,0.08);
+    }
+
+    .card-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .card-dot.accent { background: var(--color-accent); }
+    .card-dot.link   { background: var(--color-link); }
+    .card-dot.ink    { background: var(--color-ink); }
+
+    .card h3 {
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--color-ink);
+    }
+
+    .card ul {
+      list-style: none;
+      color: var(--color-muted);
+      font-size: 0.82rem;
+      line-height: 1.6;
+    }
+
+    .card li {
+      margin-bottom: 0.38rem;
+      padding-left: 0.85rem;
+      position: relative;
+    }
+
+    .card li::before {
+      content: '–';
+      position: absolute;
+      left: 0;
+      color: var(--color-rule-solid);
+    }
+
+    .card code {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--color-ink);
+    }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--color-rule);
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      color: var(--color-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <p class="header-eyebrow">时序图 · Muho v1.0 核心架构 · FR-03 / FR-04 · ADR-0006</p>
+      <h1>跨机 CLI 隧道与状态感知投递</h1>
+      <p class="subtitle">远端与本机节点统一通过自动推送的 muho Thin CLI 经 SSH 反向隧道调用 Core REST API，投递引擎在目标忙碌时安全排队、绝不打断工具调用，待其转入 done/idle 后合并 &lt;muho_inbox&gt; 自动投递并回执确认。</p>
+    </header>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1160 856" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="muho-delivery-seq-title muho-delivery-seq-desc">
+        <title id="muho-delivery-seq-title">Muho v1.0 跨机 CLI 隧道与状态感知投递时序图</title>
+        <desc id="muho-delivery-seq-desc">展示实验总管通过自动推送的 muho Thin CLI 经 SSH 反向隧道调用 Core REST API（muho send）、事件账本持久化 queued 状态、目标忙碌时安全排队以及目标转入 done 后经 hc-core 合并投递 muho_inbox 与回执更新的完整时序。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#575046"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b6b5b"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2c528c"/>
+          </marker>
+          <marker id="arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polyline points="0 0, 8 3, 0 6" fill="none" stroke="#575046" stroke-width="1.2"/>
+          </marker>
+        </defs>
+
+        <!-- Clean paper ground -->
+        <rect width="100%" height="100%" fill="#f4f1ea"/>
+
+        <!-- ===============================================================
+             LIFELINES — CX: 132 · 356 · 580 · 804 · 1028
+             =============================================================== -->
+        <line x1="132" y1="116" x2="132" y2="772" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="356" y1="116" x2="356" y2="772" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="580" y1="116" x2="580" y2="772" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="804" y1="116" x2="804" y2="772" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="1028" y1="116" x2="1028" y2="772" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+
+        <!-- ===============================================================
+             ALT COMBINED FRAGMENT — painted before messages & masks
+             Spans L2 (356), L3 (580), L4 (804), L5 (1028)
+             =============================================================== -->
+        <rect x="328" y="300" width="732" height="388" rx="4" fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.22)" stroke-width="1"/>
+        <rect x="328" y="300" width="44" height="16" rx="2" fill="#f4f1ea" stroke="rgba(34,31,26,0.22)" stroke-width="1"/>
+        <text x="350" y="311" fill="#575046" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">ALT</text>
+
+        <!-- Region 1 guard (12px Chinese sans, no tracking) -->
+        <text x="340" y="336" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">目标忙碌 working/blocked · 安全排队（绝不打断工具调用）</text>
+
+        <!-- Alt divider -->
+        <line x1="336" y1="448" x2="1052" y2="448" stroke="rgba(34,31,26,0.20)" stroke-width="1" stroke-dasharray="4,3"/>
+
+        <!-- Region 2 guard (12px Chinese sans, no tracking) -->
+        <text x="340" y="476" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">目标空闲 done/idle · 合并 &lt;muho_inbox&gt; 投递</text>
+
+        <!-- ===============================================================
+             ACTIVATION BARS (w=8, centered on lifeline CX)
+             =============================================================== -->
+        <!-- L2: REST API ingest -->
+        <rect x="352" y="164" width="8" height="108" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L3: SQLite queued insert -->
+        <rect x="576" y="208" width="8" height="28" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L5: writer busy working phase -->
+        <rect x="1024" y="164" width="8" height="272" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L2 + L4: status check while working -->
+        <rect x="352" y="376" width="8" height="52" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <rect x="800" y="376" width="8" height="52" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L4: event relay + terminal.send + started=true -->
+        <rect x="800" y="516" width="8" height="156" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L2: delivery worker active through ledger update & SSE push -->
+        <rect x="352" y="556" width="8" height="212" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L5: receives coalesced <muho_inbox> -->
+        <rect x="1024" y="624" width="8" height="36" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+        <!-- L3: SQLite mark delivered -->
+        <rect x="576" y="716" width="8" height="28" fill="rgba(34,31,26,0.06)" stroke="#575046" stroke-width="0.8"/>
+
+        <!-- ===============================================================
+             MESSAGES (12 arrows total, all masks ≥8px clear of stroke)
+             =============================================================== -->
+        <!-- M1: exp_manager -> Muho Core API (via Thin CLI + SSH -R / REST) -->
+        <line x1="132" y1="168" x2="352" y2="168" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="160" y="148" width="168" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="244" y="157" fill="#2c528c" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MUHO SEND · SSH -R / REST</text>
+
+        <!-- M2: Muho Daemon -> SQLite Ledger (Chinese 12px) -->
+        <line x1="360" y1="216" x2="576" y2="216" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="404" y="188" width="128" height="20" rx="2" fill="#f4f1ea"/>
+        <text x="468" y="202" fill="#5e564b" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">落盘排队 queued</text>
+
+        <!-- M3: Muho Daemon -> exp_manager (non-blocking return, Chinese 12px) -->
+        <line x1="352" y1="268" x2="136" y2="268" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="180" y="240" width="128" height="20" rx="2" fill="#f4f1ea"/>
+        <text x="244" y="254" fill="#5e564b" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">立即返回 queued</text>
+
+        <!-- M4: Delivery Worker -> hc-core (check target state, Latin protocol) -->
+        <line x1="360" y1="380" x2="800" y2="380" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="420" y="360" width="96" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="468" y="369" fill="#5e564b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TERMINAL.GET</text>
+
+        <!-- M5: hc-core -> Delivery Worker (working, held in queue, Chinese 12px) -->
+        <line x1="800" y1="424" x2="364" y2="424" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="632" y="396" width="120" height="20" rx="2" fill="#f4f1ea"/>
+        <text x="692" y="410" fill="#5e564b" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">忙碌中 · 保持排队</text>
+
+        <!-- M6: writer -> hc-core (OSC 7501 turn ends -> done) -->
+        <line x1="1028" y1="520" x2="808" y2="520" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-open)"/>
+        <rect x="860" y="500" width="112" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="916" y="509" fill="#5e564b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">OSC 7501 · DONE</text>
+
+        <!-- M7: hc-core -> Delivery Worker (events.subscribe status=done) -->
+        <line x1="800" y1="560" x2="364" y2="560" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-open)"/>
+        <rect x="620" y="540" width="144" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="692" y="549" fill="#5e564b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EVENT · STATUS=DONE</text>
+
+        <!-- M8: Delivery Worker -> hc-core (HEADLINE: coalesce & terminal.send) -->
+        <line x1="360" y1="600" x2="800" y2="600" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <rect x="392" y="580" width="152" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="468" y="589" fill="#1b6b5b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TERMINAL.SEND (NO IF)</text>
+
+        <!-- M9: hc-core -> writer (inject coalesced <muho_inbox>) -->
+        <line x1="808" y1="632" x2="1024" y2="632" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="840" y="612" width="152" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="916" y="621" fill="#2c528c" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">INJECT &lt;MUHO_INBOX&gt;</text>
+
+        <!-- M10: hc-core -> Delivery Worker (SendResult.started=true) -->
+        <line x1="800" y1="668" x2="364" y2="668" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="608" y="648" width="168" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="692" y="657" fill="#5e564b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SENDRESULT.STARTED=TRUE</text>
+
+        <!-- M11: Delivery Worker -> SQLite Ledger (mark delivered, Chinese 12px) -->
+        <line x1="360" y1="724" x2="576" y2="724" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="388" y="696" width="160" height="20" rx="2" fill="#f4f1ea"/>
+        <text x="468" y="710" fill="#5e564b" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">标记已投递 delivered</text>
+
+        <!-- M12: Delivery Worker self-message (push Web UI via SSE, Chinese 12px) -->
+        <path d="M 360,740 H 400 Q 408,740 408,748 V 756 Q 408,764 400,764 H 364" fill="none" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-open)"/>
+        <rect x="416" y="740" width="132" height="20" rx="2" fill="#f4f1ea"/>
+        <text x="482" y="754" fill="#5e564b" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">推送 Web UI · SSE</text>
+
+        <!-- ===============================================================
+             ACTOR BOXES — drawn AFTER arrows & masks
+             =============================================================== -->
+        <!-- L1: exp_manager (local) -->
+        <rect x="32" y="40" width="200" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="40" width="200" height="76" rx="6" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <rect x="40" y="48" width="40" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.40)" stroke-width="0.8"/>
+        <text x="60" y="57" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
+        <text x="132" y="80" fill="#221f1a" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">实验总管</text>
+        <text x="132" y="100" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">exp_manager · SSH -R :3721</text>
+
+        <!-- L2: Muho Daemon + Delivery (FOCAL) -->
+        <rect x="256" y="40" width="200" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="256" y="40" width="200" height="76" rx="6" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1.2"/>
+        <rect x="264" y="48" width="32" height="12" rx="2" fill="transparent" stroke="rgba(27,107,91,0.50)" stroke-width="0.8"/>
+        <text x="280" y="57" fill="#1b6b5b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HUB</text>
+        <text x="356" y="80" fill="#221f1a" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Muho 守护进程 + 投递引擎</text>
+        <text x="356" y="100" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Core API · Delivery</text>
+
+        <!-- L3: SQLite Ledger -->
+        <rect x="480" y="40" width="200" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="480" y="40" width="200" height="76" rx="6" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <rect x="488" y="48" width="40" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.40)" stroke-width="0.8"/>
+        <text x="508" y="57" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="580" y="80" fill="#221f1a" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">事件账本</text>
+        <text x="580" y="100" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">SQLite · fifo queue</text>
+
+        <!-- L4: hc-core -->
+        <rect x="704" y="40" width="200" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="704" y="40" width="200" height="76" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="712" y="48" width="36" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.30)" stroke-width="0.8"/>
+        <text x="730" y="57" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="804" y="80" fill="#221f1a" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">物理运行时</text>
+        <text x="804" y="100" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">hc-core · events + send</text>
+
+        <!-- L5: writer -->
+        <rect x="928" y="40" width="200" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="928" y="40" width="200" height="76" rx="6" fill="rgba(34,31,26,0.03)" stroke="rgba(34,31,26,0.30)" stroke-width="1"/>
+        <rect x="936" y="48" width="44" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.30)" stroke-width="0.8"/>
+        <text x="958" y="57" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TARGET</text>
+        <text x="1028" y="80" fill="#221f1a" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">论文写作节点</text>
+        <text x="1028" y="100" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">writer (working -&gt; done)</text>
+
+        <!-- ===============================================================
+             LEGEND — horizontal strip at bottom (12px Chinese sans)
+             =============================================================== -->
+        <line x1="32" y1="788" x2="1128" y2="788" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <text x="32" y="808" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">图例</text>
+
+        <rect x="32" y="824" width="14" height="10" rx="2" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1"/>
+        <text x="54" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">核心枢纽 / 关键投递</text>
+
+        <rect x="196" y="820" width="28" height="16" rx="2" fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.22)" stroke-width="1"/>
+        <text x="210" y="831" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ALT</text>
+        <text x="232" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">状态门控</text>
+
+        <line x1="304" y1="828" x2="332" y2="828" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="340" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">CLI REST / 终端通道</text>
+
+        <line x1="484" y1="828" x2="512" y2="828" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="520" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">同步调用</text>
+
+        <line x1="596" y1="828" x2="624" y2="828" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="632" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">同步返回</text>
+
+        <line x1="708" y1="828" x2="736" y2="828" stroke="#575046" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-open)"/>
+        <text x="744" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">异步事件 / SSE</text>
+
+        <line x1="868" y1="828" x2="896" y2="828" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="904" y="833" fill="#575046" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">合并刷新投递</text>
+      </svg>
+    </div>
+
+    <section class="cards" aria-label="架构设计说明">
+      <div class="card">
+        <p class="eyebrow">01 · 统一 CLI 与隧道</p>
+        <div class="card-header">
+          <span class="card-dot link"></span>
+          <h3>自动推送 Thin CLI 与三模隧道</h3>
+        </div>
+        <ul>
+          <li>远端节点由 <code>hc file.write</code> 自动推送单文件 <code>muho</code> Thin CLI，按直连 / <code>ssh -R</code>（TCP 或 Unix Socket）/ <code>hc-relay</code> 自适应访问 Core REST API。</li>
+          <li>统一通过 <code>Bearer $MUHO_NODE_TOKEN</code> 鉴权，服务端不可伪造绑定 <code>(mission_id, from_node)</code> 并附加 <code>[muho_state]</code> 抗压缩页脚。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <p class="eyebrow">02 · 状态门控</p>
+        <div class="card-header">
+          <span class="card-dot accent"></span>
+          <h3>双态安全投递（done / idle）</h3>
+        </div>
+        <ul>
+          <li>实测 <code>hc 0.1.23</code> 的 <code>terminal.send(if)</code> 仅支持 <code>idle | working</code>，而 Codex 回合结束停在 <code>status.state = "done"</code>。</li>
+          <li>按目标串行 FIFO Worker 在 <code>working/blocked</code> 保持排队；捕获 <code>done</code> 后复查 <code>terminal.get</code> 并以无 <code>if</code> 参数发送合并块。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <p class="eyebrow">03 · 可靠性保障</p>
+        <div class="card-header">
+          <span class="card-dot ink"></span>
+          <h3>回执核验与防乒乓熔断</h3>
+        </div>
+        <ul>
+          <li>校验 <code>SendResult.started=true</code> 后方标记 <code>delivered</code>；为 <code>false</code> 则标 <code>unconfirmed</code> 并截取末 20 行屏幕排查弹窗。</li>
+          <li>15 秒清扫兜底防漏事件；单边 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限引导调用 <code>muho ask-human</code>。</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Muho v1.0 · ADR-0006 统一 CLI 与状态感知投递</span>
+      <span>时序图 · 5 条生命线 · 12 条消息 · 1 组 ALT 状态门控</span>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,254 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+@import "@xterm/xterm/css/xterm.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* 1. Porcelain — Herdr / Apple Clean Daylight (Default) */
+:root,
+[data-theme="porcelain"] {
+  --bg-canvas: #f7f7f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f2f4;
+  --bg-subtle: #e7e8ec;
+  --bg-rail: #f3f3f5;
+  --bg-terminal: #14161c;
+  --bg-herdr-pane: #ffffff;
+  --border-hairline: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #8a8a96;
+  --accent: #3b5bdb;
+  --accent-soft: rgba(59, 91, 219, 0.10);
+  --accent-border: rgba(59, 91, 219, 0.34);
+  --accent-fg: #ffffff;
+  --flow-dot: rgba(15, 23, 42, 0.11);
+  --edge-default: rgba(100, 116, 139, 0.38);
+  --edge-lateral: #3b5bdb;
+}
+
+/* 2. Paper — Warm Editorial / Solarized Paper */
+[data-theme="paper"] {
+  --bg-canvas: #f4f1ea;
+  --bg-surface: #fbf9f4;
+  --bg-elevated: #ece7dc;
+  --bg-subtle: #e2dcd0;
+  --bg-rail: #efeae0;
+  --bg-terminal: #1b1815;
+  --bg-herdr-pane: #fcfaf5;
+  --border-hairline: rgba(45, 38, 28, 0.09);
+  --border-strong: rgba(45, 38, 28, 0.18);
+  --text-primary: #221f1a;
+  --text-secondary: #665e53;
+  --text-muted: #8d8476;
+  --accent: #1f7a68;
+  --accent-soft: rgba(31, 122, 104, 0.12);
+  --accent-border: rgba(31, 122, 104, 0.38);
+  --accent-fg: #ffffff;
+  --flow-dot: rgba(45, 38, 28, 0.13);
+  --edge-default: rgba(102, 94, 83, 0.38);
+  --edge-lateral: #1f7a68;
+}
+
+/* 3. Obsidian — Linear Near-Black */
+[data-theme="obsidian"] {
+  --bg-canvas: #090a0d;
+  --bg-surface: #111318;
+  --bg-elevated: #181b22;
+  --bg-subtle: #20242e;
+  --bg-rail: #0d0e12;
+  --bg-terminal: #0c0e13;
+  --bg-herdr-pane: #0c0e13;
+  --border-hairline: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f2f3f5;
+  --text-secondary: #9aa0a8;
+  --text-muted: #666c75;
+  --accent: #6366f1;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-border: rgba(99, 102, 241, 0.42);
+  --accent-fg: #ffffff;
+  --flow-dot: rgba(255, 255, 255, 0.075);
+  --edge-default: rgba(161, 168, 180, 0.38);
+  --edge-lateral: #818cf8;
+}
+
+/* 4. Espresso — Conductor / Ghostty Warm Dark */
+[data-theme="espresso"] {
+  --bg-canvas: #13100f;
+  --bg-surface: #1b1715;
+  --bg-elevated: #241f1c;
+  --bg-subtle: #2e2723;
+  --bg-rail: #0f0d0c;
+  --bg-terminal: #14110f;
+  --bg-herdr-pane: #14110f;
+  --border-hairline: rgba(255, 245, 235, 0.08);
+  --border-strong: rgba(255, 245, 235, 0.16);
+  --text-primary: #eee8e2;
+  --text-secondary: #a89d94;
+  --text-muted: #766c63;
+  --accent: #d99352;
+  --accent-soft: rgba(217, 147, 82, 0.16);
+  --accent-border: rgba(217, 147, 82, 0.45);
+  --accent-fg: #140f0c;
+  --flow-dot: rgba(255, 240, 224, 0.08);
+  --edge-default: rgba(186, 171, 158, 0.36);
+  --edge-lateral: #e0a469;
+}
+
+/* 5. Nordic — Orca / Nord Cool Slate */
+[data-theme="nordic"] {
+  --bg-canvas: #11161f;
+  --bg-surface: #181f2b;
+  --bg-elevated: #202938;
+  --bg-subtle: #283447;
+  --bg-rail: #0d121a;
+  --bg-terminal: #101620;
+  --bg-herdr-pane: #101620;
+  --border-hairline: rgba(203, 213, 225, 0.09);
+  --border-strong: rgba(203, 213, 225, 0.18);
+  --text-primary: #e6edf5;
+  --text-secondary: #8f9fb5;
+  --text-muted: #60728a;
+  --accent: #56b6c2;
+  --accent-soft: rgba(86, 182, 194, 0.16);
+  --accent-border: rgba(86, 182, 194, 0.44);
+  --accent-fg: #0b1118;
+  --flow-dot: rgba(203, 213, 225, 0.085);
+  --edge-default: rgba(143, 159, 181, 0.38);
+  --edge-lateral: #56b6c2;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.font-mono-code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Surface & accent utilities */
+.bg-canvas { background-color: var(--bg-canvas); }
+.bg-surface { background-color: var(--bg-surface); }
+.bg-elevated { background-color: var(--bg-elevated); }
+.bg-subtle { background-color: var(--bg-subtle); }
+.bg-rail { background-color: var(--bg-rail); }
+.bg-terminal { background-color: var(--bg-terminal); }
+.bg-herdr-pane { background-color: var(--bg-herdr-pane); }
+.border-hairline { border-color: var(--border-hairline); }
+.border-strong { border-color: var(--border-strong); }
+.text-primary { color: var(--text-primary); }
+.text-secondary { color: var(--text-secondary); }
+.text-muted { color: var(--text-muted); }
+
+.bg-accent { background-color: var(--accent); color: var(--accent-fg); }
+.bg-accent-soft { background-color: var(--accent-soft); }
+.text-accent { color: var(--accent); }
+.border-accent { border-color: var(--accent-border); }
+
+/* Thin crisp scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 140, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 140, 0.42);
+}
+
+/* React Flow polish */
+.react-flow__pane {
+  cursor: grab;
+}
+.react-flow__pane:active {
+  cursor: grabbing;
+}
+.react-flow__controls {
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14) !important;
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: transparent !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
+  color: var(--text-secondary) !important;
+  fill: var(--text-secondary) !important;
+  width: 26px !important;
+  height: 26px !important;
+}
+.react-flow__controls-button:hover {
+  background: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+}
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
+}
+.react-flow__attribution {
+  display: none !important;
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.8;
+  }
+  70% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.status-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: pulseRing 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+}
+
+/* xterm.js Herdr-style crisp terminal surface */
+.herdr-xterm-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background-color: var(--bg-herdr-pane);
+}
+
+.herdr-xterm-host .xterm {
+  height: 100%;
+  padding: 14px 18px 12px 18px;
+}
+
+.herdr-xterm-host .xterm-viewport {
+  background-color: transparent !important;
+  overflow-y: auto !important;
+}
+
+.herdr-xterm-host .xterm-screen {
+  width: 100% !important;
+}

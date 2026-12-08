@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muho v1.0 · 六态节点 Reconcile 状态机</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Serif+SC:wght@400&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f4f1ea;
+      --color-paper-2:     #ece7dc;
+      --color-ink:         #221f1a;
+      --color-ink-strong:  #111111;
+      --color-muted:       #575046;
+      --color-soft:        #5e564b;
+      --color-rule:        rgba(34,31,26,0.12);
+      --color-rule-solid:  #c9c1b4;
+      --color-accent:      #1b6b5b;
+      --color-accent-tint: rgba(27,107,91,0.09);
+      --color-link:        #2c528c;
+      --font-sans:         'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:        'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-mono:         'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+    }
+
+    .container { max-width: 1220px; margin: 0 auto; }
+    .header { margin-bottom: 2.25rem; }
+    .header-eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: var(--color-muted);
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 2.8vw + 0.9rem, 2.4rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 0.6rem;
+    }
+    .subtitle {
+      font-size: 0.96rem;
+      line-height: 1.65;
+      color: var(--color-muted);
+      max-width: 72ch;
+    }
+
+    .diagram-container {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--color-paper-2);
+      border-radius: 8px;
+      border: 1px solid var(--color-rule);
+      padding: 1.5rem;
+    }
+    svg { width: 100%; min-width: 1168px; display: block; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.85fr;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+    .card .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.875rem;
+      padding-bottom: 0.875rem;
+      border-bottom: 1px solid rgba(34,31,26,0.08);
+    }
+    .card-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .card-dot.accent { background: var(--color-accent); }
+    .card-dot.ink { background: var(--color-ink); }
+    .card-dot.muted { background: var(--color-muted); }
+    .card h3 { font-size: 0.9rem; font-weight: 600; letter-spacing: -0.005em; }
+    .card p, .card ul { color: var(--color-muted); font-size: 0.82rem; line-height: 1.65; list-style: none; }
+    .card li { margin-bottom: 0.3rem; padding-left: 0.875rem; position: relative; }
+    .card li::before { content: '—'; position: absolute; left: 0; color: rgba(34,31,26,0.28); font-size: 0.75rem; }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid rgba(34,31,26,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <p class="header-eyebrow">状态机 · Muho v1.0</p>
+      <h1>六态拓扑 Reconciler 生命周期状态机</h1>
+      <p class="subtitle">所有受管节点最终向 synced (已对齐) 收敛：热元数据漂移通过 terminal.label 零重启对齐，远端宿主机失联或 SSH 过期独立进入 machine_offline 而绝不误标为 stopped，游离终端必须由用户显式选择收编回 yaml 或人工终止。</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1168 656" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="muho-reconcile-title muho-reconcile-desc">
+        <title id="muho-reconcile-title">Muho v1.0 六态节点 Reconcile 生命周期状态机</title>
+        <desc id="muho-reconcile-desc">展示 Muho 节点从 missing 待创建收敛至 synced 已对齐，并在 drifted 配置漂移、stopped 已退出、machine_offline 机器离线与 orphaned 游离终端之间安全流转的状态机图。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#575046"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b6b5b"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2c528c"/>
+          </marker>
+        </defs>
+
+        <!-- Clean warm paper background -->
+        <rect width="100%" height="100%" fill="#f4f1ea"/>
+
+        <!-- TRANSITIONS (drawn first; orthogonal only, zero crossings) -->
+        <!-- 1. Start -> missing -->
+        <line x1="42" y1="272" x2="136" y2="272" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 2. missing -> synced (primary convergence, accent) -->
+        <line x1="340" y1="272" x2="496" y2="272" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- 3. synced -> drifted -->
+        <line x1="528" y1="240" x2="528" y2="132" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 4. drifted -> synced (热更新标签, accent) -->
+        <line x1="612" y1="132" x2="612" y2="240" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- 5. drifted -> synced (冷重启, dashed) -->
+        <line x1="712" y1="132" x2="712" y2="240" stroke="#575046" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- 6. synced -> stopped -->
+        <line x1="748" y1="276" x2="924" y2="276" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 7. stopped -> synced (一键 --resume) -->
+        <line x1="924" y1="316" x2="748" y2="316" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 8. synced -> machine_offline -->
+        <line x1="572" y1="352" x2="572" y2="460" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 9. machine_offline -> synced (hc machine login) -->
+        <line x1="672" y1="460" x2="672" y2="352" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 10. synced -> orphaned (yaml 移除, dashed orthogonal elbow) -->
+        <path d="M 496,308 H 396 Q 388,308 388,316 V 480 Q 388,488 380,488 H 340"
+              fill="none" stroke="#575046" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- 11. orphaned -> synced (收编回 yaml, orthogonal elbow) -->
+        <path d="M 340,528 H 416 Q 424,528 424,520 V 344 Q 424,336 432,336 H 496"
+              fill="none" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 12. orphaned -> End (人工终止) -->
+        <line x1="136" y1="512" x2="44" y2="512" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+        <!-- TRANSITION LABELS (opaque #f4f1ea masks, >=8px clear of strokes & boxes; >=12px sans for Chinese) -->
+        <!-- 1. 声明配置 -->
+        <rect x="56" y="248" width="64" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="88" y="260" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">声明配置</text>
+
+        <!-- 2. terminal.run 创建 -->
+        <rect x="352" y="248" width="132" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="418" y="260" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">terminal.run 创建</text>
+
+        <!-- 3. 配置差异 -->
+        <rect x="456" y="180" width="64" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="488" y="192" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">配置差异</text>
+
+        <!-- 4. 热更新标签 -->
+        <rect x="620" y="156" width="76" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="658" y="168" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">热更新标签</text>
+
+        <!-- 5. 确认冷重启 -->
+        <rect x="720" y="196" width="76" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="758" y="208" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">确认冷重启</text>
+
+        <!-- 6. 进程退出 [在线] -->
+        <rect x="780" y="252" width="112" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="836" y="264" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">进程退出 [在线]</text>
+
+        <!-- 7. 一键 --resume -->
+        <rect x="784" y="324" width="108" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="838" y="336" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">一键 --resume</text>
+
+        <!-- 8. SSH 过期 / 失联 -->
+        <rect x="448" y="400" width="116" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="506" y="412" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">SSH 过期 / 失联</text>
+
+        <!-- 9. hc machine login (pure Latin command in Geist Mono) -->
+        <rect x="680" y="400" width="112" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="736" y="411" fill="#2c528c" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">hc machine login</text>
+
+        <!-- 10. yaml 移除 -->
+        <rect x="304" y="388" width="76" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="342" y="400" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">yaml 移除</text>
+
+        <!-- 11. 收编回 yaml -->
+        <rect x="348" y="536" width="88" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="392" y="548" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">收编回 yaml</text>
+
+        <!-- 12. 人工终止 -->
+        <rect x="56" y="488" width="64" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="88" y="500" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">人工终止</text>
+
+        <!-- START & END MARKERS -->
+        <!-- Start dot (filled ink) -->
+        <circle cx="36" cy="272" r="6" fill="#221f1a"/>
+        <!-- End ring dot (outer r=8, inner r=5) -->
+        <circle cx="36" cy="512" r="8" fill="none" stroke="#221f1a" stroke-width="1"/>
+        <circle cx="36" cy="512" r="5" fill="#221f1a"/>
+
+        <!-- STATES (6 rounded-8 boxes; opaque #f4f1ea mask under every state) -->
+        <!-- State 1: missing (待创建) -->
+        <rect x="136" y="224" width="204" height="96" rx="8" fill="#f4f1ea"/>
+        <rect x="136" y="224" width="204" height="96" rx="8" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="144" y="232" width="40" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="164" y="241" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+        <text x="238" y="268" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">missing (待创建)</text>
+        <text x="238" y="288" fill="#575046" font-size="12" font-weight="400"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">声明存在 · 终端未创建</text>
+        <text x="238" y="306" fill="#5e564b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">parent -&gt; child order</text>
+
+        <!-- State 2: synced (已对齐 · FOCAL — accent #1b6b5b) -->
+        <rect x="496" y="240" width="252" height="112" rx="8" fill="#f4f1ea"/>
+        <rect x="496" y="240" width="252" height="112" rx="8" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1.4"/>
+        <rect x="504" y="248" width="44" height="12" rx="2" fill="transparent" stroke="rgba(27,107,91,0.50)" stroke-width="0.8"/>
+        <text x="526" y="257" fill="#1b6b5b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">FOCAL</text>
+        <text x="622" y="288" fill="#221f1a" font-size="15" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">synced (已对齐)</text>
+        <text x="622" y="310" fill="#575046" font-size="12" font-weight="400"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">期望拓扑与活终端坐标标签一致</text>
+        <text x="622" y="330" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">delivery &amp; mirrors active</text>
+
+        <!-- State 3: drifted (配置漂移) -->
+        <rect x="496" y="36" width="252" height="96" rx="8" fill="#f4f1ea"/>
+        <rect x="496" y="36" width="252" height="96" rx="8" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="504" y="44" width="40" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="524" y="53" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+        <text x="622" y="80" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">drifted (配置漂移)</text>
+        <text x="622" y="100" fill="#575046" font-size="12" font-weight="400"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">热变更零重启 · 冷变更确认重启</text>
+        <text x="622" y="118" fill="#5e564b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">terminal.label vs cold restart</text>
+
+        <!-- State 4: stopped (已退出) -->
+        <rect x="924" y="248" width="216" height="96" rx="8" fill="#f4f1ea"/>
+        <rect x="924" y="248" width="216" height="96" rx="8" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <rect x="932" y="256" width="40" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.45)" stroke-width="0.8"/>
+        <text x="952" y="265" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STATE</text>
+        <text x="1032" y="292" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">stopped (已退出)</text>
+        <text x="1032" y="312" fill="#575046" font-size="12" font-weight="400"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">终端退出 · 宿主机在线</text>
+        <text x="1032" y="330" fill="#5e564b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">keeps hc_address &amp; session_id</text>
+
+        <!-- State 5: machine_offline (机器离线) -->
+        <rect x="492" y="460" width="264" height="100" rx="8" fill="#f4f1ea"/>
+        <rect x="492" y="460" width="264" height="100" rx="8" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1.2"/>
+        <rect x="500" y="468" width="52" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.45)" stroke-width="0.8"/>
+        <text x="526" y="477" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PAUSED</text>
+        <text x="624" y="504" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">machine_offline (机器离线)</text>
+        <text x="624" y="526" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">暂停投递与镜像 · 绝不标为 stopped</text>
+        <text x="624" y="544" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">needs_login -&gt; Priority Inbox</text>
+
+        <!-- State 6: orphaned (游离终端) -->
+        <rect x="136" y="460" width="204" height="100" rx="8" fill="#f4f1ea"/>
+        <rect x="136" y="460" width="204" height="100" rx="8" fill="rgba(34,31,26,0.02)" stroke="#575046" stroke-width="1" stroke-dasharray="4,3"/>
+        <rect x="144" y="468" width="52" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.45)" stroke-width="0.8"/>
+        <text x="170" y="477" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">ORPHAN</text>
+        <text x="238" y="504" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">orphaned (游离终端)</text>
+        <text x="238" y="526" fill="#575046" font-size="12" font-weight="400"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">yaml 已删 · 绝不静默误杀</text>
+        <text x="238" y="544" fill="#5e564b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">muho.mission live terminal</text>
+
+        <!-- LEGEND STRIP (12px Chinese sans) -->
+        <line x1="24" y1="588" x2="1144" y2="588" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <text x="24" y="610" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">图例</text>
+
+        <rect x="24" y="626" width="14" height="10" rx="2" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1"/>
+        <text x="44" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">稳态焦点</text>
+
+        <rect x="128" y="626" width="14" height="10" rx="2" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <text x="148" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">常规调谐态</text>
+
+        <rect x="248" y="626" width="14" height="10" rx="2" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <text x="268" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">宿主机暂停态</text>
+
+        <rect x="380" y="626" width="14" height="10" rx="2" fill="rgba(34,31,26,0.02)" stroke="#575046" stroke-width="1" stroke-dasharray="3,2"/>
+        <text x="400" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">未纳管游离态</text>
+
+        <line x1="516" y1="631" x2="544" y2="631" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="552" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">零重启对齐 / 创建</text>
+
+        <line x1="696" y1="631" x2="724" y2="631" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="732" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">恢复 / 收编动作</text>
+
+        <line x1="864" y1="631" x2="892" y2="631" stroke="#575046" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="900" y="635" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">冷重启 / 配置移除</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <p class="eyebrow">热更新 vs 冷重启</p>
+        <div class="card-header"><span class="card-dot accent"></span><h3>区分元数据漂移与运行时变更</h3></div>
+        <p>修改 parent、space、tag 等逻辑元数据时调用 hc terminal.label 原地热更新，活终端不丢上下文；修改 workspace 或 model 等冷变更则先提示漂移，经人工确认后再执行重启重建。</p>
+      </div>
+      <div class="card">
+        <p class="eyebrow">跨机容错隔离</p>
+        <div class="card-header"><span class="card-dot ink"></span><h3>宿主机离线绝不误判为 stopped</h3></div>
+        <ul>
+          <li>hc machine.list() 报告 needs_login / unreachable 进入 machine_offline</li>
+          <li>立即暂停该机节点的 FIFO 投递与会话增量镜像</li>
+          <li>向 Priority Inbox 推送 hc machine login 卡片，恢复后自动重连隧道</li>
+        </ul>
+      </div>
+      <div class="card">
+        <p class="eyebrow">游离终端保护</p>
+        <div class="card-header"><span class="card-dot muted"></span><h3>收编或终止，杜绝静默误杀</h3></div>
+        <p>带 muho.mission 标签的活终端若从 mission.yaml 移除，进入 orphaned 状态而非后台自动清理，由操作者显式决定【收编回 yaml】或【人工终止】。</p>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>muho v1.0 · 六态节点 reconcile 状态机</span>
+      <span>docs/architecture/02-hc-bridge-and-reconcile.md</span>
+    </div>
+  </div>
+</body>
+</html>

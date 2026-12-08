@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muho v1.0 · 领域模型与 SQLite ER 关系</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Serif+SC:wght@400&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f4f1ea;
+      --color-paper-2:     #ece7dc;
+      --color-ink:         #221f1a;
+      --color-ink-strong:  #111111;
+      --color-muted:       #575046;
+      --color-soft:        #5e564b;
+      --color-rule:        rgba(34,31,26,0.12);
+      --color-rule-solid:  #c9c1b4;
+      --color-accent:      #1b6b5b;
+      --color-accent-tint: rgba(27,107,91,0.09);
+      --color-link:        #2c528c;
+      --font-sans:         'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:        'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-mono:         'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+    }
+
+    .container { max-width: 1248px; margin: 0 auto; }
+    .header { margin-bottom: 2.25rem; }
+    .header-eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: var(--color-muted);
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 2.8vw + 0.9rem, 2.4rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 0.6rem;
+    }
+    .subtitle {
+      font-size: 0.96rem;
+      line-height: 1.65;
+      color: var(--color-muted);
+      max-width: 72ch;
+    }
+
+    .diagram-container {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--color-paper-2);
+      border-radius: 8px;
+      border: 1px solid var(--color-rule);
+      padding: 1.5rem;
+    }
+    svg { width: 100%; min-width: 1200px; display: block; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.85fr;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+    .card .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.875rem;
+      padding-bottom: 0.875rem;
+      border-bottom: 1px solid rgba(34,31,26,0.08);
+    }
+    .card-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .card-dot.accent { background: var(--color-accent); }
+    .card-dot.ink { background: var(--color-ink); }
+    .card-dot.muted { background: var(--color-muted); }
+    .card h3 { font-size: 0.9rem; font-weight: 600; letter-spacing: -0.005em; }
+    .card p, .card ul { color: var(--color-muted); font-size: 0.82rem; line-height: 1.65; list-style: none; }
+    .card li { margin-bottom: 0.3rem; padding-left: 0.875rem; position: relative; }
+    .card li::before { content: '—'; position: absolute; left: 0; color: rgba(34,31,26,0.28); font-size: 0.75rem; }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid rgba(34,31,26,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <p class="header-eyebrow">领域与数据模型 · Muho v1.0</p>
+      <h1>核心领域实体与 SQLite WAL 关系 Schema</h1>
+      <p class="subtitle">muho.db 中的 8 张核心 Drizzle 表。missions 作为聚合根串联节点树、共享看板与只追加审计账本；nodes 通过自引用外键 parent_id 形成跨机节点树，并与 hc_address 严格 1:1 绑定、与原生智能体 session_id 0..1 绑定。</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1200 772" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="muho-er-title muho-er-desc">
+        <title id="muho-er-title">Muho v1.0 领域实体与 SQLite WAL 数据关系图</title>
+        <desc id="muho-er-desc">展示 Muho v1.0 的 8 张 SQLite 核心表关系：missions 聚合根拥有 kanban_cards、events 与自引用节点树 nodes，nodes 分别关联 messages、subscriptions、inbox_items 与 session_mirrors。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#575046"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b6b5b"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2c528c"/>
+          </marker>
+        </defs>
+
+        <!-- Clean warm paper background -->
+        <rect width="100%" height="100%" fill="#f4f1ea"/>
+
+        <!-- RELATIONSHIP LINES (drawn first, orthogonal only, zero crossings) -->
+        <!-- 1. missions (top) -- kanban_cards (bottom): 1 : N -->
+        <line x1="152" y1="284" x2="152" y2="220" stroke="#575046" stroke-width="1.2"/>
+        <!-- 2. missions (bottom) -- events (top): 1 : N -->
+        <line x1="152" y1="436" x2="152" y2="500" stroke="#575046" stroke-width="1.2"/>
+        <!-- 3. missions (right) -- nodes (left): 1 : 0..N (primary, accent) -->
+        <line x1="276" y1="360" x2="428" y2="360" stroke="#1b6b5b" stroke-width="1.4"/>
+        <!-- 4. kanban_cards -- nodes (dashed optional assignee_node) -->
+        <path d="M 276,168 H 336 Q 344,168 344,176 V 256 Q 344,264 352,264 H 428"
+              fill="none" stroke="#575046" stroke-width="1" stroke-dasharray="4,3"/>
+        <!-- 5. events -- nodes (dashed optional actor_node) -->
+        <path d="M 276,564 H 336 Q 344,564 344,556 V 452 Q 344,444 352,444 H 428"
+              fill="none" stroke="#575046" stroke-width="1" stroke-dasharray="4,3"/>
+        <!-- 6. nodes self-FK parent_id loop above nodes (accent) -->
+        <path d="M 528,196 V 132 Q 528,124 536,124 H 628 Q 636,124 636,132 V 196"
+              fill="none" stroke="#1b6b5b" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+        <!-- 7. nodes -- messages (1 : N) -->
+        <path d="M 736,244 H 784 Q 792,244 792,236 V 128 Q 792,120 800,120 H 896"
+              fill="none" stroke="#575046" stroke-width="1.2"/>
+        <!-- 8. nodes -- subscriptions (1 : N) -->
+        <line x1="736" y1="292" x2="896" y2="292" stroke="#575046" stroke-width="1.2"/>
+        <!-- 9. nodes -- inbox_items (1 : N) -->
+        <line x1="736" y1="396" x2="896" y2="396" stroke="#575046" stroke-width="1.2"/>
+        <!-- 10. nodes -- session_mirrors (1 : 0..1) -->
+        <path d="M 736,444 H 784 Q 792,444 792,452 V 592 Q 792,600 800,600 H 896"
+              fill="none" stroke="#2c528c" stroke-width="1.2"/>
+
+        <!-- RELATIONSHIP & CARDINALITY LABELS (opaque #f4f1ea masks, >=8px clear of strokes & boxes) -->
+        <!-- 1. missions -- kanban_cards -->
+        <rect x="124" y="264" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="134" y="273" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="124" y="228" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="134" y="237" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+        <rect x="160" y="244" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="190" y="256" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">共享看板</text>
+
+        <!-- 2. missions -- events -->
+        <rect x="124" y="444" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="134" y="453" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="124" y="480" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="134" y="489" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+        <rect x="160" y="460" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="190" y="472" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">审计账本</text>
+
+        <!-- 3. missions -- nodes -->
+        <rect x="312" y="336" width="80" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="352" y="348" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">1:N 节点树</text>
+        <rect x="284" y="368" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="294" y="377" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="388" y="368" width="32" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="404" y="377" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">0..N</text>
+
+        <!-- 4. kanban_cards -- nodes (dashed) -->
+        <rect x="284" y="148" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="294" y="157" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+        <rect x="388" y="272" width="32" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="404" y="281" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">0..1</text>
+        <rect x="352" y="208" width="52" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="378" y="220" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">负责人</text>
+
+        <!-- 5. events -- nodes (dashed) -->
+        <rect x="284" y="572" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="294" y="581" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+        <rect x="388" y="424" width="32" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="404" y="433" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">0..1</text>
+        <rect x="352" y="492" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="382" y="504" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">触发节点</text>
+
+        <!-- 6. nodes self-FK parent_id -->
+        <rect x="496" y="100" width="172" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="582" y="112" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">节点自引用树 (parent_id)</text>
+        <rect x="488" y="172" width="32" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="504" y="181" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">0..1</text>
+        <rect x="644" y="172" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="654" y="181" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+
+        <!-- 7. nodes -- messages -->
+        <rect x="744" y="252" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="754" y="261" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="868" y="128" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="878" y="137" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+        <rect x="812" y="96" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="842" y="108" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">收发消息</text>
+
+        <!-- 8. nodes -- subscriptions -->
+        <rect x="784" y="268" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="814" y="280" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">父子订阅</text>
+        <rect x="744" y="300" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="754" y="309" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="868" y="300" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="878" y="309" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+
+        <!-- 9. nodes -- inbox_items -->
+        <rect x="784" y="372" width="60" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="814" y="384" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">人工介入</text>
+        <rect x="744" y="404" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="754" y="413" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="868" y="404" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="878" y="413" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">N</text>
+
+        <!-- 10. nodes -- session_mirrors -->
+        <rect x="744" y="452" width="20" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="754" y="461" fill="#2c528c" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">1</text>
+        <rect x="856" y="608" width="32" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="872" y="617" fill="#2c528c" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" font-weight="600">0..1</text>
+        <rect x="796" y="576" width="96" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="844" y="588" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">行偏移增量镜像</text>
+
+        <!-- ENTITIES (8 tables — exact ER budget; 48px headers with 12px Chinese semantic subtitles) -->
+        <!-- Entity 1: kanban_cards (Left Top) -->
+        <rect x="32" y="48" width="244" height="172" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="48" width="244" height="172" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="32" y="48" width="244" height="48" rx="6" fill="rgba(34,31,26,0.04)" stroke="none"/>
+        <rect x="32" y="88" width="244" height="8" fill="rgba(34,31,26,0.04)"/>
+        <line x1="32" y1="96" x2="276" y2="96" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="44" y="66" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">共享看板 · 乐观锁</text>
+        <text x="44" y="86" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">kanban_cards</text>
+        <text x="44" y="116" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="264" y="116" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="44" y="136" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ mission_id</text>
+        <text x="264" y="136" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="44" y="156" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ assignee_node</text>
+        <text x="264" y="156" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk?</text>
+        <text x="44" y="176" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">title · status · priority</text>
+        <text x="264" y="176" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">enum</text>
+        <text x="44" y="196" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">fields · artifacts · version</text>
+        <text x="44" y="212" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">shared/kanban/cards/*.yaml</text>
+
+        <!-- Entity 2: missions (Left Middle — FOCAL AGGREGATE ROOT) -->
+        <rect x="32" y="284" width="244" height="152" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="284" width="244" height="152" rx="6" fill="rgba(27,107,91,0.06)" stroke="#1b6b5b" stroke-width="1.2"/>
+        <rect x="32" y="284" width="244" height="48" rx="6" fill="rgba(27,107,91,0.12)" stroke="none"/>
+        <rect x="32" y="324" width="244" height="8" fill="rgba(27,107,91,0.12)"/>
+        <line x1="32" y1="332" x2="276" y2="332" stroke="rgba(27,107,91,0.40)" stroke-width="1"/>
+        <text x="44" y="302" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">聚合根 · 任务空间</text>
+        <text x="44" y="322" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">missions</text>
+        <text x="44" y="352" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="264" y="352" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text · pk</text>
+        <text x="44" y="372" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">name</text>
+        <text x="264" y="372" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="44" y="392" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">root_path</text>
+        <text x="264" y="392" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">path</text>
+        <text x="44" y="412" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">status</text>
+        <text x="264" y="412" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">enum</text>
+        <text x="44" y="428" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">created_at · updated_at</text>
+
+        <!-- Entity 3: events (Left Bottom) -->
+        <rect x="32" y="500" width="244" height="156" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="500" width="244" height="156" rx="6" fill="rgba(34,31,26,0.04)" stroke="#575046" stroke-width="1"/>
+        <rect x="32" y="500" width="244" height="48" rx="6" fill="rgba(34,31,26,0.06)" stroke="none"/>
+        <rect x="32" y="540" width="244" height="8" fill="rgba(34,31,26,0.06)"/>
+        <line x1="32" y1="548" x2="276" y2="548" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="44" y="518" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">只追加审计账本</text>
+        <text x="44" y="538" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">events</text>
+        <text x="44" y="568" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="264" y="568" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="44" y="588" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ mission_id</text>
+        <text x="264" y="588" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="44" y="608" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ actor / target_node</text>
+        <text x="264" y="608" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk?</text>
+        <text x="44" y="628" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">ts · kind · payload_json</text>
+        <text x="44" y="646" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">dual-write -> events.jsonl</text>
+
+        <!-- Entity 4: nodes (Center — Core Node Tree Hub) -->
+        <rect x="428" y="196" width="308" height="292" rx="6" fill="#f4f1ea"/>
+        <rect x="428" y="196" width="308" height="292" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1.2"/>
+        <rect x="428" y="196" width="308" height="48" rx="6" fill="rgba(34,31,26,0.05)" stroke="none"/>
+        <rect x="428" y="236" width="308" height="8" fill="rgba(34,31,26,0.05)"/>
+        <line x1="428" y1="244" x2="736" y2="244" stroke="rgba(34,31,26,0.22)" stroke-width="1"/>
+        <text x="440" y="214" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">跨机节点树 · 1:1 窗口绑定</text>
+        <text x="440" y="234" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">nodes</text>
+        <text x="440" y="264" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># (mission_id, id)</text>
+        <text x="724" y="264" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">uq · pk</text>
+        <text x="440" y="284" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ mission_id</text>
+        <text x="724" y="284" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="440" y="304" fill="#1b6b5b" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace" font-weight="600">→ parent_id</text>
+        <text x="724" y="304" fill="#1b6b5b" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">self-fk?</text>
+        <text x="440" y="324" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">hc_address</text>
+        <text x="724" y="324" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">1:1 hc</text>
+        <text x="440" y="344" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">hc_machine · space · tag</text>
+        <text x="724" y="344" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">coord</text>
+        <text x="440" y="364" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">effective_workspace_path</text>
+        <text x="724" y="364" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">wt/inh</text>
+        <text x="440" y="384" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">client · session_id</text>
+        <text x="724" y="384" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">0..1 agt</text>
+        <text x="440" y="404" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">reconcile_state</text>
+        <text x="724" y="404" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">6-state</text>
+        <text x="440" y="424" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">hc_status</text>
+        <text x="724" y="424" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">idle|working|done|blocked|error</text>
+        <text x="440" y="444" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">last_turn · base/last_tree_ref</text>
+        <text x="724" y="444" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">diff</text>
+        <text x="440" y="468" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">isolation · inherit_from · rollout_path</text>
+
+        <!-- Entity 5: messages (Right Row 1) -->
+        <rect x="896" y="48" width="272" height="152" rx="6" fill="#f4f1ea"/>
+        <rect x="896" y="48" width="272" height="152" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="896" y="48" width="272" height="48" rx="6" fill="rgba(34,31,26,0.04)" stroke="none"/>
+        <rect x="896" y="88" width="272" height="8" fill="rgba(34,31,26,0.04)"/>
+        <line x1="896" y1="96" x2="1168" y2="96" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="908" y="66" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">异步 FIFO 投递队列</text>
+        <text x="908" y="86" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">messages</text>
+        <text x="908" y="116" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="1156" y="116" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="908" y="136" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ mission · from / to_node</text>
+        <text x="1156" y="136" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="908" y="156" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">delivery_mode</text>
+        <text x="1156" y="156" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">queued|steer</text>
+        <text x="908" y="176" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">status · target_turn</text>
+        <text x="1156" y="176" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">enum</text>
+        <text x="908" y="192" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">idx(mission_id, to_node, status)</text>
+
+        <!-- Entity 6: subscriptions (Right Row 2) -->
+        <rect x="896" y="220" width="272" height="132" rx="6" fill="#f4f1ea"/>
+        <rect x="896" y="220" width="272" height="132" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="896" y="220" width="272" height="48" rx="6" fill="rgba(34,31,26,0.04)" stroke="none"/>
+        <rect x="896" y="260" width="272" height="8" fill="rgba(34,31,26,0.04)"/>
+        <line x1="896" y1="268" x2="1168" y2="268" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="908" y="238" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">委托自动订阅与看门狗</text>
+        <text x="908" y="258" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">subscriptions</text>
+        <text x="908" y="288" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="1156" y="288" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="908" y="308" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ parent / child_node</text>
+        <text x="1156" y="308" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="908" y="328" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">events_json · active</text>
+        <text x="1156" y="328" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">bool</text>
+        <text x="908" y="344" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">auto-created by muho_delegate</text>
+
+        <!-- Entity 7: inbox_items (Right Row 3) -->
+        <rect x="896" y="372" width="272" height="152" rx="6" fill="#f4f1ea"/>
+        <rect x="896" y="372" width="272" height="152" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="896" y="372" width="272" height="48" rx="6" fill="rgba(34,31,26,0.04)" stroke="none"/>
+        <rect x="896" y="412" width="272" height="8" fill="rgba(34,31,26,0.04)"/>
+        <line x1="896" y1="420" x2="1168" y2="420" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="908" y="390" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">优先级收件箱驱动源</text>
+        <text x="908" y="410" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">inbox_items</text>
+        <text x="908" y="440" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># id</text>
+        <text x="1156" y="440" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="908" y="460" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">→ mission_id · node_id</text>
+        <text x="1156" y="460" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">fk</text>
+        <text x="908" y="480" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">kind</text>
+        <text x="1156" y="480" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">5-enum</text>
+        <text x="908" y="500" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">status · resolution_text</text>
+        <text x="1156" y="500" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">open|res</text>
+        <text x="908" y="516" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">human | dialog | err | offline | drift</text>
+
+        <!-- Entity 8: session_mirrors (Right Row 4) -->
+        <rect x="896" y="544" width="272" height="132" rx="6" fill="#f4f1ea"/>
+        <rect x="896" y="544" width="272" height="132" rx="6" fill="rgba(34,31,26,0.04)" stroke="#575046" stroke-width="1"/>
+        <rect x="896" y="544" width="272" height="48" rx="6" fill="rgba(34,31,26,0.06)" stroke="none"/>
+        <rect x="896" y="584" width="272" height="8" fill="rgba(34,31,26,0.06)"/>
+        <line x1="896" y1="592" x2="1168" y2="592" stroke="rgba(34,31,26,0.18)" stroke-width="1"/>
+        <text x="908" y="562" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">行偏移增量会话镜像</text>
+        <text x="908" y="582" fill="#221f1a" font-size="13" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace">session_mirrors</text>
+        <text x="908" y="612" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace"># (mission_id, node_id)</text>
+        <text x="1156" y="612" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">pk · fk</text>
+        <text x="908" y="632" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">machine · remote_path</text>
+        <text x="1156" y="632" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">text</text>
+        <text x="908" y="652" fill="#221f1a" font-size="9.5" font-family="'Geist Mono', ui-monospace, monospace">session_id · line_offset</text>
+        <text x="1156" y="652" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">1-based</text>
+        <text x="908" y="668" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace">sessions/&lt;session_id&gt;.jsonl</text>
+
+        <!-- LEGEND STRIP (12px Chinese sans) -->
+        <line x1="32" y1="700" x2="1168" y2="700" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <text x="32" y="722" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">图例</text>
+
+        <rect x="32" y="738" width="14" height="10" rx="2" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1"/>
+        <text x="52" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">聚合根</text>
+
+        <rect x="116" y="738" width="14" height="10" rx="2" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <text x="136" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">核心实体</text>
+
+        <rect x="212" y="738" width="14" height="10" rx="2" fill="rgba(34,31,26,0.04)" stroke="#575046" stroke-width="1"/>
+        <text x="232" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">账本 / 游标表</text>
+
+        <text x="344" y="747" fill="#221f1a" font-size="11" font-family="'Geist Mono', ui-monospace, monospace" font-weight="600">#</text>
+        <text x="360" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">主键</text>
+
+        <text x="416" y="747" fill="#221f1a" font-size="11" font-family="'Geist Mono', ui-monospace, monospace" font-weight="600">→</text>
+        <text x="434" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">外键</text>
+
+        <line x1="492" y1="743" x2="520" y2="743" stroke="#1b6b5b" stroke-width="1.4"/>
+        <text x="528" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">归属 / 自引用树</text>
+
+        <line x1="652" y1="743" x2="680" y2="743" stroke="#575046" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="688" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">可选节点引用</text>
+
+        <text x="796" y="747" fill="#575046" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" font-weight="600">1 / 0..1 / N</text>
+        <text x="880" y="747" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">基数关系</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <p class="eyebrow">拓扑真值与 1:1 绑定</p>
+        <div class="card-header"><span class="card-dot accent"></span><h3>节点自引用树 + 原生窗口坐标</h3></div>
+        <p>每个节点严格 1:1 对应一个 hc_address 坐标，智能体节点 0..1 绑定原生 session_id（纯 Terminal 节点为 null）。由于 hc 原生 Terminal.parent 不可变，逻辑父子关系统一以 nodes.parent_id 与可热更新的 muho.parent 标签为唯一真值。</p>
+      </div>
+      <div class="card">
+        <p class="eyebrow">异步协同与并发控制</p>
+        <div class="card-header"><span class="card-dot ink"></span><h3>FIFO 投递队列、订阅看门狗与乐观锁看板</h3></div>
+        <ul>
+          <li>messages 建联合索引 (mission_id, to_node, status) 保障 FIFO 投递</li>
+          <li>subscriptions 由 muho_delegate 自动创建，监控子节点完工/阻塞</li>
+          <li>kanban_cards 以 version 乐观锁映射 1-Card-1-File YAML 文件</li>
+        </ul>
+      </div>
+      <div class="card">
+        <p class="eyebrow">审计双写与断点续传</p>
+        <div class="card-header"><span class="card-dot muted"></span><h3>不可变账本与行偏移增量镜像</h3></div>
+        <p>events 记录全部通信、Reconcile 与批注事件，脱敏后双写至 events.jsonl；session_mirrors 持久化 1-based line_offset，实现跨机原生会话断点续传镜像。</p>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>muho v1.0 · 领域模型与 sqlite wal er 关系</span>
+      <span>docs/architecture/01-domain-and-data.md</span>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,958 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Kanban,
+  Table2,
+  Plus,
+  Columns3,
+  ExternalLink,
+  X,
+  ArrowRight,
+  FileCode2,
+} from 'lucide-react';
+import { KanbanCard, KanbanField, KanbanStatus, Mission } from '../types/muho';
+import {
+  generateKanbanCardYaml,
+  generateKanbanSchemaYaml,
+  nextKanbanCardId,
+  nowTimeStr,
+} from '../utils/missionYaml';
+import { StatusDot } from './StatusBadge';
+
+interface KanbanTabProps {
+  mission: Mission;
+  onUpdateCard: (cardId: string, patch: Partial<KanbanCard>) => void;
+  onCreateCard: (card: KanbanCard) => void;
+  onAddField: (field: KanbanField) => void;
+  onJumpToNode: (nodeId: string) => void;
+}
+
+const COLUMNS: { id: KanbanStatus; label: string; dotClass: string }[] = [
+  { id: 'todo', label: 'Todo', dotClass: 'bg-zinc-400' },
+  { id: 'running', label: 'Running', dotClass: 'bg-sky-500' },
+  { id: 'review', label: 'Review', dotClass: 'bg-amber-500' },
+  { id: 'done', label: 'Done', dotClass: 'bg-emerald-500' },
+];
+
+const PRIORITY_DOT: Record<'P0' | 'P1' | 'P2', string> = {
+  P0: 'bg-rose-500',
+  P1: 'bg-amber-500',
+  P2: 'bg-zinc-400',
+};
+
+export const KanbanTab: React.FC<KanbanTabProps> = ({
+  mission,
+  onUpdateCard,
+  onCreateCard,
+  onAddField,
+  onJumpToNode,
+}) => {
+  const [viewMode, setViewMode] = useState<'board' | 'table'>('board');
+  const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
+  const [nodeFilter, setNodeFilter] = useState<string>('ALL');
+  const [reviewerFilter, setReviewerFilter] = useState<string>('ALL');
+
+  const [showNewCard, setShowNewCard] = useState(false);
+  const [showNewField, setShowNewField] = useState(false);
+  const [showSchemaDrawer, setShowSchemaDrawer] = useState(false);
+  const [inspectCardId, setInspectCardId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'edit' | 'yaml'>('edit');
+
+  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<KanbanStatus | null>(null);
+
+  const [cardTitle, setCardTitle] = useState('');
+  const [cardSummary, setCardSummary] = useState('');
+  const [cardPriority, setCardPriority] = useState<'P0' | 'P1' | 'P2'>('P0');
+  const [cardStatus, setCardStatus] = useState<KanbanStatus>('todo');
+  const [cardAssignee, setCardAssignee] = useState<string>(mission.nodes[0]?.id ?? '');
+  const [cardCustomValues, setCardCustomValues] = useState<Record<string, string>>({});
+
+  const [fieldLabel, setFieldLabel] = useState('');
+  const [fieldOptionsRaw, setFieldOptionsRaw] = useState('');
+
+  const primaryDimensionField = mission.kanbanFields.find((f) => f.options && f.options.length > 0);
+  const agentNodes = useMemo(
+    () => mission.nodes.filter((n) => n.agent !== null),
+    [mission.nodes]
+  );
+
+  const inspectedCard = useMemo(
+    () => (inspectCardId ? mission.kanbanCards.find((c) => c.id === inspectCardId) ?? null : null),
+    [inspectCardId, mission.kanbanCards]
+  );
+
+  const schemaYaml = useMemo(() => generateKanbanSchemaYaml(mission), [mission]);
+
+  const filteredCards = useMemo(() => {
+    return mission.kanbanCards.filter((card) => {
+      if (priorityFilter !== 'ALL' && card.priority !== priorityFilter) return false;
+      if (nodeFilter !== 'ALL' && card.assigneeNodeId !== nodeFilter) return false;
+      if (
+        reviewerFilter !== 'ALL' &&
+        primaryDimensionField &&
+        card.customValues[primaryDimensionField.key] !== reviewerFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [mission.kanbanCards, priorityFilter, nodeFilter, reviewerFilter, primaryDimensionField]);
+
+  const patchCard = (card: KanbanCard, patch: Partial<KanbanCard>) => {
+    onUpdateCard(card.id, {
+      ...patch,
+      version: card.version + 1,
+      updatedAt: nowTimeStr().slice(0, 5),
+    });
+  };
+
+  const handleCreateCardSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cardTitle.trim()) return;
+    const newCard: KanbanCard = {
+      id: nextKanbanCardId(mission),
+      title: cardTitle.trim(),
+      summary: cardSummary.trim() || '新建任务卡片',
+      status: cardStatus,
+      priority: cardPriority,
+      assigneeNodeId: cardAssignee || null,
+      updatedAt: nowTimeStr().slice(0, 5),
+      version: 1,
+      customValues: { ...cardCustomValues },
+    };
+    onCreateCard(newCard);
+    setCardTitle('');
+    setCardSummary('');
+    setCardCustomValues({});
+    setShowNewCard(false);
+  };
+
+  const handleCreateFieldSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fieldLabel.trim()) return;
+    const key =
+      fieldLabel
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '_') || `col_${Date.now()}`;
+    const opts = fieldOptionsRaw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onAddField({
+      key,
+      label: fieldLabel.trim(),
+      options: opts.length > 0 ? opts : undefined,
+    });
+    setFieldLabel('');
+    setFieldOptionsRaw('');
+    setShowNewField(false);
+  };
+
+  const handleDropOnColumn = (targetCol: KanbanStatus) => {
+    setDragOverCol(null);
+    if (!draggingCardId) return;
+    const card = mission.kanbanCards.find((c) => c.id === draggingCardId);
+    setDraggingCardId(null);
+    if (card && card.status !== targetCol) {
+      patchCard(card, { status: targetCol });
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-canvas">
+      {/* Single slim 44px toolbar */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-4 py-2">
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]">
+            <button
+              onClick={() => setViewMode('board')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+                viewMode === 'board'
+                  ? 'bg-surface text-primary shadow-2xs'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <Kanban className="h-3 w-3" />
+              看板
+            </button>
+            <button
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-surface text-primary shadow-2xs'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <Table2 className="h-3 w-3" />
+              表格
+            </button>
+          </div>
+
+          {primaryDimensionField && (
+            <select
+              value={reviewerFilter}
+              onChange={(e) => setReviewerFilter(e.target.value)}
+              className="h-7 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary focus:border-accent focus:outline-none"
+            >
+              <option value="ALL">{primaryDimensionField.label}</option>
+              {primaryDimensionField.options?.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <select
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            className="h-7 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary focus:border-accent focus:outline-none"
+          >
+            <option value="ALL">优先级</option>
+            <option value="P0">P0</option>
+            <option value="P1">P1</option>
+            <option value="P2">P2</option>
+          </select>
+
+          <select
+            value={nodeFilter}
+            onChange={(e) => setNodeFilter(e.target.value)}
+            className="h-7 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary focus:border-accent focus:outline-none"
+          >
+            <option value="ALL">节点</option>
+            {agentNodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.id}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setShowSchemaDrawer(true)}
+            title="查看 shared/kanban/_schema.yaml"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+          >
+            <FileCode2 className="h-3 w-3" />
+            schema
+          </button>
+
+          <button
+            onClick={() => setShowNewField(true)}
+            title="扩展自定义字段列"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+          >
+            <Columns3 className="h-3 w-3" />
+            字段
+          </button>
+
+          <button
+            onClick={() => setShowNewCard(true)}
+            className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新建
+          </button>
+        </div>
+      </div>
+
+      {/* Main content */}
+      <div className="flex-1 min-h-0 overflow-hidden p-4">
+        {viewMode === 'board' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 h-full min-h-0">
+            {COLUMNS.map((col) => {
+              const cards = filteredCards.filter((c) => c.status === col.id);
+              const nextCol =
+                COLUMNS[COLUMNS.findIndex((x) => x.id === col.id) + 1]?.id ?? null;
+              const isDropTarget = dragOverCol === col.id;
+
+              return (
+                <div
+                  key={col.id}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverCol !== col.id) setDragOverCol(col.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverCol === col.id) setDragOverCol(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleDropOnColumn(col.id);
+                  }}
+                  className={`flex flex-col rounded-xl border min-h-0 max-h-full transition-colors ${
+                    isDropTarget
+                      ? 'border-accent bg-accent-soft'
+                      : 'border-hairline bg-surface/50'
+                  }`}
+                >
+                  <div className="shrink-0 flex items-center justify-between px-3 py-2 border-b border-hairline">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-1.5 w-1.5 rounded-full ${col.dotClass}`} />
+                      <span className="text-[12px] font-semibold text-primary">
+                        {col.label}
+                      </span>
+                    </div>
+                    <span className="font-mono-code text-[10.5px] text-muted">
+                      {cards.length}
+                    </span>
+                  </div>
+
+                  <div className="flex-1 min-h-0 space-y-2 p-2 overflow-y-auto">
+                    {cards.map((card) => {
+                      const assignee = mission.nodes.find((n) => n.id === card.assigneeNodeId);
+                      return (
+                        <div
+                          key={card.id}
+                          draggable
+                          onDragStart={() => setDraggingCardId(card.id)}
+                          onDragEnd={() => {
+                            setDraggingCardId(null);
+                            setDragOverCol(null);
+                          }}
+                          onClick={() => {
+                            setInspectCardId(card.id);
+                            setInspectorTab('edit');
+                          }}
+                          className={`group rounded-lg border border-hairline bg-surface p-2.5 hover:border-strong transition-all space-y-2 cursor-pointer ${
+                            draggingCardId === card.id ? 'opacity-45 scale-[0.98]' : ''
+                          }`}
+                        >
+                          {/* Layer 1: ID + Priority dot + quick advance */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 font-mono-code text-[10.5px] text-muted">
+                              <span
+                                title={card.priority}
+                                className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[card.priority]}`}
+                              />
+                              <span>{card.id}</span>
+                              {primaryDimensionField &&
+                                card.customValues[primaryDimensionField.key] && (
+                                  <span className="rounded bg-elevated px-1 py-0.5 text-[9.5px] leading-none text-secondary">
+                                    {card.customValues[primaryDimensionField.key]}
+                                  </span>
+                                )}
+                            </div>
+
+                            {nextCol && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  patchCard(card, { status: nextCol });
+                                }}
+                                title={`移至 ${nextCol}`}
+                                className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-muted hover:bg-elevated hover:text-primary transition-all cursor-pointer"
+                              >
+                                <ArrowRight className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Layer 2: Crisp Title */}
+                          <div className="text-[12.5px] font-medium leading-snug text-primary line-clamp-2">
+                            {card.title}
+                          </div>
+
+                          {/* Layer 3: Compact Assignee + jump icon */}
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center justify-between gap-2 pt-1 text-[10.5px]"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {assignee && <StatusDot status={assignee.status} size="sm" />}
+                              <select
+                                value={card.assigneeNodeId ?? ''}
+                                onChange={(e) =>
+                                  patchCard(card, { assigneeNodeId: e.target.value || null })
+                                }
+                                className="max-w-[130px] truncate bg-transparent font-mono-code text-[10.5px] text-secondary hover:text-primary focus:outline-none cursor-pointer"
+                              >
+                                <option value="">未认领</option>
+                                {agentNodes.map((n) => (
+                                  <option key={n.id} value={n.id}>
+                                    {n.id}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {card.assigneeNodeId && (
+                              <button
+                                onClick={() => onJumpToNode(card.assigneeNodeId!)}
+                                title={`打开 ${card.assigneeNodeId} 窗口`}
+                                className="opacity-60 hover:opacity-100 text-secondary hover:text-accent cursor-pointer"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* Clean Table View */
+          <div className="h-full overflow-auto rounded-xl border border-hairline bg-surface">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-hairline bg-elevated text-[11px] font-medium text-muted">
+                  <th className="px-3 py-2 font-mono-code">ID</th>
+                  <th className="px-3 py-2 min-w-[240px]">标题</th>
+                  <th className="px-3 py-2">状态</th>
+                  <th className="px-3 py-2">优先级</th>
+                  <th className="px-3 py-2">认领节点</th>
+                  {mission.kanbanFields.map((f) => (
+                    <th key={f.key} className="px-3 py-2 whitespace-nowrap">
+                      {f.label}
+                    </th>
+                  ))}
+                  <th className="px-3 py-2">更新</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-hairline)]">
+                {filteredCards.map((card) => (
+                  <tr key={card.id} className="hover:bg-elevated/35 transition-colors">
+                    <td className="px-3 py-2 font-mono-code text-[11px] text-muted">
+                      <button
+                        onClick={() => {
+                          setInspectCardId(card.id);
+                          setInspectorTab('yaml');
+                        }}
+                        className="hover:text-accent cursor-pointer"
+                      >
+                        {card.id}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2">
+                      <button
+                        onClick={() => {
+                          setInspectCardId(card.id);
+                          setInspectorTab('edit');
+                        }}
+                        className="text-left font-medium text-primary hover:text-accent cursor-pointer"
+                      >
+                        {card.title}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2">
+                      <select
+                        value={card.status}
+                        onChange={(e) =>
+                          patchCard(card, { status: e.target.value as KanbanStatus })
+                        }
+                        className="rounded border border-hairline bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-primary"
+                      >
+                        {COLUMNS.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-3 py-2 font-mono-code text-[11px]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[card.priority]}`} />
+                        {card.priority}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={card.assigneeNodeId ?? ''}
+                          onChange={(e) =>
+                            patchCard(card, { assigneeNodeId: e.target.value || null })
+                          }
+                          className="rounded border border-hairline bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-primary"
+                        >
+                          <option value="">未认领</option>
+                          {agentNodes.map((n) => (
+                            <option key={n.id} value={n.id}>
+                              {n.id}
+                            </option>
+                          ))}
+                        </select>
+                        {card.assigneeNodeId && (
+                          <button
+                            onClick={() => onJumpToNode(card.assigneeNodeId!)}
+                            className="text-muted hover:text-accent cursor-pointer"
+                            title="打开窗口"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    {mission.kanbanFields.map((f) => (
+                      <td key={f.key} className="px-3 py-2">
+                        {f.options ? (
+                          <select
+                            value={card.customValues[f.key] ?? ''}
+                            onChange={(e) =>
+                              patchCard(card, {
+                                customValues: {
+                                  ...card.customValues,
+                                  [f.key]: e.target.value,
+                                },
+                              })
+                            }
+                            className="rounded border border-hairline bg-canvas px-1.5 py-0.5 text-[11px] text-primary"
+                          >
+                            <option value="">-</option>
+                            {f.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            value={card.customValues[f.key] ?? ''}
+                            placeholder="—"
+                            onChange={(e) =>
+                              patchCard(card, {
+                                customValues: {
+                                  ...card.customValues,
+                                  [f.key]: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-36 rounded border border-transparent bg-transparent px-1 py-0.5 font-mono-code text-[11px] text-secondary hover:border-hairline focus:border-accent focus:bg-canvas focus:text-primary focus:outline-none"
+                          />
+                        )}
+                      </td>
+                    ))}
+                    <td className="px-3 py-2 font-mono-code text-[10.5px] text-muted whitespace-nowrap">
+                      v{card.version} · {card.updatedAt}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Card Inspector Slide-Over */}
+      {inspectedCard && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectCardId(null);
+          }}
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+        >
+          <div className="flex h-full w-full max-w-lg flex-col border-l border-strong bg-surface shadow-2xl">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+              <div className="flex items-center gap-2">
+                <span className="font-mono-code text-[13px] font-semibold text-primary">
+                  {inspectedCard.id}
+                </span>
+                <span className="font-mono-code text-[10.5px] text-muted">
+                  v{inspectedCard.version}
+                </span>
+              </div>
+              <button
+                onClick={() => setInspectCardId(null)}
+                className="rounded-lg p-1 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 border-b border-hairline bg-elevated/40 px-5 py-1.5 text-[12px]">
+              <button
+                onClick={() => setInspectorTab('edit')}
+                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                  inspectorTab === 'edit'
+                    ? 'bg-surface text-primary border border-hairline'
+                    : 'text-secondary hover:text-primary'
+                }`}
+              >
+                编辑
+              </button>
+              <button
+                onClick={() => setInspectorTab('yaml')}
+                className={`rounded-md px-2.5 py-1 font-mono-code text-[11.5px] cursor-pointer ${
+                  inspectorTab === 'yaml'
+                    ? 'bg-surface text-primary border border-hairline'
+                    : 'text-secondary hover:text-primary'
+                }`}
+              >
+                cards/{inspectedCard.id}.yaml
+              </button>
+            </div>
+
+            {inspectorTab === 'edit' ? (
+              <div className="flex-1 overflow-y-auto p-5 space-y-3 text-[12px]">
+                <div>
+                  <label className="text-[11px] text-muted">标题</label>
+                  <input
+                    value={inspectedCard.title}
+                    onChange={(e) => patchCard(inspectedCard, { title: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted">摘要</label>
+                  <textarea
+                    rows={3}
+                    value={inspectedCard.summary}
+                    onChange={(e) => patchCard(inspectedCard, { summary: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] text-muted">状态</label>
+                    <select
+                      value={inspectedCard.status}
+                      onChange={(e) =>
+                        patchCard(inspectedCard, { status: e.target.value as KanbanStatus })
+                      }
+                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
+                    >
+                      {COLUMNS.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-muted">优先级</label>
+                    <select
+                      value={inspectedCard.priority}
+                      onChange={(e) =>
+                        patchCard(inspectedCard, {
+                          priority: e.target.value as 'P0' | 'P1' | 'P2',
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
+                    >
+                      <option value="P0">P0</option>
+                      <option value="P1">P1</option>
+                      <option value="P2">P2</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-muted">认领节点</label>
+                    <select
+                      value={inspectedCard.assigneeNodeId ?? ''}
+                      onChange={(e) =>
+                        patchCard(inspectedCard, { assigneeNodeId: e.target.value || null })
+                      }
+                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 font-mono-code text-primary"
+                    >
+                      <option value="">未认领</option>
+                      {agentNodes.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {mission.kanbanFields.map((field) => (
+                  <div key={field.key}>
+                    <label className="text-[11px] text-muted">{field.label}</label>
+                    {field.options ? (
+                      <select
+                        value={inspectedCard.customValues[field.key] ?? ''}
+                        onChange={(e) =>
+                          patchCard(inspectedCard, {
+                            customValues: {
+                              ...inspectedCard.customValues,
+                              [field.key]: e.target.value,
+                            },
+                          })
+                        }
+                        className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
+                      >
+                        <option value="">-</option>
+                        {field.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={inspectedCard.customValues[field.key] ?? ''}
+                        onChange={(e) =>
+                          patchCard(inspectedCard, {
+                            customValues: {
+                              ...inspectedCard.customValues,
+                              [field.key]: e.target.value,
+                            },
+                          })
+                        }
+                        className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                      />
+                    )}
+                  </div>
+                ))}
+
+                {inspectedCard.assigneeNodeId && (
+                  <button
+                    onClick={() => {
+                      const target = inspectedCard.assigneeNodeId!;
+                      setInspectCardId(null);
+                      onJumpToNode(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-[12px] font-medium text-primary cursor-pointer"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    打开 {inspectedCard.assigneeNodeId} 窗口
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 overflow-auto bg-terminal p-5">
+                <pre className="font-mono-code text-[12px] leading-relaxed text-zinc-200 whitespace-pre-wrap">
+                  {generateKanbanCardYaml(inspectedCard)}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* _schema.yaml Drawer */}
+      {showSchemaDrawer && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowSchemaDrawer(false);
+          }}
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+        >
+          <div className="flex h-full w-full max-w-lg flex-col border-l border-strong bg-surface shadow-2xl">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+              <span className="font-mono-code text-[13px] font-semibold text-primary">
+                shared/kanban/_schema.yaml
+              </span>
+              <button
+                onClick={() => setShowSchemaDrawer(false)}
+                className="rounded-lg p-1 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto bg-terminal p-5">
+              <pre className="font-mono-code text-[12px] leading-relaxed text-zinc-200 whitespace-pre-wrap">
+                {schemaYaml}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Card Modal */}
+      {showNewCard && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowNewCard(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <form
+            onSubmit={handleCreateCardSubmit}
+            className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <h3 className="text-[14px] font-semibold text-primary">新建看板卡片</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewCard(false)}
+                className="text-secondary hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-[12px]">
+              <div>
+                <label className="text-[11px] text-muted">标题</label>
+                <input
+                  required
+                  value={cardTitle}
+                  onChange={(e) => setCardTitle(e.target.value)}
+                  placeholder="任务标题…"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted">摘要</label>
+                <textarea
+                  rows={2}
+                  value={cardSummary}
+                  onChange={(e) => setCardSummary(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] text-muted">状态</label>
+                  <select
+                    value={cardStatus}
+                    onChange={(e) => setCardStatus(e.target.value as KanbanStatus)}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
+                  >
+                    {COLUMNS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted">优先级</label>
+                  <select
+                    value={cardPriority}
+                    onChange={(e) => setCardPriority(e.target.value as 'P0' | 'P1' | 'P2')}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 text-primary"
+                  >
+                    <option value="P0">P0</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted">认领节点</label>
+                  <select
+                    value={cardAssignee}
+                    onChange={(e) => setCardAssignee(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2 py-1.5 font-mono-code text-primary"
+                  >
+                    <option value="">未认领</option>
+                    {agentNodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {mission.kanbanFields.map((field) => (
+                <div key={field.key}>
+                  <label className="text-[11px] text-muted">{field.label}</label>
+                  {field.options ? (
+                    <select
+                      value={cardCustomValues[field.key] ?? ''}
+                      onChange={(e) =>
+                        setCardCustomValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
+                    >
+                      <option value="">-</option>
+                      {field.options.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={cardCustomValues[field.key] ?? ''}
+                      onChange={(e) =>
+                        setCardCustomValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setShowNewCard(false)}
+                className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
+              >
+                创建
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Custom Field Modal */}
+      {showNewField && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowNewField(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <form
+            onSubmit={handleCreateFieldSubmit}
+            className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <h3 className="text-[14px] font-semibold text-primary">添加自定义字段</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewField(false)}
+                className="text-secondary hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-[12px]">
+              <div>
+                <label className="text-[11px] text-muted">字段名</label>
+                <input
+                  required
+                  value={fieldLabel}
+                  onChange={(e) => setFieldLabel(e.target.value)}
+                  placeholder="如：GPU 卡号 / 论文章节"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted">枚举值（逗号分隔，可留空）</label>
+                <input
+                  value={fieldOptionsRaw}
+                  onChange={(e) => setFieldOptionsRaw(e.target.value)}
+                  placeholder="Sec 3, Sec 4.2, Sec 4.3"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setShowNewField(false)}
+                className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
+              >
+                添加
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

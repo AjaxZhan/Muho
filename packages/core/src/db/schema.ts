@@ -1,0 +1,134 @@
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+
+export const missions = sqliteTable('missions', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  rootPath: text('root_path').notNull(),
+  status: text('status').notNull().default('active'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const nodes = sqliteTable(
+  'nodes',
+  {
+    id: text('id').notNull(),
+    missionId: text('mission_id')
+      .notNull()
+      .references(() => missions.id, { onDelete: 'cascade' }),
+    parentId: text('parent_id'),
+    description: text('description').notNull().default(''),
+    hcMachine: text('hc_machine').notNull(),
+    hcSpace: text('hc_space').notNull(),
+    hcTag: text('hc_tag').notNull(),
+    hcAddress: text('hc_address'),
+    workspacePath: text('workspace_path').notNull(),
+    effectiveWorkspacePath: text('effective_workspace_path'),
+    isolation: text('isolation').notNull().default('none'),
+    inheritFrom: text('inherit_from'),
+    client: text('client'),
+    configJson: text('config_json'),
+    sessionId: text('session_id'),
+    rolloutPath: text('rollout_path'),
+    reconcileState: text('reconcile_state').notNull().default('missing'),
+    /** Native hc-core status: idle | working | done | blocked | error */
+    hcStatus: text('hc_status'),
+    lastTurn: integer('last_turn').notNull().default(0),
+    baseTreeRef: text('base_tree_ref'),
+    lastTurnTreeRef: text('last_turn_tree_ref'),
+  },
+  (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
+);
+
+export const messages = sqliteTable('messages', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  fromNode: text('from_node').notNull(),
+  toNode: text('to_node').notNull(),
+  content: text('content').notNull(),
+  deliveryMode: text('delivery_mode').notNull().default('queued'),
+  expectsReply: integer('expects_reply', { mode: 'boolean' }).notNull().default(false),
+  status: text('status').notNull().default('pending'),
+  targetTurn: integer('target_turn'),
+  createdAt: integer('created_at').notNull(),
+  deliveredAt: integer('delivered_at'),
+});
+
+export const subscriptions = sqliteTable('subscriptions', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  parentNode: text('parent_node').notNull(),
+  childNode: text('child_node').notNull(),
+  eventsJson: text('events_json').notNull(),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const events = sqliteTable('events', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  ts: integer('ts').notNull(),
+  actorNode: text('actor_node').notNull(),
+  targetNode: text('target_node'),
+  kind: text('kind').notNull(),
+  payloadJson: text('payload_json').notNull(),
+});
+
+export const inboxItems = sqliteTable('inbox_items', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  nodeId: text('node_id'),
+  kind: text('kind').notNull(),
+  title: text('title').notNull(),
+  summary: text('summary').notNull().default(''),
+  question: text('question').notNull().default(''),
+  optionsJson: text('options_json'),
+  status: text('status').notNull().default('open'),
+  resolutionText: text('resolution_text'),
+  createdAt: integer('created_at').notNull(),
+  resolvedAt: integer('resolved_at'),
+});
+
+export const kanbanCards = sqliteTable(
+  'kanban_cards',
+  {
+    id: text('id').notNull(),
+    missionId: text('mission_id')
+      .notNull()
+      .references(() => missions.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    status: text('status').notNull().default('todo'),
+    priority: text('priority').notNull().default('P1'),
+    assigneeNode: text('assignee_node'),
+    fieldsJson: text('fields_json').notNull().default('{}'),
+    artifactsJson: text('artifacts_json').notNull().default('[]'),
+    version: integer('version').notNull().default(1),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [uniqueIndex('kanban_mission_card_idx').on(table.missionId, table.id)],
+);
+
+export const sessionMirrors = sqliteTable(
+  'session_mirrors',
+  {
+    missionId: text('mission_id')
+      .notNull()
+      .references(() => missions.id, { onDelete: 'cascade' }),
+    nodeId: text('node_id').notNull(),
+    machine: text('machine').notNull(),
+    remotePath: text('remote_path').notNull(),
+    sessionId: text('session_id').notNull(),
+    /** 1-based line offset for hc 0.1.23 file.read incremental mirroring */
+    lineOffset: integer('line_offset').notNull().default(1),
+    lastSyncedAt: integer('last_synced_at').notNull(),
+  },
+  (table) => [uniqueIndex('mirror_mission_node_idx').on(table.missionId, table.nodeId)],
+);

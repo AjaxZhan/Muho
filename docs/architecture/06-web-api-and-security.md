@@ -1,0 +1,32 @@
+---
+version: v1.0
+status: draft
+implements: [FR-01, FR-05]
+related_adrs: [0001, 0005]
+---
+
+# 06 · Web 工作台前后端契约、CLI 与安全鉴权（v1.0）
+
+## 1. 安全鉴权与防 CSWSH（必须内建于 v1.0）
+WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`，若无鉴权仍会遭遇跨站 WebSocket 劫持（CSWSH）：
+- **Web / REST / WS 鉴权**：Daemon 首次启动生成高熵 `ui_token`（`0600` 存于 `$MUHO_HOME/auth.json`），通过一次性 `?bootstrap=<code>` 换取 `HttpOnly; SameSite=Strict` Cookie；所有 `/api/ui/*` 与 `/ws/*` 强制校验 Cookie（或 Local Operator Token）+ 严格 `Origin` 白名单。
+- **Agent 节点级最小权限（`/api/agent/*`）**：每个 Node 独立签发 `MUHO_NODE_TOKEN`（自动由薄客户端 `muho` CLI 读取并放入 `Authorization: Bearer`），仅允许访问所属 `mission_id` 的 `/api/agent/*` 接口，无权调用管理端 `/api/ui/*` 或冒充其他 `from_node`。
+- **脱敏**：所有写入 `events.jsonl` 与 `sessions/*.jsonl` 的内容自动脱敏 Bearer Token 与常见 API Key。
+
+## 2. Web 工作台核心 REST & WebSocket 契约
+| 端点 | 用途 |
+| :--- | :--- |
+| `GET / POST /api/missions`, `GET / PATCH /api/missions/:id` | Mission 列表、向导初始化与元数据更新 |
+| `POST /api/missions/:id/reconcile?dry_run=true\|false` | Reconcile 干跑预览与一键对齐 |
+| `POST /api/missions/:id/nodes`, `POST .../nodes/:nid/resume` | 动态派生节点、一键重建与 `--resume` 复活 |
+| `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
+| `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
+| `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
+| `GET .../messages`, `GET .../events`, `POST .../inbox/:itemId/resolve` | 通信审计、全局事件流与 Priority Inbox 一键回复 |
+| `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |
+| `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
+| `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
+| `WS /ws/nodes/:nid/terminal` | 双向桥接 `hc` `terminal.attach` PTY 字节流（支持 `observe` 只读与单控接管） |
+
+## 3. 统一 `muho` CLI 规范
+完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

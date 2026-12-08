@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muho v1.0 · 系统架构总览</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Serif+SC:wght@400&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f4f1ea;
+      --color-paper-2:     #ece7dc;
+      --color-ink:         #221f1a;
+      --color-ink-strong:  #111111;
+      --color-muted:       #575046;
+      --color-soft:        #5e564b;
+      --color-rule:        rgba(34,31,26,0.12);
+      --color-rule-solid:  #c9c1b4;
+      --color-accent:      #1b6b5b;
+      --color-accent-tint: rgba(27,107,91,0.09);
+      --color-link:        #2c528c;
+      --font-sans:         'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:        'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-mono:         'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+    }
+
+    .container { max-width: 1280px; margin: 0 auto; }
+    .header { margin-bottom: 2.25rem; }
+    .header-eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: var(--color-muted);
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 2.8vw + 0.9rem, 2.4rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 0.6rem;
+    }
+    .subtitle {
+      font-size: 0.96rem;
+      line-height: 1.65;
+      color: var(--color-muted);
+      max-width: 72ch;
+    }
+
+    .diagram-container {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--color-paper-2);
+      border-radius: 8px;
+      border: 1px solid var(--color-rule);
+      padding: 1.5rem;
+    }
+    svg { width: 100%; min-width: 1232px; display: block; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.85fr;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+    .card .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.875rem;
+      padding-bottom: 0.875rem;
+      border-bottom: 1px solid rgba(34,31,26,0.08);
+    }
+    .card-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .card-dot.accent { background: var(--color-accent); }
+    .card-dot.ink { background: var(--color-ink); }
+    .card-dot.muted { background: var(--color-muted); }
+    .card h3 { font-size: 0.9rem; font-weight: 600; letter-spacing: -0.005em; }
+    .card p, .card ul { color: var(--color-muted); font-size: 0.82rem; line-height: 1.65; list-style: none; }
+    .card li { margin-bottom: 0.3rem; padding-left: 0.875rem; position: relative; }
+    .card li::before { content: '—'; position: absolute; left: 0; color: rgba(34,31,26,0.28); font-size: 0.75rem; }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid rgba(34,31,26,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <p class="header-eyebrow">系统架构 · Muho v1.0</p>
+      <h1>四层控制面与物理运行时拓扑</h1>
+      <p class="subtitle">Web 工作台、muho CLI、外部 Bootstrap Agent 与所有智能体节点统一经单进程 Muho 核心守护进程的 Agent REST/WS API 鉴权执行（ADR&#8209;0006 弃用内置 MCP）；本地以 SQLite WAL 与 .muho/ 控制树落盘，经单条 hc&#8209;core 帧通道与 SSH&#160;&#8209;R 跨机隧道统一驱动本地与远端算力节点。</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1232 548" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="muho-arch-title muho-arch-desc">
+        <title id="muho-arch-title">Muho v1.0 四层系统架构与物理运行时拓扑</title>
+        <desc id="muho-arch-desc">展示 Web 工作台与 muho CLI 经由 Muho 核心守护进程读写 SQLite WAL 与 .muho 控制树，并通过 hc-core 帧通道与跨机隧道管理驱动本地节点及自动推送 muho Thin CLI 的远端算力节点的四层架构图。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#575046"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b6b5b"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2c528c"/>
+          </marker>
+        </defs>
+
+        <!-- Clean warm paper background -->
+        <rect width="100%" height="100%" fill="#f4f1ea"/>
+
+        <!-- ZONES (drawn before arrows and nodes; max 3 flat zones; 12px Chinese labels) -->
+        <!-- Zone 1: 外部控制面入口 -->
+        <rect x="24" y="40" width="224" height="256" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="84" y="44" width="104" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="136" y="56" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">外部控制面入口</text>
+
+        <!-- Zone 2: 本地存储与控制树 -->
+        <rect x="240" y="316" width="424" height="132" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="392" y="320" width="120" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="452" y="332" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">本地存储与控制树</text>
+
+        <!-- Zone 3: 物理运行时 -->
+        <rect x="688" y="40" width="220" height="256" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="752" y="44" width="92" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="798" y="56" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">物理运行时</text>
+
+        <!-- CONNECTORS (drawn before nodes; orthogonal only, zero crossings) -->
+        <!-- 1. Web 工作台 -> Muho 核心守护进程 -->
+        <line x1="232" y1="136" x2="344" y2="136" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 2. muho CLI / 外部 Agent -> Muho 核心守护进程 -->
+        <line x1="232" y1="212" x2="344" y2="212" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- 3. Muho 核心守护进程 -> SQLite WAL 账本 -->
+        <line x1="396" y1="232" x2="396" y2="360" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 4. Muho 核心守护进程 -> .muho/ 控制树 -->
+        <line x1="548" y1="232" x2="548" y2="360" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 5. Muho 核心守护进程 -> hc-core 帧通道 (primary flow, accent) -->
+        <line x1="600" y1="136" x2="704" y2="136" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- 6. Muho 核心守护进程 -> 跨机隧道管理 -->
+        <line x1="600" y1="212" x2="704" y2="212" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 7. hc-core 帧通道 -> 本地节点 (primary flow, accent) -->
+        <line x1="892" y1="124" x2="1024" y2="124" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- 8. hc-core 帧通道 -> 远端算力节点 (orthogonal elbow) -->
+        <path d="M 892,152 H 928 Q 936,152 936,160 V 228 Q 936,236 944,236 H 1024"
+              fill="none" stroke="#575046" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 9. 跨机隧道管理 -> 远端算力节点 (dashed reverse unified CLI loopback tunnel) -->
+        <line x1="892" y1="256" x2="1024" y2="256" stroke="#2c528c" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+
+        <!-- ARROW LABELS (opaque #f4f1ea mask, 8px clear of strokes & boxes; >=12px sans for Chinese, 8px mono for pure Latin) -->
+        <!-- Label 1: REST / WS -->
+        <rect x="264" y="116" width="64" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="296" y="125" fill="#2c528c" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">REST / WS</text>
+
+        <!-- Label 2: API 鉴权 -->
+        <rect x="260" y="188" width="68" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="294" y="200" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">API 鉴权</text>
+
+        <!-- Label 3: WAL 读写 -->
+        <rect x="320" y="268" width="68" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="354" y="280" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">WAL 读写</text>
+
+        <!-- Label 4: AST 写回 -->
+        <rect x="556" y="268" width="68" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="590" y="280" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">AST 写回</text>
+
+        <!-- Label 5: FRAMED RPC -->
+        <rect x="608" y="116" width="72" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="644" y="125" fill="#1b6b5b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">FRAMED RPC</text>
+
+        <!-- Label 6: SSH -R -->
+        <rect x="616" y="192" width="56" height="12" rx="2" fill="#f4f1ea"/>
+        <text x="644" y="201" fill="#5e564b" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">SSH -R</text>
+
+        <!-- Label 7: 本地 PTY -->
+        <rect x="932" y="100" width="68" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="966" y="112" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">本地 PTY</text>
+
+        <!-- Label 8: 远端 RPC -->
+        <rect x="944" y="184" width="68" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="978" y="196" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">远端 RPC</text>
+
+        <!-- Label 9: 统一 CLI 回环 -->
+        <rect x="916" y="264" width="100" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="966" y="276" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">统一 CLI 回环</text>
+
+        <!-- NODES (drawn after arrows; opaque #f4f1ea mask under every box) -->
+        <!-- Node 1: Web 工作台 -->
+        <rect x="40" y="92" width="192" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="40" y="92" width="192" height="72" rx="6" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <rect x="48" y="100" width="28" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.45)" stroke-width="0.8"/>
+        <text x="62" y="109" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">WEB</text>
+        <text x="136" y="132" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Web 工作台</text>
+        <text x="136" y="150" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">React 19 · xterm.js · WS</text>
+
+        <!-- Node 2: muho CLI / 外部 Agent -->
+        <rect x="40" y="196" width="192" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="40" y="196" width="192" height="72" rx="6" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <rect x="48" y="204" width="28" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.45)" stroke-width="0.8"/>
+        <text x="62" y="213" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text x="136" y="236" fill="#221f1a" font-size="12.5" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">muho CLI / 外部 Agent</text>
+        <text x="136" y="254" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">--json · Bootstrap Agent</text>
+
+        <!-- Node 3: Muho 核心守护进程 (FOCAL — 控制面内核) -->
+        <rect x="344" y="104" width="256" height="128" rx="6" fill="#f4f1ea"/>
+        <rect x="344" y="104" width="256" height="128" rx="6" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1.2"/>
+        <rect x="352" y="112" width="52" height="12" rx="2" fill="transparent" stroke="rgba(27,107,91,0.50)" stroke-width="0.8"/>
+        <text x="378" y="121" fill="#1b6b5b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">DAEMON</text>
+        <text x="472" y="150" fill="#221f1a" font-size="14" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Muho 核心守护进程</text>
+        <text x="472" y="170" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">Auth · Hono API/WS · Reconciler</text>
+        <text x="472" y="186" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">Delivery · Watchdog · Agent REST API</text>
+        <text x="472" y="212" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">控制面内核 · 单进程唯一写入口</text>
+
+        <!-- Node 4: SQLite WAL 账本 -->
+        <rect x="256" y="360" width="188" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="256" y="360" width="188" height="72" rx="6" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <rect x="264" y="368" width="36" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.45)" stroke-width="0.8"/>
+        <text x="282" y="377" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="350" y="400" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">SQLite WAL 账本</text>
+        <text x="350" y="418" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">muho.db · ledger · queue</text>
+
+        <!-- Node 5: .muho/ 控制树 -->
+        <rect x="460" y="360" width="188" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="460" y="360" width="188" height="72" rx="6" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <rect x="468" y="368" width="36" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.45)" stroke-width="0.8"/>
+        <text x="486" y="377" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">FILES</text>
+        <text x="554" y="400" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">.muho/ 控制树</text>
+        <text x="554" y="418" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">mission.yaml · shared/</text>
+
+        <!-- Node 6: hc-core 帧通道 -->
+        <rect x="704" y="92" width="188" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="704" y="92" width="188" height="72" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="712" y="100" width="32" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="728" y="109" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">RPC</text>
+        <text x="798" y="132" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">hc-core 帧通道</text>
+        <text x="798" y="150" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">hc connect · CREDIT 256K</text>
+
+        <!-- Node 7: 跨机隧道管理 -->
+        <rect x="704" y="196" width="188" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="704" y="196" width="188" height="72" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="712" y="204" width="32" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="728" y="213" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">SSH</text>
+        <text x="798" y="236" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">跨机隧道管理</text>
+        <text x="798" y="254" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">SSH -R (TCP/Unix) · hc-relay</text>
+
+        <!-- Node 8: 本地节点 -->
+        <rect x="1024" y="92" width="180" height="72" rx="6" fill="#f4f1ea"/>
+        <rect x="1024" y="92" width="180" height="72" rx="6" fill="rgba(34,31,26,0.03)" stroke="rgba(34,31,26,0.35)" stroke-width="1"/>
+        <rect x="1032" y="100" width="36" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.28)" stroke-width="0.8"/>
+        <text x="1050" y="109" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">LOCAL</text>
+        <text x="1114" y="132" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本地节点</text>
+        <text x="1114" y="150" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">Codex / Terminal · PTY</text>
+
+        <!-- Node 9: 远端算力节点 -->
+        <rect x="1024" y="216" width="180" height="80" rx="6" fill="#f4f1ea"/>
+        <rect x="1024" y="216" width="180" height="80" rx="6" fill="rgba(34,31,26,0.03)" stroke="rgba(34,31,26,0.35)" stroke-width="1"/>
+        <rect x="1032" y="224" width="40" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.28)" stroke-width="0.8"/>
+        <text x="1052" y="233" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">REMOTE</text>
+        <text x="1114" y="254" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">远端算力节点</text>
+        <text x="1114" y="272" fill="#575046" font-size="9" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">gpu-box · gpu1 · Tailnet</text>
+        <text x="1114" y="286" fill="#2c528c" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">auto-pushed muho Thin CLI</text>
+
+        <!-- LEGEND STRIP (12px Chinese sans) -->
+        <line x1="24" y1="476" x2="1208" y2="476" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <text x="24" y="498" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">图例</text>
+
+        <rect x="24" y="514" width="14" height="10" rx="2" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1"/>
+        <text x="44" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">控制面核心</text>
+
+        <rect x="140" y="514" width="14" height="10" rx="2" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <text x="160" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">运行时通道</text>
+
+        <rect x="256" y="514" width="14" height="10" rx="2" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <text x="276" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">本地存储与树</text>
+
+        <rect x="384" y="514" width="14" height="10" rx="2" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <text x="404" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">外部入口</text>
+
+        <rect x="488" y="514" width="14" height="10" rx="2" fill="rgba(34,31,26,0.03)" stroke="rgba(34,31,26,0.35)" stroke-width="1"/>
+        <text x="508" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">执行节点</text>
+
+        <line x1="600" y1="519" x2="628" y2="519" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="636" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">主控帧通道</text>
+
+        <line x1="736" y1="519" x2="764" y2="519" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="772" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">鉴权 API</text>
+
+        <line x1="864" y1="519" x2="892" y2="519" stroke="#2c528c" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+        <text x="900" y="523" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">统一 CLI 回环隧道</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <p class="eyebrow">单写者边界</p>
+        <div class="card-header"><span class="card-dot accent"></span><h3>所有状态变更统一经 Daemon 鉴权</h3></div>
+        <p>Web 工作台、muho CLI、外部 Bootstrap Agent 与所有智能体节点统一经 Muho 核心守护进程的 Auth + Hono Agent REST/WS 接口鉴权执行（ADR&#8209;0006 弃用内置 MCP Server），杜绝多进程竞争写 SQLite WAL 或 mission.yaml。</p>
+      </div>
+      <div class="card">
+        <p class="eyebrow">零 FUSE 内核依赖</p>
+        <div class="card-header"><span class="card-dot ink"></span><h3>极简本地控制树，绝不投影远端代码</h3></div>
+        <ul>
+          <li>SQLite WAL (muho.db) 承载结构化索引、队列与审计账本</li>
+          <li>.muho/ 仅存放 AST 保留注释的 mission.yaml 与看板卡片</li>
+          <li>daemon.json 与 auth.json 强制 0600 权限隔离</li>
+        </ul>
+      </div>
+      <div class="card">
+        <p class="eyebrow">跨机通信底座</p>
+        <div class="card-header"><span class="card-dot muted"></span><h3>帧复用通道 + 自动推送 Thin CLI</h3></div>
+        <p>单条 hc connect 以 256 KiB CREDIT 流控代理本地与远端 PTY；远端经 hc file.write 自动推送零依赖 muho Thin CLI，经直连、SSH&#160;&#8209;R（TCP / Unix Sock）或 hc&#8209;relay 回连 Agent REST API。</p>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>muho v1.0 · 系统架构总览</span>
+      <span>docs/architecture/00-system-overview.md · ADR-0006</span>
+    </div>
+  </div>
+</body>
+</html>

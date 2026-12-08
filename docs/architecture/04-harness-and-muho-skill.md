@@ -1,0 +1,52 @@
+---
+version: v1.0
+status: draft
+implements: [FR-04, FR-06]
+related_adrs: [0001, 0004, 0006]
+diagram: ../diagrams/05-harness-adapter-class.html
+---
+
+# 04 · 多 Harness 适配、无损 Codex 集成与全局 Muho Skill（v1.0）
+
+## 1. 统一 `HarnessAdapter` 抽象
+由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径与会话捕获。第一阶段交付 `CodexAdapter` 与 `TerminalAdapter`（`agent: null`），预留 `PiAdapter`、`AgyAdapter`、`ClaudeAdapter`：
+
+```ts
+export interface HarnessAdapter {
+  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'terminal';
+  readonly capabilities: {
+    emitsOsc7501: boolean;
+    supportsHooks: boolean;
+    supportsDeterministicSessionId: boolean;
+    supportsResume: boolean;
+    supportsDeveloperInstructions: boolean;
+  };
+  prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets>;
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets): { argv: string[]; env: Record<string, string> };
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets): { argv: string[]; env: Record<string, string> };
+  discoverSessionFallback(ctx: NodeLaunchContext, hc: HcClient): Promise<{ sessionId: string; logPath: string } | null>;
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[];
+}
+```
+
+## 2. Codex 无损集成规范（实测 `codex-cli 0.174.0`，严禁覆盖 `CODEX_HOME`）
+1. **必带 `--no-daemon`**：避免命令逃逸出 `hc` 控制。
+2. **薄客户端与环境注入**：
+   - `prepareRemoteAssets` 经 `hc file.write` 将零依赖 `muho` 薄客户端同步至远端 `~/.muho/bin/muho`（按 SHA-256 差量更新）。
+   - `terminal.run` 注入环境变量：`PATH="$HOME/.muho/bin:$PATH"`、`MUHO_NODE_TOKEN`、`MUHO_MISSION`、`MUHO_NODE`、`MUHO_HUB_URL`（或 `MUHO_HUB_SOCK`）。
+   - **严格禁网沙箱兼容**：按需传入 `-c sandbox_workspace_write.network_access=true`，或当隧道采用 Unix Socket（`/tmp/muho-<m>/hub.sock`）时通过 `--add-dir /tmp/muho-<m>` 在不开 TCP 网络的情况下穿透沙箱。
+   - 按 `node.agent.config` 注入 `-c model=...`、`-c model_reasoning_effort=...`。
+3. **无损规则与 Skill 同步（不污染业务仓库）**：
+   - 将 `.muho/AGENTS.md` + `missions/<id>/AGENTS.md` + 极简节点身份头拼接，经 `-c developer_instructions=<toml_str>` 注入（跨上下文压缩留存）。
+   - 利用 `hc file.write` 按 SHA-256 差量同步：全局 `muho` Skill 至 `~/.agents/skills/muho/`，Mission 专属 Skill 至目标工作区 `.agents/skills/` 并登记 `.git/info/exclude`。
+4. **门控 Hooks 与确定性 `session_id` 捕获**：
+   - 非破坏式合并至 `~/.codex/hooks.json`（保留用户已有第三方 Hook），全量以 `[ -n "${MUHO_NODE_TOKEN-}" ]` 门控，受管启动带 `--dangerously-bypass-hook-trust`。
+   - **`SessionStart` Hook** 读取 stdin JSON 的 `session_id` + `transcript_path` 通过薄客户端回传 Daemon，实现 100% 确定性 1:1 绑定；降级兜底查询 `~/.codex/state_5.sqlite` `threads` 表（**绝不用无 `cwd` 的 `session_index.jsonl`**）。
+5. **会话行级镜像（`line_offset`）**：由于 `hc file.read` 仅支持 1-based 行偏移，控制面在 `turn` 递增或 30s 心跳时循环调 `hc file.read(on, remote_path, offset: line_offset, limit: 500)` 追加至 `.muho/missions/<id>/sessions/<session_id>.jsonl` 并脱敏。
+
+## 3. 防绕过三道防线与全局 Muho Skill（v1.0 核心打磨件）
+1. **认知层**：极简 `.muho/AGENTS.md`（< 18 行）+ 按需加载的 `.muho/skills/muho/SKILL.md`（明确三条铁律：纵向向 `parent` 汇报、需要人类拍板调 `muho ask-human`、横向按需直连且公共状态入 `shared/kanban/`；同时定义 `<muho_msg>` / `<muho_inbox>` 的阅读规范：按 `relation` 区分用户指令与子节点汇报，`reply="none"` 严禁礼貌性回复，长内容写文件并在正文提及路径）。
+2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应末尾附紧凑 `[muho_state]` 抗压缩提示。
+3. **确定性 Hooks 层**：
+   - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)` 与 `herdr-app do`（提示改用 `muho send` / `muho delegate`），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）。
+   - **`Stop` Hook**：委派子节点结束回合时若未汇报父节点也未更新看板，注入温和提醒。

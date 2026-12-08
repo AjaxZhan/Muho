@@ -1,0 +1,542 @@
+import React, { useEffect, useRef } from 'react';
+import { Terminal, ITheme } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { MuhoNode, TerminalLine, ThemeId } from '../types/muho';
+
+interface XtermCanvasProps {
+  node: MuhoNode;
+  theme: ThemeId;
+  disabled?: boolean;
+  readOnly?: boolean;
+  bannerSubtitle?: string;
+  onSubmitInput: (text: string) => void;
+  onInterrupt?: () => void;
+}
+
+const XTERM_THEMES: Record<ThemeId, ITheme> = {
+  porcelain: {
+    background: '#ffffff',
+    foreground: '#1f2328',
+    cursor: '#1f2328',
+    cursorAccent: '#ffffff',
+    selectionBackground: 'rgba(59, 91, 219, 0.16)',
+    black: '#24292f',
+    red: '#cf222e',
+    green: '#1a7f37',
+    yellow: '#9a6700',
+    blue: '#0969da',
+    magenta: '#8250df',
+    cyan: '#0e7490',
+    white: '#6e7781',
+    brightBlack: '#8c959f',
+    brightRed: '#e11d48',
+    brightGreen: '#059669',
+    brightYellow: '#b45309',
+    brightBlue: '#2563eb',
+    brightMagenta: '#7c3aed',
+    brightCyan: '#0891b2',
+    brightWhite: '#1f2328',
+  },
+  paper: {
+    background: '#fcfaf5',
+    foreground: '#26221c',
+    cursor: '#1f7a68',
+    cursorAccent: '#fcfaf5',
+    selectionBackground: 'rgba(31, 122, 104, 0.16)',
+    black: '#26221c',
+    red: '#c2362b',
+    green: '#1f7a68',
+    yellow: '#a16207',
+    blue: '#2563eb',
+    magenta: '#7e3af2',
+    cyan: '#0f766e',
+    white: '#78716c',
+    brightBlack: '#9c9284',
+    brightRed: '#dc2626',
+    brightGreen: '#15803d',
+    brightYellow: '#b45309',
+    brightBlue: '#1d4ed8',
+    brightMagenta: '#6d28d9',
+    brightCyan: '#0d9488',
+    brightWhite: '#26221c',
+  },
+  obsidian: {
+    background: '#0c0e13',
+    foreground: '#e5e7eb',
+    cursor: '#818cf8',
+    cursorAccent: '#0c0e13',
+    selectionBackground: 'rgba(99, 102, 241, 0.28)',
+    black: '#1f2430',
+    red: '#f87171',
+    green: '#34d399',
+    yellow: '#fbbf24',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: '#cbd5e1',
+    brightBlack: '#6b7280',
+    brightRed: '#fb7185',
+    brightGreen: '#4ade80',
+    brightYellow: '#fcd34d',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#f8fafc',
+  },
+  espresso: {
+    background: '#14110f',
+    foreground: '#ece5dd',
+    cursor: '#d99352',
+    cursorAccent: '#14110f',
+    selectionBackground: 'rgba(217, 147, 82, 0.26)',
+    black: '#241f1c',
+    red: '#f87171',
+    green: '#4ade80',
+    yellow: '#e0a469',
+    blue: '#7aa2f7',
+    magenta: '#c4a7e7',
+    cyan: '#56b6c2',
+    white: '#c9bfb5',
+    brightBlack: '#7a7067',
+    brightRed: '#fb7185',
+    brightGreen: '#6ee7b7',
+    brightYellow: '#f0b97a',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#f7f2ec',
+  },
+  nordic: {
+    background: '#101620',
+    foreground: '#e2e8f0',
+    cursor: '#56b6c2',
+    cursorAccent: '#101620',
+    selectionBackground: 'rgba(86, 182, 194, 0.26)',
+    black: '#1e293b',
+    red: '#fb7185',
+    green: '#4ade80',
+    yellow: '#fbbf24',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#56b6c2',
+    white: '#cbd5e1',
+    brightBlack: '#64748b',
+    brightRed: '#fda4af',
+    brightGreen: '#86efac',
+    brightYellow: '#fde047',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: '#f8fafc',
+  },
+};
+
+// ANSI helpers
+const RST = '\x1b[0m';
+const BOLD = '\x1b[1m';
+const DIM = '\x1b[90m';
+const RED = '\x1b[31m';
+const GREEN = '\x1b[32m';
+const YELLOW = '\x1b[33m';
+const MAGENTA = '\x1b[35m';
+const CYAN = '\x1b[36m';
+const B_BLUE = '\x1b[94m';
+const B_GREEN = '\x1b[92m';
+const B_YELLOW = '\x1b[93m';
+const B_MAGENTA = '\x1b[95m';
+const B_CYAN = '\x1b[96m';
+const B_WHITE = '\x1b[97m';
+
+const CLIENT_TITLE: Record<string, { label: string; cmd: string; accent: string }> = {
+  codex: { label: 'Codex CLI', cmd: 'codex', accent: B_BLUE },
+  claude: { label: 'Claude Code', cmd: 'claude', accent: YELLOW },
+  agy: { label: 'Antigravity CLI', cmd: 'agy', accent: B_MAGENTA },
+  pi: { label: 'Pi Agent', cmd: 'pi', accent: B_CYAN },
+};
+
+function rule(cols: number): string {
+  const len = Math.max(28, Math.min(cols - 2, 92));
+  return `${DIM}${'─'.repeat(len)}${RST}`;
+}
+
+function writeBanner(term: Terminal, node: MuhoNode, bannerSubtitle?: string) {
+  const cols = term.cols || 84;
+  const cwd = node.workspace.effectivePath ?? node.workspace.path;
+  const firstTime = node.terminalLines[0]?.time ?? '14:00:00';
+
+  if (node.agent) {
+    const meta = CLIENT_TITLE[node.agent.client] ?? {
+      label: node.agent.client,
+      cmd: node.agent.client,
+      accent: B_BLUE,
+    };
+    const model = node.agent.config?.model ?? 'default';
+    const effort = node.agent.config?.effort ?? 'high';
+    const hostPrefix =
+      node.hc.machine === 'local' ? '' : `${CYAN}${node.hc.machine}${RST}${DIM}:${RST}`;
+
+    term.writeln(`${B_BLUE}${BOLD}▸ ${hostPrefix}${B_BLUE}${cwd}${RST}  ${DIM}${firstTime}${RST}`);
+    term.writeln(
+      `${GREEN}❯${RST} ${BOLD}${meta.cmd} --resume ${node.agent.sessionId}${RST} ${DIM}--model ${model} --effort ${effort}${RST}`
+    );
+    term.writeln('');
+
+    // Clean Herdr-like CLI header block
+    const subtitle =
+      bannerSubtitle ??
+      `hc-core managed pane (${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'closed'})`;
+    term.writeln(
+      `  ${meta.accent}${BOLD}${meta.label}${RST} ${DIM}· ${subtitle}${RST}`
+    );
+    term.writeln(
+      `  ${DIM}node:${RST} ${B_WHITE}${BOLD}${node.id}${RST}   ${DIM}model:${RST} ${model} (${effort})   ${DIM}session:${RST} ${CYAN}${node.agent.sessionId}${RST}`
+    );
+    term.writeln(`  ${DIM}role:${RST} ${node.agent.role}`);
+    term.writeln('');
+    term.writeln(rule(cols));
+  } else {
+    term.writeln(
+      `${B_BLUE}${BOLD}▸ ${CYAN}${node.hc.machine}${RST}${DIM}:${RST}${B_BLUE}${cwd}${RST}  ${DIM}${firstTime}${RST}`
+    );
+    term.writeln(
+      `${GREEN}❯${RST} ${BOLD}hc attach ${node.hc.machine}:${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'closed'}${RST} ${DIM}--history 500${RST}`
+    );
+    term.writeln(
+      `  ${MAGENTA}${BOLD}Pure Terminal PTY${RST} ${DIM}(agent: null · keep=true · outlive_parent=true)${RST}`
+    );
+    if (node.workspace.inheritFrom) {
+      term.writeln(
+        `  ${DIM}worktree inherited from:${RST} ${CYAN}${node.workspace.inheritFrom}${RST}`
+      );
+    }
+    term.writeln(rule(cols));
+  }
+}
+
+function writeTerminalLine(term: Terminal, line: TerminalLine, cols: number) {
+  const parts = line.text.split('\n');
+  switch (line.kind) {
+    case 'human': {
+      term.writeln('');
+      term.writeln(rule(cols));
+      parts.forEach((p, idx) => {
+        if (idx === 0) {
+          term.writeln(`${B_YELLOW}${BOLD}› ${p}${RST}`);
+        } else {
+          term.writeln(`  ${YELLOW}${p}${RST}`);
+        }
+      });
+      term.writeln(rule(cols));
+      break;
+    }
+    case 'agent': {
+      term.writeln('');
+      parts.forEach((p, idx) => {
+        if (idx === 0) {
+          term.writeln(`${B_BLUE}●${RST} ${p}`);
+        } else {
+          term.writeln(`  ${p}`);
+        }
+      });
+      break;
+    }
+    case 'tool': {
+      parts.forEach((p) => {
+        term.writeln(`${CYAN}${p}${RST}`);
+      });
+      break;
+    }
+    case 'muho': {
+      term.writeln('');
+      parts.forEach((p, idx) => {
+        if (idx === 0) {
+          term.writeln(`${B_MAGENTA}┃${RST} ${MAGENTA}${p}${RST}  ${DIM}${line.time}${RST}`);
+        } else {
+          term.writeln(`${B_MAGENTA}┃${RST} ${p}`);
+        }
+      });
+      break;
+    }
+    case 'warning': {
+      term.writeln('');
+      parts.forEach((p) => {
+        term.writeln(`${B_YELLOW}┃${RST} ${YELLOW}${BOLD}${p}${RST}`);
+      });
+      break;
+    }
+    case 'stderr': {
+      parts.forEach((p) => {
+        term.writeln(`${RED}${p}${RST}`);
+      });
+      break;
+    }
+    case 'success': {
+      parts.forEach((p) => {
+        term.writeln(`${B_GREEN}${p}${RST}`);
+      });
+      break;
+    }
+    case 'cmd': {
+      term.writeln('');
+      parts.forEach((p) => {
+        const cleaned = p.startsWith('$ ') ? p.slice(2) : p;
+        term.writeln(`${GREEN}❯${RST} ${BOLD}${cleaned}${RST}  ${DIM}${line.time}${RST}`);
+      });
+      break;
+    }
+    case 'prompt': {
+      parts.forEach((p) => {
+        term.writeln(`${GREEN}${p}${RST}`);
+      });
+      break;
+    }
+    case 'stdout':
+    default: {
+      parts.forEach((p) => {
+        term.writeln(`${p}`);
+      });
+      break;
+    }
+  }
+}
+
+function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boolean) {
+  const cols = term.cols || 84;
+  term.writeln('');
+  term.writeln(rule(cols));
+  if (node.reconcileState === 'machine_offline') {
+    term.write(`${RED}✖ machine_offline (${node.hc.machine}) — 等待 hc machine login${RST}`);
+  } else if (node.status === 'disconnected' || node.reconcileState === 'stopped') {
+    term.write(`${RED}✖ pane closed — 点击顶部「恢复」执行 --resume${RST}`);
+  } else if (node.agent === null && readOnly) {
+    term.write(`${DIM}○ observe: true (只读观察) · 切换下方「输入」可直接键入命令${RST}`);
+  } else if (node.agent) {
+    const model = node.agent.config?.model ?? node.agent.client;
+    const effort = node.agent.config?.effort ?? 'high';
+    term.write(
+      `${DIM}auto · ${model} · ${effort}${RST}\r\n${B_BLUE}${BOLD}›${RST} `
+    );
+  } else {
+    term.write(`${GREEN}${BOLD}❯${RST} `);
+  }
+}
+
+export const XtermCanvas: React.FC<XtermCanvasProps> = ({
+  node,
+  theme,
+  disabled = false,
+  readOnly = false,
+  bannerSubtitle,
+  onSubmitInput,
+  onInterrupt,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const inputBufferRef = useRef<string>('');
+  const renderStateRef = useRef<{
+    nodeId: string;
+    lineCount: number;
+    status: string;
+    reconcileState: string;
+    readOnly: boolean;
+  }>({
+    nodeId: '',
+    lineCount: 0,
+    status: '',
+    reconcileState: '',
+    readOnly: false,
+  });
+
+  // Latest callbacks & flags for onData listener
+  const latestRef = useRef({
+    disabled,
+    readOnly,
+    isTerminal: node.agent === null,
+    onSubmitInput,
+    onInterrupt,
+  });
+  latestRef.current = {
+    disabled,
+    readOnly,
+    isTerminal: node.agent === null,
+    onSubmitInput,
+    onInterrupt,
+  };
+
+  // Mount xterm.js once
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const term = new Terminal({
+      cursorBlink: true,
+      cursorStyle: 'block',
+      fontFamily:
+        'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      fontSize: 12.5,
+      lineHeight: 1.5,
+      letterSpacing: 0,
+      scrollback: 2000,
+      convertEol: true,
+      theme: XTERM_THEMES[theme],
+    });
+
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(el);
+    try {
+      fit.fit();
+    } catch {
+      // ignore initial fit race
+    }
+
+    termRef.current = term;
+    fitRef.current = fit;
+
+    const dataDisposable = term.onData((data) => {
+      const { disabled: isDis, readOnly: isRo, isTerminal, onSubmitInput: submit, onInterrupt: intr } =
+        latestRef.current;
+      if (isDis || (isTerminal && isRo)) return;
+
+      // Ctrl+C
+      if (data === '\x03') {
+        if (inputBufferRef.current.length > 0) {
+          term.write('^C\r\n');
+          inputBufferRef.current = '';
+          term.write(isTerminal ? `${GREEN}${BOLD}❯${RST} ` : `${B_BLUE}${BOLD}›${RST} `);
+        } else if (isTerminal && intr) {
+          intr();
+        }
+        return;
+      }
+
+      // Enter
+      if (data === '\r') {
+        const text = inputBufferRef.current.trim();
+        inputBufferRef.current = '';
+        if (text) {
+          submit(text);
+        }
+        return;
+      }
+
+      // Backspace
+      if (data === '\x7f') {
+        if (inputBufferRef.current.length > 0) {
+          const chars = Array.from(inputBufferRef.current);
+          const removed = chars.pop() ?? '';
+          inputBufferRef.current = chars.join('');
+          // Wide CJK chars occupy 2 cells
+          const isWide = /[^\u0000-\u00ff]/.test(removed);
+          term.write(isWide ? '\b \b\b \b' : '\b \b');
+        }
+        return;
+      }
+
+      // Ignore escape sequences / control chars
+      if (data.startsWith('\x1b') || data.charCodeAt(0) < 32) {
+        return;
+      }
+
+      inputBufferRef.current += data;
+      term.write(data);
+    });
+
+    let rafId = 0;
+    const resizeObserver = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        try {
+          fit.fit();
+        } catch {
+          // ignore
+        }
+      });
+    });
+    resizeObserver.observe(el);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      dataDisposable.dispose();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      renderStateRef.current = {
+        nodeId: '',
+        lineCount: 0,
+        status: '',
+        reconcileState: '',
+        readOnly: false,
+      };
+    };
+  }, []);
+
+  // Dynamically update xterm theme without resetting buffer
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.theme = XTERM_THEMES[theme];
+  }, [theme]);
+
+  // Render node TUI content & incremental updates
+  useEffect(() => {
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!term) return;
+
+    try {
+      fit?.fit();
+    } catch {
+      // ignore
+    }
+
+    const prev = renderStateRef.current;
+    const needsFullRender =
+      prev.nodeId !== node.id ||
+      prev.status !== node.status ||
+      prev.reconcileState !== node.reconcileState ||
+      prev.readOnly !== readOnly ||
+      node.terminalLines.length < prev.lineCount;
+
+    if (needsFullRender) {
+      inputBufferRef.current = '';
+      term.reset();
+      writeBanner(term, node, bannerSubtitle);
+      const cols = term.cols || 84;
+      for (const line of node.terminalLines) {
+        writeTerminalLine(term, line, cols);
+      }
+      writeInteractivePrompt(term, node, readOnly);
+      term.scrollToBottom();
+    } else if (node.terminalLines.length > prev.lineCount) {
+      // Cleanly re-render from full state so bottom prompt stays crisp and aligned
+      inputBufferRef.current = '';
+      term.reset();
+      writeBanner(term, node, bannerSubtitle);
+      const cols = term.cols || 84;
+      for (const line of node.terminalLines) {
+        writeTerminalLine(term, line, cols);
+      }
+      writeInteractivePrompt(term, node, readOnly);
+      term.scrollToBottom();
+    }
+
+    renderStateRef.current = {
+      nodeId: node.id,
+      lineCount: node.terminalLines.length,
+      status: node.status,
+      reconcileState: node.reconcileState,
+      readOnly,
+    };
+  }, [node.id, node.terminalLines, node.status, node.reconcileState, readOnly, bannerSubtitle]);
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={() => termRef.current?.focus()}
+      className="herdr-xterm-host flex-1 min-h-0 cursor-text"
+    />
+  );
+};

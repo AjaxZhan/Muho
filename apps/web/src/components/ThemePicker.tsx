@@ -1,0 +1,165 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Palette } from 'lucide-react';
+import { ThemeId } from '../types/muho';
+
+export interface ThemeMeta {
+  id: ThemeId;
+  name: string;
+  tag: string;
+  isDark: boolean;
+  swatches: [string, string, string]; // canvas, surface, accent
+}
+
+export const THEMES: ThemeMeta[] = [
+  {
+    id: 'porcelain',
+    name: 'Porcelain',
+    tag: 'Herdr 清爽浅色',
+    isDark: false,
+    swatches: ['#f7f7f8', '#ffffff', '#3b5bdb'],
+  },
+  {
+    id: 'paper',
+    name: 'Paper',
+    tag: '纸墨暖白',
+    isDark: false,
+    swatches: ['#f4f1ea', '#fbf9f4', '#1f7a68'],
+  },
+  {
+    id: 'obsidian',
+    name: 'Obsidian',
+    tag: 'Linear 极夜',
+    isDark: true,
+    swatches: ['#090a0d', '#181b22', '#6366f1'],
+  },
+  {
+    id: 'espresso',
+    name: 'Espresso',
+    tag: 'Conductor 暖暗',
+    isDark: true,
+    swatches: ['#13100f', '#241f1c', '#d99352'],
+  },
+  {
+    id: 'nordic',
+    name: 'Nordic',
+    tag: 'Orca 极光冷灰',
+    isDark: true,
+    swatches: ['#11161f', '#202938', '#56b6c2'],
+  },
+];
+
+export function isDarkTheme(theme: ThemeId): boolean {
+  return THEMES.find((t) => t.id === theme)?.isDark ?? true;
+}
+
+interface ThemePickerProps {
+  theme: ThemeId;
+  onChange: (theme: ThemeId) => void;
+  align?: 'left' | 'right';
+  compact?: boolean;
+  direction?: 'down' | 'up';
+}
+
+export const ThemePicker: React.FC<ThemePickerProps> = ({
+  theme,
+  onChange,
+  align = 'right',
+  compact = false,
+  direction = 'down',
+}) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const current = THEMES.find((t) => t.id === theme) ?? THEMES[0];
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={`切换主题（当前：${current.name} · ${current.tag}）`}
+        className={`inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface hover:bg-elevated transition-colors cursor-pointer ${
+          compact ? 'h-7 w-7 justify-center' : 'h-7 px-2 text-[11.5px] text-secondary hover:text-primary'
+        }`}
+      >
+        {compact ? (
+          <Palette className="h-3.5 w-3.5 text-secondary" />
+        ) : (
+          <>
+            <span className="flex items-center -space-x-1">
+              {current.swatches.map((hex, i) => (
+                <span
+                  key={i}
+                  style={{ backgroundColor: hex }}
+                  className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20 dark:ring-white/15"
+                />
+              ))}
+            </span>
+            <span className="font-medium text-primary hidden sm:inline">{current.name}</span>
+          </>
+        )}
+      </button>
+
+      {open && (
+        <div
+          className={`absolute z-50 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl ${
+            direction === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          } ${align === 'left' ? 'left-0' : 'right-0'}`}
+        >
+          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+            外观主题 (5)
+          </div>
+          <div className="space-y-0.5">
+            {THEMES.map((item) => {
+              const active = item.id === theme;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onChange(item.id);
+                    setOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                    active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center -space-x-1 shrink-0">
+                      {item.swatches.map((hex, idx) => (
+                        <span
+                          key={idx}
+                          style={{ backgroundColor: hex }}
+                          className="h-3 w-3 rounded-full ring-1 ring-black/20 dark:ring-white/15"
+                        />
+                      ))}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium leading-tight text-primary">
+                        {item.name}
+                      </div>
+                      <div className="text-[10px] text-muted leading-tight mt-0.5">
+                        {item.tag}
+                      </div>
+                    </div>
+                  </div>
+                  {active && <Check className="h-3.5 w-3.5 text-accent shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

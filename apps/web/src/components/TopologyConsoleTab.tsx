@@ -1,0 +1,734 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ReactFlow,
+  ReactFlowProvider,
+  Background,
+  Controls,
+  Handle,
+  Position,
+  Node,
+  Edge,
+  NodeProps,
+  BackgroundVariant,
+  useNodesState,
+  useReactFlow,
+} from '@xyflow/react';
+import {
+  Terminal,
+  GitBranch,
+  Plus,
+  AlertTriangle,
+  Clock,
+  RotateCcw,
+  Share2,
+  GitFork,
+  X,
+  PanelRight,
+  Cpu,
+  Sparkles,
+  Bot,
+} from 'lucide-react';
+import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
+import { shortHost, StatusDot } from './StatusBadge';
+import { NodeTerminalPanel } from './NodeTerminalPanel';
+import { MissionLogPanel } from './MissionLogPanel';
+import { MetaAgentPane } from './MetaAgentPane';
+
+interface MuhoNodeCardData extends Record<string, unknown> {
+  muhoNode: MuhoNode;
+  selected: boolean;
+  isOpenTab: boolean;
+}
+
+const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
+  codex: <Cpu className="h-3 w-3 text-blue-600 dark:text-blue-400 shrink-0" />,
+  claude: <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0" />,
+  agy: <Sparkles className="h-3 w-3 text-violet-600 dark:text-violet-400 shrink-0" />,
+  pi: <Bot className="h-3 w-3 text-cyan-600 dark:text-cyan-400 shrink-0" />,
+};
+
+const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
+  const { muhoNode, selected, isOpenTab } = data;
+  const isTerminal = muhoNode.agent === null;
+  const isNeedHuman = muhoNode.status === 'need_human' || muhoNode.status === 'blocked';
+  const hasReconcileIssue =
+    muhoNode.reconcileState !== 'synced' || muhoNode.status === 'disconnected';
+  const queuedCount = muhoNode.queuedMessages.length;
+
+  return (
+    <div
+      style={
+        selected
+          ? {
+              borderColor: 'var(--accent)',
+              boxShadow: '0 0 0 2px var(--accent-soft), 0 8px 20px rgba(0,0,0,0.08)',
+            }
+          : undefined
+      }
+      className={`group relative w-[236px] rounded-xl border px-3 py-2.5 transition-all duration-150 bg-surface cursor-pointer ${
+        selected
+          ? ''
+          : hasReconcileIssue
+          ? 'border-rose-500/50 hover:border-rose-500/75 shadow-xs'
+          : isNeedHuman
+          ? 'border-amber-500/45 hover:border-amber-500/75 shadow-xs'
+          : 'border-hairline hover:border-accent hover:shadow-md shadow-2xs'
+      }`}
+    >
+      {muhoNode.parent && (
+        <Handle
+          id="top"
+          type="target"
+          position={Position.Top}
+          className="!h-1.5 !w-1.5 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+        />
+      )}
+
+      {/* Side handles for lateral cross-tree communication edges */}
+      <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
+      <Handle id="right" type="source" position={Position.Right} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
+      <Handle id="left-src" type="source" position={Position.Left} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
+      <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
+
+      {/* Row 1: Status dot + node.id + indicators */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <StatusDot status={muhoNode.status} />
+          <span className="truncate font-mono-code text-[12.5px] font-semibold text-primary">
+            {muhoNode.id}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {queuedCount > 0 && (
+            <span
+              title={`${queuedCount} 条消息待投递`}
+              className="inline-flex items-center gap-0.5 rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300"
+            >
+              <Clock className="h-2.5 w-2.5" />
+              {queuedCount}
+            </span>
+          )}
+          {hasReconcileIssue && (
+            <span title={muhoNode.reconcileNote ?? muhoNode.reconcileState}>
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+            </span>
+          )}
+          {isTerminal ? (
+            <span title="纯 Terminal 节点 (agent: null)">
+              <Terminal className="h-3.5 w-3.5 text-violet-500" />
+            </span>
+          ) : (
+            CLIENT_ICON[muhoNode.agent!.client]
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: Role / status snippet */}
+      <div className="mt-1 truncate text-[11px] text-secondary">
+        {muhoNode.statusReason ?? muhoNode.description}
+      </div>
+
+      {/* Row 3: Compact coordinate + client/worktree micro-meta */}
+      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono-code text-[10px] text-muted">
+        <span className="truncate">
+          {shortHost(muhoNode.hc.machine)} · {muhoNode.hc.tag}/{muhoNode.hc.paneId ?? '—'}
+        </span>
+
+        <span className="inline-flex items-center gap-1 shrink-0">
+          {(muhoNode.workspace.isolation === 'git-worktree' || muhoNode.workspace.inheritFrom) && (
+            <GitBranch
+              className="h-2.5 w-2.5 text-secondary"
+              aria-label="worktree"
+            />
+          )}
+          <span className="group-hover:hidden">
+            {muhoNode.agent ? muhoNode.agent.client : 'pty'}
+          </span>
+          <span className="hidden group-hover:inline text-accent font-medium">
+            {isOpenTab ? '切到终端 →' : '打开终端 →'}
+          </span>
+        </span>
+      </div>
+
+      <Handle
+        id="bottom"
+        type="source"
+        position={Position.Bottom}
+        className="!h-1.5 !w-1.5 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+      />
+    </div>
+  );
+};
+
+const nodeTypes = {
+  muhoNode: MuhoFlowNode,
+};
+
+function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number }> {
+  const childrenMap = new Map<string | null, MuhoNode[]>();
+  const idSet = new Set(nodes.map((n) => n.id));
+  for (const n of nodes) {
+    const key = n.parent && idSet.has(n.parent) ? n.parent : null;
+    const list = childrenMap.get(key) ?? [];
+    list.push(n);
+    childrenMap.set(key, list);
+  }
+
+  const NODE_W = 264;
+  const LEVEL_H = 158;
+  const positions: Record<string, { x: number; y: number }> = {};
+
+  function subtreeWidth(id: string): number {
+    const kids = childrenMap.get(id) ?? [];
+    if (kids.length === 0) return NODE_W;
+    return kids.reduce((acc, k) => acc + subtreeWidth(k.id), 0);
+  }
+
+  function place(node: MuhoNode, leftX: number, depth: number) {
+    const w = subtreeWidth(node.id);
+    positions[node.id] = {
+      x: leftX + w / 2 - NODE_W / 2,
+      y: depth * LEVEL_H + 36,
+    };
+    const kids = childrenMap.get(node.id) ?? [];
+    let cursor = leftX;
+    for (const child of kids) {
+      const cw = subtreeWidth(child.id);
+      place(child, cursor, depth + 1);
+      cursor += cw;
+    }
+  }
+
+  const roots = childrenMap.get(null) ?? [];
+  let rootCursor = 24;
+  for (const r of roots) {
+    const rw = subtreeWidth(r.id);
+    place(r, rootCursor, 0);
+    rootCursor += rw + 68;
+  }
+
+  return positions;
+}
+
+export interface TopologyConsoleTabProps {
+  mission: Mission;
+  theme: ThemeId;
+  activePane: 'topology' | 'meta' | string;
+  openNodeTabs: string[];
+  selectedNodeId: string;
+  onActivateTopology: () => void;
+  onActivateMeta: () => void;
+  onRunMetaPrompt: (prompt: string) => void;
+  onOpenMissionTree: () => void;
+  onOpenNodeTab: (nodeId: string) => void;
+  onCloseNodeTab: (nodeId: string) => void;
+  onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
+  onCompleteTurnFlush: (nodeId: string) => void;
+  onFlushQueuedSteer: (nodeId: string) => void;
+  onTerminalQuickCommand: (nodeId: string, cmd: string) => void;
+  onAppendTerminalLine: (nodeId: string, text: string) => void;
+  onOpenSpawnModal: (parentId: string | null) => void;
+  onToggleWindowClose: (nodeId: string) => void;
+  onOpenSessionMirror: (nodeId: string) => void;
+  onJumpToDiff: (nodeId: string) => void;
+}
+
+const TopologyCanvasInner: React.FC<{
+  mission: Mission;
+  selectedNodeId: string;
+  openNodeTabSet: Set<string>;
+  onOpenNodeTab: (nodeId: string) => void;
+  onOpenSpawnModal: (parentId: string | null) => void;
+}> = ({ mission, selectedNodeId, openNodeTabSet, onOpenNodeTab, onOpenSpawnModal }) => {
+  const { fitView } = useReactFlow();
+  const [showLateralEdges, setShowLateralEdges] = useState(true);
+  const [flowNodes, setFlowNodes, onNodesChange] = useNodesState<Node<MuhoNodeCardData>>([]);
+  const prevMissionIdRef = useRef<string>(mission.id);
+  const prevNodeCountRef = useRef<number>(mission.nodes.length);
+
+  const computedPositions = useMemo(() => layoutForest(mission.nodes), [mission.nodes]);
+
+  useEffect(() => {
+    const missionChanged = prevMissionIdRef.current !== mission.id;
+    const countChanged = prevNodeCountRef.current !== mission.nodes.length;
+
+    setFlowNodes((existing) => {
+      const existingPosMap = new Map(existing.map((n) => [n.id, n.position]));
+      return mission.nodes.map((n) => {
+        const preservePos = !missionChanged && existingPosMap.has(n.id);
+        return {
+          id: n.id,
+          type: 'muhoNode',
+          position: preservePos
+            ? existingPosMap.get(n.id)!
+            : computedPositions[n.id] ?? { x: 40, y: 40 },
+          data: {
+            muhoNode: n,
+            selected: n.id === selectedNodeId,
+            isOpenTab: openNodeTabSet.has(n.id),
+          },
+        };
+      });
+    });
+
+    if (missionChanged || countChanged) {
+      prevMissionIdRef.current = mission.id;
+      prevNodeCountRef.current = mission.nodes.length;
+      requestAnimationFrame(() => {
+        fitView({ duration: 280, padding: 0.22 });
+      });
+    }
+  }, [
+    mission.id,
+    mission.nodes,
+    selectedNodeId,
+    openNodeTabSet,
+    computedPositions,
+    setFlowNodes,
+    fitView,
+  ]);
+
+  const handleResetLayout = useCallback(() => {
+    const freshPos = layoutForest(mission.nodes);
+    setFlowNodes((prev) =>
+      prev.map((n) => ({
+        ...n,
+        position: freshPos[n.id] ?? n.position,
+      }))
+    );
+    requestAnimationFrame(() => {
+      fitView({ duration: 280, padding: 0.22 });
+    });
+  }, [mission.nodes, setFlowNodes, fitView]);
+
+  const flowEdges = useMemo<Edge[]>(() => {
+    const nodeIds = new Set(mission.nodes.map((n) => n.id));
+    const parentEdges: Edge[] = mission.nodes
+      .filter((n) => n.parent !== null && nodeIds.has(n.parent))
+      .map((n) => {
+        const isWorking = n.status === 'working';
+        const isTerminal = n.agent === null;
+        const isBlocked = n.status === 'blocked' || n.status === 'need_human';
+        return {
+          id: `tree-${n.parent}->${n.id}`,
+          source: n.parent!,
+          sourceHandle: 'bottom',
+          target: n.id,
+          targetHandle: 'top',
+          type: 'smoothstep',
+          animated: isWorking,
+          style: {
+            stroke: isBlocked
+              ? '#f59e0b'
+              : isWorking
+              ? '#0ea5e9'
+              : isTerminal
+              ? '#8b5cf6'
+              : 'var(--edge-default)',
+            strokeWidth: n.id === selectedNodeId ? 2 : 1.4,
+            strokeDasharray: isTerminal ? '4 4' : undefined,
+          },
+        };
+      });
+
+    if (!showLateralEdges) return parentEdges;
+
+    const seenPairs = new Set<string>();
+    const lateralEdges: Edge[] = [];
+    const posMap = new Map(flowNodes.map((fn) => [fn.id, fn.position]));
+
+    for (const ev of mission.auditEvents) {
+      if (!nodeIds.has(ev.from) || !nodeIds.has(ev.to) || ev.from === ev.to) continue;
+      const fromNode = mission.nodes.find((n) => n.id === ev.from)!;
+      const toNode = mission.nodes.find((n) => n.id === ev.to)!;
+      if (fromNode.parent === toNode.id || toNode.parent === fromNode.id) continue;
+      const pairKey = `${ev.from}->${ev.to}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+
+      const fromX = (posMap.get(ev.from) ?? computedPositions[ev.from])?.x ?? 0;
+      const toX = (posMap.get(ev.to) ?? computedPositions[ev.to])?.x ?? 0;
+      const goingLeft = toX < fromX;
+
+      lateralEdges.push({
+        id: `lateral-${pairKey}`,
+        source: ev.from,
+        sourceHandle: goingLeft ? 'left-src' : 'right',
+        target: ev.to,
+        targetHandle: goingLeft ? 'right-tgt' : 'left',
+        type: 'default',
+        animated: true,
+        style: {
+          stroke: 'var(--edge-lateral)',
+          strokeWidth: 1.4,
+          strokeDasharray: '4 4',
+        },
+      });
+    }
+
+    return [...parentEdges, ...lateralEdges];
+  }, [
+    mission.nodes,
+    mission.auditEvents,
+    selectedNodeId,
+    showLateralEdges,
+    flowNodes,
+    computedPositions,
+  ]);
+
+  return (
+    <div className="relative flex-1 min-h-0 min-w-0 bg-canvas">
+      {/* Minimal top-right floating controls */}
+      <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-1.5">
+        <button
+          onClick={() => setShowLateralEdges((v) => !v)}
+          title="显示/隐藏横向通信流"
+          className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors cursor-pointer ${
+            showLateralEdges
+              ? 'border-accent bg-accent-soft text-primary'
+              : 'border-hairline bg-surface/90 text-secondary hover:text-primary'
+          }`}
+        >
+          <Share2 className="h-3 w-3" />
+          横向通信流
+        </button>
+
+        <button
+          onClick={handleResetLayout}
+          title="重置布局"
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+        >
+          <RotateCcw className="h-3 w-3" />
+          重置
+        </button>
+
+        <button
+          onClick={() => onOpenSpawnModal(selectedNodeId || null)}
+          title="派生子节点"
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-2.5 text-[11px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+        >
+          <Plus className="h-3 w-3 text-accent" />
+          派生节点
+        </button>
+      </div>
+
+      {/* Bottom-left calm legend + click hint */}
+      <div className="pointer-events-none absolute bottom-3 left-12 z-10 hidden sm:flex items-center gap-3 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-3 py-1.5 text-[10.5px] text-secondary shadow-2xs">
+        <span className="text-primary font-medium">点击任意节点打开 Herdr 终端</span>
+        <span className="h-3 w-px bg-[var(--border-hairline)]" />
+        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
+          <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+          working
+        </span>
+        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+          need_human
+        </span>
+        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          done
+        </span>
+        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
+          <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+          pty
+        </span>
+      </div>
+
+      <ReactFlow
+        nodes={flowNodes}
+        edges={flowEdges}
+        nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
+        onNodeClick={(_, node) => onOpenNodeTab(node.id)}
+        fitView
+        fitViewOptions={{ padding: 0.22 }}
+        minZoom={0.45}
+        maxZoom={1.5}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--flow-dot)" />
+        <Controls showInteractive={false} />
+      </ReactFlow>
+    </div>
+  );
+};
+
+export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
+  mission,
+  theme,
+  activePane,
+  openNodeTabs,
+  selectedNodeId,
+  onActivateTopology,
+  onActivateMeta,
+  onRunMetaPrompt,
+  onOpenMissionTree,
+  onOpenNodeTab,
+  onCloseNodeTab,
+  onSendMessage,
+  onCompleteTurnFlush,
+  onFlushQueuedSteer,
+  onTerminalQuickCommand,
+  onAppendTerminalLine,
+  onOpenSpawnModal,
+  onToggleWindowClose,
+  onOpenSessionMirror,
+  onJumpToDiff,
+}) => {
+  const [rightWidth, setRightWidth] = useState(324);
+  const [logPanelOpen, setLogPanelOpen] = useState(true);
+  const [splitTopologyInMeta, setSplitTopologyInMeta] = useState(false);
+  const draggingRef = useRef(false);
+
+  const nodeMap = useMemo(
+    () => new Map(mission.nodes.map((n) => [n.id, n])),
+    [mission.nodes]
+  );
+
+  const validOpenTabs = useMemo(
+    () => openNodeTabs.filter((id) => nodeMap.has(id)),
+    [openNodeTabs, nodeMap]
+  );
+
+  const openNodeTabSet = useMemo(() => new Set(validOpenTabs), [validOpenTabs]);
+
+  const activeNode: MuhoNode | undefined =
+    activePane !== 'topology' && activePane !== 'meta'
+      ? nodeMap.get(activePane)
+      : undefined;
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingRef.current) return;
+      const next = Math.min(480, Math.max(260, window.innerWidth - e.clientX));
+      setRightWidth(next);
+    };
+    const onUp = () => {
+      if (draggingRef.current) {
+        draggingRef.current = false;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  const startResize = () => {
+    draggingRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+      {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Meta Codex + Open Node Terminals) */}
+      <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
+        {/* Herdr-style Top Tab Strip (40px) */}
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+            {/* Pinned Topology Tab */}
+            <button
+              onClick={onActivateTopology}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                activePane === 'topology'
+                  ? 'bg-surface text-primary border border-hairline shadow-2xs'
+                  : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
+              }`}
+            >
+              <GitFork className={`h-3.5 w-3.5 ${activePane === 'topology' ? 'text-accent' : 'text-muted'}`} />
+              <span>拓扑</span>
+              <span className="font-mono-code text-[10px] text-muted">
+                {mission.nodes.length}
+              </span>
+            </button>
+
+            {/* Pinned Meta-Agent (Codex) Tab */}
+            <button
+              onClick={onActivateMeta}
+              title="Mission Meta-Agent (Codex) — 管理当前 Mission 拓扑与节点"
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                activePane === 'meta'
+                  ? 'bg-surface text-primary border border-accent shadow-2xs'
+                  : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
+              }`}
+            >
+              <Sparkles
+                className={`h-3.5 w-3.5 ${
+                  activePane === 'meta' ? 'text-accent' : 'text-accent/70'
+                }`}
+              />
+              <span>Meta</span>
+            </button>
+
+            {validOpenTabs.length > 0 && (
+              <span className="h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0" />
+            )}
+
+            {/* Open Node Terminal Tabs (Herdr style) */}
+            {validOpenTabs.map((nodeId) => {
+              const node = nodeMap.get(nodeId)!;
+              const isActive = activePane === nodeId;
+              return (
+                <div
+                  key={nodeId}
+                  onClick={() => onOpenNodeTab(nodeId)}
+                  title={`${node.id} · ${node.hc.machine} (${node.status})`}
+                  className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
+                      : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
+                  }`}
+                >
+                  <StatusDot status={node.status} size="sm" />
+                  {node.agent ? (
+                    CLIENT_ICON[node.agent.client]
+                  ) : (
+                    <Terminal className="h-3 w-3 text-violet-500 shrink-0" />
+                  )}
+                  <span className="truncate font-mono-code text-[11.5px]">
+                    {node.id}
+                  </span>
+                  {node.queuedMessages.length > 0 && (
+                    <span className="rounded-full bg-violet-500/15 px-1 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300 shrink-0">
+                      {node.queuedMessages.length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseNodeTab(nodeId);
+                    }}
+                    title="关闭标签"
+                    className={`ml-0.5 flex h-4 w-4 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
+                      isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80'
+                    }`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {/* "+" Spawn Node button right after tabs */}
+            <button
+              onClick={() => onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null)}
+              title="派生新节点"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Right side: Toggle right Live Activity Stream panel */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => setLogPanelOpen((v) => !v)}
+              title={logPanelOpen ? '收起右侧动态流' : '展开右侧动态流'}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                logPanelOpen
+                  ? 'bg-surface border border-hairline text-primary shadow-2xs'
+                  : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
+              }`}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">动态</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Main Left Pane Content: Topology | Meta-Agent (full or split) | Node Herdr Terminal */}
+        {activePane === 'meta' ? (
+          splitTopologyInMeta ? (
+            <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-hairline">
+                <ReactFlowProvider>
+                  <TopologyCanvasInner
+                    mission={mission}
+                    selectedNodeId={selectedNodeId}
+                    openNodeTabSet={openNodeTabSet}
+                    onOpenNodeTab={onOpenNodeTab}
+                    onOpenSpawnModal={onOpenSpawnModal}
+                  />
+                </ReactFlowProvider>
+              </div>
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                <MetaAgentPane
+                  mission={mission}
+                  theme={theme}
+                  splitTopology={splitTopologyInMeta}
+                  onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
+                  onRunMetaPrompt={onRunMetaPrompt}
+                  onOpenMissionTree={onOpenMissionTree}
+                />
+              </div>
+            </div>
+          ) : (
+            <MetaAgentPane
+              mission={mission}
+              theme={theme}
+              splitTopology={splitTopologyInMeta}
+              onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
+              onRunMetaPrompt={onRunMetaPrompt}
+              onOpenMissionTree={onOpenMissionTree}
+            />
+          )
+        ) : activeNode ? (
+          <NodeTerminalPanel
+            node={activeNode}
+            theme={theme}
+            onSendMessage={onSendMessage}
+            onCompleteTurnFlush={() => onCompleteTurnFlush(activeNode.id)}
+            onFlushQueuedSteer={() => onFlushQueuedSteer(activeNode.id)}
+            onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(activeNode.id, cmd)}
+            onAppendTerminalLine={(text) => onAppendTerminalLine(activeNode.id, text)}
+            onOpenSpawnModal={() => onOpenSpawnModal(activeNode.id)}
+            onToggleWindowClose={() => onToggleWindowClose(activeNode.id)}
+            onOpenSessionMirror={() => onOpenSessionMirror(activeNode.id)}
+            onJumpToDiff={() => onJumpToDiff(activeNode.id)}
+          />
+        ) : (
+          <ReactFlowProvider>
+            <TopologyCanvasInner
+              mission={mission}
+              selectedNodeId={selectedNodeId}
+              openNodeTabSet={openNodeTabSet}
+              onOpenNodeTab={onOpenNodeTab}
+              onOpenSpawnModal={onOpenSpawnModal}
+            />
+          </ReactFlowProvider>
+        )}
+      </div>
+
+      {/* Right Panel: Minimalist Real-Time Activity Bubble Stream */}
+      {logPanelOpen && (
+        <>
+          <div
+            onMouseDown={startResize}
+            onDoubleClick={() => setRightWidth(324)}
+            title="拖拽调整宽度（双击重置）"
+            className="group relative w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors border-l border-hairline"
+          />
+
+          <div
+            style={{ width: rightWidth }}
+            className="shrink-0 bg-surface flex flex-col min-h-0"
+          >
+            <MissionLogPanel
+              mission={mission}
+              activeNodeId={activeNode?.id ?? null}
+              onSelectNode={onOpenNodeTab}
+              onJumpToDiff={onJumpToDiff}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

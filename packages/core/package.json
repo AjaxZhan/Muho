@@ -1,0 +1,15 @@
+{
+  "name": "@muho/core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@muho/hc-client": "workspace:*",
+    "@muho/shared": "workspace:*",
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.0"
+  }
+}

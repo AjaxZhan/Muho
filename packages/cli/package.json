@@ -1,0 +1,16 @@
+{
+  "name": "@muho/cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "muho": "./src/bin.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@muho/core": "workspace:*",
+    "@muho/shared": "workspace:*"
+  }
+}

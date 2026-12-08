@@ -1,0 +1,39 @@
+# Muho v1.0 文档总地图
+
+本目录采用 **“活架构（Living Specs）+ 版本化 PRD + 不可变决策记录（ADR）+ 独立视觉图表”** 结构管理 Muho `v1.0` 全部需求与设计资产。
+
+---
+
+## 1. 入口与基础词汇
+- **领域词汇表**：[../GLOSSARY.md](../GLOSSARY.md)（严格定义核心术语与禁用同义词）
+- **仓库开发规范**：[../AGENTS.md](../AGENTS.md)（代码目录 ↔ 设计文档映射与红线）
+
+## 2. 需求文档（PRD）
+| 版本 | 文档 | 状态 | 范围 |
+| :--- | :--- | :--- | :--- |
+| **v1.0** | [prd/v1.0-mvp.md](./prd/v1.0-mvp.md)（同步根目录 [PRD.md](../PRD.md)） | `approved` | Web 工作台 + 核心外层控制面 + CLI + 全局 Muho Skill（解决 P1–P7 核心痛点） |
+
+## 3. 系统架构与详细设计（v1.0 活文档）
+| 编号 | 模块文档 | 覆盖 PRD | 关联图表（`docs/diagrams/`） |
+| :--- | :--- | :--- | :--- |
+| `00` | [architecture/00-system-overview.md](./architecture/00-system-overview.md) | 全局 / NFR | `01-system-architecture.html`（系统分层架构图） |
+| `01` | [architecture/01-domain-and-data.md](./architecture/01-domain-and-data.md) | FR-01 / FR-04 | `02-domain-class-er.html`（领域类图 & 数据库 Schema） |
+| `02` | [architecture/02-hc-bridge-and-reconcile.md](./architecture/02-hc-bridge-and-reconcile.md) | FR-01 / FR-05 | `03-reconcile-state-machine.html`（Reconcile & 节点状态机图） |
+| `03` | [architecture/03-comm-mcp-and-tunnel.md](./architecture/03-comm-mcp-and-tunnel.md) | FR-03 / FR-04 | `04-delivery-and-tunnel-sequence.html`（统一 CLI 投递与跨机隧道时序图） |
+| `04` | [architecture/04-harness-and-muho-skill.md](./architecture/04-harness-and-muho-skill.md) | FR-06 | `05-harness-adapter-class.html`（HarnessAdapter 类图 & 防绕过防线） |
+| `05` | [architecture/05-shared-and-kanban.md](./architecture/05-shared-and-kanban.md) | FR-02 | —（1-Card-1-File 并发与同步流） |
+| `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 | —（REST / WS / PTY 桥接与防 CSWSH 鉴权） |
+| `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
+
+## 4. 用例与端到端业务流
+- [flows/uc01-paper-rebuttal.md](./flows/uc01-paper-rebuttal.md) — **UC-01：ICSE 2027 论文 Rebuttal 端到端协作流**（关联图表：`06-uc01-rebuttal-swimlane.html`）
+
+## 5. 架构决策记录（ADR — 只追加不篡改）
+| ADR | 标题 | 状态 |
+| :--- | :--- | :--- |
+| [0001](./adr/0001-hc-core-native-no-acp.md) | 原生复用 `hc-core` 与统一 `muho` CLI，不引入 ACP 协议层 | `accepted` |
+| [0002](./adr/0002-minimal-muho-tree-no-fuse.md) | 采用极简 `.muho/` 本地控制树，不实现跨机 FUSE 或源码投影 | `accepted` |
+| [0003](./adr/0003-flat-node-tree-and-1to1-session.md) | 采用扁平 `nodes` 节点树、1:1 Session 绑定并原生支持纯 Terminal 节点 | `accepted` |
+| [0004](./adr/0004-codex-non-destructive-injection.md) | 严禁覆盖 `CODEX_HOME`，采用 `-c` 与门控 Hook 无损集成 Codex | `accepted` |
+| [0005](./adr/0005-three-mode-remote-mcp-transport.md) | 跨机控制面回连采用三模式自适应传输（Direct / SSH 反向隧道 / `hc-relay`） | `accepted` |
+| [0006](./adr/0006-unified-cli-over-mcp-in-v1.md) | v1.0 统一使用 `muho` CLI（自动下发薄客户端 → 中心 Daemon），不内置 MCP Server | `accepted` |

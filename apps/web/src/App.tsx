@@ -1,0 +1,1918 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
+import {
+  AuditEvent,
+  ConsoleTab,
+  DiffComment,
+  InboxItem,
+  KanbanCard,
+  KanbanField,
+  Mission,
+  MuhoNode,
+  QueuedMessage,
+  ThemeId,
+  ToastNotice,
+} from './types/muho';
+import { isDarkTheme } from './components/ThemePicker';
+import { SEED_MISSIONS } from './data/seedMissions';
+import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
+import { LeftRail } from './components/LeftRail';
+import { MissionOverview } from './components/MissionOverview';
+import { CreateMissionWizard } from './components/CreateMissionWizard';
+import { ConsoleHeader, DriftScenario } from './components/ConsoleHeader';
+import { TopologyConsoleTab } from './components/TopologyConsoleTab';
+import { KanbanTab } from './components/KanbanTab';
+import { DiffReviewTab } from './components/DiffReviewTab';
+import { AuditTab } from './components/AuditTab';
+import { MissionTreeDrawer } from './components/MissionTreeDrawer';
+import { PriorityInboxDrawer } from './components/PriorityInboxDrawer';
+import { SpawnNodeModal } from './components/SpawnNodeModal';
+import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
+import { ReconcileModal } from './components/ReconcileModal';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { buildDefaultMetaLines } from './components/MetaAgentPane';
+
+export const App: React.FC = () => {
+  const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
+  const [activeView, setActiveView] = useState<'overview' | 'console'>('console');
+  const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
+  const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
+  const [activePane, setActivePane] = useState<'topology' | 'meta' | string>('topology');
+  const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('writer');
+  const [diffNodeId, setDiffNodeId] = useState<string>('writer');
+  const [theme, setTheme] = useState<ThemeId>('porcelain');
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  // Modals & Drawers
+  const [showWizard, setShowWizard] = useState(false);
+  const [showMissionTree, setShowMissionTree] = useState(false);
+  const [showInbox, setShowInbox] = useState(false);
+  const [showReconcileModal, setShowReconcileModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
+  const [mirrorNodeId, setMirrorNodeId] = useState<string | null>(null);
+
+  // Diff comments & toasts
+  const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', theme);
+    if (isDarkTheme(theme)) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [theme]);
+
+  const activeMission =
+    missions.find((m) => m.id === activeMissionId) ?? missions[0];
+
+  const closeAllOverlays = useCallback(() => {
+    setShowWizard(false);
+    setShowMissionTree(false);
+    setShowInbox(false);
+    setShowReconcileModal(false);
+    setShowCommandPalette(false);
+    setSpawnParentId(undefined);
+    setMirrorNodeId(null);
+  }, []);
+
+  const pushToast = useCallback((toast: Omit<ToastNotice, 'id'>) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4800);
+  }, []);
+
+  const updateMissionById = useCallback(
+    (missionId: string, updater: (m: Mission) => Mission) => {
+      setMissions((prev) => prev.map((m) => (m.id === missionId ? updater(m) : m)));
+    },
+    []
+  );
+
+  // Global keyboard shortcuts (Cmd+K, Esc, 1-4 tabs, I inbox, M .muho/)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        closeAllOverlays();
+        return;
+      }
+
+      // Skip single-key shortcuts when typing in inputs or when an overlay is open
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isTyping =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        (e.target as HTMLElement | null)?.isContentEditable;
+      const anyModalOpen =
+        showWizard ||
+        showMissionTree ||
+        showInbox ||
+        showReconcileModal ||
+        showCommandPalette ||
+        spawnParentId !== undefined ||
+        mirrorNodeId !== null;
+
+      if (isTyping || anyModalOpen || activeView !== 'console') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === '1') setActiveTab('topology');
+      else if (e.key === '2') setActiveTab('kanban');
+      else if (e.key === '3') setActiveTab('diff');
+      else if (e.key === '4') setActiveTab('audit');
+      else if (e.key.toLowerCase() === 'i') setShowInbox(true);
+      else if (e.key.toLowerCase() === 'm') setShowMissionTree(true);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeView,
+    closeAllOverlays,
+    showWizard,
+    showMissionTree,
+    showInbox,
+    showReconcileModal,
+    showCommandPalette,
+    spawnParentId,
+    mirrorNodeId,
+  ]);
+
+  const handleSelectMission = useCallback(
+    (missionId: string) => {
+      const target = missions.find((m) => m.id === missionId);
+      if (!target) return;
+      const switchingMission = missionId !== activeMissionId;
+      closeAllOverlays();
+      setActiveMissionId(missionId);
+      setActiveView('console');
+      setActiveTab('topology');
+      setActivePane('topology');
+      if (switchingMission) {
+        setOpenNodeTabs([]);
+        setSelectedNodeId(target.nodes[0]?.id ?? '');
+        const firstDiffNode =
+          target.nodes.find((n) => n.diffs && n.diffs.lastTurn.length > 0)?.id ??
+          target.nodes[0]?.id ??
+          '';
+        setDiffNodeId(firstDiffNode);
+      }
+    },
+    [missions, activeMissionId, closeAllOverlays]
+  );
+
+  const handleCreateMission = (newMission: Mission) => {
+    closeAllOverlays();
+    setMissions((prev) => [newMission, ...prev]);
+    setActiveMissionId(newMission.id);
+    setActiveView('console');
+    setActiveTab('topology');
+    setActivePane('topology');
+    setOpenNodeTabs([]);
+    setSelectedNodeId(newMission.nodes[0]?.id ?? '');
+    setDiffNodeId(newMission.nodes[0]?.id ?? '');
+    pushToast({
+      tone: 'success',
+      title: `Mission ${newMission.id} 已创建并完成 hc-core 拓扑对齐`,
+      description: `已生成 .muho/missions/${newMission.id}/mission.yaml 与 ${newMission.nodes.length} 个受管窗口`,
+    });
+  };
+
+  const handleOpenNodeTab = useCallback(
+    (nodeId: string) => {
+      closeAllOverlays();
+      setActiveView('console');
+      setActiveTab('topology');
+      setSelectedNodeId(nodeId);
+      setActivePane(nodeId);
+      setOpenNodeTabs((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
+    },
+    [closeAllOverlays]
+  );
+
+  const handleCloseNodeTab = useCallback((nodeId: string) => {
+    setOpenNodeTabs((prev) => {
+      const idx = prev.indexOf(nodeId);
+      if (idx === -1) return prev;
+      const next = prev.filter((id) => id !== nodeId);
+      setActivePane((curr) => {
+        if (curr !== nodeId) return curr;
+        if (next.length === 0) return 'topology';
+        const fallback = next[Math.min(idx, next.length - 1)];
+        setSelectedNodeId(fallback);
+        return fallback;
+      });
+      return next;
+    });
+  }, []);
+
+  const handleActivateTopology = useCallback(() => {
+    setActiveView('console');
+    setActiveTab('topology');
+    setActivePane('topology');
+  }, []);
+
+  const handleActivateMeta = useCallback(() => {
+    closeAllOverlays();
+    setActiveView('console');
+    setActiveTab('topology');
+    setActivePane('meta');
+  }, [closeAllOverlays]);
+
+  const handleJumpToNode = useCallback(
+    (nodeId: string) => {
+      handleOpenNodeTab(nodeId);
+    },
+    [handleOpenNodeTab]
+  );
+
+  const handleJumpToDiff = useCallback(
+    (nodeId: string) => {
+      closeAllOverlays();
+      setActiveView('console');
+      setDiffNodeId(nodeId);
+      setActiveTab('diff');
+    },
+    [closeAllOverlays]
+  );
+
+  // Execute Reconcile (functional state update — zero stale closure!)
+  const executeReconcileForMission = useCallback(
+    (missionId: string) => {
+      const t = nowTimeStr();
+      let recoveredSummary = '';
+
+      setMissions((prev) =>
+        prev.map((m) => {
+          if (m.id !== missionId) return m;
+          const issues = computeMissionReconcileIssues(m.nodes);
+          if (issues.length === 0) return m;
+
+          const offlineMachines = new Set(
+            issues.filter((i) => i.state === 'machine_offline').map((i) => i.machine)
+          );
+          recoveredSummary = issues.map((i) => `${i.nodeId}(${i.state})`).join(', ');
+
+          const reconcileEvent: AuditEvent = {
+            id: `ev-rec-${Date.now()}`,
+            timestamp: t,
+            from: 'muho-reconciler',
+            to: issues.map((i) => i.nodeId).join(', '),
+            deliveryType: 'reconcile',
+            summary: `Reconcile 完成（${issues.length} 项对齐）：${recoveredSummary}`,
+            payload: {
+              mission_id: m.id,
+              resolved_issues: issues.map((i) => ({
+                node: i.nodeId,
+                previous_state: i.state,
+                action: i.plannedAction,
+              })),
+            },
+            hcTrace: {
+              machine:
+                offlineMachines.size > 0
+                  ? Array.from(offlineMachines).join(', ')
+                  : issues[0].machine,
+              pane: issues.map((i) => i.nodeId).join(', '),
+              statusAtSend: 'reconciled',
+              action:
+                offlineMachines.size > 0
+                  ? `hc machine login + ssh -R tunnel restore + reconcile`
+                  : 'hc-core reconcile (resume / hot-label sync)',
+            },
+            relatedNodeId: issues[0].nodeId,
+          };
+
+          const nextNodes = m.nodes.map((n) => {
+            if (n.reconcileState === 'synced') return n;
+            const prevState = n.reconcileState;
+            let recLine = '';
+            if (prevState === 'stopped') {
+              recLine = n.agent
+                ? `[muho-reconcile] ✓ 原坐标重建 Pane ${n.hc.paneId} 并执行 ${n.agent.client} --resume ${n.agent.sessionId}。`
+                : `[muho-reconcile] ✓ 原坐标重建纯 Terminal Pane ${n.hc.paneId}。`;
+            } else if (prevState === 'drifted') {
+              recLine = `[muho-reconcile] ✓ 热更新 hc terminal.label(${n.hc.paneId})：muho.tag=${n.hc.tag}, muho.parent=${n.parent ?? 'null'}（零重启对齐）。`;
+            } else if (prevState === 'machine_offline') {
+              recLine = `[muho-reconcile] ✓ hc machine login ${n.hc.machine} 凭据已续签，SSH -R 反向隧道与会话镜像已自动恢复。`;
+            } else {
+              recLine = `[muho-reconcile] ✓ 节点状态已重新对齐 (synced)。`;
+            }
+
+            return {
+              ...n,
+              reconcileState: 'synced' as const,
+              reconcileNote: undefined,
+              status:
+                n.status === 'disconnected' ? (n.agent ? 'done' : 'idle') : n.status,
+              statusReason:
+                prevState === 'stopped' && n.agent
+                  ? `已通过 --resume ${n.agent.sessionId} 恢复`
+                  : n.statusReason,
+              terminalLines: [
+                ...n.terminalLines,
+                {
+                  id: `rec-${Date.now()}-${n.id}`,
+                  time: t,
+                  kind: 'success' as const,
+                  text: recLine,
+                },
+              ],
+            };
+          });
+
+          // Resolve any machine_offline inbox items for machines brought back online
+          const nextInbox = m.inboxItems.map((item) =>
+            item.kind === 'machine_offline' && !item.resolved
+              ? {
+                  ...item,
+                  resolved: true,
+                  resolvedNote: '已通过 Reconcile 完成 hc machine login 并恢复连接',
+                }
+              : item
+          );
+
+          return {
+            ...m,
+            nodes: nextNodes,
+            inboxItems: nextInbox,
+            auditEvents: [reconcileEvent, ...m.auditEvents],
+          };
+        })
+      );
+
+      setShowReconcileModal(false);
+      pushToast({
+        tone: 'success',
+        title: 'hc-core 拓扑已完成 Reconcile 对齐',
+        description: recoveredSummary || '所有受管节点均已恢复 synced 状态',
+      });
+    },
+    [pushToast]
+  );
+
+  // Meta-Agent (Codex) interactive command handler — live updates topology & activity bubbles
+  const handleRunMetaPrompt = useCallback(
+    (prompt: string) => {
+      const missionId = activeMission.id;
+      const t = nowTimeStr();
+      const lower = prompt.toLowerCase();
+
+      const baseLines =
+        activeMission.metaAgent?.terminalLines ?? buildDefaultMetaLines(activeMission);
+      const userLine = {
+        id: `meta-u-${Date.now()}`,
+        time: t,
+        kind: 'human' as const,
+        text: prompt,
+      };
+
+      const appendMeta = (
+        extraLines: typeof baseLines,
+        extraNodes?: MuhoNode[],
+        auditEv?: AuditEvent
+      ) => {
+        updateMissionById(missionId, (m) => ({
+          ...m,
+          nodes: extraNodes ? [...m.nodes, ...extraNodes] : m.nodes,
+          auditEvents: auditEv ? [auditEv, ...m.auditEvents] : m.auditEvents,
+          metaAgent: {
+            client: 'codex',
+            sessionId: m.metaAgent?.sessionId ?? `cdx_meta_${m.id.slice(0, 6)}`,
+            model: m.metaAgent?.model ?? 'gpt-5-codex',
+            effort: m.metaAgent?.effort ?? 'high',
+            status: 'idle',
+            terminalLines: [...baseLines, userLine, ...extraLines],
+          },
+        }));
+      };
+
+      // 1. Spawn a node via Meta Codex
+      if (
+        lower.includes('新增') ||
+        lower.includes('添加') ||
+        lower.includes('派生') ||
+        lower.includes('spawn') ||
+        lower.includes('node add')
+      ) {
+        const parentNode =
+          activeMission.nodes.find((n) => n.id === 'exp_manager') ??
+          activeMission.nodes[0];
+        const idx = activeMission.nodes.length + 1;
+        const machineMatch = prompt.match(/gpu\d+/i);
+        const targetMachine = machineMatch
+          ? `${machineMatch[0].toLowerCase()}.tailnet`
+          : 'gpu2.tailnet';
+        const newNodeId = `exp_r${idx}`;
+        const newPaneId = `t${10 + idx}`;
+
+        const spawned: MuhoNode = {
+          id: newNodeId,
+          description: `由 Meta Codex 派发的实验节点 (${targetMachine})`,
+          parent: parentNode?.id ?? null,
+          hc: {
+            machine: targetMachine,
+            space: activeMission.id,
+            tag: `exp-r${idx}`,
+            paneId: newPaneId,
+          },
+          workspace: {
+            path: '/data/work/icse27-code',
+            effectivePath: `/data/work/icse27-code/.muho-worktrees/${activeMission.id}/${newNodeId}`,
+            isolation: 'git-worktree',
+            description: 'Meta Codex 自动创建独立 worktree',
+          },
+          agent: {
+            client: 'codex',
+            sessionId: `cdx_r${idx}x${Math.random().toString(36).slice(2, 5)}`,
+            role: prompt,
+            config: { model: 'gpt-5-codex', effort: 'high' },
+          },
+          status: 'working',
+          statusReason: '正在初始化 worktree 并启动实验',
+          reconcileState: 'synced',
+          queuedMessages: [],
+          terminalLines: [
+            {
+              id: `sp-l1-${Date.now()}`,
+              time: t,
+              kind: 'muho',
+              text: `[muho-meta] 由 Meta Codex 派生并绑定父节点 ${parentNode?.id ?? 'root'}（git-worktree 已隔离）`,
+            },
+            {
+              id: `sp-l2-${Date.now()}`,
+              time: t,
+              kind: 'agent',
+              text: `已接收任务目标：${prompt}，正在准备环境并开始运行。`,
+            },
+          ],
+          sessionMirror: [],
+        };
+
+        const ev: AuditEvent = {
+          id: `ev-meta-sp-${Date.now()}`,
+          timestamp: t,
+          from: 'meta-codex',
+          to: newNodeId,
+          deliveryType: 'delegate',
+          summary: `新增节点 ${newNodeId} (${targetMachine})`,
+          payload: { node_id: newNodeId, parent: spawned.parent, machine: targetMachine },
+          hcTrace: {
+            machine: targetMachine,
+            pane: `${activeMission.id} / ${spawned.hc.tag} / ${newPaneId}`,
+            statusAtSend: 'spawned',
+            action: `muho node add ${activeMission.id} --id ${newNodeId} --machine ${targetMachine}`,
+          },
+          relatedNodeId: newNodeId,
+        };
+
+        appendMeta(
+          [
+            {
+              id: `meta-t1-${Date.now()}`,
+              time: t,
+              kind: 'tool',
+              text: `▸ muho node add ${activeMission.id} --id ${newNodeId} --parent ${parentNode?.id ?? 'null'} --machine ${targetMachine} --worktree`,
+            },
+            {
+              id: `meta-s1-${Date.now()}`,
+              time: t,
+              kind: 'success',
+              text: `✓ 已更新 mission.yaml 并创建 ${newNodeId} (${targetMachine} · ${newPaneId})`,
+            },
+            {
+              id: `meta-a1-${Date.now()}`,
+              time: t,
+              kind: 'agent',
+              text: `已在 ${parentNode?.id ?? '根节点'} 下派生 ${newNodeId}，拓扑图与右侧动态流已实时刷新（点击顶部「分屏拓扑」可同屏查看）。`,
+            },
+          ],
+          [spawned],
+          ev
+        );
+        pushToast({
+          tone: 'success',
+          title: `Meta Codex 已新增节点 ${newNodeId}`,
+          description: `已挂载至 ${parentNode?.id ?? '根节点'} 下 (${targetMachine})`,
+        });
+        return;
+      }
+
+      // 2. Reconcile via Meta Codex
+      if (lower.includes('reconcile') || lower.includes('对齐') || lower.includes('恢复')) {
+        const issues = computeMissionReconcileIssues(activeMission.nodes);
+        if (issues.length === 0) {
+          appendMeta([
+            {
+              id: `meta-t1-${Date.now()}`,
+              time: t,
+              kind: 'tool',
+              text: `▸ muho reconcile ${activeMission.id} --dry-run`,
+            },
+            {
+              id: `meta-s1-${Date.now()}`,
+              time: t,
+              kind: 'success',
+              text: `✓ 全部 ${activeMission.nodes.length} 个受管节点均已 synced，无需修复。`,
+            },
+          ]);
+        } else {
+          appendMeta([
+            {
+              id: `meta-t1-${Date.now()}`,
+              time: t,
+              kind: 'tool',
+              text: `▸ muho reconcile ${activeMission.id}  →  fixing ${issues.length} issue(s)`,
+            },
+            {
+              id: `meta-s1-${Date.now()}`,
+              time: t,
+              kind: 'success',
+              text: `✓ 已对齐 ${issues.map((i) => i.nodeId).join(', ')}`,
+            },
+          ]);
+          executeReconcileForMission(missionId);
+        }
+        return;
+      }
+
+      // 3. Sync AGENTS.md via Meta Codex
+      if (lower.includes('sync') || lower.includes('同步') || lower.includes('agents')) {
+        const activeCount = activeMission.nodes.filter((n) => n.agent !== null).length;
+        const ev: AuditEvent = {
+          id: `ev-meta-sync-${Date.now()}`,
+          timestamp: t,
+          from: 'meta-codex',
+          to: `${activeCount} 个节点`,
+          deliveryType: 'reconcile',
+          summary: `同步 AGENTS.md 至 ${activeCount} 个活跃节点`,
+          payload: { mission_id: activeMission.id, targets: activeCount },
+          hcTrace: {
+            machine: 'local',
+            pane: 'control-plane',
+            statusAtSend: 'synced',
+            action: `muho sync ${activeMission.id}`,
+          },
+        };
+        appendMeta(
+          [
+            {
+              id: `meta-t1-${Date.now()}`,
+              time: t,
+              kind: 'tool',
+              text: `▸ muho sync ${activeMission.id}  →  broadcasting AGENTS.md & SKILL.md`,
+            },
+            {
+              id: `meta-s1-${Date.now()}`,
+              time: t,
+              kind: 'success',
+              text: `✓ 已向 ${activeCount} 个智能体节点完成无损规则同步。`,
+            },
+          ],
+          undefined,
+          ev
+        );
+        return;
+      }
+
+      // 4. Status inspection (default for "status" / "状态" / "检查")
+      if (lower.includes('status') || lower.includes('状态') || lower.includes('检查')) {
+        const summaryLines = activeMission.nodes
+          .map(
+            (n) =>
+              `  · ${n.id.padEnd(16)} ${n.status.padEnd(11)} ${n.hc.machine} (${n.hc.tag}/${n.hc.paneId ?? '-'})`
+          )
+          .join('\n');
+        appendMeta([
+          {
+            id: `meta-t1-${Date.now()}`,
+            time: t,
+            kind: 'tool',
+            text: `▸ muho status ${activeMission.id}`,
+          },
+          {
+            id: `meta-o1-${Date.now()}`,
+            time: t,
+            kind: 'stdout',
+            text: summaryLines,
+          },
+          {
+            id: `meta-a1-${Date.now()}`,
+            time: t,
+            kind: 'agent',
+            text: `当前共 ${activeMission.nodes.length} 个受管节点。需要新增、重启或调整父子关系直接告诉我即可。`,
+          },
+        ]);
+        return;
+      }
+
+      // 5. General Meta-Agent natural language response
+      appendMeta([
+        {
+          id: `meta-t1-${Date.now()}`,
+          time: t,
+          kind: 'tool',
+          text: `▸ inspect .muho/missions/${activeMission.id}/mission.yaml (${activeMission.nodes.length} nodes)`,
+        },
+        {
+          id: `meta-a1-${Date.now()}`,
+          time: t,
+          kind: 'agent',
+          text: `已收到指令「${prompt}」。当前已读取 mission.yaml 拓扑定义，可执行 muho node add / reconcile / sync 完成变更。`,
+        },
+      ]);
+    },
+    [activeMission, updateMissionById, executeReconcileForMission, pushToast]
+  );
+
+  // Multi-state drift simulation (stopped | drifted | machine_offline)
+  const handleSimulateDrift = (scenario: DriftScenario) => {
+    const missionId = activeMission.id;
+    const t = nowTimeStr();
+
+    if (scenario === 'stopped') {
+      const target =
+        activeMission.nodes.find((n) => n.id === 'exp_executor_r2') ??
+        activeMission.nodes.find((n) => n.hc.machine !== 'local') ??
+        activeMission.nodes[activeMission.nodes.length - 1];
+      if (!target) return;
+
+      updateMissionById(missionId, (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) =>
+          n.id === target.id
+            ? {
+                ...n,
+                status: 'disconnected',
+                reconcileState: 'stopped',
+                reconcileNote: `Pane ${n.hc.paneId} 意外退出`,
+                statusReason: 'hc-core Pane 意外退出（reconcile_state=stopped）',
+                terminalLines: [
+                  ...n.terminalLines,
+                  {
+                    id: `drift-${Date.now()}`,
+                    time: t,
+                    kind: 'stderr',
+                    text: `[hc-core] WARN: pane ${n.hc.paneId} on ${n.hc.machine} exited unexpectedly (PTY drop). reconcile_state -> stopped.`,
+                  },
+                ],
+              }
+            : n
+        ),
+      }));
+
+      pushToast({
+        tone: 'warning',
+        title: `模拟 Pane 退出 (stopped)：${target.id}`,
+        description: '可打开 Dry-Run Reconcile 预览原坐标 --resume 计划',
+        actionLabel: '查看 Dry-Run',
+        onAction: () => {
+          closeAllOverlays();
+          setShowReconcileModal(true);
+        },
+      });
+    } else if (scenario === 'drifted') {
+      const target =
+        activeMission.nodes.find((n) => n.parent !== null) ?? activeMission.nodes[0];
+      if (!target) return;
+
+      updateMissionById(missionId, (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) =>
+          n.id === target.id
+            ? {
+                ...n,
+                reconcileState: 'drifted',
+                reconcileNote: `live hc label muho.tag="legacy-tmp" ≠ desired "${n.hc.tag}"`,
+                terminalLines: [
+                  ...n.terminalLines,
+                  {
+                    id: `hdrift-${Date.now()}`,
+                    time: t,
+                    kind: 'warning',
+                    text: `[muho-reconciler] 检测到热漂移 (drifted)：hc terminal labels (muho.tag/muho.parent) 与 mission.yaml 不一致，可通过 terminal.label 零重启对齐。`,
+                  },
+                ],
+              }
+            : n
+        ),
+      }));
+
+      pushToast({
+        tone: 'warning',
+        title: `模拟标签热漂移 (drifted)：${target.id}`,
+        description: '支持零重启热更新 hc terminal.label 对齐',
+        actionLabel: '打开 Dry-Run',
+        onAction: () => {
+          closeAllOverlays();
+          setShowReconcileModal(true);
+        },
+      });
+    } else if (scenario === 'machine_offline') {
+      const remoteMachine =
+        activeMission.nodes.find((n) => n.hc.machine !== 'local')?.hc.machine ??
+        'gpu1.tailnet';
+      const affectedNodes = activeMission.nodes.filter(
+        (n) => n.hc.machine === remoteMachine
+      );
+      if (affectedNodes.length === 0) return;
+
+      const offlineInboxId = `inbox-offline-${remoteMachine}`;
+
+      updateMissionById(missionId, (m) => {
+        const alreadyHasOpen = m.inboxItems.some(
+          (i) => i.id === offlineInboxId && !i.resolved
+        );
+        const newInboxItem: InboxItem = {
+          id: offlineInboxId,
+          nodeId: remoteMachine,
+          kind: 'machine_offline',
+          title: `远端机器 ${remoteMachine} SSH/2FA 凭据过期 (needs_login)`,
+          summary: `影响 ${affectedNodes.length} 个受管节点（${affectedNodes
+            .map((n) => n.id)
+            .join(', ')}）。已按 v1.0 设计标记为 machine_offline，绝不误标 stopped。`,
+          detail: `控制面已暂停向 ${remoteMachine} 的消息投递与 line_offset 会话镜像，防止 Reconciler 重复创建节点。请执行 hc machine login ${remoteMachine} 续签后自动恢复 SSH -R 反向隧道。`,
+          severity: 'urgent',
+          timestamp: t.slice(0, 5),
+          resolved: false,
+          quickActions: [
+            {
+              id: `login-${remoteMachine}`,
+              label: `执行 hc machine login ${remoteMachine}`,
+              primary: true,
+              replyText: `已完成 hc machine login ${remoteMachine}，恢复 SSH -R 反向隧道与所有节点连接。`,
+              machineLoginTarget: remoteMachine,
+            },
+          ],
+        };
+
+        return {
+          ...m,
+          nodes: m.nodes.map((n) =>
+            n.hc.machine === remoteMachine
+              ? {
+                  ...n,
+                  reconcileState: 'machine_offline',
+                  reconcileNote: `${remoteMachine} needs_login（SSH/2FA 过期）`,
+                  terminalLines: [
+                    ...n.terminalLines,
+                    {
+                      id: `off-${Date.now()}-${n.id}`,
+                      time: t,
+                      kind: 'stderr',
+                      text: `[hc machine.list] ${remoteMachine} -> needs_login. Node marked machine_offline (NOT stopped); paused delivery & mirror.`,
+                    },
+                  ],
+                }
+              : n
+          ),
+          inboxItems: alreadyHasOpen ? m.inboxItems : [newInboxItem, ...m.inboxItems],
+        };
+      });
+
+      pushToast({
+        tone: 'warning',
+        title: `远端机器 ${remoteMachine} 进入 needs_login (machine_offline)`,
+        description: '已向 Priority Inbox 推送 hc machine login 操作卡（未误标 stopped）',
+        actionLabel: '打开 Inbox',
+        onAction: () => {
+          closeAllOverlays();
+          setShowInbox(true);
+        },
+      });
+    }
+  };
+
+  // Send message from Agent hc terminal input bar (with real Queued Mailbox!)
+  const handleSendMessage = (nodeId: string, text: string, mode: 'aware' | 'steer') => {
+    const missionId = activeMission.id;
+    const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!targetNode) return;
+    const t = nowTimeStr();
+    const isBusy = targetNode.status === 'working' || targetNode.status === 'blocked';
+    const isQueued = mode === 'aware' && isBusy;
+    const deliveryType = mode === 'steer' ? 'steer' : isQueued ? 'queued' : 'delivered';
+
+    const auditEv: AuditEvent = {
+      id: `ev-msg-${Date.now()}`,
+      timestamp: t,
+      from: 'human (Web 工作台)',
+      to: nodeId,
+      deliveryType,
+      summary:
+        mode === 'steer'
+          ? `紧急 Steer 直注：${text}`
+          : isQueued
+          ? `状态感知入队（目标 ${targetNode.status}，未打断）：${text}`
+          : `状态感知直达（目标 ${targetNode.status}）：${text}`,
+      payload: {
+        mode,
+        expects_reply: true,
+        text,
+        target_status: targetNode.status,
+      },
+      hcTrace: {
+        machine: targetNode.hc.machine,
+        pane: `${targetNode.hc.space} / ${targetNode.hc.tag} / ${targetNode.hc.paneId}`,
+        statusAtSend: targetNode.status,
+        action:
+          mode === 'steer'
+            ? 'hc terminal.send --steer-immediate'
+            : isQueued
+            ? 'muho.mailbox.enqueue (auto-flush on idle|done)'
+            : 'hc terminal.send (per-target FIFO lock)',
+      },
+      relatedNodeId: nodeId,
+    };
+
+    const queuedItem: QueuedMessage | null = isQueued
+      ? {
+          id: `qm-${Date.now()}`,
+          from: 'human',
+          text,
+          timestamp: t,
+          expectsReply: true,
+          source: 'terminal',
+        }
+      : null;
+
+    const newLines = isQueued
+      ? [
+          {
+            id: `u-${Date.now()}-1`,
+            time: t,
+            kind: 'muho' as const,
+            text: `[muho-mailbox] 检测到 ${nodeId} 当前处于 ${targetNode.status}，消息已安全入队（未打断执行）。点击上方“模拟完成回合 → done”即可查看 <muho_inbox> 自动合并投递。`,
+          },
+        ]
+      : [
+          {
+            id: `u-${Date.now()}-1`,
+            time: t,
+            kind: 'human' as const,
+            text:
+              mode === 'steer'
+                ? `[人类 · 紧急 Steer] ${text}`
+                : `[人类 · 状态感知直达] ${text}`,
+          },
+          {
+            id: `u-${Date.now()}-2`,
+            time: t,
+            kind: 'agent' as const,
+            text: `收到指令，正在结合当前 Mission 上下文与 shared/ 状态执行更新，完成后同步回填看板与审计账本。`,
+          },
+        ];
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              status:
+                !isQueued && (n.status === 'need_human' || n.status === 'blocked')
+                  ? 'working'
+                  : n.status,
+              queuedMessages: queuedItem
+                ? [...n.queuedMessages, queuedItem]
+                : n.queuedMessages,
+              terminalLines: [...n.terminalLines, ...newLines],
+            }
+          : n
+      ),
+      auditEvents: [auditEv, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: mode === 'steer' ? 'warning' : 'info',
+      title:
+        mode === 'steer'
+          ? `已向 ${nodeId} 发送紧急 Steer`
+          : isQueued
+          ? `消息已安全入队（未打断 ${nodeId}）`
+          : `已直达投递至 ${nodeId} 的 hc 窗口`,
+      description: isQueued
+        ? '可点击“模拟完成回合 → done”验证自动合并投递'
+        : '已同步落盘至通信记录 (Audit)',
+    });
+  };
+
+  // Complete turn -> done + auto-flush queued messages as coalesced <muho_inbox>
+  const handleCompleteTurnFlush = (nodeId: string) => {
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const t = nowTimeStr();
+    const queued = node.queuedMessages;
+
+    const inboxBlockLines =
+      queued.length > 0
+        ? [
+            {
+              id: `fl-${Date.now()}-1`,
+              time: t,
+              kind: 'success' as const,
+              text: `[hc-core status] ${nodeId} turn finished: working → done (status.state="done")`,
+            },
+            {
+              id: `fl-${Date.now()}-2`,
+              time: t,
+              kind: 'muho' as const,
+              text: `[muho-delivery] 自动合并刷新 ${queued.length} 条排队消息为单个 <muho_inbox> 块（无 done 死锁）：\n<muho_inbox count="${queued.length}">\n${queued
+                .map(
+                  (q, idx) =>
+                    `  ${idx + 1}. [from=${q.from} expects_reply=${q.expectsReply}] ${q.text}`
+                )
+                .join('\n')}\n</muho_inbox>`,
+            },
+            {
+              id: `fl-${Date.now()}-3`,
+              time: t,
+              kind: 'agent' as const,
+              text: `已收到 <muho_inbox> 全部 ${queued.length} 条消息，立即按优先级逐项处理并更新 shared/kanban/。`,
+            },
+          ]
+        : [
+            {
+              id: `fl-${Date.now()}-1`,
+              time: t,
+              kind: 'success' as const,
+              text: `[hc-core status] ${nodeId} turn finished: working → done（当前无待投递队列）。`,
+            },
+          ];
+
+    const flushEvent: AuditEvent | null =
+      queued.length > 0
+        ? {
+            id: `ev-fl-${Date.now()}`,
+            timestamp: t,
+            from: 'muho-delivery',
+            to: nodeId,
+            deliveryType: 'delivered',
+            summary: `回合完成自动投递：合并刷新 ${queued.length} 条排队消息为 <muho_inbox>`,
+            payload: {
+              coalesced_count: queued.length,
+              messages: queued.map((q) => ({
+                from: q.from,
+                expects_reply: q.expectsReply,
+                text: q.text,
+              })),
+            },
+            hcTrace: {
+              machine: node.hc.machine,
+              pane: `${node.hc.space} / ${node.hc.tag} / ${node.hc.paneId}`,
+              statusAtSend: 'done (auto-flush trigger)',
+              action: 'hc terminal.send(<muho_inbox>, no if=idle)',
+            },
+            relatedNodeId: nodeId,
+          }
+        : null;
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              status: 'done',
+              statusReason:
+                queued.length > 0
+                  ? `回合完成，已自动投递 ${queued.length} 条排队消息`
+                  : '当前回合已完成 (done)',
+              queuedMessages: [],
+              terminalLines: [...n.terminalLines, ...inboxBlockLines],
+            }
+          : n
+      ),
+      auditEvents: flushEvent ? [flushEvent, ...m.auditEvents] : m.auditEvents,
+    }));
+
+    pushToast({
+      tone: 'success',
+      title:
+        queued.length > 0
+          ? `${nodeId} → done，已自动刷新 ${queued.length} 条排队消息`
+          : `${nodeId} 已切换至 done 状态`,
+      description:
+        queued.length > 0
+          ? '已合并为 <muho_inbox> 块注入并记录 delivered 审计事件'
+          : undefined,
+    });
+  };
+
+  // Force Steer all queued messages immediately
+  const handleFlushQueuedSteer = (nodeId: string) => {
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node || node.queuedMessages.length === 0) return;
+    const t = nowTimeStr();
+    const queued = node.queuedMessages;
+
+    const steerEvent: AuditEvent = {
+      id: `ev-stq-${Date.now()}`,
+      timestamp: t,
+      from: 'human (Web 工作台)',
+      to: nodeId,
+      deliveryType: 'steer',
+      summary: `紧急 Steer 强推全部 ${queued.length} 条排队消息`,
+      payload: {
+        forced_count: queued.length,
+        messages: queued.map((q) => q.text),
+      },
+      hcTrace: {
+        machine: node.hc.machine,
+        pane: `${node.hc.space} / ${node.hc.tag} / ${node.hc.paneId}`,
+        statusAtSend: node.status,
+        action: 'hc terminal.send --steer-flush-queue',
+      },
+      relatedNodeId: nodeId,
+    };
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              queuedMessages: [],
+              terminalLines: [
+                ...n.terminalLines,
+                {
+                  id: `stq-${Date.now()}`,
+                  time: t,
+                  kind: 'human',
+                  text: `[紧急 Steer 强推 ${queued.length} 条队列消息]\n${queued
+                    .map((q, i) => `  ${i + 1}. [${q.from}] ${q.text}`)
+                    .join('\n')}`,
+                },
+              ],
+            }
+          : n
+      ),
+      auditEvents: [steerEvent, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: 'warning',
+      title: `已紧急 Steer 强推 ${queued.length} 条排队消息至 ${nodeId}`,
+    });
+  };
+
+  // Pure Terminal quick shell command & live tail
+  const handleTerminalQuickCommand = (nodeId: string, cmd: string) => {
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const t = nowTimeStr();
+
+    let output = `[pty@${node.hc.machine}] executed: ${cmd} (exit 0)`;
+    if (cmd === 'nvidia-smi') {
+      output =
+        '| GPU 0: NVIDIA A100-SXM4-80GB | 61°C | 342W / 400W | 41280MiB / 81920MiB | 95% Util |\n| GPU 1: NVIDIA A100-SXM4-80GB | 59°C | 318W / 400W | 38910MiB / 81920MiB | 92% Util |';
+    } else if (cmd.startsWith('tail')) {
+      output =
+        '[14:32:01] step=1410 loss=0.1402 val_top1=91.4%\n[14:32:19] step=1420 loss=0.1389 val_top1=91.5% (saved metrics.json)';
+    } else if (cmd === 'Ctrl+C') {
+      output = '^C\n[pty] sent SIGINT to foreground process group (observe: false)';
+    }
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              terminalLines: [
+                ...n.terminalLines,
+                {
+                  id: `sh-${Date.now()}-1`,
+                  time: t,
+                  kind: 'cmd',
+                  text: `$ ${cmd}`,
+                },
+                {
+                  id: `sh-${Date.now()}-2`,
+                  time: t,
+                  kind: cmd === 'Ctrl+C' ? 'warning' : 'stdout',
+                  text: output,
+                },
+              ],
+            }
+          : n
+      ),
+    }));
+  };
+
+  const handleAppendTerminalLine = useCallback(
+    (nodeId: string, text: string) => {
+      const t = nowTimeStr();
+      setMissions((prev) =>
+        prev.map((m) =>
+          m.id !== activeMissionId
+            ? m
+            : {
+                ...m,
+                nodes: m.nodes.map((n) =>
+                  n.id === nodeId
+                    ? {
+                        ...n,
+                        terminalLines: [
+                          ...n.terminalLines.slice(-80),
+                          {
+                            id: `tail-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                            time: t,
+                            kind: 'stdout',
+                            text,
+                          },
+                        ],
+                      }
+                    : n
+                ),
+              }
+        )
+      );
+    },
+    [activeMissionId]
+  );
+
+  // Save Mission AGENTS.md & push live sync notice to active Agent nodes
+  const handleSaveAgentsMd = (newAgentsMd: string) => {
+    const missionId = activeMission.id;
+    const t = nowTimeStr();
+    const activeAgents = activeMission.nodes.filter(
+      (n) => n.agent !== null && n.status !== 'disconnected' && n.reconcileState !== 'machine_offline'
+    );
+
+    const syncEv: AuditEvent = {
+      id: `ev-ag-${Date.now()}`,
+      timestamp: t,
+      from: 'human (.muho/ 编辑器)',
+      to: activeAgents.map((n) => n.id).join(', ') || 'all-agents',
+      deliveryType: 'delivered',
+      summary: `更新 Mission AGENTS.md 并向 ${activeAgents.length} 个活跃节点推送规则更新通知`,
+      payload: {
+        file: `.muho/missions/${missionId}/AGENTS.md`,
+        notified_nodes: activeAgents.map((n) => n.id),
+      },
+      hcTrace: {
+        machine: 'multi-host',
+        pane: activeAgents.map((n) => `${n.hc.machine}:${n.hc.paneId}`).join(', '),
+        statusAtSend: 'synced',
+        action: 'PUT /api/missions/:id/agents-md + muho-sync notify',
+      },
+      relatedNodeId: activeAgents[0]?.id,
+    };
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      agentsMd: newAgentsMd,
+      nodes: m.nodes.map((n) =>
+        n.agent !== null && n.status !== 'disconnected'
+          ? {
+              ...n,
+              terminalLines: [
+                ...n.terminalLines,
+                {
+                  id: `ag-sync-${Date.now()}-${n.id}`,
+                  time: t,
+                  kind: 'muho',
+                  text: `[muho-sync] Mission AGENTS.md 已更新并推送至当前节点（新规则立即生效，将在后续执行中遵循）。`,
+                },
+              ],
+            }
+          : n
+      ),
+      auditEvents: [syncEv, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: 'success',
+      title: 'Mission AGENTS.md 已保存并推送',
+      description: `已向 ${activeAgents.length} 个活跃智能体节点下发规则更新通知`,
+    });
+  };
+
+  // Spawn a child node dynamically
+  const handleSpawnNode = (newNode: MuhoNode) => {
+    const missionId = activeMission.id;
+    const t = nowTimeStr();
+    const ev: AuditEvent = {
+      id: `ev-sp-${Date.now()}`,
+      timestamp: t,
+      from: newNode.parent ?? 'human (Web 工作台)',
+      to: newNode.id,
+      deliveryType: 'delegate',
+      summary: `派生新${newNode.agent ? '智能体' : '纯 Terminal '}节点 ${newNode.id} (${newNode.hc.machine}) 并同步更新 mission.yaml`,
+      payload: {
+        node_id: newNode.id,
+        parent: newNode.parent,
+        machine: newNode.hc.machine,
+        effective_workspace_path: newNode.workspace.effectivePath,
+        inherit_from: newNode.workspace.inheritFrom ?? null,
+        agent: newNode.agent?.client ?? null,
+      },
+      hcTrace: {
+        machine: newNode.hc.machine,
+        pane: `${newNode.hc.space} / ${newNode.hc.tag} / ${newNode.hc.paneId}`,
+        statusAtSend: 'spawned',
+        action: newNode.agent
+          ? 'muho_delegate (hc terminal.run + auto-subscribe)'
+          : 'muho_spawn_terminal (keep=true, inherit_from)',
+      },
+      relatedNodeId: newNode.id,
+    };
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: [...m.nodes, newNode],
+      auditEvents: [ev, ...m.auditEvents],
+    }));
+
+    setSpawnParentId(undefined);
+    setSelectedNodeId(newNode.id);
+    setActivePane(newNode.id);
+    setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+    pushToast({
+      tone: 'success',
+      title: `已派生节点 ${newNode.id}`,
+      description: `已实时写入 mission.yaml 并对齐 hc-core 窗口 ${newNode.hc.paneId}`,
+    });
+  };
+
+  // Close window or --resume (per-node reconcileState!)
+  const handleToggleWindowClose = (nodeId: string) => {
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const t = nowTimeStr();
+
+    if (node.status === 'disconnected' || node.reconcileState === 'stopped') {
+      const ev: AuditEvent = {
+        id: `ev-res-${Date.now()}`,
+        timestamp: t,
+        from: 'muho-control',
+        to: node.id,
+        deliveryType: 'reconcile',
+        summary: node.agent
+          ? `原坐标重建 ${node.id} 并执行 ${node.agent.client} --resume ${node.agent.sessionId}`
+          : `原坐标重建纯 Terminal 节点 ${node.id}`,
+        payload: {
+          node_id: node.id,
+          coordinate: node.hc,
+          session_id: node.agent?.sessionId ?? null,
+        },
+        hcTrace: {
+          machine: node.hc.machine,
+          pane: `${node.hc.space} / ${node.hc.tag} / ${node.hc.paneId}`,
+          statusAtSend: 'recovered',
+          action: node.agent
+            ? `${node.agent.client} --resume ${node.agent.sessionId}`
+            : 'hc terminal.run --keep',
+        },
+        relatedNodeId: node.id,
+      };
+
+      updateMissionById(missionId, (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                status: n.agent ? 'done' : 'idle',
+                reconcileState: 'synced',
+                reconcileNote: undefined,
+                statusReason: n.agent
+                  ? `已通过 --resume ${n.agent.sessionId} 恢复原会话`
+                  : '纯 Terminal 已重建',
+                terminalLines: [
+                  ...n.terminalLines,
+                  {
+                    id: `res-${Date.now()}`,
+                    time: t,
+                    kind: 'success',
+                    text: n.agent
+                      ? `[muho-resume] ✓ 已在 (${n.hc.machine}, ${n.hc.space}, ${n.hc.tag}) 重建窗口 ${n.hc.paneId}，并原生恢复 ${n.agent.client} session ${n.agent.sessionId}（历史上下文零丢失）。`
+                      : `[muho-resume] ✓ 已在原坐标重建纯 Terminal 窗口 ${n.hc.paneId}。`,
+                  },
+                ],
+              }
+            : n
+        ),
+        auditEvents: [ev, ...m.auditEvents],
+      }));
+
+      pushToast({
+        tone: 'success',
+        title: node.agent ? `${node.id} 会话已一键恢复 (--resume)` : `${node.id} 窗口已重建`,
+        description: node.agent ? `Session ${node.agent.sessionId} 上下文完整衔接` : undefined,
+      });
+    } else {
+      updateMissionById(missionId, (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                status: 'disconnected',
+                reconcileState: 'stopped',
+                reconcileNote: `${nodeId} 窗口已关闭`,
+                statusReason: 'hc 窗口已关闭（reconcile_state=stopped）',
+                terminalLines: [
+                  ...n.terminalLines,
+                  {
+                    id: `cls-${Date.now()}`,
+                    time: t,
+                    kind: 'stderr',
+                    text: `[hc-core] pane ${n.hc.paneId} on ${n.hc.machine} closed (SIGTERM). Session mirror safely flushed (line_offset synced).`,
+                  },
+                ],
+              }
+            : n
+        ),
+      }));
+
+      pushToast({
+        tone: 'warning',
+        title: `已模拟关闭 ${nodeId} 的 hc 窗口`,
+        description: '可点击“一键恢复会话 (--resume)”或通过顶部 Dry-Run Reconcile 恢复',
+      });
+    }
+  };
+
+  // Kanban actions
+  const handleUpdateCard = (cardId: string, patch: Partial<KanbanCard>) => {
+    const missionId = activeMission.id;
+    const existing = activeMission.kanbanCards.find((c) => c.id === cardId);
+    const t = nowTimeStr();
+    const shouldAudit =
+      (patch.status && patch.status !== existing?.status) ||
+      (patch.assigneeNodeId !== undefined && patch.assigneeNodeId !== existing?.assigneeNodeId);
+
+    const ev: AuditEvent | null =
+      shouldAudit && existing
+        ? {
+            id: `ev-kb-${Date.now()}`,
+            timestamp: t,
+            from: 'human (Web 看板)',
+            to: 'shared/kanban/',
+            deliveryType: 'kanban',
+            summary: `更新看板 ${cardId}「${existing.title}」：${
+              patch.status ? `状态 → ${patch.status}` : ''
+            }${
+              patch.assigneeNodeId !== undefined
+                ? ` 认领节点 → ${patch.assigneeNodeId || '未指派'}`
+                : ''
+            }`,
+            payload: { card_id: cardId, version: patch.version ?? existing.version + 1, patch },
+            hcTrace: {
+              machine: 'local',
+              pane: 'control-plane',
+              statusAtSend: 'synced',
+              action: `muho_kanban_upsert (cards/${cardId}.yaml)`,
+            },
+            relatedNodeId: patch.assigneeNodeId ?? existing.assigneeNodeId ?? undefined,
+          }
+        : null;
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      kanbanCards: m.kanbanCards.map((c) => (c.id === cardId ? { ...c, ...patch } : c)),
+      auditEvents: ev ? [ev, ...m.auditEvents] : m.auditEvents,
+    }));
+  };
+
+  const handleCreateCard = (card: KanbanCard) => {
+    const missionId = activeMission.id;
+    const t = nowTimeStr();
+    const ev: AuditEvent = {
+      id: `ev-kbc-${Date.now()}`,
+      timestamp: t,
+      from: 'human (Web 看板)',
+      to: 'shared/kanban/',
+      deliveryType: 'kanban',
+      summary: `新建看板任务 ${card.id}「${card.title}」（指派给 ${card.assigneeNodeId ?? '待认领'}）`,
+      payload: { card },
+      hcTrace: {
+        machine: 'local',
+        pane: 'control-plane',
+        statusAtSend: 'synced',
+        action: `muho_kanban_upsert (cards/${card.id}.yaml v1)`,
+      },
+      relatedNodeId: card.assigneeNodeId ?? undefined,
+    };
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      kanbanCards: [card, ...m.kanbanCards],
+      auditEvents: [ev, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: 'success',
+      title: `已新增看板任务 ${card.id}`,
+      description: `已写入 shared/kanban/cards/${card.id}.yaml`,
+    });
+  };
+
+  const handleAddField = (field: KanbanField) => {
+    updateMissionById(activeMission.id, (m) => ({
+      ...m,
+      kanbanFields: [...m.kanbanFields, field],
+    }));
+    pushToast({
+      tone: 'success',
+      title: `已扩展自定义字段「${field.label}」`,
+      description: '已同步更新 shared/kanban/_schema.yaml',
+    });
+  };
+
+  // Diff inline comment -> State-Aware Delivery + scoped by (missionId, side, lineNumber)
+  const handleAddDiffComment = (
+    nodeId: string,
+    filePath: string,
+    side: 'old' | 'new',
+    lineNumber: number,
+    content: string,
+    forceSteer: boolean
+  ) => {
+    const missionId = activeMission.id;
+    const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!targetNode) return;
+    const t = nowTimeStr();
+
+    const targetIsBusy =
+      targetNode.status === 'working' || targetNode.status === 'blocked';
+    const isQueued = targetIsBusy && !forceSteer;
+    const deliveryStatus: DiffComment['deliveryStatus'] = forceSteer
+      ? 'steer'
+      : isQueued
+      ? 'queued'
+      : 'delivered';
+
+    const newComment: DiffComment = {
+      id: `dc-${Date.now()}`,
+      missionId,
+      nodeId,
+      filePath,
+      side,
+      lineNumber,
+      content,
+      timestamp: t,
+      deliveryStatus,
+    };
+    setDiffComments((prev) => [...prev, newComment]);
+
+    const formattedText = `[Diff Review] ${filePath}:${side === 'old' ? 'old-' : ''}L${lineNumber} — ${content}`;
+
+    const ev: AuditEvent = {
+      id: `ev-diff-${Date.now()}`,
+      timestamp: t,
+      from: 'human (Diff 审查)',
+      to: nodeId,
+      deliveryType: deliveryStatus,
+      summary: `行级批注 (${filePath}:L${lineNumber}, ${deliveryStatus})：${content}`,
+      payload: {
+        file: filePath,
+        side,
+        line: lineNumber,
+        comment: content,
+        delivery_mode: deliveryStatus,
+      },
+      hcTrace: {
+        machine: targetNode.hc.machine,
+        pane: `${targetNode.hc.space} / ${targetNode.hc.tag} / ${targetNode.hc.paneId}`,
+        statusAtSend: targetNode.status,
+        action: isQueued
+          ? 'muho.mailbox.enqueue (diff_comment)'
+          : forceSteer
+          ? 'hc terminal.send --steer --diff-comment'
+          : 'hc terminal.send --diff-comment',
+      },
+      relatedNodeId: nodeId,
+    };
+
+    const queuedEntry: QueuedMessage | null = isQueued
+      ? {
+          id: `qm-diff-${Date.now()}`,
+          from: 'human (Diff)',
+          text: formattedText,
+          timestamp: t,
+          expectsReply: true,
+          source: 'diff_comment',
+        }
+      : null;
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              queuedMessages: queuedEntry
+                ? [...n.queuedMessages, queuedEntry]
+                : n.queuedMessages,
+              terminalLines: [
+                ...n.terminalLines,
+                ...(isQueued
+                  ? [
+                      {
+                        id: `dc-q-${Date.now()}`,
+                        time: t,
+                        kind: 'muho' as const,
+                        text: `[muho-mailbox] 收到行级 Diff 批注 (${filePath}:L${lineNumber})，因 ${nodeId} 正处于 ${n.status} 已安全排队待空闲投递。`,
+                      },
+                    ]
+                  : [
+                      {
+                        id: `dc-line-${Date.now()}-1`,
+                        time: t,
+                        kind: 'human' as const,
+                        text: formattedText,
+                      },
+                      {
+                        id: `dc-line-${Date.now()}-2`,
+                        time: t,
+                        kind: 'agent' as const,
+                        text: `已收到 ${filePath}:L${lineNumber} 行级审查意见，正在按批注定向修订对应代码段...`,
+                      },
+                    ]),
+              ],
+            }
+          : n
+      ),
+      auditEvents: [ev, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: isQueued ? 'info' : 'success',
+      title: isQueued
+        ? `Diff 批注已安全入队（未打断 ${nodeId}）`
+        : `批注已回注至 ${nodeId} 的 hc 窗口`,
+      description: `${filePath}:L${lineNumber} · 已写入通信记录`,
+      actionLabel: '查看 hc 窗口',
+      onAction: () => handleJumpToNode(nodeId),
+    });
+  };
+
+  // Resolve Priority Inbox item (dynamic replyText + machine_offline recovery)
+  const handleResolveInboxItem = (
+    item: InboxItem,
+    replyText: string,
+    appendAgentsMd?: string,
+    machineLoginTarget?: string
+  ) => {
+    const missionId = activeMission.id;
+    const t = nowTimeStr();
+
+    if (machineLoginTarget) {
+      executeReconcileForMission(missionId);
+      return;
+    }
+
+    const targetNode = activeMission.nodes.find((n) => n.id === item.nodeId);
+
+    const ev: AuditEvent = {
+      id: `ev-inb-${Date.now()}`,
+      timestamp: t,
+      from: 'human (Priority Inbox)',
+      to: item.escalatedFrom ? `${item.nodeId} → ${item.escalatedFrom}` : item.nodeId,
+      deliveryType: 'steer',
+      summary: `Priority Inbox 决策回注：${replyText}`,
+      payload: {
+        inbox_id: item.id,
+        decision: replyText,
+        updated_agents_md: Boolean(appendAgentsMd),
+      },
+      hcTrace: {
+        machine: targetNode?.hc.machine ?? 'local',
+        pane: targetNode
+          ? `${targetNode.hc.space} / ${targetNode.hc.tag} / ${targetNode.hc.paneId}`
+          : 'control-plane',
+        statusAtSend: 'need_human',
+        action: 'POST /api/missions/:id/inbox/:itemId/resolve',
+      },
+      relatedNodeId: item.nodeId,
+    };
+
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      agentsMd: appendAgentsMd ? `${m.agentsMd}${appendAgentsMd}` : m.agentsMd,
+      inboxItems: m.inboxItems.map((i) =>
+        i.id === item.id ? { ...i, resolved: true, resolvedNote: replyText } : i
+      ),
+      nodes: m.nodes.map((n) => {
+        if (n.id === item.nodeId) {
+          return {
+            ...n,
+            status: 'working',
+            statusReason: '已获用户确认，正在继续执行',
+            terminalLines: [
+              ...n.terminalLines,
+              {
+                id: `inb-l-${Date.now()}-1`,
+                time: t,
+                kind: 'human',
+                text: `[Priority Inbox 回复] ${replyText}`,
+              },
+              {
+                id: `inb-l-${Date.now()}-2`,
+                time: t,
+                kind: 'success',
+                text: appendAgentsMd
+                  ? `[muho-sync] 已将新约束写入 missions/${m.id}/AGENTS.md 并同步给所有节点；正在按决策恢复执行...`
+                  : `收到确认！立即按您的指示继续推进并实时同步 shared/kanban/。`,
+              },
+            ],
+          };
+        }
+        if (item.escalatedFrom && n.id === item.escalatedFrom) {
+          return {
+            ...n,
+            status: 'working',
+            statusReason: '已收到父节点转发的人类决策，恢复执行中',
+            terminalLines: [
+              ...n.terminalLines,
+              {
+                id: `esc-l-${Date.now()}-1`,
+                time: t,
+                kind: 'muho',
+                text: `[muho_send_message] 收到父节点 ${item.nodeId} 转发的人类决策：「${replyText}」`,
+              },
+              {
+                id: `esc-l-${Date.now()}-2`,
+                time: t,
+                kind: 'agent',
+                text: `已按最新决策解除阻塞并重新执行当前实验任务，完成后将及时向 ${item.nodeId} 回报。`,
+              },
+            ],
+          };
+        }
+        return n;
+      }),
+      auditEvents: [ev, ...m.auditEvents],
+    }));
+
+    pushToast({
+      tone: 'success',
+      title: `已处理 ${item.nodeId} 的 need_human 事项`,
+      description: appendAgentsMd
+        ? '节点已恢复 working，且新规则已写入 Mission AGENTS.md'
+        : '回复已经 hc-core 回注对应窗口，节点已切回 working',
+    });
+  };
+
+  const mirrorNode = mirrorNodeId
+    ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
+    : null;
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-primary">
+      {/* Left Slim Agent-Aware Rail */}
+      <LeftRail
+        missions={missions}
+        activeView={activeView}
+        activeMissionId={activeMission.id}
+        activePane={activePane}
+        theme={theme}
+        collapsed={railCollapsed}
+        onToggleCollapse={() => setRailCollapsed((v) => !v)}
+        onSelectOverview={() => {
+          closeAllOverlays();
+          setActiveView('overview');
+        }}
+        onSelectMission={handleSelectMission}
+        onSelectMeta={handleActivateMeta}
+        onSelectNode={handleJumpToNode}
+        onOpenWizard={() => {
+          closeAllOverlays();
+          setShowWizard(true);
+        }}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onChangeTheme={setTheme}
+      />
+
+      {/* Main Content Area */}
+      <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
+        {activeView === 'overview' ? (
+          <MissionOverview
+            missions={missions}
+            theme={theme}
+            onChangeTheme={setTheme}
+            onSelectMission={handleSelectMission}
+            onOpenWizard={() => setShowWizard(true)}
+          />
+        ) : (
+          <>
+            <ConsoleHeader
+              mission={activeMission}
+              activeTab={activeTab}
+              theme={theme}
+              onChangeTab={setActiveTab}
+              onChangeTheme={setTheme}
+              onOpenMissionTree={() => setShowMissionTree(true)}
+              onSimulateDrift={handleSimulateDrift}
+              onOpenReconcileModal={() => setShowReconcileModal(true)}
+            />
+
+            {/* Active Console Tab */}
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+              {activeTab === 'topology' && (
+                <TopologyConsoleTab
+                  mission={activeMission}
+                  theme={theme}
+                  activePane={activePane}
+                  openNodeTabs={openNodeTabs}
+                  selectedNodeId={selectedNodeId}
+                  onActivateTopology={handleActivateTopology}
+                  onActivateMeta={handleActivateMeta}
+                  onRunMetaPrompt={handleRunMetaPrompt}
+                  onOpenMissionTree={() => setShowMissionTree(true)}
+                  onOpenNodeTab={handleOpenNodeTab}
+                  onCloseNodeTab={handleCloseNodeTab}
+                  onSendMessage={handleSendMessage}
+                  onCompleteTurnFlush={handleCompleteTurnFlush}
+                  onFlushQueuedSteer={handleFlushQueuedSteer}
+                  onTerminalQuickCommand={handleTerminalQuickCommand}
+                  onAppendTerminalLine={handleAppendTerminalLine}
+                  onOpenSpawnModal={(pid) => setSpawnParentId(pid)}
+                  onToggleWindowClose={handleToggleWindowClose}
+                  onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
+                  onJumpToDiff={handleJumpToDiff}
+                />
+              )}
+
+              {activeTab === 'kanban' && (
+                <KanbanTab
+                  mission={activeMission}
+                  onUpdateCard={handleUpdateCard}
+                  onCreateCard={handleCreateCard}
+                  onAddField={handleAddField}
+                  onJumpToNode={handleJumpToNode}
+                />
+              )}
+
+              {activeTab === 'diff' && (
+                <DiffReviewTab
+                  mission={activeMission}
+                  selectedNodeId={diffNodeId}
+                  comments={diffComments}
+                  onSelectNode={setDiffNodeId}
+                  onAddDiffComment={handleAddDiffComment}
+                  onJumpToNode={handleJumpToNode}
+                />
+              )}
+
+              {activeTab === 'audit' && (
+                <AuditTab
+                  mission={activeMission}
+                  onJumpToNode={handleJumpToNode}
+                />
+              )}
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* Modals & Drawers */}
+      {showWizard && (
+        <CreateMissionWizard
+          existingMissionIds={missions.map((m) => m.id)}
+          onClose={() => setShowWizard(false)}
+          onCreate={handleCreateMission}
+        />
+      )}
+
+      {showMissionTree && (
+        <MissionTreeDrawer
+          mission={activeMission}
+          onClose={() => setShowMissionTree(false)}
+          onSaveAgentsMd={handleSaveAgentsMd}
+        />
+      )}
+
+      {showInbox && (
+        <PriorityInboxDrawer
+          mission={activeMission}
+          onClose={() => setShowInbox(false)}
+          onResolveItem={handleResolveInboxItem}
+          onJumpToDiff={handleJumpToDiff}
+          onJumpToNode={handleJumpToNode}
+        />
+      )}
+
+      {showReconcileModal && (
+        <ReconcileModal
+          mission={activeMission}
+          onClose={() => setShowReconcileModal(false)}
+          onExecuteReconcile={() => executeReconcileForMission(activeMission.id)}
+        />
+      )}
+
+      {showCommandPalette && (
+        <CommandPaletteModal
+          missions={missions}
+          activeMission={activeMission}
+          theme={theme}
+          onClose={() => setShowCommandPalette(false)}
+          onSelectMission={handleSelectMission}
+          onJumpToNode={handleJumpToNode}
+          onChangeTab={(tab) => {
+            setActiveView('console');
+            setActiveTab(tab);
+          }}
+          onOpenInbox={() => {
+            setActiveView('console');
+            setShowInbox(true);
+          }}
+          onOpenMissionTree={() => {
+            setActiveView('console');
+            setShowMissionTree(true);
+          }}
+          onOpenSpawn={() => {
+            setActiveView('console');
+            setSpawnParentId(selectedNodeId || null);
+          }}
+          onOpenReconcile={() => {
+            setActiveView('console');
+            setShowReconcileModal(true);
+          }}
+          onOpenWizard={() => setShowWizard(true)}
+          onChangeTheme={setTheme}
+        />
+      )}
+
+      {spawnParentId !== undefined && (
+        <SpawnNodeModal
+          missionId={activeMission.id}
+          existingNodes={activeMission.nodes}
+          defaultParentId={spawnParentId}
+          onClose={() => setSpawnParentId(undefined)}
+          onSpawn={handleSpawnNode}
+        />
+      )}
+
+      {mirrorNode && (
+        <SessionMirrorDrawer
+          missionId={activeMission.id}
+          node={mirrorNode}
+          onClose={() => setMirrorNodeId(null)}
+        />
+      )}
+
+      {/* Toast Notifications */}
+      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-strong bg-surface/95 backdrop-blur-md p-3.5 shadow-xl text-[12px]"
+          >
+            {toast.tone === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            ) : toast.tone === 'warning' ? (
+              <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            ) : (
+              <Info className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-primary">{toast.title}</div>
+              {toast.description && (
+                <div className="text-[11px] text-secondary mt-0.5">{toast.description}</div>
+              )}
+              {toast.actionLabel && toast.onAction && (
+                <button
+                  onClick={() => {
+                    toast.onAction?.();
+                    setToasts((prev) => prev.filter((x) => x.id !== toast.id));
+                  }}
+                  className="mt-1.5 text-[11px] font-medium text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  {toast.actionLabel} →
+                </button>
+              )}
+            </div>
+            <button
+              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== toast.id))}
+              className="text-muted hover:text-primary cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export default App;

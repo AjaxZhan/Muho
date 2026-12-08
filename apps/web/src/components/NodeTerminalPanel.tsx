@@ -1,0 +1,607 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Send,
+  Zap,
+  ShieldCheck,
+  PowerOff,
+  RotateCcw,
+  FileJson,
+  GitBranch,
+  Check,
+  FileDiff,
+  Eye,
+  Keyboard,
+  Radio,
+  CheckCircle2,
+  Clock,
+  Info,
+  MoreHorizontal,
+  Terminal as TerminalIcon,
+  Sparkles,
+  Bot,
+  Cpu,
+} from 'lucide-react';
+import { HarnessClient, MuhoNode, ThemeId } from '../types/muho';
+import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
+import { XtermCanvas } from './XtermCanvas';
+
+interface NodeTerminalPanelProps {
+  node: MuhoNode;
+  theme: ThemeId;
+  onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
+  onCompleteTurnFlush: () => void;
+  onFlushQueuedSteer: () => void;
+  onTerminalQuickCommand: (cmd: string) => void;
+  onAppendTerminalLine: (text: string) => void;
+  onOpenSpawnModal: () => void;
+  onToggleWindowClose: () => void;
+  onOpenSessionMirror: () => void;
+  onJumpToDiff: () => void;
+}
+
+const HARNESS_META: Record<
+  HarnessClient,
+  { label: string; color: string; icon: React.ReactNode }
+> = {
+  codex: {
+    label: 'Codex',
+    color: 'text-blue-600 dark:text-blue-400',
+    icon: <Cpu className="h-3.5 w-3.5" />,
+  },
+  claude: {
+    label: 'Claude',
+    color: 'text-amber-600 dark:text-amber-400',
+    icon: <Sparkles className="h-3.5 w-3.5" />,
+  },
+  agy: {
+    label: 'Antigravity',
+    color: 'text-violet-600 dark:text-violet-400',
+    icon: <Sparkles className="h-3.5 w-3.5" />,
+  },
+  pi: {
+    label: 'Pi',
+    color: 'text-cyan-600 dark:text-cyan-400',
+    icon: <Bot className="h-3.5 w-3.5" />,
+  },
+};
+
+export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
+  node,
+  theme,
+  onSendMessage,
+  onCompleteTurnFlush,
+  onFlushQueuedSteer,
+  onTerminalQuickCommand,
+  onAppendTerminalLine,
+  onOpenSpawnModal,
+  onToggleWindowClose,
+  onOpenSessionMirror,
+  onJumpToDiff,
+}) => {
+  const [input, setInput] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
+  const [copiedCoord, setCopiedCoord] = useState(false);
+  const [observeOnly, setObserveOnly] = useState(true);
+  const [liveTail, setLiveTail] = useState(false);
+  const [showMeta, setShowMeta] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  const isTerminal = node.agent === null;
+  const isDisconnected =
+    node.status === 'disconnected' || node.reconcileState === 'stopped';
+  const isOffline = node.reconcileState === 'machine_offline';
+  const diffCount = node.diffs?.lastTurn.length ?? 0;
+  const fullCoord = `${node.hc.machine} · ${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'none'}`;
+  const effectiveCwd = node.workspace.effectivePath ?? node.workspace.path;
+  const harness = node.agent ? HARNESS_META[node.agent.client] : null;
+
+  useEffect(() => {
+    setInput('');
+    setDeliveryMode('aware');
+    setCopiedCoord(false);
+    setObserveOnly(true);
+    setLiveTail(false);
+    setShowMeta(false);
+    setShowMoreMenu(false);
+  }, [node.id]);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [showMoreMenu]);
+
+  useEffect(() => {
+    if (!isTerminal || !liveTail || isDisconnected || isOffline) return;
+    let tick = 0;
+    const samples = [
+      '[GPU 0] util=94% | VRAM 41.2/80.0 GiB | temp 62°C | pwr 348W',
+      '[step=1420] loss=0.1389 | grad_norm=0.42 | lr=2.4e-5 | throughput=184 tok/s',
+      '[GPU 0] util=96% | VRAM 41.8/80.0 GiB | temp 63°C | pwr 355W',
+      '[step=1440] loss=0.1364 | val_acc=91.6% | checkpoint skipped',
+    ];
+    const timer = window.setInterval(() => {
+      onAppendTerminalLine(samples[tick % samples.length]);
+      tick += 1;
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [isTerminal, liveTail, isDisconnected, isOffline, onAppendTerminalLine]);
+
+  const submitText = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed || isDisconnected || isOffline) return;
+    if (isTerminal) {
+      if (observeOnly) return;
+      onTerminalQuickCommand(trimmed);
+    } else {
+      onSendMessage(node.id, trimmed, deliveryMode);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!input.trim()) return;
+    submitText(input);
+    setInput('');
+  };
+
+  const copyCoord = () => {
+    navigator.clipboard?.writeText(fullCoord);
+    setCopiedCoord(true);
+    setTimeout(() => setCopiedCoord(false), 1200);
+  };
+
+  return (
+    <div className="flex h-full flex-col min-h-0 bg-canvas p-2">
+      {/* Herdr-style crisp framed session card */}
+      <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-hairline bg-herdr-pane shadow-2xs overflow-hidden">
+        {/* Herdr Session Bar: "A Antigravity ~/tools/muho/apps/web" */}
+        <div className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 bg-surface">
+          <div className="flex items-center gap-2 min-w-0">
+            {harness ? (
+              <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 ${harness.color}`}>
+                {harness.icon}
+                <span>{harness.label}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 text-violet-600 dark:text-violet-400">
+                <TerminalIcon className="h-3.5 w-3.5" />
+                <span>Shell PTY</span>
+              </span>
+            )}
+
+            <span
+              title={effectiveCwd}
+              className="truncate font-mono-code text-[11.5px] text-secondary"
+            >
+              {node.hc.machine !== 'local' ? `${shortHost(node.hc.machine)}:` : ''}
+              {effectiveCwd}
+            </span>
+
+            <button
+              onClick={copyCoord}
+              title={`点击复制 hc 坐标：${fullCoord}`}
+              className="hidden md:inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
+            >
+              <span>
+                {node.hc.tag}/{node.hc.paneId ?? '—'}
+              </span>
+              {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
+            </button>
+
+            <StatusBadge status={node.status} compact />
+
+            {node.reconcileState !== 'synced' && (
+              <ReconcileStateBadge state={node.reconcileState} />
+            )}
+          </div>
+
+          {/* Right inline Herdr pane controls */}
+          <div className="flex items-center gap-1 shrink-0">
+            {isDisconnected && !isOffline && (
+              <button
+                onClick={onToggleWindowClose}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {node.agent ? '恢复 --resume' : '重建 PTY'}
+              </button>
+            )}
+
+            {!isTerminal && node.status === 'working' && !isOffline && (
+              <button
+                onClick={onCompleteTurnFlush}
+                title="模拟完成当前回合 → done（自动合并投递队列消息）"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                <span>完成回合</span>
+                {node.queuedMessages.length > 0 && (
+                  <span className="font-mono-code text-[10px]">
+                    ({node.queuedMessages.length})
+                  </span>
+                )}
+              </button>
+            )}
+
+            {isTerminal && (
+              <button
+                type="button"
+                onClick={() => setLiveTail((v) => !v)}
+                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  liveTail
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                }`}
+              >
+                <Radio className={`h-3 w-3 ${liveTail ? 'animate-pulse' : ''}`} />
+                Live Tail
+              </button>
+            )}
+
+            {diffCount > 0 && (
+              <button
+                onClick={onJumpToDiff}
+                title="查看该节点改动 (Changes)"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <FileDiff className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Changes</span>
+                <span className="font-mono-code text-[10px] text-muted">{diffCount}</span>
+              </button>
+            )}
+
+            {node.agent && (
+              <button
+                onClick={onOpenSessionMirror}
+                title="查看 sessions/*.jsonl 镜像"
+                className="hidden sm:inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <FileJson className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">Session</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => setShowMeta((v) => !v)}
+              title="节点元数据与工作区信息"
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                showMeta
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-secondary hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+
+            <div ref={moreRef} className="relative">
+              <button
+                onClick={() => setShowMoreMenu((v) => !v)}
+                title="更多节点操作"
+                className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+
+              {showMoreMenu && (
+                <div className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                  <button
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onOpenSpawnModal();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-accent" />
+                    派生子节点
+                  </button>
+                  {node.agent && (
+                    <button
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onOpenSessionMirror();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                    >
+                      <FileJson className="h-3.5 w-3.5 text-violet-500" />
+                      sessions/*.jsonl 镜像
+                    </button>
+                  )}
+                  {!isTerminal && node.status === 'working' && !isOffline && (
+                    <button
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onCompleteTurnFlush();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      模拟完成回合 → done
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onToggleWindowClose();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    {isDisconnected ? (
+                      <>
+                        <RotateCcw className="h-3.5 w-3.5 text-emerald-500" />
+                        {node.agent ? '一键恢复 (--resume)' : '重建纯终端窗口'}
+                      </>
+                    ) : (
+                      <>
+                        <PowerOff className="h-3.5 w-3.5 text-rose-500" />
+                        模拟窗口关闭
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Node Inspector Strip */}
+        {showMeta && (
+          <div className="shrink-0 border-b border-hairline bg-elevated/45 px-4 py-2.5 text-[11.5px] space-y-1.5">
+            <div className="text-primary font-medium">{node.description}</div>
+            <div className="grid grid-cols-[92px_1fr] gap-y-1 font-mono-code text-[11px]">
+              <span className="text-muted">hc 坐标</span>
+              <span className="text-secondary break-all">{fullCoord}</span>
+              <span className="text-muted">effective cwd</span>
+              <span className="text-secondary break-all">
+                {effectiveCwd}
+                {node.workspace.inheritFrom && (
+                  <span className="ml-1.5 inline-flex items-center gap-0.5 text-violet-600 dark:text-violet-300">
+                    <GitBranch className="h-2.5 w-2.5" />
+                    继承 {node.workspace.inheritFrom}
+                  </span>
+                )}
+              </span>
+              {node.agent && (
+                <>
+                  <span className="text-muted">session</span>
+                  <span className="text-secondary">
+                    {node.agent.client} · {node.agent.sessionId}
+                    {node.agent.config?.model ? ` · ${node.agent.config.model}` : ''}
+                  </span>
+                </>
+              )}
+            </div>
+            {node.agent?.role && (
+              <div className="text-[11px] text-secondary pt-0.5">{node.agent.role}</div>
+            )}
+          </div>
+        )}
+
+        {/* Real xterm.js Terminal Canvas */}
+        <div className="relative flex-1 min-h-0 flex flex-col bg-herdr-pane">
+          <XtermCanvas
+            node={node}
+            theme={theme}
+            disabled={isDisconnected || isOffline}
+            readOnly={isTerminal && observeOnly}
+            onSubmitInput={submitText}
+            onInterrupt={
+              isTerminal ? () => onTerminalQuickCommand('Ctrl+C') : undefined
+            }
+          />
+
+          {/* Offline / Disconnected minimal alert banner */}
+          {isOffline && (
+            <div className="shrink-0 border-t border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[11.5px] text-rose-700 dark:text-rose-300">
+              <code className="font-mono-code font-semibold">
+                machine_offline ({node.hc.machine})
+              </code>{' '}
+              · 请通过 Reconcile 或 Inbox 完成{' '}
+              <code className="font-mono-code">hc machine login</code>
+            </div>
+          )}
+
+          {isDisconnected && !isOffline && (
+            <div className="shrink-0 border-t border-rose-500/25 bg-rose-500/10 px-4 py-2 flex items-center justify-between gap-2 text-[11.5px] text-rose-700 dark:text-rose-300">
+              <span>
+                窗口已关闭 ·{' '}
+                {node.agent
+                  ? `可原坐标 --resume ${node.agent.sessionId}`
+                  : '可原坐标重建纯 Terminal'}
+              </span>
+              <button
+                onClick={onToggleWindowClose}
+                className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+              >
+                一键恢复
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Queued Mailbox Banner (only visible when queued > 0) */}
+        {!isTerminal && node.queuedMessages.length > 0 && (
+          <div className="shrink-0 border-t border-violet-500/20 bg-violet-500/6 px-3.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-violet-700 dark:text-violet-300">
+                <Clock className="h-3 w-3" />
+                状态感知队列 {node.queuedMessages.length} 条（节点空闲后自动合并投递）
+              </span>
+              <div className="flex items-center gap-1.5">
+                {node.status === 'working' && (
+                  <button
+                    type="button"
+                    onClick={onCompleteTurnFlush}
+                    className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                  >
+                    模拟 flush
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onFlushQueuedSteer}
+                  className="rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  Steer 强推
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-16 overflow-y-auto space-y-1">
+              {node.queuedMessages.map((qm) => (
+                <div
+                  key={qm.id}
+                  className="truncate rounded-md bg-surface border border-hairline px-2.5 py-1 text-[11px] text-primary"
+                >
+                  <span className="font-mono-code text-muted mr-1.5">[{qm.from}]</span>
+                  {qm.text}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Clean Herdr-aligned Bottom Delivery & Command Bar */}
+        <form
+          onSubmit={handleSubmit}
+          className="shrink-0 border-t border-hairline bg-surface px-3 py-2"
+        >
+          {isTerminal ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setObserveOnly(true)}
+                  title="只读观察 (observe: true)，避免多端 PTY 尺寸冲突"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
+                    observeOnly ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  只读
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setObserveOnly(false)}
+                  title="接管 PTY 输入 (observe: false)"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
+                    !observeOnly
+                      ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
+                      : 'text-secondary'
+                  }`}
+                >
+                  <Keyboard className="h-3 w-3" />
+                  输入
+                </button>
+              </div>
+
+              <input
+                value={input}
+                disabled={isDisconnected || isOffline || observeOnly}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={
+                  observeOnly
+                    ? '只读观察中，切换「输入」可在终端直接打字或在此执行命令…'
+                    : `输入命令至 ${node.id}（或直接点击上方终端键入）…`
+                }
+                className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+              />
+
+              <div className="flex items-center gap-1 shrink-0">
+                {[
+                  { label: 'nvidia-smi', cmd: 'nvidia-smi' },
+                  { label: 'tail', cmd: 'tail -n 20 logs/train.log' },
+                  { label: '^C', cmd: 'Ctrl+C' },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    disabled={isDisconnected || isOffline}
+                    onClick={() => {
+                      setObserveOnly(false);
+                      onTerminalQuickCommand(item.cmd);
+                    }}
+                    className="rounded-md border border-hairline bg-elevated/60 px-2 py-1 font-mono-code text-[10.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-40 cursor-pointer"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+                <button
+                  type="submit"
+                  disabled={!input.trim() || isDisconnected || isOffline || observeOnly}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
+                  title="执行"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <div className="inline-flex shrink-0 rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMode('aware')}
+                  title="状态感知投递：忙碌自动排队不打断，空闲直接投递"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                    deliveryMode === 'aware'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                  排队
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMode('steer')}
+                  title="紧急 Steer：跳过队列直接经 hc 注入窗口"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                    deliveryMode === 'steer'
+                      ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <Zap className="h-3 w-3 text-amber-500" />
+                  Steer
+                </button>
+              </div>
+
+              <input
+                value={input}
+                disabled={isDisconnected || isOffline}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={
+                  isOffline
+                    ? '机器离线…'
+                    : isDisconnected
+                    ? '窗口已关闭…'
+                    : `向 ${node.id} 发送消息（或直接点击上方终端键入）…`
+                }
+                className="flex-1 min-w-0 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+              />
+
+              <button
+                type="submit"
+                disabled={!input.trim() || isDisconnected || isOffline}
+                title={`发送 (${deliveryMode === 'steer' ? '紧急 Steer' : '状态感知投递'})`}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-opacity cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                  deliveryMode === 'steer' ? 'bg-amber-500 text-zinc-950' : 'bg-accent'
+                }`}
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </form>
+      </div>
+    </div>
+  );
+};
