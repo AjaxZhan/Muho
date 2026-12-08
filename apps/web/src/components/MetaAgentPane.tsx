@@ -174,10 +174,15 @@ export const MetaAgentPane: React.FC<MetaAgentPaneProps> = ({
         {liveMode ? (
           /* Honest Live External Operator Panel — zero fake client state, wired to real Daemon operations */
           <div className="flex-1 min-h-0 overflow-y-auto p-5 bg-canvas space-y-4">
-            <div className="rounded-xl border border-hairline bg-surface p-4 space-y-3">
-              <h3 className="text-[13.5px] font-semibold text-primary">
-                External Operator 启动命令
-              </h3>
+            <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2.5">
+              <div>
+                <h3 className="text-[13.5px] font-semibold text-primary">
+                  外部操控端（External Operator）
+                </h3>
+                <p className="mt-0.5 text-[12px] text-secondary">
+                  在本机终端运行，用你常用的 Agent 管理当前 Mission。
+                </p>
+              </div>
 
               <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-elevated/55 px-3 py-2 font-mono-code text-[12px]">
                 <span className="truncate text-primary">$ {launchCmd}</span>

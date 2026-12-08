@@ -491,6 +491,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                   <div className="text-[12.5px] font-semibold text-primary">
                     本机双节点 (Local)
                   </div>
+                  <div className="text-[11px] text-muted mt-0.5">本机开箱即用</div>
                 </button>
                 <button
                   type="button"
@@ -504,6 +505,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                   <div className="text-[12.5px] font-semibold text-primary">
                     跨机论文 / 实验协同
                   </div>
+                  <div className="text-[11px] text-muted mt-0.5">本机 + 远端 GPU 模板</div>
                 </button>
               </div>
 

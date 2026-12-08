@@ -78,9 +78,14 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-accent-soft text-accent">
               <GitFork className="h-5 w-5" />
             </div>
-            <h2 className="text-[15.5px] font-semibold text-primary">
-              还没有运行中的 Mission
-            </h2>
+            <div className="space-y-1">
+              <h2 className="text-[15.5px] font-semibold text-primary">
+                还没有运行中的 Mission
+              </h2>
+              <p className="text-[12px] text-secondary">
+                创建一个 Mission，统一编排本地与远端 Agent 节点。
+              </p>
+            </div>
             <div className="flex items-center justify-center gap-2.5 pt-1">
               <button
                 type="button"
