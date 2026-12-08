@@ -2734,6 +2734,7 @@ export const App: React.FC = () => {
             missionId={activeMission.id}
             node={targetNode}
             existingNodes={activeMission.nodes}
+            liveMode={daemonConnected}
             availableMachines={daemonHealth?.machines ?? []}
             herdrSpaces={daemonHealth?.herdrSpaces ?? []}
             onClose={() => setEditTargetNodeId(null)}

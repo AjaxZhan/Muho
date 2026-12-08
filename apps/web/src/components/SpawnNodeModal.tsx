@@ -4,6 +4,7 @@ import { HarnessClient, MuhoNode, TerminalLine } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { nowTimeStr } from '../utils/missionYaml';
 import { Select, SelectOption } from './Select';
+import { DirectoryPicker } from './DirectoryPicker';
 
 interface SpawnNodeModalProps {
   missionId: string;
@@ -324,11 +325,12 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-muted mb-1">工作目录</label>
-              <input
+              <DirectoryPicker
                 value={workspacePath}
+                machine={machine}
+                liveMode={liveMode}
                 disabled={isTerminal && inheritFromParent && Boolean(selectedParentNode)}
-                onChange={(e) => setWorkspacePath(e.target.value)}
-                className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-primary focus:border-accent focus:outline-none disabled:opacity-55"
+                onChange={setWorkspacePath}
               />
             </div>
             {!isTerminal ? (

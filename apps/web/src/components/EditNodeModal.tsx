@@ -3,6 +3,7 @@ import { X, Save, Bot, Terminal } from 'lucide-react';
 import { HarnessClient, MuhoNode } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
+import { DirectoryPicker } from './DirectoryPicker';
 
 export interface NodeUpdatePayload {
   description: string;
@@ -16,6 +17,7 @@ interface EditNodeModalProps {
   missionId: string;
   node: MuhoNode;
   existingNodes: MuhoNode[];
+  liveMode?: boolean;
   availableMachines?: DaemonMachineInfo[];
   herdrSpaces?: HerdrSpaceInfo[];
   onClose: () => void;
@@ -48,6 +50,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   missionId,
   node,
   existingNodes,
+  liveMode = false,
   availableMachines = [],
   herdrSpaces = [],
   onClose,
@@ -247,10 +250,11 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-muted mb-1">工作目录</label>
-              <input
+              <DirectoryPicker
                 value={workspacePath}
-                onChange={(e) => setWorkspacePath(e.target.value)}
-                className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-primary focus:border-accent focus:outline-none"
+                machine={machine}
+                liveMode={liveMode}
+                onChange={setWorkspacePath}
               />
             </div>
             {!isTerminal ? (

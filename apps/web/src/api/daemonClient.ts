@@ -28,6 +28,14 @@ export interface HerdrSpaceInfo {
   name: string;
 }
 
+export interface DirectoryListingResult {
+  machine: string;
+  path: string;
+  parent: string | null;
+  home: string | null;
+  dirs: Array<{ name: string; path: string }>;
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   hc?: { version: string; live: number; finished: number; pid: number } | null;
@@ -568,6 +576,17 @@ export const daemonApi = {
 
   checkHealth(): Promise<DaemonHealthResult> {
     return daemonFetch<DaemonHealthResult>('/api/ui/health');
+  },
+
+  listDirs(
+    machine: string,
+    path?: string,
+    showHidden = false,
+  ): Promise<DirectoryListingResult> {
+    const qs = new URLSearchParams({ machine: machine || 'local' });
+    if (path) qs.set('path', path);
+    if (showHidden) qs.set('hidden', 'true');
+    return daemonFetch<DirectoryListingResult>(`/api/ui/fs/dirs?${qs.toString()}`);
   },
 
   async listMissions(existing: Mission[] = []): Promise<Mission[]> {

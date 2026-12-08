@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   type HcAttachStream,
   type HcClient,
@@ -500,6 +500,125 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/auth/me`, (c) => c.json({ ok: true, mode: 'operator' }));
+
+      app.get(`${prefix}/fs/dirs`, async (c) => {
+        const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
+        const rawPath = (c.req.query('path') ?? '').trim();
+        const showHidden = c.req.query('hidden') === 'true';
+
+        if (machine === 'local') {
+          let target = this.resolveLocalWorkspacePath(rawPath || homedir());
+          if (!existsSync(target) || !statSync(target).isDirectory()) {
+            // Walk up to nearest existing parent directory, falling back to homedir
+            let cursor = dirname(target);
+            while (cursor !== target && (!existsSync(cursor) || !statSync(cursor).isDirectory())) {
+              target = cursor;
+              cursor = dirname(cursor);
+            }
+            target = existsSync(cursor) && statSync(cursor).isDirectory() ? cursor : homedir();
+          }
+
+          try {
+            const entries = readdirSync(target, { withFileTypes: true });
+            const dirs: Array<{ name: string; path: string }> = [];
+            for (const entry of entries) {
+              if (!showHidden && entry.name.startsWith('.')) continue;
+              const fullPath = join(target, entry.name);
+              let isDir = entry.isDirectory();
+              if (!isDir && entry.isSymbolicLink()) {
+                try {
+                  isDir = statSync(fullPath).isDirectory();
+                } catch {
+                  isDir = false;
+                }
+              }
+              if (isDir) {
+                dirs.push({ name: entry.name, path: fullPath });
+              }
+            }
+            dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+            const parentDir = dirname(target);
+            return c.json({
+              machine: 'local',
+              path: target,
+              parent: parentDir !== target ? parentDir : null,
+              home: homedir(),
+              dirs,
+            });
+          } catch (err) {
+            return c.json(
+              {
+                error: {
+                  kind: 'io',
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              },
+              400,
+            );
+          }
+        }
+
+        // Remote machine directory listing via hc machine.exec
+        try {
+          const requested = rawPath || '~';
+          const hiddenFlag = showHidden ? '1' : '0';
+          const script = [
+            't="$1"; h="$2"',
+            'case "$t" in "~") t="$HOME";; "~/"*) t="$HOME/$(printf %s "$t" | cut -c3-)";; esac',
+            'if [ ! -d "$t" ]; then t="$HOME"; fi',
+            'cd "$t" 2>/dev/null || cd "$HOME"',
+            'pwd -P',
+            'echo "---HOME---"',
+            'printf "%s\\n" "$HOME"',
+            'echo "---DIRS---"',
+            'for d in * .*; do',
+            '  [ "$d" = "." ] || [ "$d" = ".." ] && continue',
+            '  [ "$h" != "1" ] && case "$d" in .*) continue;; esac',
+            '  [ -d "$d" ] && printf "%s\\n" "$d"',
+            'done',
+          ].join('\n');
+          const execRes = await this.hc.machineExec({
+            on: machine,
+            argv: ['sh', '-c', script, 'muho-dirs', requested, hiddenFlag],
+            timeout: 6,
+          });
+          const lines = (execRes.stdout ?? '').split(/\r?\n/);
+          const homeIdx = lines.indexOf('---HOME---');
+          const dirsIdx = lines.indexOf('---DIRS---');
+          const resolvedPath = (lines[0] ?? '').trim() || '/';
+          const remoteHome =
+            homeIdx !== -1 && lines[homeIdx + 1] ? lines[homeIdx + 1].trim() : null;
+          const rawDirNames =
+            dirsIdx !== -1 ? lines.slice(dirsIdx + 1).filter((l) => l.length > 0) : [];
+          const dirs = rawDirNames
+            .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+            .map((name) => ({
+              name,
+              path: resolvedPath === '/' ? `/${name}` : `${resolvedPath}/${name}`,
+            }));
+          const parentDir =
+            resolvedPath === '/'
+              ? null
+              : resolvedPath.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/';
+          return c.json({
+            machine,
+            path: resolvedPath,
+            parent: parentDir !== resolvedPath ? parentDir : null,
+            home: remoteHome,
+            dirs,
+          });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'machine_offline',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            503,
+          );
+        }
+      });
 
       app.get(`${prefix}/missions`, async (c) => {
         const rows = this.store.listMissions();
