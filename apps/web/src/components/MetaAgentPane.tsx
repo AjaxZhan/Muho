@@ -175,16 +175,9 @@ export const MetaAgentPane: React.FC<MetaAgentPaneProps> = ({
           /* Honest Live External Operator Panel — zero fake client state, wired to real Daemon operations */
           <div className="flex-1 min-h-0 overflow-y-auto p-5 bg-canvas space-y-4">
             <div className="rounded-xl border border-hairline bg-surface p-4 space-y-3">
-              <div>
-                <h3 className="text-[13.5px] font-semibold text-primary">
-                  外部操控端（External Operator / Meta-Agent）
-                </h3>
-                <p className="mt-1 text-[12px] text-secondary leading-relaxed">
-                  按 Muho v1.0 架构，在本机任意终端进入 Mission 目录启动你常用的 Agent（如 Codex / Claude Code），它将自动通过{' '}
-                  <code className="font-mono-code text-primary">cwd</code> 识别当前 Mission，并用{' '}
-                  <code className="font-mono-code text-primary">muho</code> Group A 命令管理拓扑、看板与跨机节点。
-                </p>
-              </div>
+              <h3 className="text-[13.5px] font-semibold text-primary">
+                External Operator 启动命令
+              </h3>
 
               <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-elevated/55 px-3 py-2 font-mono-code text-[12px]">
                 <span className="truncate text-primary">$ {launchCmd}</span>
@@ -220,10 +213,7 @@ export const MetaAgentPane: React.FC<MetaAgentPaneProps> = ({
                   className="flex items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 py-2.5 text-left hover:border-accent hover:bg-elevated/50 transition-colors cursor-pointer"
                 >
                   <GitBranch className="h-4 w-4 text-accent shrink-0" />
-                  <div>
-                    <div className="text-[12px] font-medium text-primary">派生新节点</div>
-                    <div className="text-[10.5px] text-muted">写入 mission.yaml 并启动</div>
-                  </div>
+                  <span className="text-[12px] font-medium text-primary">派生新节点</span>
                 </button>
 
                 <button
@@ -232,10 +222,7 @@ export const MetaAgentPane: React.FC<MetaAgentPaneProps> = ({
                   className="flex items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 py-2.5 text-left hover:border-accent hover:bg-elevated/50 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="h-4 w-4 text-amber-500 shrink-0" />
-                  <div>
-                    <div className="text-[12px] font-medium text-primary">执行 Reconcile</div>
-                    <div className="text-[10.5px] text-muted">对齐 mission.yaml 与 hc</div>
-                  </div>
+                  <span className="text-[12px] font-medium text-primary">执行 Reconcile</span>
                 </button>
 
                 <button
@@ -244,10 +231,7 @@ export const MetaAgentPane: React.FC<MetaAgentPaneProps> = ({
                   className="flex items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 py-2.5 text-left hover:border-accent hover:bg-elevated/50 transition-colors cursor-pointer"
                 >
                   <UploadCloud className="h-4 w-4 text-emerald-500 shrink-0" />
-                  <div>
-                    <div className="text-[12px] font-medium text-primary">同步 AGENTS.md</div>
-                    <div className="text-[10.5px] text-muted">推送规则与 Skill 至远端</div>
-                  </div>
+                  <span className="text-[12px] font-medium text-primary">同步 AGENTS.md</span>
                 </button>
               </div>
             </div>

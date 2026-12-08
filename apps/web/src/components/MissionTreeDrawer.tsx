@@ -136,19 +136,9 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
       <div className="flex h-full w-full max-w-4xl flex-col border-l border-strong bg-surface shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono-code text-[13.5px] font-semibold text-primary">
-                .muho/ 控制树浏览器
-              </span>
-              <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-400">
-                v1.0 无损注入 · AST 保留注释
-              </span>
-            </div>
-            <p className="text-[11.5px] text-secondary mt-0.5">
-              本地控制树仅存共享元信息、全局 Skill 与账本；修改 Mission AGENTS.md 可实时推送至活跃受管节点
-            </p>
-          </div>
+          <span className="font-mono-code text-[13.5px] font-semibold text-primary">
+            .muho/
+          </span>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"

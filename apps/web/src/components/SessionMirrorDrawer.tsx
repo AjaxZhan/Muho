@@ -34,18 +34,11 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
     >
       <div className="flex h-full w-full max-w-xl flex-col border-l border-strong bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileJson className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-              <span className="font-mono-code text-[13px] font-semibold text-primary">
-                sessions/{sessionId}.jsonl
-              </span>
-            </div>
-            <p className="text-[11.5px] text-secondary mt-0.5">
-              基于 <code className="font-mono-code">hc 0.1.23</code> 1-based{' '}
-              <code className="font-mono-code">line_offset</code> 行级增量镜像 · 其他节点可调{' '}
-              <code className="font-mono-code">muho session read</code> 反查轨迹
-            </p>
+          <div className="flex items-center gap-2 min-w-0">
+            <FileJson className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" />
+            <span className="font-mono-code text-[13px] font-semibold text-primary truncate">
+              sessions/{sessionId}.jsonl
+            </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {liveMode && onRefresh && (

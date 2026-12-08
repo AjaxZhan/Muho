@@ -78,15 +78,9 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-accent-soft text-accent">
               <GitFork className="h-5 w-5" />
             </div>
-            <div className="space-y-1.5">
-              <h2 className="text-[16px] font-semibold text-primary">
-                还没有运行中的 Mission
-              </h2>
-              <p className="text-[12.5px] text-secondary leading-relaxed">
-                声明你的本地与远端机器节点树，Muho 将通过 <code className="font-mono-code">hc-core</code>{' '}
-                自动拉起受管窗口、同步 <code className="font-mono-code">AGENTS.md</code> 与看板，让你只需关注关键拍板与改动。
-              </p>
-            </div>
+            <h2 className="text-[15.5px] font-semibold text-primary">
+              还没有运行中的 Mission
+            </h2>
             <div className="flex items-center justify-center gap-2.5 pt-1">
               <button
                 type="button"

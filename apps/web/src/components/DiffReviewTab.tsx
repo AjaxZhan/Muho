@@ -291,11 +291,8 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
               <>
                 <CheckCircle2 className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
                 <div className="text-[13px] font-medium text-primary">
-                  {scope === 'lastTurn' ? '本回合暂无文件改动' : '工作区暂无未提交改动'}
+                  {scope === 'lastTurn' ? '本回合暂无改动' : '工作区暂无未提交改动'}
                 </div>
-                <p className="text-[12px] text-secondary max-w-md">
-                  点击「{scope === 'lastTurn' ? 'Task 全量' : 'Last Turn'}」切换对比范围，或在左侧选择其他受管节点审查改动。
-                </p>
                 {liveMode && onRefreshDiff && (
                   <button
                     type="button"

@@ -423,15 +423,8 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     >
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
-          <div>
-            <h2 className="text-[15px] font-semibold text-primary">
-              新建 Mission 交互式向导
-            </h2>
-            <p className="text-[12px] text-secondary mt-0.5">
-              声明项目背景、共用知识与跨机节点树，一键生成 <code className="font-mono-code">.muho/</code> 控制树并与 <code className="font-mono-code">hc-core</code> 对齐
-            </p>
-          </div>
+        <div className="flex items-center justify-between border-b border-hairline px-6 py-3.5">
+          <h2 className="text-[15px] font-semibold text-primary">新建 Mission</h2>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
@@ -441,11 +434,11 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         </div>
 
         {/* Stepper */}
-        <div className="flex items-center gap-2 border-b border-hairline bg-elevated/40 px-6 py-3 text-[12px]">
+        <div className="flex items-center gap-2 border-b border-hairline bg-elevated/40 px-6 py-2.5 text-[12px]">
           {[
-            { num: 1, title: '1. 基本信息与共享知识' },
-            { num: 2, title: '2. 初始跨机节点拓扑 (nodes)' },
-            { num: 3, title: '3. 预览 mission.yaml 与 .muho/' },
+            { num: 1, title: '基本信息' },
+            { num: 2, title: '节点拓扑' },
+            { num: 3, title: '预览确认' },
           ].map((s, idx) => (
             <React.Fragment key={s.num}>
               <button
@@ -484,38 +477,32 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {step === 1 && (
             <div className="space-y-4">
-              {/* Starter preset selector for zero-friction setup */}
+              {/* Starter preset selector */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => applyPreset('local')}
-                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  className={`rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer ${
                     preset === 'local'
                       ? 'border-accent bg-accent-soft'
                       : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
                   }`}
                 >
                   <div className="text-[12.5px] font-semibold text-primary">
-                    本机双节点快速起步 (Local)
-                  </div>
-                  <div className="text-[11px] text-secondary mt-0.5">
-                    开箱即用，无需远端 GPU，立即在 local 启动受管窗口
+                    本机双节点 (Local)
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => applyPreset('uc01')}
-                  className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  className={`rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer ${
                     preset === 'uc01'
                       ? 'border-accent bg-accent-soft'
                       : 'border-hairline bg-elevated/35 hover:bg-elevated/70'
                   }`}
                 >
                   <div className="text-[12.5px] font-semibold text-primary">
-                    跨机论文 / 实验协同 (UC-01)
-                  </div>
-                  <div className="text-[11px] text-secondary mt-0.5">
-                    本机写作 + 远端 gpu1 worktree 实验 + 继承日志终端
+                    跨机论文 / 实验协同
                   </div>
                 </button>
               </div>
@@ -523,7 +510,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                    Mission ID <span className="text-muted font-mono-code">(.muho/missions/&lt;id&gt;)</span>
+                    Mission ID
                   </label>
                   <input
                     value={missionId}
@@ -562,7 +549,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
               <div>
                 <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                  任务背景（自动同步至各受管节点，无需每次复述）
+                  任务背景
                 </label>
                 <textarea
                   rows={3}
@@ -574,14 +561,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
               {/* Knowledge list */}
               <div className="rounded-xl border border-hairline bg-elevated/35 p-4 space-y-3">
-                <div>
-                  <div className="text-[12.5px] font-medium text-primary">
-                    共用知识位置 (<code className="font-mono-code text-[11.5px]">knowledge</code>)
-                  </div>
-                  <div className="text-[11px] text-muted">
-                    声明审稿意见、Overleaf 链接、远端仓库或参考目录，避免 Agent 四处盲查
-                  </div>
-                </div>
+                <div className="text-[12.5px] font-medium text-primary">共用知识位置</div>
 
                 <div className="space-y-1.5">
                   {knowledge.map((k, idx) => (
@@ -632,10 +612,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
           {step === 2 && (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[12px] text-secondary">
-                  配置初始跨机拓扑节点：支持多个 <code className="font-mono-code">parent: null</code> 根节点（森林）及 <code className="font-mono-code">git-worktree</code> 隔离与子节点路径继承。
-                </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => addDraftNode(false)}

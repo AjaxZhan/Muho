@@ -125,24 +125,17 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
     >
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-hairline px-5 py-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <RefreshCw className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-              <h2 className="text-[14.5px] font-semibold text-primary">
-                Topology Reconciler · Dry-Run 变更预览
-              </h2>
-              {liveMode && (
-                <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300">
-                  Live hc-core
-                </span>
-              )}
-            </div>
-            <p className="text-[11.5px] text-secondary mt-0.5">
-              对比 <code className="font-mono-code">mission.yaml</code> 声明态与{' '}
-              <code className="font-mono-code">hc-core</code> 运行态（支持{' '}
-              <code className="font-mono-code">stopped / drifted / machine_offline / missing / orphaned</code>）
-            </p>
+        <div className="flex items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <RefreshCw className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <h2 className="text-[14.5px] font-semibold text-primary truncate">
+              Topology Reconcile
+            </h2>
+            {liveMode && (
+              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300 shrink-0">
+                Live
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {liveMode && (
@@ -203,15 +196,11 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               </div>
             </div>
           ) : issues.length === 0 ? (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-6 text-center space-y-2">
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-6 text-center space-y-1.5">
               <CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400 mx-auto" />
               <div className="text-[13.5px] font-semibold text-primary">
-                全部 {mission.nodes.length} 个受管节点均处于 synced 状态
+                全部 {mission.nodes.length} 个受管节点均已对齐
               </div>
-              <p className="text-[12px] text-secondary">
-                所有跨机 <code className="font-mono-code">hc.address</code>、逻辑父子{' '}
-                <code className="font-mono-code">muho.parent</code> 标签与机器健康度均已对齐，无需执行变更。
-              </p>
             </div>
           ) : (
             <>
@@ -296,13 +285,13 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3.5">
+        <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-5 py-3">
           <span className="text-[11.5px] text-muted">
             {hasOffline
               ? liveMode
-                ? '远端离线机器需在本机终端先执行 hc machine login 续签，其余节点可安全对齐'
-                : '提示：执行将模拟完成 hc machine login 续签并恢复隧道与投递队列'
-              : '所有对齐动作均写入 Append-Only Event Ledger'}
+                ? '离线机器需先在终端执行 hc machine login'
+                : '将模拟恢复离线机器连接'
+              : ''}
           </span>
           <div className="flex items-center gap-2">
             <button

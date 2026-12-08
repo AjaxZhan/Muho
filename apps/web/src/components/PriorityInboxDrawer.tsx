@@ -68,24 +68,18 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
     >
       <div className="flex h-full w-full max-w-xl flex-col border-l border-strong bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-4">
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
               <Inbox className="h-4 w-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-[14.5px] font-semibold text-primary">
-                  Priority Inbox
-                </h2>
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
-                  {pendingItems.length} 待处理
-                </span>
-              </div>
-              <p className="text-[11.5px] text-secondary mt-0.5">
-                聚合 <code className="font-mono-code">muho ask-human</code> 决策与{' '}
-                <code className="font-mono-code">hc-core</code> 机器健康告警
-              </p>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14.5px] font-semibold text-primary">
+                Priority Inbox
+              </h2>
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
+                {pendingItems.length} 待处理
+              </span>
             </div>
           </div>
 
@@ -100,14 +94,11 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-canvas">
           {pendingItems.length === 0 ? (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-6 text-center space-y-2">
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-6 text-center space-y-1.5">
               <CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400 mx-auto" />
               <div className="text-[13.5px] font-semibold text-primary">
-                当前所有 need_human 决策事项均已处理完毕
+                暂无待处理事项
               </div>
-              <p className="text-[12px] text-secondary">
-                各节点正在按确认策略自主推进，无需人工轮询窗口。
-              </p>
             </div>
           ) : (
             <div className="space-y-3.5">

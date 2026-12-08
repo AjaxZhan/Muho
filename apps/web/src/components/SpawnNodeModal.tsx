@@ -187,13 +187,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         className="w-full max-w-lg rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-          <div>
-            <h3 className="text-[14px] font-semibold text-primary">派生新拓扑节点</h3>
-            <p className="text-[11.5px] text-secondary mt-0.5">
-              自动写入 <code className="font-mono-code">mission.yaml</code> 并经{' '}
-              <code className="font-mono-code">hc-core</code> 创建受管窗口
-            </p>
-          </div>
+          <h3 className="text-[14px] font-semibold text-primary">派生节点</h3>
           <button
             type="button"
             onClick={onClose}
