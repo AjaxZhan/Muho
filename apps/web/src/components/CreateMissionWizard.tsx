@@ -555,7 +555,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                       setCopiedPrompt(true);
                       window.setTimeout(() => setCopiedPrompt(false), 1600);
                     }}
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-sky-400 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2.5 py-1 text-[11px] font-semibold text-zinc-900 hover:bg-white cursor-pointer"
                   >
                     {copiedPrompt ? (
                       <>

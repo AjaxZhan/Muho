@@ -61,18 +61,18 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         selected
           ? {
               borderColor: 'var(--accent)',
-              boxShadow: '0 0 0 2px var(--accent-soft), 0 8px 20px rgba(0,0,0,0.08)',
+              boxShadow: '0 0 0 1px var(--accent), 0 4px 12px rgba(0,0,0,0.06)',
             }
           : undefined
       }
-      className={`group relative w-[236px] rounded-xl border px-3 py-2.5 transition-all duration-150 bg-surface cursor-pointer ${
+      className={`group relative w-[240px] rounded-xl border px-3.5 py-2.5 transition-all duration-150 bg-surface cursor-pointer ${
         selected
           ? ''
           : hasReconcileIssue
-          ? 'border-rose-500/50 hover:border-rose-500/75 shadow-xs'
+          ? 'border-rose-500/45 hover:border-rose-500/70'
           : isNeedHuman
-          ? 'border-amber-500/45 hover:border-amber-500/75 shadow-xs'
-          : 'border-hairline hover:border-accent hover:shadow-md shadow-2xs'
+          ? 'border-amber-500/40 hover:border-amber-500/65'
+          : 'border-hairline hover:border-strong shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
       }`}
     >
       {muhoNode.parent && (
@@ -94,7 +94,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot status={muhoNode.status} />
-          <span className="truncate font-mono-code text-[12.5px] font-semibold text-primary">
+          <span className="truncate text-[13px] font-semibold text-primary">
             {muhoNode.id}
           </span>
         </div>
@@ -103,7 +103,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           {queuedCount > 0 && (
             <span
               title={`${queuedCount} 条消息待投递`}
-              className="inline-flex items-center gap-0.5 rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300"
+              className="inline-flex items-center gap-0.5 rounded-full bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-secondary"
             >
               <Clock className="h-2.5 w-2.5" />
               {queuedCount}
@@ -115,8 +115,8 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             </span>
           )}
           {isTerminal ? (
-            <span title="纯 Terminal 节点 (agent: null)">
-              <Terminal className="h-3.5 w-3.5 text-violet-500" />
+            <span title="纯终端">
+              <Terminal className="h-3.5 w-3.5 text-muted" />
             </span>
           ) : (
             CLIENT_ICON[muhoNode.agent!.client]
@@ -125,12 +125,12 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       </div>
 
       {/* Row 2: Role / status snippet */}
-      <div className="mt-1 truncate text-[11px] text-secondary">
+      <div className="mt-1 truncate text-[12px] text-secondary">
         {muhoNode.statusReason ?? muhoNode.description}
       </div>
 
       {/* Row 3: Compact coordinate + client/worktree micro-meta */}
-      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono-code text-[10px] text-muted">
+      <div className="mt-2 flex items-center justify-between gap-2 font-mono-code text-[11px] text-muted">
         <span className="truncate">
           {shortHost(muhoNode.hc.machine)} · {muhoNode.hc.tag}/{muhoNode.hc.paneId ?? '—'}
         </span>

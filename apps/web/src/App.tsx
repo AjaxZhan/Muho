@@ -17,6 +17,7 @@ import { isDarkTheme } from './components/ThemePicker';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { LeftRail } from './components/LeftRail';
+import { StatusBar } from './components/StatusBar';
 import { MissionOverview } from './components/MissionOverview';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { ConsoleHeader, DriftScenario } from './components/ConsoleHeader';
@@ -171,7 +172,7 @@ export const App: React.FC = () => {
 
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
-        const liveMissions = await daemonApi.listMissions(missionsRef.current);
+        const liveMissions = await daemonApi.listMissions(daemonConnected ? missionsRef.current : []);
         setDaemonHealth(health);
         setDaemonConnected(true);
         if (liveMissions.length > 0) {
@@ -366,6 +367,18 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (
+        e.key.toLowerCase() === 'n' &&
+        (e.metaKey || e.ctrlKey) &&
+        !inXterm
+      ) {
+        e.preventDefault();
+        closeAllOverlays();
+        setWizardMode('agent');
+        setShowWizard(true);
+        return;
+      }
+
       if (e.key === 'Escape') {
         closeAllOverlays();
         return;
@@ -388,8 +401,15 @@ export const App: React.FC = () => {
         spawnParentId !== undefined ||
         mirrorNodeId !== null;
 
-      if (isTyping || anyModalOpen || activeView !== 'console') return;
+      if (isTyping || anyModalOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key.toLowerCase() === 'g') {
+        setShowAgentGuide(true);
+        return;
+      }
+
+      if (activeView !== 'console') return;
 
       if (e.key === '1') setActiveTab('topology');
       else if (e.key === '2') setActiveTab('kanban');
@@ -2317,70 +2337,80 @@ export const App: React.FC = () => {
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
 
-  return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-primary">
-      {/* Left Slim Agent-Aware Rail */}
-      <LeftRail
-        missions={missions}
-        activeView={effectiveView}
-        activeMissionId={activeMission?.id ?? ''}
-        activePane={activePane}
-        theme={theme}
-        liveMode={daemonConnected}
-        collapsed={railCollapsed}
-        onToggleCollapse={() => setRailCollapsed((v) => !v)}
-        onSelectOverview={() => {
-          closeAllOverlays();
-          setActiveView('overview');
-        }}
-        onSelectMission={handleSelectMission}
-        onSelectMeta={handleActivateMeta}
-        onSelectNode={handleJumpToNode}
-        onOpenWizard={() => {
-          closeAllOverlays();
-          setWizardMode('agent');
-          setShowWizard(true);
-        }}
-        onOpenAgentGuide={() => {
-          closeAllOverlays();
-          setShowAgentGuide(true);
-        }}
-        onOpenCommandPalette={() => setShowCommandPalette(true)}
-        onChangeTheme={setTheme}
-      />
+  const openInboxCount = activeMission
+    ? activeMission.inboxItems.filter((i) => !i.resolved).length
+    : 0;
 
-      {/* Main Content Area */}
-      <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
-        {effectiveView === 'overview' || !activeMission ? (
-          <MissionOverview
-            missions={missions}
-            theme={theme}
-            liveMode={daemonConnected}
-            onReconnectDaemon={() => void connectToDaemon(false)}
-            onChangeTheme={setTheme}
-            onSelectMission={handleSelectMission}
-            onOpenWizard={(mode = 'agent') => {
-              setWizardMode(mode);
-              setShowWizard(true);
-            }}
-            onOpenAgentGuide={() => setShowAgentGuide(true)}
-          />
-        ) : (
-          <>
-            <ConsoleHeader
-              mission={activeMission}
-              activeTab={activeTab}
-              theme={theme}
-              liveMode={daemonConnected}
-              daemonHealth={daemonHealth}
-              onReconnectDaemon={(code) => void connectToDaemon(false, code)}
-              onOpenInbox={() => setShowInbox(true)}
-              onChangeTab={setActiveTab}
-              onChangeTheme={setTheme}
-              onOpenMissionTree={() => setShowMissionTree(true)}
-              onSimulateDrift={handleSimulateDrift}
-              onOpenReconcileModal={() => setShowReconcileModal(true)}
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Orca-style Far-Left Activity Bar + Collapsible Mission Sidebar */}
+        <LeftRail
+          missions={missions}
+          activeView={effectiveView}
+          activeTab={activeTab}
+          activeMissionId={activeMission?.id ?? ''}
+          activePane={activePane}
+          theme={theme}
+          collapsed={railCollapsed}
+          openInboxCount={openInboxCount}
+          onToggleCollapse={() => setRailCollapsed((v) => !v)}
+          onSelectOverview={() => {
+            closeAllOverlays();
+            setActiveView('overview');
+          }}
+          onSelectMission={handleSelectMission}
+          onSelectTab={(tab) => {
+            closeAllOverlays();
+            setActiveView('console');
+            setActiveTab(tab);
+          }}
+          onSelectMeta={handleActivateMeta}
+          onSelectNode={handleJumpToNode}
+          onOpenInbox={() => {
+            closeAllOverlays();
+            setShowInbox(true);
+          }}
+          onOpenMissionTree={() => {
+            closeAllOverlays();
+            setShowMissionTree(true);
+          }}
+          onOpenWizard={() => {
+            closeAllOverlays();
+            setWizardMode('agent');
+            setShowWizard(true);
+          }}
+          onOpenAgentGuide={() => {
+            closeAllOverlays();
+            setShowAgentGuide(true);
+          }}
+          onOpenCommandPalette={() => setShowCommandPalette(true)}
+          onChangeTheme={setTheme}
+        />
+
+        {/* Main Content Area */}
+        <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
+          {effectiveView === 'overview' || !activeMission ? (
+            <MissionOverview
+              missions={missions}
+              onSelectMission={handleSelectMission}
+              onOpenWizard={(mode = 'agent') => {
+                setWizardMode(mode);
+                setShowWizard(true);
+              }}
+              onOpenAgentGuide={() => setShowAgentGuide(true)}
             />
+          ) : (
+            <>
+              <ConsoleHeader
+                mission={activeMission}
+                activeTab={activeTab}
+                liveMode={daemonConnected}
+                onOpenInbox={() => setShowInbox(true)}
+                onChangeTab={setActiveTab}
+                onSimulateDrift={handleSimulateDrift}
+                onOpenReconcileModal={() => setShowReconcileModal(true)}
+              />
 
             {/* Active Console Tab */}
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
@@ -2442,9 +2472,22 @@ export const App: React.FC = () => {
                 />
               )}
             </div>
-          </>
-        )}
-      </main>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Orca-style 26px Desktop Status Bar */}
+      <StatusBar
+        mission={activeMission}
+        liveMode={daemonConnected}
+        daemonHealth={daemonHealth}
+        onReconnectDaemon={(code) => void connectToDaemon(false, code)}
+        onOpenReconcileModal={() => setShowReconcileModal(true)}
+        onOpenInbox={() => setShowInbox(true)}
+        onOpenMissionTree={() => setShowMissionTree(true)}
+        onOpenAgentGuide={() => setShowAgentGuide(true)}
+      />
 
       {/* Modals & Drawers */}
       {showWizard && (
