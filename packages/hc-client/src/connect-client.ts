@@ -41,7 +41,6 @@ import {
 } from './types.ts';
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
 
 const DEFAULT_HELLO_FEATURES = [
   'framed',
@@ -102,6 +101,10 @@ interface ActiveSubscriptionState {
   lastSeq: number;
   closed: boolean;
   lineBuffer: string;
+  decoder: TextDecoder;
+  bufferedEvents: HcEventPayload[];
+  bufferedMissed: HcMissedPayload[];
+  bufferedHeartbeats: HcHeartbeatPayload[];
   credit: CreditController;
   eventListeners: Set<(event: HcEventPayload) => void>;
   missedListeners: Set<(snapshot: HcMissedPayload) => void>;
@@ -198,13 +201,14 @@ function spawnHcConnectTransport(options: {
   })();
 
   const stderrReader = proc.stderr.getReader();
+  const stderrDecoder = new TextDecoder();
   void (async () => {
     try {
       while (true) {
         const { done, value } = await stderrReader.read();
         if (done) break;
         if (value && value.byteLength > 0) {
-          stderrTail = (stderrTail + textDecoder.decode(value)).slice(-8192);
+          stderrTail = (stderrTail + stderrDecoder.decode(value, { stream: true })).slice(-8192);
         }
       }
     } catch {
@@ -273,7 +277,10 @@ export class HcConnectClient implements HcClient {
 
   private transport: HcConnectTransport | null = null;
   private decoder = new FrameDecoder();
+  private controlDecoder = new TextDecoder();
   private framed = false;
+  private everConnected = false;
+  private needsStreamRestore = false;
   private rpcLineBuffer = '';
   private nextRpcId = 1;
   private pendingRpc = new Map<number, PendingRpc>();
@@ -342,12 +349,32 @@ export class HcConnectClient implements HcClient {
         message: 'HcConnectClient has been closed',
       });
     }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.connectPromise) {
       return this.connectPromise;
     }
-    this.connectPromise = this.openTransportAndHandshake().finally(() => {
-      this.connectPromise = null;
-    });
+    const shouldRestore = this.needsStreamRestore;
+    this.connectPromise = this.openTransportAndHandshake()
+      .then(async (hello) => {
+        if (shouldRestore) {
+          this.needsStreamRestore = false;
+          await this.restoreStreamsAfterReconnect();
+          for (const cb of this.reconnectListeners) {
+            try {
+              cb(hello);
+            } catch {
+              // Isolate listener exceptions
+            }
+          }
+        }
+        return hello;
+      })
+      .finally(() => {
+        this.connectPromise = null;
+      });
     return this.connectPromise;
   }
 
@@ -355,6 +382,7 @@ export class HcConnectClient implements HcClient {
     const transport = this.transportFactory();
     this.transport = transport;
     this.decoder = new FrameDecoder();
+    this.controlDecoder = new TextDecoder();
     this.framed = false;
     this.rpcLineBuffer = '';
     this.earlyFrames.clear();
@@ -412,6 +440,7 @@ export class HcConnectClient implements HcClient {
             }
             this.helloResult = result;
             this.framed = true;
+            this.everConnected = true;
             this.reconnectAttempts = 0;
             finishResolve(result);
             // Process any framed bytes that arrived in the same chunk after hello's newline.
@@ -438,6 +467,14 @@ export class HcConnectClient implements HcClient {
               message: `hc connect exited during handshake (code=${info.code})${info.stderr ? `: ${info.stderr.trim()}` : ''}`,
             }),
           );
+          // Do not trigger reconnect loop if initial connect() never succeeded
+          if (!this.everConnected) {
+            if (this.transport === transport) {
+              this.transport = null;
+              this.framed = false;
+            }
+            return;
+          }
         }
         this.handleTransportDrop(transport, info);
       });
@@ -474,6 +511,7 @@ export class HcConnectClient implements HcClient {
     this.earlyFrames.clear();
     this.subscriptionsByChannel.clear();
     this.attachesByChannel.clear();
+    void Promise.resolve(transport.close()).catch(() => {});
 
     const dropErr = new HcRpcError({
       code: -32000,
@@ -487,7 +525,11 @@ export class HcConnectClient implements HcClient {
     this.pendingRpc.clear();
 
     for (const cb of this.disconnectListeners) {
-      cb(info);
+      try {
+        cb(info);
+      } catch {
+        // Isolate listener exceptions
+      }
     }
 
     if (this.intentionallyClosed) return;
@@ -499,6 +541,7 @@ export class HcConnectClient implements HcClient {
     }
 
     if (this.autoReconnect) {
+      this.needsStreamRestore = true;
       this.scheduleReconnect();
     } else {
       for (const sub of Array.from(this.activeSubscriptions)) {
@@ -523,11 +566,7 @@ export class HcConnectClient implements HcClient {
 
   private async performReconnect(): Promise<void> {
     try {
-      const hello = await this.connect();
-      await this.restoreStreamsAfterReconnect();
-      for (const cb of this.reconnectListeners) {
-        cb(hello);
-      }
+      await this.connect();
     } catch {
       if (!this.intentionallyClosed && this.autoReconnect) {
         this.scheduleReconnect();
@@ -538,30 +577,65 @@ export class HcConnectClient implements HcClient {
   private async restoreStreamsAfterReconnect(): Promise<void> {
     for (const sub of Array.from(this.activeSubscriptions)) {
       if (sub.closed) continue;
+      // Skip subscriptions that were already opened on this brand-new connection
+      if (sub.channel !== null && this.subscriptionsByChannel.get(sub.channel) === sub) continue;
       try {
         const res = await this.rpc<{
           channel: number | null;
           seq: number;
           terminals: HcTerminal[];
         }>('events.subscribe', this.serializeSubscribeParams(sub.params));
+
+        // Handle close-in-flight race: if user closed handle while RPC was in flight, close new channel
+        if (sub.closed) {
+          if (res.channel !== null) {
+            this.sendFrameIfConnected(encodeCloseFrame(res.channel));
+          }
+          continue;
+        }
+
         sub.channel = res.channel;
         sub.lastSeq = res.seq;
         sub.lineBuffer = '';
+        sub.decoder = new TextDecoder();
+        sub.credit = new CreditController({
+          windowBytes: this.creditWindowBytes,
+          onReplenish: (bytes) => {
+            if (!sub.closed && sub.channel !== null) {
+              this.sendFrameIfConnected(encodeCreditFrame(sub.channel, bytes));
+            }
+          },
+        });
         if (res.channel !== null) {
           this.subscriptionsByChannel.set(res.channel, sub);
+        }
+        const snapshot: HcMissedPayload = { seq: res.seq, terminals: res.terminals };
+        if (sub.missedListeners.size === 0) {
+          sub.bufferedMissed.push(snapshot);
+        } else {
+          for (const cb of sub.missedListeners) {
+            try {
+              cb(snapshot);
+            } catch {
+              // Isolate listener exceptions
+            }
+          }
+        }
+        if (res.channel !== null) {
           this.replayEarlyFrames(res.channel);
         }
-        for (const cb of sub.missedListeners) {
-          cb({ seq: res.seq, terminals: res.terminals });
-        }
-      } catch {
-        // Will retry on next reconnect if connection drops again
+      } catch (err) {
+        this.finalizeSubscriptionClose(sub, {
+          reason: err instanceof HcRpcError ? (err.kind ?? err.message) : 'resubscribe_failed',
+          raw: err,
+        });
       }
     }
 
     if (this.autoResumeAttachOnReconnect) {
       for (const attach of Array.from(this.activeAttaches)) {
         if (attach.closed) continue;
+        if (this.attachesByChannel.get(attach.channel) === attach) continue;
         try {
           const res = await this.rpc<{
             channel: number;
@@ -569,10 +643,27 @@ export class HcConnectClient implements HcClient {
             resize_notifications: boolean;
             automatic_input: boolean;
           }>('terminal.attach', this.serializeAttachParams({ ...attach.params, resumed: true }));
+
+          if (attach.closed) {
+            this.sendFrameIfConnected(encodeCloseFrame(res.channel));
+            continue;
+          }
+
+          const wasPaused = attach.credit.isPaused;
           attach.channel = res.channel;
           attach.terminal = res.terminal;
           attach.resizeNotifications = res.resize_notifications;
           attach.automaticInput = res.automatic_input;
+          attach.bufferedData = [];
+          attach.credit = new CreditController({
+            windowBytes: this.creditWindowBytes,
+            onReplenish: (bytes) => {
+              if (!attach.closed) {
+                this.sendFrameIfConnected(encodeCreditFrame(attach.channel, bytes));
+              }
+            },
+          });
+          if (wasPaused) attach.credit.pause();
           this.attachesByChannel.set(res.channel, attach);
           this.replayEarlyFrames(res.channel);
         } catch (err) {
@@ -649,7 +740,7 @@ export class HcConnectClient implements HcClient {
   }
 
   private handleControlChannelData(payload: Uint8Array): void {
-    const chunk = textDecoder.decode(payload);
+    const chunk = this.controlDecoder.decode(payload, { stream: true });
     // In hc 0.1.23 framed mode, channel 0 DATA frames typically carry one complete
     // JSON-RPC message per frame WITHOUT a trailing newline, though we also support
     // newline-delimited frames or multi-frame fragments gracefully.
@@ -720,7 +811,7 @@ export class HcConnectClient implements HcClient {
     }
     if (frame.kind !== HcFrameKind.DATA) return;
 
-    sub.lineBuffer += textDecoder.decode(frame.payload, { stream: true });
+    sub.lineBuffer += sub.decoder.decode(frame.payload, { stream: true });
     let nl = sub.lineBuffer.indexOf('\n');
     while (nl !== -1) {
       const line = sub.lineBuffer.slice(0, nl).trim();
@@ -749,7 +840,17 @@ export class HcConnectClient implements HcClient {
         if (ev.seq <= sub.lastSeq) return;
         sub.lastSeq = ev.seq;
       }
-      for (const cb of sub.eventListeners) cb(ev);
+      if (sub.eventListeners.size === 0) {
+        sub.bufferedEvents.push(ev);
+      } else {
+        for (const cb of sub.eventListeners) {
+          try {
+            cb(ev);
+          } catch {
+            // Isolate listener errors so one faulty callback never drops the transport
+          }
+        }
+      }
       return;
     }
 
@@ -758,13 +859,33 @@ export class HcConnectClient implements HcClient {
       if (typeof snapshot.seq === 'number') {
         sub.lastSeq = snapshot.seq;
       }
-      for (const cb of sub.missedListeners) cb(snapshot);
+      if (sub.missedListeners.size === 0) {
+        sub.bufferedMissed.push(snapshot);
+      } else {
+        for (const cb of sub.missedListeners) {
+          try {
+            cb(snapshot);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
       return;
     }
 
     if (notif.method === 'heartbeat') {
       const hb = (notif.params ?? {}) as HcHeartbeatPayload;
-      for (const cb of sub.heartbeatListeners) cb(hb);
+      if (sub.heartbeatListeners.size === 0) {
+        sub.bufferedHeartbeats.push(hb);
+      } else {
+        for (const cb of sub.heartbeatListeners) {
+          try {
+            cb(hb);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
     }
   }
 
@@ -774,7 +895,13 @@ export class HcConnectClient implements HcClient {
       if (attach.dataListeners.size === 0) {
         attach.bufferedData.push(frame.payload);
       } else {
-        for (const cb of attach.dataListeners) cb(frame.payload);
+        for (const cb of attach.dataListeners) {
+          try {
+            cb(frame.payload);
+          } catch {
+            // Isolate listener errors
+          }
+        }
         if (attach.params.autoCredit !== false) {
           attach.credit.consume(frame.payload.byteLength);
         }
@@ -784,7 +911,13 @@ export class HcConnectClient implements HcClient {
 
     if (frame.kind === HcFrameKind.RESIZE) {
       const size = decodeResizePayload(frame.payload);
-      for (const cb of attach.resizeListeners) cb(size);
+      for (const cb of attach.resizeListeners) {
+        try {
+          cb(size);
+        } catch {
+          // Isolate listener errors
+        }
+      }
       return;
     }
 
@@ -800,7 +933,13 @@ export class HcConnectClient implements HcClient {
     if (sub.channel !== null) {
       this.subscriptionsByChannel.delete(sub.channel);
     }
-    for (const cb of sub.closeListeners) cb(event);
+    for (const cb of sub.closeListeners) {
+      try {
+        cb(event);
+      } catch {
+        // Isolate listener errors
+      }
+    }
   }
 
   private finalizeAttachClose(attach: ActiveAttachState, event: HcAttachCloseEvent): void {
@@ -808,7 +947,13 @@ export class HcConnectClient implements HcClient {
     attach.closed = true;
     this.activeAttaches.delete(attach);
     this.attachesByChannel.delete(attach.channel);
-    for (const cb of attach.closeListeners) cb(event);
+    for (const cb of attach.closeListeners) {
+      try {
+        cb(event);
+      } catch {
+        // Isolate listener errors
+      }
+    }
   }
 
   async rpc<T>(
@@ -818,7 +963,7 @@ export class HcConnectClient implements HcClient {
   ): Promise<T> {
     await this.connect();
     const id = this.nextRpcId++;
-    const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -839,7 +984,7 @@ export class HcConnectClient implements HcClient {
       });
 
       try {
-        this.sendFrame(encodeDataFrame(0, line));
+        this.sendFrame(encodeDataFrame(0, payload));
       } catch (err) {
         clearTimeout(timer);
         this.pendingRpc.delete(id);
@@ -1033,6 +1178,7 @@ export class HcConnectClient implements HcClient {
       },
       resize: (cols, rows) => {
         if (state.closed) return;
+        state.params = { ...state.params, cols, rows };
         this.sendFrame(encodeResizeFrame(state.channel, cols, rows));
       },
       focus: (focused) => {
@@ -1091,6 +1237,10 @@ export class HcConnectClient implements HcClient {
       lastSeq: res.seq,
       closed: false,
       lineBuffer: '',
+      decoder: new TextDecoder(),
+      bufferedEvents: [],
+      bufferedMissed: [],
+      bufferedHeartbeats: [],
       eventListeners: new Set(),
       missedListeners: new Set(),
       heartbeatListeners: new Set(),
@@ -1120,14 +1270,26 @@ export class HcConnectClient implements HcClient {
       },
       onEvent: (listener) => {
         state.eventListeners.add(listener);
+        if (state.bufferedEvents.length > 0) {
+          const pending = state.bufferedEvents.splice(0, state.bufferedEvents.length);
+          for (const ev of pending) listener(ev);
+        }
         return () => state.eventListeners.delete(listener);
       },
       onMissed: (listener) => {
         state.missedListeners.add(listener);
+        if (state.bufferedMissed.length > 0) {
+          const pending = state.bufferedMissed.splice(0, state.bufferedMissed.length);
+          for (const snap of pending) listener(snap);
+        }
         return () => state.missedListeners.delete(listener);
       },
       onHeartbeat: (listener) => {
         state.heartbeatListeners.add(listener);
+        if (state.bufferedHeartbeats.length > 0) {
+          const pending = state.bufferedHeartbeats.splice(0, state.bufferedHeartbeats.length);
+          for (const hb of pending) listener(hb);
+        }
         return () => state.heartbeatListeners.delete(listener);
       },
       onClose: (listener) => {

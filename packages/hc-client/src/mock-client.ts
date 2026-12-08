@@ -56,13 +56,14 @@ export class MockHcClient implements HcClient {
     }
   }
 
-  private emitTerminalEvent(kind: string, terminal: HcTerminal, extra?: Record<string, unknown>) {
+  private emitTerminalEvent(type: string, terminal: HcTerminal, extra?: Record<string, unknown>) {
     this.seq += 1;
     const payload: HcEventPayload = {
       seq: this.seq,
-      kind,
+      type,
+      kind: type,
       terminal: terminal.address,
-      ...extra,
+      data: extra ?? {},
     };
     for (const sub of this.subscriptions) {
       if (sub.params?.terminal && sub.params.terminal !== terminal.address) continue;
@@ -383,15 +384,18 @@ export class MockHcClient implements HcClient {
         message: `not_found: ${params.path}`,
       });
     }
-    const allLines = raw.length === 0 ? [] : raw.split('\n');
+    if (raw.length === 0) {
+      return { text: '', first: Math.max(1, params.offset ?? 1), last: 0, lines: 0 };
+    }
+    const lineChunks = raw.match(/[^\n]*\n|[^\n]+/g) ?? [];
     const start = Math.max(1, params.offset ?? 1);
-    const limit = params.limit ?? allLines.length;
-    const slice = allLines.slice(start - 1, start - 1 + limit);
+    const limit = params.limit ?? lineChunks.length;
+    const slice = lineChunks.slice(start - 1, start - 1 + limit);
     return {
-      text: slice.join('\n'),
+      text: slice.join(''),
       first: start,
-      last: start + slice.length - 1,
-      lines: allLines.length,
+      last: slice.length === 0 ? start - 1 : start + slice.length - 1,
+      lines: lineChunks.length,
     };
   }
 

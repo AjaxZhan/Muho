@@ -186,6 +186,25 @@ describe('@muho/core reconciler & harnesses', () => {
     const sorted = topologicalSortNodes([childRunner, offlineNode, parentLead]);
     expect(sorted.map((n) => n.id)).toEqual(['exp_lead', 'exp_runner', 'remote_off']);
 
+    // Cycle detection guard
+    expect(() =>
+      topologicalSortNodes([
+        { ...parentLead, id: 'a', parent: 'b' },
+        { ...childRunner, id: 'b', parent: 'a' },
+      ]),
+    ).toThrow(/Cycle detected/);
+
+    // Connecting / unknown remote machine classified as machine_offline (NEVER missing)
+    const connPlan = computeReconcilePlan(
+      'icse27',
+      [remoteNode],
+      [],
+      [{ name: 'gpu-box', state: 'connecting' }],
+    );
+    expect(connPlan[0].state).toBe('machine_offline');
+    const unknownPlan = computeReconcilePlan('icse27', [remoteNode], [], []);
+    expect(unknownPlan[0].state).toBe('machine_offline');
+
     // Round 1: missing -> spawn in topological order; offline -> prompt_login (not spawned)
     const r1 = await reconcileMission({
       missionId: 'm1',

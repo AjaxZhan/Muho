@@ -6,7 +6,14 @@ export interface ReconcileEntry {
   nodeId: string;
   state: ReconcileState;
   hcAddress: string | null;
-  action: 'none' | 'spawn' | 'resume' | 'hot_label' | 'prompt_login' | 'adopt_or_kill';
+  action:
+    | 'none'
+    | 'spawn'
+    | 'resume'
+    | 'hot_label'
+    | 'cold_restart'
+    | 'prompt_login'
+    | 'adopt_or_kill';
   detail: string;
 }
 
@@ -134,12 +141,17 @@ export function computeReconcilePlan(
   const machineMap = new Map(machines.map((m) => [m.name, m]));
   const terminalByAddr = new Map(observedTerminals.map((t) => [t.address, t]));
   const liveTerminalByNodeId = new Map<string, HcTerminal>();
+  const duplicateLiveTerminals: HcTerminal[] = [];
   const finishedTerminalByNodeId = new Map<string, HcTerminal>();
 
   for (const t of observedTerminals) {
     if (t.labels['muho.mission'] === missionId && t.labels['muho.node']) {
       if (t.state === 'live') {
-        liveTerminalByNodeId.set(t.labels['muho.node'], t);
+        if (liveTerminalByNodeId.has(t.labels['muho.node'])) {
+          duplicateLiveTerminals.push(t);
+        } else {
+          liveTerminalByNodeId.set(t.labels['muho.node'], t);
+        }
       } else if (!finishedTerminalByNodeId.has(t.labels['muho.node'])) {
         finishedTerminalByNodeId.set(t.labels['muho.node'], t);
       }
@@ -148,17 +160,22 @@ export function computeReconcilePlan(
 
   const results: ReconcileEntry[] = [];
   const desiredIds = new Set(desiredNodes.map((n) => n.id));
+  const claimedLiveAddresses = new Set<string>();
 
   for (const node of desiredNodes) {
     if (node.hc.machine !== 'local') {
       const m = machineMap.get(node.hc.machine);
-      if (m && (m.state === 'needs_login' || m.state === 'unreachable')) {
+      if (m?.state !== 'connected') {
+        const stateText = m ? m.state : 'unknown';
         results.push({
           nodeId: node.id,
           state: 'machine_offline',
           hcAddress: node.hc.address,
           action: 'prompt_login',
-          detail: `Machine "${node.hc.machine}" is ${m.state}; run \`hc machine login ${node.hc.machine}\``,
+          detail:
+            m?.state === 'connecting'
+              ? `Machine "${node.hc.machine}" is still connecting; waiting before reconcile`
+              : `Machine "${node.hc.machine}" is ${stateText}; run \`hc machine login ${node.hc.machine}\``,
         });
         continue;
       }
@@ -195,6 +212,23 @@ export function computeReconcilePlan(
       continue;
     }
 
+    claimedLiveAddresses.add(matched.address);
+
+    // Cold drift check: machine mismatch (e.g. local vs remote prefix)
+    const observedMachine = matched.address.includes('/')
+      ? matched.address.slice(0, matched.address.indexOf('/'))
+      : 'local';
+    if (observedMachine !== node.hc.machine) {
+      results.push({
+        nodeId: node.id,
+        state: 'drifted',
+        hcAddress: matched.address,
+        action: 'cold_restart',
+        detail: `Machine drifted (${observedMachine} -> ${node.hc.machine}); user-confirmed restart required`,
+      });
+      continue;
+    }
+
     const expectedParent = node.parent ?? '';
     const labelDrift =
       (matched.labels['muho.parent'] ?? '') !== expectedParent ||
@@ -221,17 +255,19 @@ export function computeReconcilePlan(
     });
   }
 
-  for (const t of observedTerminals) {
+  for (const t of [...observedTerminals, ...duplicateLiveTerminals]) {
     if (t.state === 'live' && t.labels['muho.mission'] === missionId) {
       const nid = t.labels['muho.node'] ?? t.address;
-      if (!desiredIds.has(nid)) {
-        results.push({
-          nodeId: nid,
-          state: 'orphaned',
-          hcAddress: t.address,
-          action: 'adopt_or_kill',
-          detail: `Live terminal ${t.address} belongs to mission "${missionId}" but is absent from mission.yaml`,
-        });
+      if (!desiredIds.has(nid) || !claimedLiveAddresses.has(t.address)) {
+        if (!results.some((r) => r.state === 'orphaned' && r.hcAddress === t.address)) {
+          results.push({
+            nodeId: desiredIds.has(nid) ? `${nid}#dup(${t.address})` : nid,
+            state: 'orphaned',
+            hcAddress: t.address,
+            action: 'adopt_or_kill',
+            detail: `Live terminal ${t.address} belongs to mission "${missionId}" but is unclaimed by mission.yaml`,
+          });
+        }
       }
     }
   }
@@ -243,6 +279,7 @@ async function fetchObservedTerminals(
   hc: HcClient,
   missionId: string,
   nodes: NodeConfig[],
+  offlineMachines: Set<string>,
 ): Promise<HcTerminal[]> {
   const byAddr = new Map<string, HcTerminal>();
   const listed = await hc.terminalList({
@@ -253,6 +290,7 @@ async function fetchObservedTerminals(
     byAddr.set(t.address, t);
   }
   for (const node of nodes) {
+    if (node.hc.machine !== 'local' && offlineMachines.has(node.hc.machine)) continue;
     if (node.hc.address && !byAddr.has(node.hc.address)) {
       try {
         const direct = await hc.terminalGet(node.hc.address);
@@ -308,21 +346,36 @@ export async function reconcileMission(
   } = options;
 
   const sortedNodes = topologicalSortNodes(desiredNodes);
+  const machinesBefore = await hc.machineList();
+  const offlineMachinesBefore = new Set(
+    machinesBefore.filter((m) => m.state !== 'connected').map((m) => m.name),
+  );
+  const observedBefore = await fetchObservedTerminals(
+    hc,
+    missionId,
+    sortedNodes,
+    offlineMachinesBefore,
+  );
+  const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore);
+
+  // Resolve effective workspaces using live parent cwds when not explicitly provided
+  const liveCwdByNodeId = new Map<string, string>();
+  for (const t of observedBefore) {
+    if (t.state === 'live' && t.labels['muho.mission'] === missionId && t.labels['muho.node']) {
+      liveCwdByNodeId.set(t.labels['muho.node'], t.cwd);
+    }
+  }
   const effectiveWorkspaces: Record<string, string> = { ...(options.effectiveWorkspaces ?? {}) };
   for (const node of sortedNodes) {
     if (!effectiveWorkspaces[node.id]) {
       const inherited = node.workspace.inherit_from
-        ? effectiveWorkspaces[node.workspace.inherit_from]
+        ? (effectiveWorkspaces[node.workspace.inherit_from] ??
+          liveCwdByNodeId.get(node.workspace.inherit_from))
         : undefined;
-      effectiveWorkspaces[node.id] = inherited ?? node.workspace.path;
+      effectiveWorkspaces[node.id] =
+        inherited ?? liveCwdByNodeId.get(node.id) ?? node.workspace.path;
     }
   }
-
-  const [observedBefore, machinesBefore] = await Promise.all([
-    fetchObservedTerminals(hc, missionId, sortedNodes),
-    hc.machineList(),
-  ]);
-  const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore);
 
   if (dryRun) {
     return {
@@ -409,10 +462,16 @@ export async function reconcileMission(
     },
   }));
 
-  const [observedAfter, machinesAfter] = await Promise.all([
-    fetchObservedTerminals(hc, missionId, updatedNodes),
-    hc.machineList(),
-  ]);
+  const machinesAfter = await hc.machineList();
+  const offlineMachinesAfter = new Set(
+    machinesAfter.filter((m) => m.state !== 'connected').map((m) => m.name),
+  );
+  const observedAfter = await fetchObservedTerminals(
+    hc,
+    missionId,
+    updatedNodes,
+    offlineMachinesAfter,
+  );
   const after = computeReconcilePlan(
     missionId,
     topologicalSortNodes(updatedNodes),
