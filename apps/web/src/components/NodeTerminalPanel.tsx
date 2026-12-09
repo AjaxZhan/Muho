@@ -113,6 +113,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const xtermRef = useRef<XtermCanvasHandle>(null);
 
   const isTerminal = node.agent === null;
+  const hasRealSession = Boolean(
+    node.agent?.sessionId && node.agent.sessionId !== 'pending',
+  );
   const isDisconnected =
     node.status === 'disconnected' || node.reconcileState === 'stopped' || node.reconcileState === 'missing';
   const isOffline = node.reconcileState === 'machine_offline';
@@ -204,10 +207,27 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         <div className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 bg-surface">
           <div className="flex items-center gap-2 min-w-0">
             {harness ? (
-              <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 ${harness.color}`}>
-                {harness.icon}
-                <span>{harness.label}</span>
-              </span>
+              onEditNode ? (
+                <button
+                  type="button"
+                  onClick={onEditNode}
+                  title="点击切换 Harness / 模型 / Effort"
+                  className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-semibold shrink-0 hover:bg-elevated transition-colors cursor-pointer ${harness.color}`}
+                >
+                  {harness.icon}
+                  <span>{harness.label}</span>
+                  {node.agent?.config?.model && (
+                    <span className="hidden lg:inline font-mono-code text-[10.5px] font-normal text-muted">
+                      {node.agent.config.model}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 ${harness.color}`}>
+                  {harness.icon}
+                  <span>{harness.label}</span>
+                </span>
+              )
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 text-violet-600 dark:text-violet-400">
                 <TerminalIcon className="h-3.5 w-3.5" />
@@ -270,7 +290,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
-                {node.agent ? '恢复 --resume' : '重建 PTY'}
+                {node.agent ? (hasRealSession ? '恢复会话' : '重新启动') : '重建 PTY'}
               </button>
             )}
 
@@ -504,17 +524,30 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           {isDisconnected && !isOffline && (
             <div className="shrink-0 border-t border-rose-500/25 bg-rose-500/10 px-4 py-2 flex items-center justify-between gap-2 text-[11.5px] text-rose-700 dark:text-rose-300">
               <span>
-                窗口已关闭 ·{' '}
+                进程已退出 ·{' '}
                 {node.agent
-                  ? `可原坐标 --resume ${node.agent.sessionId}`
+                  ? hasRealSession
+                    ? `可原坐标恢复会话 (${node.agent.sessionId})`
+                    : `点击重新启动 ${harness?.label ?? node.agent.client}，或切换 Harness 后重启`
                   : '可原坐标重建纯 Terminal'}
               </span>
-              <button
-                onClick={onToggleWindowClose}
-                className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
-              >
-                一键恢复
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {node.agent && onEditNode && (
+                  <button
+                    type="button"
+                    onClick={onEditNode}
+                    className="rounded-md border border-rose-500/30 bg-surface px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    切换 Harness / 配置
+                  </button>
+                )}
+                <button
+                  onClick={onToggleWindowClose}
+                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                >
+                  {node.agent ? (hasRealSession ? '恢复会话' : '重新启动') : '重建 PTY'}
+                </button>
+              </div>
             </div>
           )}
         </div>

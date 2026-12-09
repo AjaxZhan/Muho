@@ -190,13 +190,14 @@ function writeBanner(term: Terminal, node: MuhoNode, bannerSubtitle?: string) {
       accent: B_BLUE,
     };
     const model = node.agent.config?.model ?? 'default';
-    const effort = node.agent.config?.effort ?? 'high';
+    const effort = node.agent.config?.effort ?? 'default';
+    const hasSession = Boolean(node.agent.sessionId && node.agent.sessionId !== 'pending');
     const hostPrefix =
       node.hc.machine === 'local' ? '' : `${CYAN}${node.hc.machine}${RST}${DIM}:${RST}`;
 
     term.writeln(`${B_BLUE}${BOLD}▸ ${hostPrefix}${B_BLUE}${cwd}${RST}  ${DIM}${firstTime}${RST}`);
     term.writeln(
-      `${GREEN}❯${RST} ${BOLD}${meta.cmd} --resume ${node.agent.sessionId}${RST} ${DIM}--model ${model} --effort ${effort}${RST}`
+      `${GREEN}❯${RST} ${BOLD}${meta.cmd}${hasSession ? ` (session ${node.agent.sessionId})` : ''}${RST} ${DIM}model=${model} effort=${effort}${RST}`
     );
     term.writeln('');
 
@@ -208,7 +209,7 @@ function writeBanner(term: Terminal, node: MuhoNode, bannerSubtitle?: string) {
       `  ${meta.accent}${BOLD}${meta.label}${RST} ${DIM}· ${subtitle}${RST}`
     );
     term.writeln(
-      `  ${DIM}node:${RST} ${B_WHITE}${BOLD}${node.id}${RST}   ${DIM}model:${RST} ${model} (${effort})   ${DIM}session:${RST} ${CYAN}${node.agent.sessionId}${RST}`
+      `  ${DIM}node:${RST} ${B_WHITE}${BOLD}${node.id}${RST}   ${DIM}model:${RST} ${model} (${effort})   ${DIM}session:${RST} ${CYAN}${hasSession ? node.agent.sessionId : '未绑定（将新建会话）'}${RST}`
     );
     term.writeln(`  ${DIM}role:${RST} ${node.agent.role}`);
     term.writeln('');
@@ -326,7 +327,12 @@ function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boole
   if (node.reconcileState === 'machine_offline') {
     term.write(`${RED}✖ machine_offline (${node.hc.machine}) — 等待 hc machine login${RST}`);
   } else if (node.status === 'disconnected' || node.reconcileState === 'stopped') {
-    term.write(`${RED}✖ pane closed — 点击顶部「恢复」执行 --resume${RST}`);
+    const hasSession = Boolean(node.agent?.sessionId && node.agent.sessionId !== 'pending');
+    term.write(
+      node.agent
+        ? `${RED}✖ 进程已退出 — 点击下方「${hasSession ? '恢复会话' : '重新启动'}」或「切换 Harness / 配置」${RST}`
+        : `${RED}✖ 终端已退出 — 点击下方「重建 PTY」${RST}`,
+    );
   } else if (node.agent === null && readOnly) {
     term.write(`${DIM}○ observe: true (只读观察) · 切换下方「输入」可直接键入命令${RST}`);
   } else if (node.agent) {
