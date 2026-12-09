@@ -22,6 +22,9 @@ $MUHO_HOME/
 ├── muho.db                         # SQLite WAL 索引与账本主存
 ├── daemon.json                     # 运行期 PID / Port / Local Token (0600)
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
+├── models.yaml                     # 全局模型能力目录（继承原生 Provider，标注 model_name + effort + 自然语言描述）
+├── archives/                       # 跨 Mission 持久化会话归档镜像（删除 Mission 时转存）
+├── .trash/                         # Mission 安全软删暂存区
 ├── bin/muho                        # 自动下发至远端节点的单文件薄客户端
 ├── AGENTS.md                       # 全局 Muho 行为准则（< 18 行）
 ├── skills/muho/SKILL.md            # 内置全局 Muho Skill（v1.0 核心打磨件）
@@ -31,6 +34,7 @@ $MUHO_HOME/
     ├── skills/                     # 本 Mission 专属 Skill
     ├── events.jsonl                # 脱敏后的不可变审计镜像
     ├── sessions/<session_id>.jsonl # 各节点原生会话按 line_offset 增量镜像
+    ├── sessions/archives/*.yaml    # 会话级归档可读元数据镜像（ADR-0008）
     └── shared/
         ├── kanban/                 # 内置 1-Card-1-File 看板（_schema.yaml + cards/*.yaml）
         └── ...                     # 其余资料由用户按项目自由组织
@@ -46,10 +50,11 @@ $MUHO_HOME/
 | 表名 | 核心字段 | 职责与索引 |
 | :--- | :--- | :--- |
 | **`missions`** | `id (PK)`, `name`, `root_path`, `status`, `created_at`, `updated_at` | Mission 顶层元数据 |
-| **`nodes`** | `id`, `mission_id`, `parent_id`, `description`, `hc_machine`, `hc_space`, `hc_tag`, `hc_address`, `workspace_path`, `effective_workspace_path`, `isolation`, `inherit_from`, `client`, `config_json`, `session_id`, `rollout_path`, `reconcile_state`, `hc_status` (`idle\|working\|done\|blocked\|error`), `last_turn`, `base_tree_ref`, `last_turn_tree_ref` | 唯一约束 `(mission_id, id)`；缓存拓扑、`hc-core` 原生状态与 Diff 快照 ref |
+| **`nodes`** | `id`, `mission_id`, `parent_id`, `description`, `hc_machine`, `hc_space`, `hc_tag`, `hc_address`, `workspace_path`, `effective_workspace_path`, `isolation`, `inherit_from`, `client`, `config_json`, `session_id`, `rollout_path`, `reconcile_state`, `hc_status` (`idle\|working\|done\|blocked\|error`), `last_turn`, `base_tree_ref`, `last_turn_tree_ref`, `node_role` (`normal\|dispatcher\|review`), `lifecycle` (`normal\|ephemeral`), `interrupt_reason`, `interrupted_at`, `auto_resume_attempts` | 唯一约束 `(mission_id, id)`；缓存拓扑、`hc-core` 原生状态、Diff 快照 ref 与断网/休眠中断观测字段 |
 | **`messages`** | `id (PK)`, `mission_id`, `from_node`, `to_node`, `content`, `delivery_mode` (`queued\|steer`), `expects_reply`, `status` (`pending\|queued\|delivered\|unconfirmed\|failed`), `target_turn`, `created_at`, `delivered_at` | 索引 `(mission_id, to_node, status)` 支撑 FIFO 队列投递 |
 | **`subscriptions`** | `id (PK)`, `mission_id`, `parent_node`, `child_node`, `events_json`, `active`, `created_at` | 支撑 `muho_delegate` 父节点自动订阅完工/阻塞/未汇报事件 |
 | **`events`** | `id (PK)`, `mission_id`, `ts`, `actor_node`, `target_node`, `kind`, `payload_json` | Append-Only 全局审计账本（脱敏后双写 `events.jsonl`） |
 | **`inbox_items`** | `id (PK)`, `mission_id`, `node_id`, `kind` (`need_human\|blocked_dialog\|error\|machine_offline\|drift`), `title`, `summary`, `question`, `options_json`, `status` (`open\|resolved`), `resolution_text`, `created_at`, `resolved_at` | Priority Inbox 驱动源 |
-| **`kanban_cards`** | `id`, `mission_id`, `title`, `status`, `priority`, `assignee_node`, `fields_json`, `artifacts_json`, `version`, `updated_at` | 乐观锁 `version` 索引 `shared/kanban/cards/*.yaml` |
+| **`kanban_cards`** | `id`, `mission_id`, `title`, `status`, `priority`, `assignee_node`, `complexity`, `t_machine`, `t_workspace`, `depends_on_json`, `acceptance_type`, `acceptance_criteria`, `lifecycle`, `rework_count`, `fields_json`, `artifacts_json`, `version`, `updated_at` | 乐观锁 `version` 索引 `shared/kanban/cards/*.yaml`，内置 ADR-0007 调度字段 |
 | **`session_mirrors`** | `mission_id`, `node_id`, `machine`, `remote_path`, `session_id`, `line_offset`, `last_synced_at` | 追踪 1-based `line_offset` 断点续传镜像 |
+| **`archived_sessions`** | `archive_id (PK)`, `mission_id`, `origin_mission_deleted`, `title`, `summary`, `tags_json`, `origin_node_id`, `kanban_card_id`, `client`, `session_id`, `rollout_path`, `mirror_path`, `machine`, `workspace_path`, `effective_workspace_path`, `isolation`, `worktree_preserved`, `model`, `effort`, `resume_mode`, `archived_at` | ADR-0008 会话级归档中心索引（支持跨 Mission 全局搜索与多 Harness 原生 Resume / 降级恢复） |

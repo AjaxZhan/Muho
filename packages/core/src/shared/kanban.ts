@@ -8,7 +8,13 @@ import {
   watch,
 } from 'node:fs';
 import { join } from 'node:path';
-import { type KanbanCard, KanbanCardSchema } from '@muho/shared';
+import {
+  type CardAcceptanceType,
+  type CardComplexity,
+  type KanbanCard,
+  KanbanCardSchema,
+  type NodeLifecycle,
+} from '@muho/shared';
 import { and, eq } from 'drizzle-orm';
 import { parse, stringify } from 'yaml';
 import { z } from 'zod';
@@ -24,7 +30,7 @@ export const KanbanFieldDefSchema = z.object({
 export type KanbanFieldDef = z.infer<typeof KanbanFieldDefSchema>;
 
 export const KanbanBoardSchemaDef = z.object({
-  columns: z.array(z.string().min(1)).default(['todo', 'running', 'review', 'done']),
+  columns: z.array(z.string().min(1)).default(['backlog', 'todo', 'running', 'review', 'done']),
   fields: z.array(KanbanFieldDefSchema).default([]),
 });
 export type KanbanBoardSchema = z.infer<typeof KanbanBoardSchemaDef>;
@@ -44,12 +50,33 @@ export class KanbanConflictError extends Error {
   }
 }
 
+export class KanbanCycleError extends Error {
+  readonly kind = 'dependency_cycle' as const;
+  readonly cardId: string;
+  readonly cyclePath: string[];
+
+  constructor(cardId: string, cyclePath: string[]) {
+    super(`Kanban card "${cardId}" introduces a dependency cycle: ${cyclePath.join(' -> ')}`);
+    this.name = 'KanbanCycleError';
+    this.cardId = cardId;
+    this.cyclePath = cyclePath;
+  }
+}
+
 export interface KanbanUpsertInput {
   id?: string;
   title?: string;
   status?: string;
   priority?: 'P0' | 'P1' | 'P2';
   assignee_node?: string | null;
+  complexity?: CardComplexity | null;
+  t_machine?: string | null;
+  t_workspace?: string | null;
+  depends_on?: string[];
+  acceptance_type?: CardAcceptanceType;
+  acceptance_criteria?: string | null;
+  lifecycle?: NodeLifecycle;
+  rework_count?: number;
   fields?: Record<string, unknown>;
   artifacts?: string[];
   expectedVersion?: number;
@@ -59,13 +86,14 @@ export interface KanbanUpsertInput {
 export interface KanbanFilter {
   status?: string;
   assignee?: string;
+  complexity?: CardComplexity;
   fields?: Record<string, string>;
 }
 
 /**
  * 1-Card-1-File concurrent Kanban engine (`shared/kanban/_schema.yaml` + `cards/<id>.yaml`)
- * backed by SQLite optimistic-lock index and per-(mission, card) async mutexes.
- * See docs/architecture/05-shared-and-kanban.md §2.
+ * backed by SQLite optimistic-lock index, per-(mission, card) async mutexes, and DAG cycle checks.
+ * See docs/architecture/05-shared-and-kanban.md & ADR-0007.
  */
 export class KanbanService {
   private readonly store: MissionStore;
@@ -189,6 +217,14 @@ export class KanbanService {
       status: row.status,
       priority: row.priority,
       assignee_node: row.assigneeNode,
+      complexity: row.complexity ?? null,
+      t_machine: row.tMachine ?? null,
+      t_workspace: row.tWorkspace ?? null,
+      depends_on: JSON.parse(row.dependsOnJson || '[]'),
+      acceptance_type: row.acceptanceType || 'dispatcher_quick',
+      acceptance_criteria: row.acceptanceCriteria ?? null,
+      lifecycle: row.lifecycle || 'ephemeral',
+      rework_count: row.reworkCount ?? 0,
       fields: JSON.parse(row.fieldsJson || '{}'),
       artifacts: JSON.parse(row.artifactsJson || '[]'),
       version: row.version,
@@ -208,6 +244,44 @@ export class KanbanService {
       if (m) maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
     }
     return `KB-${String(maxNum + 1).padStart(2, '0')}`;
+  }
+
+  /**
+   * Validates that setting `depends_on` on `cardId` does not introduce a cycle in the Mission DAG.
+   */
+  private assertNoDependencyCycle(missionId: string, cardId: string, newDeps: string[]): void {
+    const uniqueDeps = Array.from(new Set(newDeps));
+    if (uniqueDeps.includes(cardId)) {
+      throw new KanbanCycleError(cardId, [cardId, cardId]);
+    }
+    if (uniqueDeps.length === 0) return;
+
+    const allRows = this.store.db
+      .select({ id: schema.kanbanCards.id, dependsOnJson: schema.kanbanCards.dependsOnJson })
+      .from(schema.kanbanCards)
+      .where(eq(schema.kanbanCards.missionId, missionId))
+      .all();
+
+    const graph = new Map<string, string[]>();
+    for (const r of allRows) {
+      graph.set(r.id, JSON.parse(r.dependsOnJson || '[]') as string[]);
+    }
+    graph.set(cardId, uniqueDeps);
+
+    const visited = new Set<string>();
+    const dfs = (curr: string, trail: string[]): void => {
+      const deps = graph.get(curr) ?? [];
+      for (const dep of deps) {
+        if (dep === cardId) {
+          throw new KanbanCycleError(cardId, [...trail, dep]);
+        }
+        if (!visited.has(dep)) {
+          visited.add(dep);
+          dfs(dep, [...trail, dep]);
+        }
+      }
+    };
+    dfs(cardId, [cardId]);
   }
 
   listCards(missionId: string, filter?: KanbanFilter): KanbanCard[] {
@@ -233,6 +307,7 @@ export class KanbanService {
       .filter((card) => {
         if (filter?.status && card.status !== filter.status) return false;
         if (filter?.assignee && card.assignee_node !== filter.assignee) return false;
+        if (filter?.complexity && card.complexity !== filter.complexity) return false;
         if (filter?.fields) {
           for (const [k, v] of Object.entries(filter.fields)) {
             if (String(card.fields[k] ?? '') !== v) return false;
@@ -259,6 +334,58 @@ export class KanbanService {
       }
     }
     return { ...card, fields: hydratedFields };
+  }
+
+  /**
+   * Returns `todo` cards whose `depends_on` prerequisites are all in `done` status,
+   * ordered by priority (P0 -> P1 -> P2) then ID (ADR-0007 D3/D4).
+   */
+  listReadyTodoCards(missionId: string): KanbanCard[] {
+    const all = this.listCards(missionId);
+    const statusById = new Map(all.map((c) => [c.id, c.status]));
+    const priorityRank: Record<string, number> = { P0: 0, P1: 1, P2: 2 };
+
+    return all
+      .filter((c) => {
+        if (c.status !== 'todo') return false;
+        return c.depends_on.every((depId) => statusById.get(depId) === 'done');
+      })
+      .sort((a, b) => {
+        const pa = priorityRank[a.priority] ?? 1;
+        const pb = priorityRank[b.priority] ?? 1;
+        if (pa !== pb) return pa - pb;
+        return a.id.localeCompare(b.id);
+      });
+  }
+
+  /**
+   * Finds unstarted downstream `todo` cards that depend on `completedCardId`, have all
+   * dependencies satisfied (treating `completedCardId` as done), and have compatible
+   * `t_machine` / `t_workspace` so an `ephemeral` node can be handed over instead of deleted.
+   */
+  findReusableDownstreamCards(
+    missionId: string,
+    completedCardId: string,
+    nodeMachine?: string | null,
+    nodeWorkspace?: string | null,
+  ): KanbanCard[] {
+    const all = this.listCards(missionId);
+    const statusById = new Map(all.map((c) => [c.id, c.status]));
+    statusById.set(completedCardId, 'done');
+
+    const completed = all.find((c) => c.id === completedCardId);
+    const refMachine = nodeMachine ?? completed?.t_machine ?? null;
+    const refWorkspace = nodeWorkspace ?? completed?.t_workspace ?? null;
+
+    return all.filter((c) => {
+      if (c.id === completedCardId) return false;
+      if (c.status !== 'todo') return false;
+      if (!c.depends_on.includes(completedCardId)) return false;
+      if (!c.depends_on.every((depId) => statusById.get(depId) === 'done')) return false;
+      if (c.t_machine && refMachine && c.t_machine !== refMachine) return false;
+      if (c.t_workspace && refWorkspace && c.t_workspace !== refWorkspace) return false;
+      return true;
+    });
   }
 
   async upsertCard(missionId: string, input: KanbanUpsertInput): Promise<KanbanCard> {
@@ -294,6 +421,17 @@ export class KanbanService {
       const existingArtifacts = existing
         ? (JSON.parse(existing.artifactsJson || '[]') as string[])
         : [];
+      const existingDependsOn = existing
+        ? (JSON.parse(existing.dependsOnJson || '[]') as string[])
+        : [];
+
+      const nextDependsOn =
+        input.depends_on !== undefined
+          ? Array.from(new Set(input.depends_on.map((d) => d.trim()).filter(Boolean)))
+          : existingDependsOn;
+
+      // Enforce DAG acyclicity on depends_on writes (ADR-0007 D4)
+      this.assertNoDependencyCycle(missionId, cardId, nextDependsOn);
 
       const now = Date.now();
       const mergedArtifacts = input.artifacts
@@ -309,6 +447,20 @@ export class KanbanService {
           input.assignee_node !== undefined
             ? input.assignee_node
             : (existing?.assigneeNode ?? null),
+        complexity:
+          input.complexity !== undefined ? input.complexity : (existing?.complexity ?? null),
+        t_machine: input.t_machine !== undefined ? input.t_machine : (existing?.tMachine ?? null),
+        t_workspace:
+          input.t_workspace !== undefined ? input.t_workspace : (existing?.tWorkspace ?? null),
+        depends_on: nextDependsOn,
+        acceptance_type: input.acceptance_type ?? existing?.acceptanceType ?? 'dispatcher_quick',
+        acceptance_criteria:
+          input.acceptance_criteria !== undefined
+            ? input.acceptance_criteria
+            : (existing?.acceptanceCriteria ?? null),
+        lifecycle: input.lifecycle ?? existing?.lifecycle ?? 'ephemeral',
+        rework_count:
+          input.rework_count !== undefined ? input.rework_count : (existing?.reworkCount ?? 0),
         fields: input.fields ? { ...existingFields, ...input.fields } : existingFields,
         artifacts: mergedArtifacts,
         version: existing ? existing.version + 1 : 1,
@@ -324,6 +476,14 @@ export class KanbanService {
           status: card.status,
           priority: card.priority,
           assigneeNode: card.assignee_node,
+          complexity: card.complexity,
+          tMachine: card.t_machine,
+          tWorkspace: card.t_workspace,
+          dependsOnJson: JSON.stringify(card.depends_on),
+          acceptanceType: card.acceptance_type,
+          acceptanceCriteria: card.acceptance_criteria,
+          lifecycle: card.lifecycle,
+          reworkCount: card.rework_count,
           fieldsJson: JSON.stringify(card.fields),
           artifactsJson: JSON.stringify(card.artifacts),
           version: card.version,
@@ -336,6 +496,14 @@ export class KanbanService {
             status: card.status,
             priority: card.priority,
             assigneeNode: card.assignee_node,
+            complexity: card.complexity,
+            tMachine: card.t_machine,
+            tWorkspace: card.t_workspace,
+            dependsOnJson: JSON.stringify(card.depends_on),
+            acceptanceType: card.acceptance_type,
+            acceptanceCriteria: card.acceptance_criteria,
+            lifecycle: card.lifecycle,
+            reworkCount: card.rework_count,
             fieldsJson: JSON.stringify(card.fields),
             artifactsJson: JSON.stringify(card.artifacts),
             version: card.version,
@@ -355,6 +523,10 @@ export class KanbanService {
           cardId: card.id,
           status: card.status,
           assignee: card.assignee_node,
+          complexity: card.complexity,
+          acceptanceType: card.acceptance_type,
+          lifecycle: card.lifecycle,
+          dependsOn: card.depends_on,
           version: card.version,
         },
       });
@@ -417,6 +589,14 @@ export class KanbanService {
             status: parsed.status,
             priority: parsed.priority,
             assigneeNode: parsed.assignee_node,
+            complexity: parsed.complexity,
+            tMachine: parsed.t_machine,
+            tWorkspace: parsed.t_workspace,
+            dependsOnJson: JSON.stringify(parsed.depends_on),
+            acceptanceType: parsed.acceptance_type,
+            acceptanceCriteria: parsed.acceptance_criteria,
+            lifecycle: parsed.lifecycle,
+            reworkCount: parsed.rework_count,
             fieldsJson: JSON.stringify(parsed.fields),
             artifactsJson: JSON.stringify(parsed.artifacts),
             version: parsed.version,
@@ -429,6 +609,14 @@ export class KanbanService {
               status: parsed.status,
               priority: parsed.priority,
               assigneeNode: parsed.assignee_node,
+              complexity: parsed.complexity,
+              tMachine: parsed.t_machine,
+              tWorkspace: parsed.t_workspace,
+              dependsOnJson: JSON.stringify(parsed.depends_on),
+              acceptanceType: parsed.acceptance_type,
+              acceptanceCriteria: parsed.acceptance_criteria,
+              lifecycle: parsed.lifecycle,
+              reworkCount: parsed.rework_count,
               fieldsJson: JSON.stringify(parsed.fields),
               artifactsJson: JSON.stringify(parsed.artifacts),
               version: parsed.version,

@@ -1,0 +1,105 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  type GlobalModelProfile,
+  GlobalModelProfileSchema,
+  type GlobalModelsFile,
+  GlobalModelsFileSchema,
+} from '@muho/shared';
+import { parse, stringify } from 'yaml';
+import { writeAtomicFile } from './mission-store.ts';
+
+export const DEFAULT_GLOBAL_MODELS: GlobalModelProfile[] = [
+  {
+    id: 'codex-light',
+    client: 'codex',
+    model_name: 'gpt-5-mini',
+    effort: 'low',
+    description: '适合文档小修、补单测、局部脚本修改等改动面小且明确的轻量任务',
+  },
+  {
+    id: 'codex-standard',
+    client: 'codex',
+    model_name: 'gpt-5-codex',
+    effort: 'medium',
+    description: '适合常规功能实现、多文件重构与常规 Bug 修复',
+  },
+  {
+    id: 'codex-deep',
+    client: 'codex',
+    model_name: 'gpt-5-codex',
+    effort: 'high',
+    description: '适合大型新功能设计、跨模块架构改动、疑难排障与核心实验',
+  },
+];
+
+/**
+ * Manages the global model catalog (`$MUHO_HOME/models.yaml`, ADR-0007 D2).
+ * Inherits user's native Harness provider/credentials—only stores client, model_name,
+ * effort, and a user-authored natural-language description for dispatcher selection.
+ */
+export class ModelCatalogService {
+  readonly modelsPath: string;
+
+  constructor(muhoHome: string) {
+    this.modelsPath = join(muhoHome, 'models.yaml');
+  }
+
+  ensureCatalog(): GlobalModelsFile {
+    if (!existsSync(this.modelsPath)) {
+      const initial: GlobalModelsFile = {
+        version: 1,
+        models: DEFAULT_GLOBAL_MODELS,
+      };
+      writeAtomicFile(this.modelsPath, stringify(initial));
+      return initial;
+    }
+    return this.readCatalog();
+  }
+
+  readCatalog(): GlobalModelsFile {
+    if (!existsSync(this.modelsPath)) {
+      return this.ensureCatalog();
+    }
+    const raw = readFileSync(this.modelsPath, 'utf8');
+    return GlobalModelsFileSchema.parse(parse(raw) ?? {});
+  }
+
+  listModels(): GlobalModelProfile[] {
+    return this.readCatalog().models;
+  }
+
+  replaceModels(models: GlobalModelProfile[]): GlobalModelsFile {
+    const validated = GlobalModelsFileSchema.parse({ version: 1, models });
+    const ids = new Set<string>();
+    for (const m of validated.models) {
+      if (ids.has(m.id)) {
+        throw new Error(`Duplicate model profile id: "${m.id}"`);
+      }
+      ids.add(m.id);
+    }
+    writeAtomicFile(this.modelsPath, stringify(validated));
+    return validated;
+  }
+
+  upsertModel(profile: GlobalModelProfile): GlobalModelsFile {
+    const parsed = GlobalModelProfileSchema.parse(profile);
+    const current = this.readCatalog();
+    const idx = current.models.findIndex((m) => m.id === parsed.id);
+    const nextModels =
+      idx === -1
+        ? [...current.models, parsed]
+        : current.models.map((m, i) => (i === idx ? parsed : m));
+    return this.replaceModels(nextModels);
+  }
+
+  deleteModel(id: string): { deleted: boolean; catalog: GlobalModelsFile } {
+    const current = this.readCatalog();
+    const nextModels = current.models.filter((m) => m.id !== id);
+    if (nextModels.length === current.models.length) {
+      return { deleted: false, catalog: current };
+    }
+    const catalog = this.replaceModels(nextModels);
+    return { deleted: true, catalog };
+  }
+}

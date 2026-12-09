@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muho v1.0+ · 会话级归档、多 Harness Resume 与全局设置架构</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Serif+SC:wght@400&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f4f1ea;
+      --color-paper-2:     #ece7dc;
+      --color-ink:         #221f1a;
+      --color-ink-strong:  #111111;
+      --color-muted:       #575046;
+      --color-soft:        #5e564b;
+      --color-rule:        rgba(34,31,26,0.12);
+      --color-rule-solid:  #c9c1b4;
+      --color-accent:      #1b6b5b;
+      --color-accent-tint: rgba(27,107,91,0.09);
+      --color-link:        #2c528c;
+      --font-sans:         'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:        'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-mono:         'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 3rem 2rem;
+    }
+
+    .container { max-width: 1280px; margin: 0 auto; }
+    .header { margin-bottom: 2.25rem; }
+    .header-eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: var(--color-muted);
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.75rem, 2.8vw + 0.9rem, 2.4rem);
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 0.6rem;
+    }
+    .subtitle {
+      font-size: 0.96rem;
+      line-height: 1.65;
+      color: var(--color-muted);
+      max-width: 76ch;
+    }
+
+    .diagram-container {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--color-paper-2);
+      border-radius: 8px;
+      border: 1px solid var(--color-rule);
+      padding: 1.5rem;
+    }
+    svg { width: 100%; min-width: 1232px; display: block; }
+
+    .cards {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 0.9fr;
+      gap: 1rem;
+      margin-top: 1.5rem;
+    }
+    @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+
+    .card {
+      background: #ffffff;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule);
+      padding: 1.25rem;
+    }
+    .card .eyebrow {
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.875rem;
+      padding-bottom: 0.875rem;
+      border-bottom: 1px solid rgba(34,31,26,0.08);
+    }
+    .card-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .card-dot.accent { background: var(--color-accent); }
+    .card-dot.ink { background: var(--color-ink); }
+    .card-dot.muted { background: var(--color-muted); }
+    .card h3 { font-size: 0.9rem; font-weight: 600; letter-spacing: -0.005em; }
+    .card p, .card ul { color: var(--color-muted); font-size: 0.82rem; line-height: 1.65; list-style: none; }
+    .card li { margin-bottom: 0.3rem; padding-left: 0.875rem; position: relative; }
+    .card li::before { content: '—'; position: absolute; left: 0; color: rgba(34,31,26,0.28); font-size: 0.75rem; }
+
+    .footer {
+      margin-top: 2rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid rgba(34,31,26,0.10);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      color: var(--color-soft);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <p class="header-eyebrow">设计决策草案 · ADR-0008 · Muho v1.0+</p>
+      <h1>会话级归档（不占节点）与多 Harness 原生 Resume 架构</h1>
+      <p class="subtitle">解耦“物理节点槽位”与“逻辑会话记忆”：归档时刷盘会话镜像并写入 archived_sessions 索引，随即释放 PTY 与 mission.yaml 活跃节点；后续经 Orca 风格全局设置页或 CLI 检索，一键重建新节点并由 HarnessAdapter 按各家 CLI 原生语法恢复，跨机或跨客户端时无缝降级为镜像上下文引导恢复。</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1232 528" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="muho-archive-title muho-archive-desc">
+        <title id="muho-archive-title">Muho 会话级归档与多 Harness 原生 Resume 架构</title>
+        <desc id="muho-archive-desc">展示活跃 Agent Node 经人工菜单或 ephemeral 自动归档进入 Daemon 归档引擎、释放活跃节点并将元数据写入 archived_sessions，随后经 Orca 风格全局设置搜索页一键唤醒 HarnessAdapter，按各家 CLI 原生语法恢复或降级为 Context-Bootstrap 续写的完整架构。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#575046"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b6b5b"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#2c528c"/>
+          </marker>
+        </defs>
+
+        <!-- Clean warm paper background -->
+        <rect width="100%" height="100%" fill="#f4f1ea"/>
+
+        <!-- ZONES (3 flat zones, drawn before arrows and nodes) -->
+        <!-- Zone 1: 活跃节点与归档入口 -->
+        <rect x="20" y="28" width="224" height="412" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="64" y="32" width="136" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="132" y="44" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">活跃节点与归档入口</text>
+
+        <!-- Zone 2: 会话级归档中心 -->
+        <rect x="336" y="28" width="480" height="412" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="496" y="32" width="160" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="576" y="44" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">会话级归档中心（不占节点）</text>
+
+        <!-- Zone 3: 节点重建与多 Harness Resume -->
+        <rect x="908" y="28" width="304" height="412" rx="8"
+              fill="rgba(34,31,26,0.02)" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <rect x="976" y="32" width="168" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="1060" y="44" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">节点重建与多 Harness Resume</text>
+
+        <!-- CONNECTORS (drawn before nodes; strictly orthogonal, zero crossings) -->
+        <!-- A1: 归档触发入口 -> 活跃 Agent Node -->
+        <line x1="132" y1="268" x2="132" y2="172" stroke="#2c528c" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- A2: 活跃 Agent Node -> Daemon 归档引擎 (primary flow, accent) -->
+        <line x1="232" y1="124" x2="352" y2="124" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- A3: Daemon 归档引擎 -> archived_sessions 账本 (primary flow, accent) -->
+        <line x1="452" y1="192" x2="452" y2="268" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- A4: archived_sessions 账本 -> 设置 · 归档搜索 -->
+        <line x1="552" y1="320" x2="632" y2="320" stroke="#575046" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- A5: 设置 · 归档搜索 -> HarnessAdapter 恢复路由 (primary restore flow, accent) -->
+        <path d="M 716,268 V 140 Q 716,132 724,132 H 920"
+              fill="none" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- A6: HarnessAdapter 恢复路由 -> 重建的 Agent Node（原生） -->
+        <line x1="1060" y1="184" x2="1060" y2="228" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- A7: HarnessAdapter 恢复路由 -> Context-Bootstrap 降级节点 (fallback route) -->
+        <path d="M 920,164 H 872 Q 864,164 864,172 V 372 Q 864,380 872,380 H 920"
+              fill="none" stroke="#2c528c" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+
+        <!-- ARROW LABELS (opaque #f4f1ea mask, 8px clear of strokes & nodes) -->
+        <!-- Label A1 -->
+        <rect x="140" y="212" width="76" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="178" y="224" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">发起归档</text>
+
+        <!-- Label A2 -->
+        <rect x="252" y="100" width="84" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="294" y="112" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">刷盘并释放</text>
+
+        <!-- Label A3 -->
+        <rect x="460" y="222" width="88" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="504" y="234" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">写归档元数据</text>
+
+        <!-- Label A4 -->
+        <rect x="560" y="296" width="64" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="592" y="308" fill="#5e564b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">检索预览</text>
+
+        <!-- Label A5 -->
+        <rect x="816" y="108" width="88" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="860" y="120" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">一键恢复节点</text>
+
+        <!-- Label A6 -->
+        <rect x="1068" y="198" width="96" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="1116" y="210" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">原生 Resume</text>
+
+        <!-- Label A7 -->
+        <rect x="772" y="204" width="84" height="16" rx="2" fill="#f4f1ea"/>
+        <text x="814" y="216" fill="#2c528c" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">降级恢复</text>
+
+        <!-- NODES (drawn after arrows; opaque #f4f1ea mask under every box) -->
+        <!-- Node 1: 活跃 Agent Node -->
+        <rect x="32" y="76" width="200" height="96" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="76" width="200" height="96" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="40" y="84" width="44" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="62" y="93" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">ACTIVE</text>
+        <text x="132" y="118" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">活跃 Agent Node</text>
+        <text x="132" y="138" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">临时申报书 / ephemeral 任务</text>
+        <text x="132" y="154" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">1:1 绑定 native session_id</text>
+
+        <!-- Node 2: 归档触发入口 -->
+        <rect x="32" y="268" width="200" height="96" rx="6" fill="#f4f1ea"/>
+        <rect x="32" y="268" width="200" height="96" rx="6" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <rect x="40" y="276" width="44" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.45)" stroke-width="0.8"/>
+        <text x="62" y="285" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">ACTION</text>
+        <text x="132" y="310" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">归档触发入口</text>
+        <text x="132" y="330" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">Web 菜单 · muho node archive</text>
+        <text x="132" y="346" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">ephemeral 验收后自动归档</text>
+
+        <!-- Node 3: Daemon 归档引擎 (FOCAL 1) -->
+        <rect x="352" y="76" width="200" height="116" rx="6" fill="#f4f1ea"/>
+        <rect x="352" y="76" width="200" height="116" rx="6" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1.2"/>
+        <rect x="360" y="84" width="44" height="12" rx="2" fill="transparent" stroke="rgba(27,107,91,0.50)" stroke-width="0.8"/>
+        <text x="382" y="93" fill="#1b6b5b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">DAEMON</text>
+        <text x="452" y="118" fill="#221f1a" font-size="13.5" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Daemon 归档引擎</text>
+        <text x="452" y="138" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">捕获 session_id · 刷盘镜像</text>
+        <text x="452" y="154" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">停 PTY · 移出 mission.yaml</text>
+        <text x="452" y="176" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">只归档会话 · 不占节点</text>
+
+        <!-- Node 4: archived_sessions 账本 -->
+        <rect x="352" y="268" width="200" height="104" rx="6" fill="#f4f1ea"/>
+        <rect x="352" y="268" width="200" height="104" rx="6" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <rect x="360" y="276" width="36" height="12" rx="2" fill="transparent" stroke="rgba(87,80,70,0.45)" stroke-width="0.8"/>
+        <text x="378" y="285" fill="#575046" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="452" y="312" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">archived_sessions 账本</text>
+        <text x="452" y="332" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">SQLite + archives/*.yaml</text>
+        <text x="452" y="350" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">machine · cwd · client · id</text>
+
+        <!-- Node 5: 设置 · 归档搜索 -->
+        <rect x="632" y="268" width="168" height="104" rx="6" fill="#f4f1ea"/>
+        <rect x="632" y="268" width="168" height="104" rx="6" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <rect x="640" y="276" width="52" height="12" rx="2" fill="transparent" stroke="rgba(94,86,75,0.45)" stroke-width="0.8"/>
+        <text x="666" y="285" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">SETTINGS</text>
+        <text x="716" y="312" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">设置 · 归档搜索</text>
+        <text x="716" y="332" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">Orca 风格左下角入口</text>
+        <text x="716" y="350" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">跨 Mission 一键恢复</text>
+
+        <!-- Node 6: HarnessAdapter 恢复路由 (FOCAL 2) -->
+        <rect x="920" y="76" width="280" height="108" rx="6" fill="#f4f1ea"/>
+        <rect x="920" y="76" width="280" height="108" rx="6" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1.2"/>
+        <rect x="928" y="84" width="48" height="12" rx="2" fill="transparent" stroke="rgba(27,107,91,0.50)" stroke-width="0.8"/>
+        <text x="952" y="93" fill="#1b6b5b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">ADAPTER</text>
+        <text x="1060" y="114" fill="#221f1a" font-size="13.5" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">HarnessAdapter 恢复路由</text>
+        <text x="1060" y="134" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">codex resume · claude --resume</text>
+        <text x="1060" y="148" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">agy --conversation · pi --session</text>
+        <text x="1060" y="170" fill="#1b6b5b" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+              text-anchor="middle">屏蔽 CLI 语法差异 · 优先原生续接</text>
+
+        <!-- Node 7: 重建的 Agent Node（原生） -->
+        <rect x="920" y="228" width="280" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="920" y="228" width="280" height="76" rx="6" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <rect x="928" y="236" width="44" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.35)" stroke-width="0.8"/>
+        <text x="950" y="245" fill="#221f1a" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">NATIVE</text>
+        <text x="1060" y="264" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">重建的 Agent Node（原生）</text>
+        <text x="1060" y="286" fill="#575046" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">重设 node_id/parent · 原 machine+cwd</text>
+
+        <!-- Node 8: Context-Bootstrap 降级节点 -->
+        <rect x="920" y="344" width="280" height="76" rx="6" fill="#f4f1ea"/>
+        <rect x="920" y="344" width="280" height="76" rx="6" fill="rgba(34,31,26,0.03)" stroke="rgba(34,31,26,0.35)" stroke-width="1"/>
+        <rect x="928" y="352" width="52" height="12" rx="2" fill="transparent" stroke="rgba(34,31,26,0.28)" stroke-width="0.8"/>
+        <text x="954" y="361" fill="#5e564b" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.08em">FALLBACK</text>
+        <text x="1060" y="380" fill="#221f1a" font-size="13" font-weight="600"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">Context-Bootstrap 降级节点</text>
+        <text x="1060" y="402" fill="#2c528c" font-size="8.5" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle">跨机 / 换 Harness / 无 ID · 注入镜像摘要</text>
+
+        <!-- LEGEND STRIP -->
+        <line x1="20" y1="464" x2="1212" y2="464" stroke="rgba(34,31,26,0.12)" stroke-width="0.8"/>
+        <text x="20" y="486" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">图例</text>
+
+        <rect x="20" y="502" width="14" height="10" rx="2" fill="rgba(27,107,91,0.09)" stroke="#1b6b5b" stroke-width="1"/>
+        <text x="40" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">归档 / 恢复核心</text>
+
+        <rect x="164" y="502" width="14" height="10" rx="2" fill="#ffffff" stroke="#221f1a" stroke-width="1"/>
+        <text x="184" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">活跃 / 复活节点</text>
+
+        <rect x="308" y="502" width="14" height="10" rx="2" fill="rgba(34,31,26,0.05)" stroke="#575046" stroke-width="1"/>
+        <text x="328" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">归档索引与镜像</text>
+
+        <rect x="448" y="502" width="14" height="10" rx="2" fill="rgba(87,80,70,0.10)" stroke="#5e564b" stroke-width="1"/>
+        <text x="468" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">Web / Settings 入口</text>
+
+        <line x1="620" y1="507" x2="648" y2="507" stroke="#1b6b5b" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="656" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">归档 / 原生恢复主链</text>
+
+        <line x1="808" y1="507" x2="836" y2="507" stroke="#2c528c" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+        <text x="844" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">镜像摘要降级恢复</text>
+
+        <line x1="980" y1="507" x2="1008" y2="507" stroke="#575046" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <text x="1016" y="511" fill="#575046" font-size="12" font-weight="500"
+              font-family="'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif">只读检索</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <p class="eyebrow">架构权衡：只归档会话，不归档节点</p>
+        <div class="card-header"><span class="card-dot accent"></span><h3>保持 mission.yaml 永远只描述活跃拓扑</h3></div>
+        <ul>
+          <li>归档立即终止 PTY 并移出活跃节点树，绝不让 Reconciler 背负历史包袱</li>
+          <li>与 ADR-0007 联动：ephemeral 临时任务节点验收无下游复用后默认自动归档</li>
+          <li>普通目录绝不删业务文件；git-worktree 归档时支持提示保留或安全清理</li>
+        </ul>
+      </div>
+      <div class="card">
+        <p class="eyebrow">多 Harness 语法隔离与双轨兜底</p>
+        <div class="card-header"><span class="card-dot ink"></span><h3>原生 Resume 优先，异常无缝降级</h3></div>
+        <ul>
+          <li>所有 CLI 语法差异收口于 HarnessAdapter.buildResumeArgv（Codex / Claude / AGY / Pi）</li>
+          <li>原生 Resume 默认锁定原 machine 与 cwd，确保命中对应工具本地会话文件</li>
+          <li>若用户主动跨机、换 Harness 或未捕获 session_id，自动注入镜像摘要降级续写</li>
+        </ul>
+      </div>
+      <div class="card">
+        <p class="eyebrow">Orca 风格全局设置界面</p>
+        <div class="card-header"><span class="card-dot muted"></span><h3>左下角齿轮直达全屏设置工作区</h3></div>
+        <p>在 LeftRail 左下角新增设置图标进入独立全屏设置视图（含 ← 返回应用与 ⌘F 搜索过滤），统一收口全局模型目录、Harness 探活、调度与断网自愈默认项、跨 Mission 会话归档搜索与全局 Skill 编辑。</p>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>muho v1.0+ · 会话级归档与全局设置架构</span>
+      <span>docs/adr/0008-session-centric-archiving-and-harness-resume.md</span>
+    </div>
+  </div>
+</body>
+</html>

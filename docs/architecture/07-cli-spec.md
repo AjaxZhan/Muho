@@ -57,6 +57,21 @@ muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>]
 muho mission create <id> [--name <name>] [--bg <text | ->] [--from-file <mission.yaml>]
 muho mission ls
 muho mission show [-m <id>]
+muho mission edit [-m <id>] [--name <name>] [--bg <text | ->] [--scheduler-enabled true|false] \
+  [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
+muho mission rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+
+# 全局模型目录（继承用户原生 Provider）
+muho models ls
+muho models add <id> --client codex|claude|agy|pi --model <model_name> --effort low|medium|high --desc <text>
+muho models rm <id>
+
+# 会话级归档与多 Harness 恢复（ADR-0008）
+muho node archive <node_id> [-m <id>] [--title <title>] [--summary <text>] [--tag <t>]... [--drop-worktree]
+muho archive ls [-m <id> | --all] [--q <keyword>] [--client codex|claude|agy|pi] [--tag <t>]
+muho archive show <archive_id> [--tail 20]
+muho archive restore <archive_id> [--mission <id>] [--node-id <new_id>] [--parent <pid>] \
+  [--machine <m>] [--workspace <path>] [--client <c>] [--fallback-bootstrap]
 
 # 动态节点树管理（所有变更原子写回 mission.yaml 并保留注释）
 muho node add <node_id> [-m <id>] \
@@ -111,11 +126,14 @@ muho spawn-terminal <node_id> \
   [--machine <hc_machine>] [--workspace <path> | --inherit-workspace] \
   [--tag <hc_tag>] [--cmd <shell_command>]
 
-# 6. 内置 shared/kanban/（1-Card-1-File + 乐观锁）
+# 6. 内置 shared/kanban/（1-Card-1-File + 乐观锁 + ADR-0007 调度字段）
 muho kanban ls [-m <id>] [--status <s>] [--assignee <nid>] [--field k=v]...
 muho kanban upsert [card_id] [-m <id>] \
-  [--title <title>] [--status todo|running|review|done] [--priority P0|P1|P2] \
-  [--assignee <nid>] [--field k=v]... [--artifact <path>]... [--version <int>]
+  [--title <title>] [--status backlog|todo|running|review|done] [--priority P0|P1|P2] \
+  [--assignee <nid>] [--complexity low|medium|high] [--t-machine <m>] [--t-workspace <path>] \
+  [--depends-on KB-01,KB-02] [--acceptance-type review_agent|ask_human|dispatcher_quick] \
+  [--acceptance-criteria <text>] [--lifecycle ephemeral|normal] \
+  [--field k=v]... [--artifact <path>]... [--version <int>]
 muho kanban schema show [-m <id>]
 muho kanban schema add-field <name> --type text|enum [--values a,b,c] [-m <id>]
 

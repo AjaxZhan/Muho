@@ -18,14 +18,77 @@ export type ReconcileState = z.infer<typeof ReconcileStateSchema>;
 export const HarnessClientSchema = z.enum(['codex', 'claude', 'agy', 'pi']);
 export type HarnessClient = z.infer<typeof HarnessClientSchema>;
 
+export const EffortLevelSchema = z.enum(['low', 'medium', 'high']);
+export type EffortLevel = z.infer<typeof EffortLevelSchema>;
+
 export const WorkspaceIsolationSchema = z.enum(['none', 'git-worktree']);
 export type WorkspaceIsolation = z.infer<typeof WorkspaceIsolationSchema>;
+
+export const NodeRoleSchema = z.enum(['normal', 'dispatcher', 'review']);
+export type NodeRole = z.infer<typeof NodeRoleSchema>;
+
+export const NodeLifecycleSchema = z.enum(['normal', 'ephemeral']);
+export type NodeLifecycle = z.infer<typeof NodeLifecycleSchema>;
+
+export const InterruptReasonSchema = z.enum(['network_or_sleep']);
+export type InterruptReason = z.infer<typeof InterruptReasonSchema>;
+
+export const CardComplexitySchema = z.enum(['low', 'medium', 'high']);
+export type CardComplexity = z.infer<typeof CardComplexitySchema>;
+
+export const CardAcceptanceTypeSchema = z.enum(['dispatcher_quick', 'review_agent', 'ask_human']);
+export type CardAcceptanceType = z.infer<typeof CardAcceptanceTypeSchema>;
+
+export const ArchiveResumeModeSchema = z.enum(['native', 'snapshot_only']);
+export type ArchiveResumeMode = z.infer<typeof ArchiveResumeModeSchema>;
 
 export const KnowledgeRefSchema = z.object({
   name: z.string().min(1),
   location: z.string().min(1),
 });
 export type KnowledgeRef = z.infer<typeof KnowledgeRefSchema>;
+
+/**
+ * Global model catalog entry (`$MUHO_HOME/models.yaml`, ADR-0007 D2).
+ * Inherits user's native Harness provider/credentials—only annotates model_name, effort & description.
+ */
+export const GlobalModelProfileSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Model profile ID must be slug-safe'),
+  client: HarnessClientSchema,
+  model_name: z.string().min(1),
+  effort: EffortLevelSchema.default('medium'),
+  description: z.string().default(''),
+});
+export type GlobalModelProfile = z.infer<typeof GlobalModelProfileSchema>;
+
+export const GlobalModelsFileSchema = z.object({
+  version: z.literal(1).default(1),
+  models: z.array(GlobalModelProfileSchema).default([]),
+});
+export type GlobalModelsFile = z.infer<typeof GlobalModelsFileSchema>;
+
+/** Mission-level Kanban auto-dispatch configuration (ADR-0007 D1). */
+export const MissionSchedulerConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  dispatcher_node: z
+    .string()
+    .min(1)
+    .regex(/^[a-zA-Z0-9_-]+$/)
+    .default('dispatcher'),
+  max_concurrent_nodes: z.number().int().min(1).max(64).default(3),
+  max_rework_rounds: z.number().int().min(0).max(10).default(2),
+});
+export type MissionSchedulerConfig = z.infer<typeof MissionSchedulerConfigSchema>;
+
+/** Mission-level network/sleep interruption auto-resume configuration (ADR-0007 D1/D5, independent of scheduler). */
+export const MissionRecoveryConfigSchema = z.object({
+  auto_resume: z.boolean().default(false),
+  max_attempts: z.number().int().min(1).max(20).default(3),
+});
+export type MissionRecoveryConfig = z.infer<typeof MissionRecoveryConfigSchema>;
 
 /**
  * hc coordinate for a Node.
@@ -62,7 +125,7 @@ export const AgentConfigSchema = z.object({
   config: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(['low', 'medium', 'high']).optional(),
+      effort: EffortLevelSchema.optional(),
       sandbox: z.string().optional(),
       approval_policy: z.string().optional(),
     })
@@ -81,6 +144,8 @@ export const NodeConfigSchema = z.object({
     ),
   description: z.string().default(''),
   parent: z.string().nullable().default(null),
+  node_role: NodeRoleSchema.optional(),
+  lifecycle: NodeLifecycleSchema.optional(),
   hc: HcCoordinateSchema,
   workspace: WorkspaceConfigSchema,
   agent: AgentConfigSchema.nullable().default(null),
@@ -98,6 +163,8 @@ export const MissionFileSchema = z.object({
     background: z.string().default(''),
     knowledge: z.array(KnowledgeRefSchema).optional(),
   }),
+  scheduler: MissionSchedulerConfigSchema.optional(),
+  recovery: MissionRecoveryConfigSchema.optional(),
   nodes: z.array(NodeConfigSchema).default([]),
   shared: z
     .object({
@@ -126,9 +193,43 @@ export const KanbanCardSchema = z.object({
   status: z.string().min(1).default('todo'),
   priority: z.enum(['P0', 'P1', 'P2']).default('P1'),
   assignee_node: z.string().nullable().default(null),
+  complexity: CardComplexitySchema.nullable().default(null),
+  t_machine: z.string().nullable().default(null),
+  t_workspace: z.string().nullable().default(null),
+  depends_on: z.array(z.string().min(1)).default([]),
+  acceptance_type: CardAcceptanceTypeSchema.default('dispatcher_quick'),
+  acceptance_criteria: z.string().nullable().default(null),
+  lifecycle: NodeLifecycleSchema.default('ephemeral'),
+  rework_count: z.number().int().nonnegative().default(0),
   fields: z.record(z.string(), z.unknown()).default({}),
   artifacts: z.array(z.string()).default([]),
   version: z.number().int().nonnegative().default(1),
   updated_at: z.string(),
 });
 export type KanbanCard = z.infer<typeof KanbanCardSchema>;
+
+/** Session-centric archive record (ADR-0008). */
+export const ArchivedSessionSchema = z.object({
+  archive_id: z.string().min(1),
+  mission_id: z.string().min(1),
+  origin_mission_deleted: z.boolean().default(false),
+  title: z.string().min(1),
+  summary: z.string().default(''),
+  tags: z.array(z.string()).default([]),
+  origin_node_id: z.string().min(1),
+  kanban_card_id: z.string().nullable().default(null),
+  client: HarnessClientSchema,
+  session_id: z.string().nullable().default(null),
+  rollout_path: z.string().nullable().default(null),
+  mirror_path: z.string().nullable().default(null),
+  machine: z.string().min(1),
+  workspace_path: z.string().min(1),
+  effective_workspace_path: z.string().min(1),
+  isolation: WorkspaceIsolationSchema.default('none'),
+  worktree_preserved: z.boolean().default(false),
+  model: z.string().nullable().default(null),
+  effort: EffortLevelSchema.nullable().default(null),
+  resume_mode: ArchiveResumeModeSchema.default('native'),
+  archived_at: z.string(),
+});
+export type ArchivedSession = z.infer<typeof ArchivedSessionSchema>;

@@ -21,8 +21,8 @@
 | `02` | [architecture/02-hc-bridge-and-reconcile.md](./architecture/02-hc-bridge-and-reconcile.md) | FR-01 / FR-05 | `03-reconcile-state-machine.html`（Reconcile & 节点状态机图） |
 | `03` | [architecture/03-comm-mcp-and-tunnel.md](./architecture/03-comm-mcp-and-tunnel.md) | FR-03 / FR-04 | `04-delivery-and-tunnel-sequence.html`（统一 CLI 投递与跨机隧道时序图） |
 | `04` | [architecture/04-harness-and-muho-skill.md](./architecture/04-harness-and-muho-skill.md) | FR-06 | `05-harness-adapter-class.html`（HarnessAdapter 类图 & 防绕过防线） |
-| `05` | [architecture/05-shared-and-kanban.md](./architecture/05-shared-and-kanban.md) | FR-02 | —（1-Card-1-File 并发与同步流） |
-| `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 | —（REST / WS / PTY 桥接与防 CSWSH 鉴权） |
+| `05` | [architecture/05-shared-and-kanban.md](./architecture/05-shared-and-kanban.md) | FR-02 / ADR-0007 | `07-kanban-dispatcher-architecture.html`（1-Card-1-File 并发与看板自动调度） |
+| `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 / ADR-0007 / ADR-0008 | `08-session-archive-and-settings.html`（REST/WS、Orca 风格设置界面与会话归档） |
 | `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
 
 ## 4. 用例与端到端业务流
@@ -37,3 +37,5 @@
 | [0004](./adr/0004-codex-non-destructive-injection.md) | 严禁覆盖 `CODEX_HOME`，采用 `-c` 与门控 Hook 无损集成 Codex | `accepted` |
 | [0005](./adr/0005-three-mode-remote-mcp-transport.md) | 跨机控制面回连采用三模式自适应传输（Direct / SSH 反向隧道 / `hc-relay`） | `accepted` |
 | [0006](./adr/0006-unified-cli-over-mcp-in-v1.md) | v1.0 统一使用 `muho` CLI（自动下发薄客户端 → 中心 Daemon），不内置 MCP Server | `accepted` |
+| [0007](./adr/0007-mission-kanban-dispatcher-and-recovery.md) | Mission 级看板自动调度、常驻 `dispatcher_node`、全局模型目录、断网恢复与全局设置/Mission 生命周期 | `accepted` |
+| [0008](./adr/0008-session-centric-archiving-and-harness-resume.md) | 会话级归档（只归档会话、不归档节点）与多 Harness 原生 Resume 适配 | `accepted` |

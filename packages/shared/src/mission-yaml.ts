@@ -1,5 +1,11 @@
 import { parseDocument } from 'yaml';
-import { type MissionFile, MissionFileSchema } from './schemas.ts';
+import {
+  type KnowledgeRef,
+  type MissionFile,
+  MissionFileSchema,
+  type MissionRecoveryConfig,
+  type MissionSchedulerConfig,
+} from './schemas.ts';
 
 /**
  * Parse and validate a mission.yaml string.
@@ -67,4 +73,55 @@ export function patchNodeRuntimeInYaml(
   }
 
   return doc.toString();
+}
+
+/**
+ * AST-preserving patch for Mission metadata, scheduler, and recovery blocks (ADR-0007 D1/D8).
+ * Never alters `mission.id` and preserves all user YAML comments.
+ */
+export function patchMissionMetaInYaml(
+  yamlText: string,
+  patch: {
+    name?: string;
+    background?: string;
+    knowledge?: KnowledgeRef[];
+    scheduler?: Partial<MissionSchedulerConfig>;
+    recovery?: Partial<MissionRecoveryConfig>;
+  },
+): string {
+  const parsedBefore = parseMissionYaml(yamlText);
+  const doc = parseDocument(yamlText);
+
+  if (patch.name !== undefined) {
+    doc.setIn(['mission', 'name'], patch.name);
+  }
+  if (patch.background !== undefined) {
+    doc.setIn(['mission', 'background'], patch.background);
+  }
+  if (patch.knowledge !== undefined) {
+    doc.setIn(['mission', 'knowledge'], doc.createNode(patch.knowledge));
+  }
+  if (patch.scheduler !== undefined) {
+    const mergedScheduler: MissionSchedulerConfig = {
+      enabled: parsedBefore.scheduler?.enabled ?? false,
+      dispatcher_node: parsedBefore.scheduler?.dispatcher_node ?? 'dispatcher',
+      max_concurrent_nodes: parsedBefore.scheduler?.max_concurrent_nodes ?? 3,
+      max_rework_rounds: parsedBefore.scheduler?.max_rework_rounds ?? 2,
+      ...patch.scheduler,
+    };
+    doc.set('scheduler', doc.createNode(mergedScheduler));
+  }
+  if (patch.recovery !== undefined) {
+    const mergedRecovery: MissionRecoveryConfig = {
+      auto_resume: parsedBefore.recovery?.auto_resume ?? false,
+      max_attempts: parsedBefore.recovery?.max_attempts ?? 3,
+      ...patch.recovery,
+    };
+    doc.set('recovery', doc.createNode(mergedRecovery));
+  }
+
+  const out = doc.toString();
+  // Validate resulting YAML strictly
+  parseMissionYaml(out);
+  return out;
 }

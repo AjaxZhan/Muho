@@ -42,3 +42,8 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 - 在节点启动时记录 `refs/muho/<m>/<n>/base`；每次 `hc` 推送 `Terminal.turn` 递增时，经 `machine.exec` 以 `GIT_INDEX_FILE=/tmp/muho-idx-...` 执行 `git read-tree HEAD` + 排除 `*.pt / *.pth / *.ckpt / *.safetensors / >5MB` 的 `git add -A` + `git write-tree`，写入 `refs/muho/<m>/<n>/turn-<N>`。
 - **Last Turn Diff**：`git diff turn-<N-1> turn-<N>`；**Task 全量 Diff**：`git diff base <live_temp_tree>`；非 Git 目录按需使用 `~/.muho-shadow/<m>/<n>.git` 轻量 Shadow Git。
 - **Web PTY 实时查看**：调用 `terminal.attach({ terminal, cols, rows, history: 500, observe, resize_notifications: true })`（**`history` 为整数行数**）；多浏览器 Tab 默认 `observe: true` 只读观察，点击“接管输入”切换唯一控制权，杜绝多端 `RESIZE` 打架。
+
+## 6. 断网与电脑休眠中断观测（ADR-0007，不造平行状态机）
+- 严守 `GLOSSARY.md` 不修改 `hc-core` 原生 5 态 `hc_status`；Daemon 通过 `Connectivity & Sleep Monitor`（5s 单调时钟跳变 >30s 判 `system.wake` + `hc machine.list()` 恢复 + 连通性探活）识别瞬态中断。
+- 当节点处于活跃执行回合且出现瞬态断流/限流错误（`ECONNRESET` / `ETIMEDOUT` / `stream disconnected` / `502` / `503` / `429`）或休眠窗口停滞时，在 `nodes` 辅助字段记录 `interrupt_reason = 'network_or_sleep'` 与 `auto_resume_attempts`。
+- 若 Mission 开启 `recovery.auto_resume: true`（独立于 `scheduler` 生效），网络恢复后按是否启用 `dispatcher_node` 路由至 `dispatcher_node` 或由 Daemon 直发 `<muho_msg from="system:recovery">`，超限升级 Priority Inbox。

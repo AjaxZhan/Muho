@@ -50,3 +50,8 @@ export interface HarnessAdapter {
 3. **确定性 Hooks 层**：
    - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)` 与 `herdr-app do`（提示改用 `muho send` / `muho delegate`），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）。
    - **`Stop` Hook**：委派子节点结束回合时若未汇报父节点也未更新看板，注入温和提醒。
+
+## 4. 多 Harness 原生 Resume 与会话归档适配（ADR-0008）
+- `HarnessAdapter.buildResumeArgv(ctx, sessionId, assets)` 隔离所有 CLI 恢复语法差异：`CodexAdapter`（`codex --no-daemon ... resume <id>`）、`ClaudeAdapter`（`claude --resume <id>`）、`AgyAdapter`（`agy --conversation <id>`）、`PiAdapter`（`pi --session <id_or_path>`）。
+- 当跨机/换客户端恢复或缺少原生 `session_id` 时，统一降级为 **Context-Bootstrap Fallback**（新建会话并注入 `sessions/<session_id>.jsonl` 结构化摘要与原路径）。
+- 全局 `skills/muho/SKILL.md` 内置《任务卡片编写规范》（ADR-0007），规范任意 Agent 帮用户新建看板卡片时的 `complexity / t_machine / t_workspace / depends_on / acceptance_type / acceptance_criteria / lifecycle` 填写标准。

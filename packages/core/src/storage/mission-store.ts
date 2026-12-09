@@ -5,13 +5,18 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
+  type KnowledgeRef,
   type MissionFile,
+  type MissionRecoveryConfig,
+  type MissionSchedulerConfig,
   type NodeConfig,
   parseMissionYaml,
+  patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
 } from '@muho/shared';
 import { and, desc, eq } from 'drizzle-orm';
@@ -40,20 +45,31 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files:
 
-- **Context**: \`muho context\` — inspect Mission background, live node tree, \`effective_workspace_path\`, and your identity.
+- **Context**: \`muho context\` — inspect Mission background, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
+- **Models**: \`muho models ls\` — view global model profiles (\`model_name + effort + description\`) inheriting user's native provider.
 - **Send Message**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer).
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--option "..."]\` — escalates decisions straight to Priority Inbox.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task -\` — spawns a managed child node.
 - **Pure Terminal**: \`muho spawn-terminal <id> --inherit-workspace --cmd "..."\` — runs training/logs inside your workspace.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert <id> --status ... --artifact ...\` — single source of truth for tasks.
+- **Archive**: \`muho node archive <id>\` — archive a temporary session without keeping the node in the active tree.
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
 - **Session Mirror**: \`muho session read <node_or_session> --tail 10\` — inspect peer/child recent turns.
 
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
-- Check \`relation\`: \`user\` / \`operator\` are authoritative instructions; \`child\` is a report to verify before trusting.
+- Check \`relation\`: \`user\` / \`operator\` are authoritative instructions; \`child\` is a report to verify before trusting; \`system\` is control-plane scheduler/recovery notice.
 - If \`reply="none"\`, absorb the info and act without sending back an unnecessary acknowledgment.
 - For long outputs (>2 KB), write to \`shared/\` and mention the file path in your message.
+
+## Kanban Card Authoring Spec (ADR-0007)
+When creating or splitting Kanban cards on behalf of the user, always populate scheduling fields cleanly:
+1. **Safe Staging**: Put draft/unconfirmed tasks in \`--status backlog\` (not auto-dispatched); move to \`--status todo\` once confirmed ready.
+2. **Complexity (\`--complexity low|medium|high\`)**: Judge by scope of code/doc changes and whether large new features are introduced (\`low\`: minor fixes/tests/docs; \`medium\`: normal feature/refactor; \`high\`: large new feature/cross-module architecture/core experiment).
+3. **Target Coordinates (\`--t-machine\`, \`--t-workspace\`)**: Explicitly specify machine and workspace for cross-machine missions.
+4. **Dependencies (\`--depends-on KB-01,KB-02\`)**: Chain context-dependent tasks via \`depends_on\` so the dispatcher can reuse the same node & worktree; never create dependency cycles.
+5. **Acceptance (\`--acceptance-type dispatcher_quick|review_agent|ask_human\`, \`--acceptance-criteria\`)**: Match risk level and provide verifiable criteria (commands, artifact paths, or metrics).
+6. **Lifecycle (\`--lifecycle ephemeral|normal\`)**: Default one-off tasks to \`ephemeral\` (auto-archived after acceptance if no downstream reuse); use \`normal\` for persistent role nodes.
 `;
 
 export function sha256Hex(content: string | Uint8Array): string {
@@ -98,6 +114,8 @@ export class MissionStore {
 
   ensureHomeLayout(): void {
     mkdirSync(join(this.muhoHome, 'missions'), { recursive: true });
+    mkdirSync(join(this.muhoHome, 'archives'), { recursive: true });
+    mkdirSync(join(this.muhoHome, '.trash'), { recursive: true });
     mkdirSync(join(this.muhoHome, 'bin'), { recursive: true });
     mkdirSync(join(this.muhoHome, 'skills', 'muho'), { recursive: true });
 
@@ -109,6 +127,42 @@ export class MissionStore {
     if (!existsSync(skillPath)) {
       writeAtomicFile(skillPath, GLOBAL_MUHO_SKILL_MD);
     }
+  }
+
+  globalAgentsMdPath(): string {
+    return join(this.muhoHome, 'AGENTS.md');
+  }
+
+  globalSkillMdPath(): string {
+    return join(this.muhoHome, 'skills', 'muho', 'SKILL.md');
+  }
+
+  globalArchivesDir(): string {
+    return join(this.muhoHome, 'archives');
+  }
+
+  readGlobalAgentsMd(): string {
+    const p = this.globalAgentsMdPath();
+    return existsSync(p) ? readFileSync(p, 'utf8') : GLOBAL_AGENTS_MD;
+  }
+
+  writeGlobalAgentsMd(content: string): string {
+    const p = this.globalAgentsMdPath();
+    const hash = writeAtomicFile(p, content);
+    this.recordWrittenHash(p, hash);
+    return hash;
+  }
+
+  readGlobalSkillMd(): string {
+    const p = this.globalSkillMdPath();
+    return existsSync(p) ? readFileSync(p, 'utf8') : GLOBAL_MUHO_SKILL_MD;
+  }
+
+  writeGlobalSkillMd(content: string): string {
+    const p = this.globalSkillMdPath();
+    const hash = writeAtomicFile(p, content);
+    this.recordWrittenHash(p, hash);
+    return hash;
   }
 
   missionRoot(missionId: string): string {
@@ -261,6 +315,11 @@ export class MissionStore {
           lastTurn: prev?.lastTurn ?? 0,
           baseTreeRef: prev?.baseTreeRef ?? null,
           lastTurnTreeRef: prev?.lastTurnTreeRef ?? null,
+          nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
+          lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
+          interruptReason: prev?.interruptReason ?? null,
+          interruptedAt: prev?.interruptedAt ?? null,
+          autoResumeAttempts: prev?.autoResumeAttempts ?? 0,
         })
         .onConflictDoUpdate({
           target: [schema.nodes.missionId, schema.nodes.id],
@@ -277,6 +336,8 @@ export class MissionStore {
             client: node.agent?.client ?? null,
             configJson: node.agent ? JSON.stringify(node.agent) : null,
             sessionId,
+            nodeRole: node.node_role ?? 'normal',
+            lifecycle: node.lifecycle ?? 'normal',
           },
         })
         .run();
@@ -306,6 +367,11 @@ export class MissionStore {
       lastTurn?: number;
       baseTreeRef?: string | null;
       lastTurnTreeRef?: string | null;
+      nodeRole?: string;
+      lifecycle?: string;
+      interruptReason?: string | null;
+      interruptedAt?: number | null;
+      autoResumeAttempts?: number;
     },
   ): void {
     const yamlPath = this.missionYamlPath(missionId);
@@ -330,6 +396,11 @@ export class MissionStore {
     if (patch.lastTurn !== undefined) dbSet.lastTurn = patch.lastTurn;
     if (patch.baseTreeRef !== undefined) dbSet.baseTreeRef = patch.baseTreeRef;
     if (patch.lastTurnTreeRef !== undefined) dbSet.lastTurnTreeRef = patch.lastTurnTreeRef;
+    if (patch.nodeRole !== undefined) dbSet.nodeRole = patch.nodeRole;
+    if (patch.lifecycle !== undefined) dbSet.lifecycle = patch.lifecycle;
+    if (patch.interruptReason !== undefined) dbSet.interruptReason = patch.interruptReason;
+    if (patch.interruptedAt !== undefined) dbSet.interruptedAt = patch.interruptedAt;
+    if (patch.autoResumeAttempts !== undefined) dbSet.autoResumeAttempts = patch.autoResumeAttempts;
 
     if (Object.keys(dbSet).length > 0) {
       this.db
@@ -486,6 +557,97 @@ export class MissionStore {
     this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
     this.syncNodesToDb(missionId, parsedAfter.nodes);
     return parsedAfter;
+  }
+
+  /**
+   * Updates Mission metadata, scheduler, and recovery blocks in `mission.yaml` (preserving comments)
+   * and syncs SQLite `missions` row (ADR-0007 D8).
+   */
+  updateMissionMeta(
+    missionId: string,
+    patch: {
+      name?: string;
+      status?: string;
+      background?: string;
+      knowledge?: KnowledgeRef[];
+      scheduler?: Partial<MissionSchedulerConfig>;
+      recovery?: Partial<MissionRecoveryConfig>;
+    },
+    actorNode = 'operator:ui',
+  ): MissionFile {
+    const existingRow = this.getMissionRow(missionId);
+    if (!existingRow) {
+      throw new Error(`Mission "${missionId}" not found`);
+    }
+    const yamlPath = this.missionYamlPath(missionId);
+    const current = readFileSync(yamlPath, 'utf8');
+    const updatedYaml = patchMissionMetaInYaml(current, {
+      name: patch.name,
+      background: patch.background,
+      knowledge: patch.knowledge,
+      scheduler: patch.scheduler,
+      recovery: patch.recovery,
+    });
+    const parsedAfter = parseMissionYaml(updatedYaml);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+
+    const now = Date.now();
+    this.db
+      .update(schema.missions)
+      .set({
+        name: parsedAfter.mission.name,
+        status: patch.status ?? existingRow.status,
+        updatedAt: now,
+      })
+      .where(eq(schema.missions.id, missionId))
+      .run();
+
+    this.appendEvent({
+      missionId,
+      actorNode,
+      kind: 'mission.updated',
+      payload: {
+        name: parsedAfter.mission.name,
+        status: patch.status ?? existingRow.status,
+        schedulerUpdated: patch.scheduler !== undefined,
+        recoveryUpdated: patch.recovery !== undefined,
+        backgroundUpdated: patch.background !== undefined,
+        knowledgeUpdated: patch.knowledge !== undefined,
+      },
+    });
+
+    return parsedAfter;
+  }
+
+  /**
+   * Safely removes a Mission from SQLite (cascade) and either moves `.muho/missions/<id>/`
+   * into `$MUHO_HOME/.trash/<id>-<ts>/` (default) or physically purges it when `purgeFiles: true`.
+   * NEVER touches user business workspaces or source repos (ADR-0007 D8).
+   */
+  deleteMission(
+    missionId: string,
+    options?: { purgeFiles?: boolean },
+  ): { deleted: boolean; trashPath: string | null } {
+    const existingRow = this.getMissionRow(missionId);
+    if (!existingRow) {
+      return { deleted: false, trashPath: null };
+    }
+
+    this.db.delete(schema.missions).where(eq(schema.missions.id, missionId)).run();
+
+    const rootDir = this.missionRoot(missionId);
+    let trashPath: string | null = null;
+    if (existsSync(rootDir)) {
+      if (options?.purgeFiles) {
+        rmSync(rootDir, { recursive: true, force: true });
+      } else {
+        const trashDir = join(this.muhoHome, '.trash');
+        mkdirSync(trashDir, { recursive: true });
+        trashPath = join(trashDir, `${missionId}-${Date.now()}`);
+        renameSync(rootDir, trashPath);
+      }
+    }
+    return { deleted: true, trashPath };
   }
 
   readAgentsMd(missionId: string): string {

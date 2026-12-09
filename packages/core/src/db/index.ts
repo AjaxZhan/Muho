@@ -47,7 +47,12 @@ CREATE TABLE IF NOT EXISTS nodes (
   hc_status TEXT,
   last_turn INTEGER NOT NULL DEFAULT 0,
   base_tree_ref TEXT,
-  last_turn_tree_ref TEXT
+  last_turn_tree_ref TEXT,
+  node_role TEXT NOT NULL DEFAULT 'normal',
+  lifecycle TEXT NOT NULL DEFAULT 'normal',
+  interrupt_reason TEXT,
+  interrupted_at INTEGER,
+  auto_resume_attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS nodes_mission_id_idx ON nodes (mission_id, id);
 
@@ -112,6 +117,14 @@ CREATE TABLE IF NOT EXISTS kanban_cards (
   status TEXT NOT NULL DEFAULT 'todo',
   priority TEXT NOT NULL DEFAULT 'P1',
   assignee_node TEXT,
+  complexity TEXT,
+  t_machine TEXT,
+  t_workspace TEXT,
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  acceptance_type TEXT NOT NULL DEFAULT 'dispatcher_quick',
+  acceptance_criteria TEXT,
+  lifecycle TEXT NOT NULL DEFAULT 'ephemeral',
+  rework_count INTEGER NOT NULL DEFAULT 0,
   fields_json TEXT NOT NULL DEFAULT '{}',
   artifacts_json TEXT NOT NULL DEFAULT '[]',
   version INTEGER NOT NULL DEFAULT 1,
@@ -129,7 +142,69 @@ CREATE TABLE IF NOT EXISTS session_mirrors (
   last_synced_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mirror_mission_node_idx ON session_mirrors (mission_id, node_id);
+
+CREATE TABLE IF NOT EXISTS archived_sessions (
+  archive_id TEXT PRIMARY KEY NOT NULL,
+  mission_id TEXT NOT NULL,
+  origin_mission_deleted INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  origin_node_id TEXT NOT NULL,
+  kanban_card_id TEXT,
+  client TEXT NOT NULL,
+  session_id TEXT,
+  rollout_path TEXT,
+  mirror_path TEXT,
+  machine TEXT NOT NULL,
+  workspace_path TEXT NOT NULL,
+  effective_workspace_path TEXT NOT NULL,
+  isolation TEXT NOT NULL DEFAULT 'none',
+  worktree_preserved INTEGER NOT NULL DEFAULT 0,
+  model TEXT,
+  effort TEXT,
+  resume_mode TEXT NOT NULL DEFAULT 'native',
+  archived_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS archived_sessions_mission_idx ON archived_sessions (mission_id, archived_at);
+CREATE INDEX IF NOT EXISTS archived_sessions_client_idx ON archived_sessions (client, archived_at);
 `;
+
+const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
+  { table: 'nodes', column: 'node_role', definition: "TEXT NOT NULL DEFAULT 'normal'" },
+  { table: 'nodes', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'normal'" },
+  { table: 'nodes', column: 'interrupt_reason', definition: 'TEXT' },
+  { table: 'nodes', column: 'interrupted_at', definition: 'INTEGER' },
+  { table: 'nodes', column: 'auto_resume_attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'kanban_cards', column: 'complexity', definition: 'TEXT' },
+  { table: 'kanban_cards', column: 't_machine', definition: 'TEXT' },
+  { table: 'kanban_cards', column: 't_workspace', definition: 'TEXT' },
+  { table: 'kanban_cards', column: 'depends_on_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
+  {
+    table: 'kanban_cards',
+    column: 'acceptance_type',
+    definition: "TEXT NOT NULL DEFAULT 'dispatcher_quick'",
+  },
+  { table: 'kanban_cards', column: 'acceptance_criteria', definition: 'TEXT' },
+  { table: 'kanban_cards', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'ephemeral'" },
+  { table: 'kanban_cards', column: 'rework_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+];
+
+function applyColumnMigrations(sqlite: Database): void {
+  const colsByTable = new Map<string, Set<string>>();
+  for (const m of MIGRATION_COLUMNS) {
+    let cols = colsByTable.get(m.table);
+    if (!cols) {
+      const rows = sqlite.query(`PRAGMA table_info(${m.table})`).all() as Array<{ name: string }>;
+      cols = new Set(rows.map((r) => r.name));
+      colsByTable.set(m.table, cols);
+    }
+    if (!cols.has(m.column)) {
+      sqlite.exec(`ALTER TABLE ${m.table} ADD COLUMN ${m.column} ${m.definition}`);
+      cols.add(m.column);
+    }
+  }
+}
 
 /**
  * Opens or initializes `$MUHO_HOME/muho.db` in SQLite WAL mode with foreign keys enabled.
@@ -141,6 +216,7 @@ export function openMuhoDatabase(dbPath: string): MuhoDatabaseHandle {
   }
   const sqlite = new Database(dbPath, { create: true });
   sqlite.exec(INIT_SQL);
+  applyColumnMigrations(sqlite);
   const db = drizzle(sqlite, { schema });
   return {
     sqlite,

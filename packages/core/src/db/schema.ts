@@ -36,6 +36,14 @@ export const nodes = sqliteTable(
     lastTurn: integer('last_turn').notNull().default(0),
     baseTreeRef: text('base_tree_ref'),
     lastTurnTreeRef: text('last_turn_tree_ref'),
+    /** ADR-0007: normal | dispatcher | review */
+    nodeRole: text('node_role').notNull().default('normal'),
+    /** ADR-0007: normal | ephemeral */
+    lifecycle: text('lifecycle').notNull().default('normal'),
+    /** ADR-0007 D5: lightweight interrupt tag without creating a parallel Node State machine */
+    interruptReason: text('interrupt_reason'),
+    interruptedAt: integer('interrupted_at'),
+    autoResumeAttempts: integer('auto_resume_attempts').notNull().default(0),
   },
   (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
 );
@@ -108,6 +116,14 @@ export const kanbanCards = sqliteTable(
     status: text('status').notNull().default('todo'),
     priority: text('priority').notNull().default('P1'),
     assigneeNode: text('assignee_node'),
+    complexity: text('complexity'),
+    tMachine: text('t_machine'),
+    tWorkspace: text('t_workspace'),
+    dependsOnJson: text('depends_on_json').notNull().default('[]'),
+    acceptanceType: text('acceptance_type').notNull().default('dispatcher_quick'),
+    acceptanceCriteria: text('acceptance_criteria'),
+    lifecycle: text('lifecycle').notNull().default('ephemeral'),
+    reworkCount: integer('rework_count').notNull().default(0),
     fieldsJson: text('fields_json').notNull().default('{}'),
     artifactsJson: text('artifacts_json').notNull().default('[]'),
     version: integer('version').notNull().default(1),
@@ -132,3 +148,30 @@ export const sessionMirrors = sqliteTable(
   },
   (table) => [uniqueIndex('mirror_mission_node_idx').on(table.missionId, table.nodeId)],
 );
+
+/** ADR-0008: Session-centric archive ledger surviving node removal & mission deletion. */
+export const archivedSessions = sqliteTable('archived_sessions', {
+  archiveId: text('archive_id').primaryKey(),
+  missionId: text('mission_id').notNull(),
+  originMissionDeleted: integer('origin_mission_deleted', { mode: 'boolean' })
+    .notNull()
+    .default(false),
+  title: text('title').notNull(),
+  summary: text('summary').notNull().default(''),
+  tagsJson: text('tags_json').notNull().default('[]'),
+  originNodeId: text('origin_node_id').notNull(),
+  kanbanCardId: text('kanban_card_id'),
+  client: text('client').notNull(),
+  sessionId: text('session_id'),
+  rolloutPath: text('rollout_path'),
+  mirrorPath: text('mirror_path'),
+  machine: text('machine').notNull(),
+  workspacePath: text('workspace_path').notNull(),
+  effectiveWorkspacePath: text('effective_workspace_path').notNull(),
+  isolation: text('isolation').notNull().default('none'),
+  worktreePreserved: integer('worktree_preserved', { mode: 'boolean' }).notNull().default(false),
+  model: text('model'),
+  effort: text('effort'),
+  resumeMode: text('resume_mode').notNull().default('native'),
+  archivedAt: integer('archived_at').notNull(),
+});
