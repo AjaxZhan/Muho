@@ -810,6 +810,7 @@ export class MuhoDaemon {
       on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
       cwd: launch.cwd,
       argv: launch.argv,
+      line: launch.line,
       env: launch.env,
       labels: buildManagedLabels(missionId, nodeCfg, {
         herdrSpaceId: herdrSpaceByName[nodeCfg.hc.space],
@@ -966,6 +967,7 @@ export class MuhoDaemon {
 
     return {
       argv: wrappedArgv,
+      ...(!ctx.node.agent && ctx.node.cmd ? { line: ctx.node.cmd } : {}),
       cwd: resolvedCwd,
       env: envWithTheme,
       display: { ...this.activeDisplayFacts },
@@ -3703,8 +3705,24 @@ export class MuhoDaemon {
         if (!nodeRow) {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
-        const body = (await c.req.json().catch(() => ({}))) as { fresh?: boolean };
+        const body = (await c.req.json().catch(() => ({}))) as {
+          fresh?: boolean;
+          cmd?: string;
+          workspace?: string;
+        };
         try {
+          if (nodeRow.client === null && (body.cmd !== undefined || body.workspace !== undefined)) {
+            const trimmedCmd = body.cmd?.trim();
+            this.store.updateNodeInMission(id, nid, {
+              ...(body.cmd !== undefined
+                ? {
+                    cmd: trimmedCmd || null,
+                    description: trimmedCmd ? `Terminal: ${trimmedCmd}` : 'Pure terminal node',
+                  }
+                : {}),
+              ...(body.workspace?.trim() ? { workspace: { path: body.workspace.trim() } } : {}),
+            });
+          }
           const res = await this.restartOrResumeNode(id, nid, { forceFresh: Boolean(body.fresh) });
           this.store.appendEvent({
             missionId: id,
@@ -4621,6 +4639,7 @@ export class MuhoDaemon {
         inherit_workspace?: boolean;
         tag?: string;
         cmd?: string;
+        replace?: boolean;
       };
 
       const parentRow = this.store.getNodeRow(missionId, nodeId);
@@ -4628,9 +4647,76 @@ export class MuhoDaemon {
       const inheritWorkspace = body.inherit_workspace ?? !body.workspace;
       const workspacePath =
         body.workspace ?? parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? '/';
+      const trimmedCmd = body.cmd?.trim() || undefined;
 
       try {
         const current = this.store.readMissionYaml(missionId);
+        const existingNode = current.nodes.find((n) => n.id === body.node_id);
+        if (existingNode) {
+          const isDispatcher = parentRow?.nodeRole === 'dispatcher';
+          if (
+            body.replace &&
+            existingNode.agent === null &&
+            existingNode.ownership !== 'adopted' &&
+            (existingNode.parent === nodeId || isDispatcher)
+          ) {
+            this.store.updateNodeInMission(missionId, existingNode.id, {
+              description: trimmedCmd ? `Terminal: ${trimmedCmd}` : existingNode.description,
+              hc: {
+                machine,
+                ...(body.tag ? { tag: body.tag } : {}),
+              },
+              workspace: {
+                path: workspacePath,
+                inherit_from: inheritWorkspace ? nodeId : undefined,
+              },
+              ...(body.cmd !== undefined ? { cmd: trimmedCmd ?? null } : {}),
+            });
+            const restarted = await this.restartOrResumeNode(missionId, existingNode.id);
+            this.store.appendEvent({
+              missionId,
+              actorNode: nodeId,
+              targetNode: existingNode.id,
+              kind: 'node.resumed',
+              payload: {
+                address: restarted.address,
+                sessionId: null,
+                action: 'restart',
+                cmd: trimmedCmd ?? existingNode.cmd ?? null,
+              },
+            });
+            this.broadcastMissionEvent(missionId, {
+              type: 'node.resumed',
+              nodeId: existingNode.id,
+              address: restarted.address,
+            });
+            return c.json(
+              {
+                node: this.store.getNodeRow(missionId, existingNode.id),
+                replaced: true,
+                address: restarted.address,
+                _state: this.buildNodeStateFooter(missionId, nodeId),
+              },
+              200,
+            );
+          }
+
+          const hint =
+            existingNode.agent === null
+              ? `Use \`muho terminal restart ${body.node_id}\` to restart it in-place, \`muho spawn-terminal ${body.node_id} --replace ...\` to recreate it, or \`muho terminal rm ${body.node_id}\` to remove it.`
+              : `Choose a different node_id (existing node "${body.node_id}" is an Agent node).`;
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: `Node "${body.node_id}" already exists in mission "${missionId}"`,
+                hint,
+              },
+            },
+            400,
+          );
+        }
+
         if (current.nodes.length >= this.maxNodesPerMission) {
           return c.json(
             {
@@ -4656,7 +4742,7 @@ export class MuhoDaemon {
 
         const pureNode = NodeConfigSchema.parse({
           id: body.node_id,
-          description: body.cmd ? `Terminal: ${body.cmd}` : 'Pure terminal node',
+          description: trimmedCmd ? `Terminal: ${trimmedCmd}` : 'Pure terminal node',
           parent: nodeId,
           hc: {
             machine,
@@ -4670,6 +4756,7 @@ export class MuhoDaemon {
             ...(inheritWorkspace ? { inherit_from: nodeId } : {}),
           },
           agent: null,
+          ...(trimmedCmd ? { cmd: trimmedCmd } : {}),
         });
 
         this.store.addNodeToMission(missionId, pureNode);
@@ -4687,10 +4774,7 @@ export class MuhoDaemon {
           },
           herdrSpaceByName,
           herdrSync: this.activeHerdrSync,
-          resolveLaunch: async (ctx) => {
-            const base = await this.buildLaunchForNode(ctx);
-            return ctx.node.id === pureNode.id && body.cmd ? { ...base, line: body.cmd } : base;
-          },
+          resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
         });
         const spawnedAction = rec.applied.find((a) => a.nodeId === pureNode.id);
         if (spawnedAction) {
@@ -4710,7 +4794,7 @@ export class MuhoDaemon {
             machine,
             parent: nodeId,
             agent: null,
-            cmd: body.cmd ?? null,
+            cmd: trimmedCmd ?? null,
             address: spawnedAction?.hcAddress ?? null,
           },
         });
@@ -5070,6 +5154,237 @@ export class MuhoDaemon {
       }
     });
 
+    app.post('/api/agent/terminal/restart', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        target?: string;
+        cmd?: string;
+        workspace?: string;
+      };
+      const targetId = body.target?.trim();
+      if (!targetId) {
+        return c.json(
+          { error: { kind: 'invalid_params', message: 'Missing required target node_id' } },
+          400,
+        );
+      }
+      const targetRow = this.store.getNodeRow(missionId, targetId);
+      if (!targetRow) {
+        return c.json(
+          {
+            error: {
+              kind: 'not_found',
+              message: `Node "${targetId}" not found in mission "${missionId}"`,
+            },
+          },
+          404,
+        );
+      }
+      if (targetRow.client !== null) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${targetId}" is an Agent node (${targetRow.client}); \`muho terminal restart\` only applies to Pure Terminal nodes`,
+            },
+          },
+          403,
+        );
+      }
+      const callerRow = this.store.getNodeRow(missionId, nodeId);
+      const isDispatcher = callerRow?.nodeRole === 'dispatcher';
+      if (targetRow.parentId !== nodeId && !isDispatcher) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${nodeId}" may only restart its direct Pure Terminal child nodes`,
+            },
+          },
+          403,
+        );
+      }
+      if (targetRow.ownership === 'adopted') {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${targetId}" is an adopted external terminal and cannot be restarted by a managed node`,
+              hint: 'Ask the user via `muho ask-human` or restart it from the Web Workbench.',
+            },
+          },
+          403,
+        );
+      }
+
+      try {
+        if (body.cmd !== undefined || body.workspace !== undefined) {
+          const trimmedCmd = body.cmd?.trim();
+          this.store.updateNodeInMission(missionId, targetId, {
+            ...(body.cmd !== undefined
+              ? {
+                  cmd: trimmedCmd || null,
+                  description: trimmedCmd ? `Terminal: ${trimmedCmd}` : 'Pure terminal node',
+                }
+              : {}),
+            ...(body.workspace?.trim() ? { workspace: { path: body.workspace.trim() } } : {}),
+          });
+        }
+        const res = await this.restartOrResumeNode(missionId, targetId);
+        const updatedYaml = this.store.readMissionYaml(missionId);
+        const updatedNodeCfg = updatedYaml.nodes.find((n) => n.id === targetId);
+        this.store.appendEvent({
+          missionId,
+          actorNode: nodeId,
+          targetNode: targetId,
+          kind: 'node.resumed',
+          payload: {
+            address: res.address,
+            sessionId: null,
+            action: 'restart',
+            cmd: updatedNodeCfg?.cmd ?? null,
+          },
+        });
+        this.broadcastMissionEvent(missionId, {
+          type: 'node.resumed',
+          nodeId: targetId,
+          address: res.address,
+        });
+        return c.json({
+          ok: true,
+          node_id: targetId,
+          address: res.address,
+          cmd: updatedNodeCfg?.cmd ?? null,
+          action: 'restart',
+          _state: this.buildNodeStateFooter(missionId, nodeId),
+        });
+      } catch (err) {
+        if (
+          err instanceof HcRpcError &&
+          (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+        ) {
+          return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+        }
+        return c.json(
+          { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+          500,
+        );
+      }
+    });
+
+    app.post('/api/agent/terminal/rm', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        target?: string;
+        kill_terminal?: boolean;
+      };
+      const targetId = body.target?.trim();
+      if (!targetId) {
+        return c.json(
+          { error: { kind: 'invalid_params', message: 'Missing required target node_id' } },
+          400,
+        );
+      }
+      const targetRow = this.store.getNodeRow(missionId, targetId);
+      if (!targetRow) {
+        return c.json(
+          {
+            error: {
+              kind: 'not_found',
+              message: `Node "${targetId}" not found in mission "${missionId}"`,
+            },
+          },
+          404,
+        );
+      }
+      if (targetRow.client !== null) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${targetId}" is an Agent node (${targetRow.client}); use \`muho node archive ${targetId}\` for finished Agent sessions`,
+            },
+          },
+          403,
+        );
+      }
+      const callerRow = this.store.getNodeRow(missionId, nodeId);
+      const isDispatcher = callerRow?.nodeRole === 'dispatcher';
+      if (targetRow.parentId !== nodeId && !isDispatcher) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${nodeId}" may only remove its direct Pure Terminal child nodes`,
+            },
+          },
+          403,
+        );
+      }
+
+      const children = this.store
+        .listNodeRows(missionId)
+        .filter((n) => n.parentId === targetId);
+      if (children.length > 0) {
+        return c.json(
+          {
+            error: {
+              kind: 'conflict',
+              message: `Cannot remove "${targetId}" while it still has child nodes (${children.map((ch) => ch.id).join(', ')})`,
+            },
+          },
+          409,
+        );
+      }
+
+      const killTerminal = targetRow.ownership !== 'adopted' && body.kill_terminal !== false;
+      if (targetRow.hcAddress) {
+        if (killTerminal) {
+          await this.hc.terminalKill(targetRow.hcAddress).catch(() => {});
+          if (this.syncHerdrApp) {
+            await this.herdrSync
+              .removeTerminalFromHerdrSpace({
+                machine: targetRow.hcMachine,
+                address: targetRow.hcAddress,
+              })
+              .catch(() => {});
+          }
+        } else {
+          await stripMuhoLabels(this.hc, targetRow.hcAddress).catch(() => {});
+        }
+        this.terminalAddrToNode.delete(targetRow.hcAddress);
+      }
+
+      try {
+        this.store.removeNodeFromMission(missionId, targetId);
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
+
+      this.store.appendEvent({
+        missionId,
+        actorNode: nodeId,
+        targetNode: targetId,
+        kind: 'node.removed',
+        payload: { killTerminal, agent: null },
+      });
+      this.broadcastMissionEvent(missionId, { type: 'node.removed', nodeId: targetId });
+      return c.json({
+        ok: true,
+        removed: targetId,
+        kill_terminal: killTerminal,
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
     app.post('/api/agent/node/archive', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json().catch(() => ({}))) as {
@@ -5124,11 +5439,17 @@ export class MuhoDaemon {
           201,
         );
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         return c.json(
           {
             error: {
               kind: 'invalid_params',
-              message: err instanceof Error ? err.message : String(err),
+              message: msg,
+              ...(targetRow.client === null
+                ? {
+                    hint: `Pure Terminal nodes cannot be archived. Use \`muho terminal restart ${targetId}\` to restart or \`muho terminal rm ${targetId}\` to remove it.`,
+                  }
+                : {}),
             },
           },
           400,

@@ -174,6 +174,8 @@ export const NodeConfigSchema = z.object({
   hc: HcCoordinateSchema,
   workspace: WorkspaceConfigSchema,
   agent: AgentConfigSchema.nullable().default(null),
+  /** Optional startup shell command for Pure Terminal nodes (`agent: null`), persisted for restart/reconcile. */
+  cmd: z.string().min(1).optional(),
 });
 export type NodeConfig = z.infer<typeof NodeConfigSchema>;
 

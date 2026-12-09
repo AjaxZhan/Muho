@@ -920,7 +920,7 @@ export const daemonApi = {
   ): Promise<DaemonReconcileResult> {
     const qs = new URLSearchParams({
       dry_run: String(options.dryRun),
-      respawn_stopped: String(options.respawnStopped ?? true),
+      respawn_stopped: String(options.respawnStopped ?? false),
     });
     return daemonFetch<DaemonReconcileResult>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/reconcile?${qs.toString()}`,

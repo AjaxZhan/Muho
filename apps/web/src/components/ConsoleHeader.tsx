@@ -201,20 +201,38 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             </button>
           )}
 
-        {reconcileIssues.length > 0 && (
-          <button
-            type="button"
-            onClick={onOpenReconcileModal}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              hasOffline
-                ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
-                : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
-            }`}
-          >
-            <AlertTriangle className="h-4 w-4" />
-            <span>{reconcileIssues.length} 项待对齐</span>
-          </button>
-        )}
+        {reconcileIssues.length > 0 && (() => {
+          const onlyStopped = reconcileIssues.every((i) => i.state === 'stopped');
+          return (
+            <button
+              type="button"
+              onClick={onOpenReconcileModal}
+              title={
+                onlyStopped
+                  ? '存在已退出节点（点击查看：可按需单独重启或移除）'
+                  : '存在拓扑漂移/缺失项（点击查看并执行 Reconcile 对齐）'
+              }
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                hasOffline
+                  ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+                  : onlyStopped
+                    ? 'bg-elevated text-secondary hover:text-primary'
+                    : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
+              }`}
+            >
+              {onlyStopped ? (
+                <PowerOff className="h-3.5 w-3.5 text-muted" />
+              ) : (
+                <AlertTriangle className="h-4 w-4" />
+              )}
+              <span>
+                {onlyStopped
+                  ? `${reconcileIssues.length} 个已退出`
+                  : `${reconcileIssues.length} 项待对齐`}
+              </span>
+            </button>
+          );
+        })()}
 
         {!liveMode && (
           <div ref={menuRef} className="relative">

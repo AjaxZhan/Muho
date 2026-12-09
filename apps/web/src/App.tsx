@@ -3305,6 +3305,11 @@ export const App: React.FC = () => {
           liveMode={daemonConnected}
           onClose={() => setShowReconcileModal(false)}
           onExecuteReconcile={(opts) => executeReconcileForMission(activeMission.id, opts)}
+          onRestartNode={(nid) => handleRestartNode(nid, { fresh: false })}
+          onRemoveNode={(nid) => {
+            setShowReconcileModal(false);
+            requestDeleteNode(nid);
+          }}
         />
       )}
 

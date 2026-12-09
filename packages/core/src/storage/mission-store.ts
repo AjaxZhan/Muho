@@ -54,8 +54,8 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Send Message**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer).
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Priority Inbox.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
-- **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."]\` — spawns a managed Pure Terminal child node (\`agent: null\`). Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
-- **Terminal Output**: \`muho terminal read <node_id> [--lines 80]\` — read live stdout/stderr tail of a pure terminal or adopted dev server node (e.g. \`pnpm dev\`, \`uvicorn\`).
+- **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
+- **Terminal Lifecycle**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, restart your direct Pure Terminal child in-place (re-running its saved \`cmd\`), or remove an obsolete Pure Terminal child (never create duplicate \`-2\` terminals when you can restart in-place!).
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
 - **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree.
@@ -87,6 +87,7 @@ const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   'ec22399c5b4f12e5bfac10a1fd9e0ed9d0b878031323aaf2df1a61d0732a8a5c',
   '446a42f0477743d423221309828727537f200769497d8ea4836d675ebcfe8e48',
   '20ada34327ce1989649ecc5a3897bf97d06903f6a3c10b2b32369752b496e717',
+  '09bae7ed51ece1d7d2def9454e2e8f6c9d78485bfcf7ffc1e1a6b071784380fd',
 ]);
 
 export function sha256Hex(content: string | Uint8Array): string {
@@ -525,6 +526,7 @@ export class MissionStore {
       hc?: Partial<Pick<NodeConfig['hc'], 'machine' | 'space' | 'tag'>>;
       workspace?: Partial<Pick<NodeConfig['workspace'], 'path' | 'isolation' | 'inherit_from'>>;
       agent?: Partial<Pick<NonNullable<NodeConfig['agent']>, 'client' | 'role' | 'config'>>;
+      cmd?: string | null;
     },
   ): MissionFile {
     const yamlPath = this.missionYamlPath(missionId);
@@ -621,10 +623,24 @@ export class MissionStore {
     if (merged.agent && !mergedConfig) {
       delete merged.agent.config;
     }
+    if (patch.cmd !== undefined) {
+      const trimmedCmd = patch.cmd?.trim() ?? '';
+      if (trimmedCmd) {
+        merged.cmd = trimmedCmd;
+      } else {
+        delete merged.cmd;
+      }
+    }
 
     const doc = parseDocument(current);
     const nodes = doc.get('nodes') as
-      | { items?: Array<{ get: (k: string) => unknown; set: (k: string, v: unknown) => void }> }
+      | {
+          items?: Array<{
+            get: (k: string) => unknown;
+            set: (k: string, v: unknown) => void;
+            delete?: (k: string) => boolean;
+          }>;
+        }
       | undefined;
     const item = nodes?.items?.find((it) => it.get('id') === nodeId);
     if (!item) {
@@ -637,6 +653,13 @@ export class MissionStore {
     item.set('workspace', doc.createNode(merged.workspace));
     if (merged.agent) {
       item.set('agent', doc.createNode(merged.agent));
+    }
+    if (patch.cmd !== undefined) {
+      if (merged.cmd) {
+        item.set('cmd', merged.cmd);
+      } else {
+        item.delete?.('cmd');
+      }
     }
 
     const updatedYaml = doc.toString();

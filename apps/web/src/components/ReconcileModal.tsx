@@ -9,6 +9,8 @@ import {
   Check,
   Loader2,
   AlertTriangle,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { Mission, ReconcileState } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -20,6 +22,8 @@ interface ReconcileModalProps {
   liveMode?: boolean;
   onClose: () => void;
   onExecuteReconcile: (options?: { respawnStopped?: boolean }) => void;
+  onRestartNode?: (nodeId: string) => void;
+  onRemoveNode?: (nodeId: string) => void;
 }
 
 interface DisplayIssue {
@@ -46,8 +50,10 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
   liveMode = false,
   onClose,
   onExecuteReconcile,
+  onRestartNode,
+  onRemoveNode,
 }) => {
-  const [respawnStopped, setRespawnStopped] = useState(true);
+  const [respawnStopped, setRespawnStopped] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [liveEntries, setLiveEntries] = useState<DaemonReconcileEntry[] | null>(null);
@@ -90,7 +96,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           const n = nodeById.get(e.nodeId);
           const plannedAction =
             e.state === 'stopped' && !respawnStopped
-              ? '已退出（未勾选 --respawn-stopped，本次将跳过重建）'
+              ? '已退出（默认不自动复活；可按需单独重启或移除，或勾选 --respawn-stopped）'
               : (ACTION_LABELS[e.action] ?? e.action);
           return {
             nodeId: e.nodeId,
@@ -257,6 +263,34 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                           {issue.plannedAction}
                         </span>
                       </div>
+
+                      {issue.state === 'stopped' && (onRestartNode || onRemoveNode) && (
+                        <div className="flex items-center gap-1.5">
+                          {onRestartNode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onRestartNode(issue.nodeId);
+                                onClose();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              重启
+                            </button>
+                          )}
+                          {onRemoveNode && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveNode(issue.nodeId)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              移除
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {issue.state === 'machine_offline' && issue.machine !== 'local' && (
                         <button

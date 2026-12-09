@@ -107,4 +107,169 @@ describe('@muho/cli hc ls, node adopt, and terminal read', () => {
       rmSync(muhoHome, { recursive: true, force: true });
     }
   });
+
+  test('persists Pure Terminal cmd and supports scoped Node-mode terminal restart, --replace, and rm', async () => {
+    const muhoHome = mkdtempSync(join(tmpdir(), 'muho-term-life-'));
+    const workDir = mkdtempSync(join(tmpdir(), 'muho-term-work-'));
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome, hc, enableBackgroundLoops: false });
+
+    try {
+      const info = await daemon.start(0);
+      const opEnv = { MUHO_HOME: muhoHome };
+
+      await execCli(['mission', 'create', 'app', '--name', 'App'], { cwd: muhoHome, env: opEnv });
+      await execCli(
+        [
+          'node',
+          'add',
+          'dispatcher',
+          '-m',
+          'app',
+          '--machine',
+          'local',
+          '--workspace',
+          workDir,
+          '--client',
+          'codex',
+          '--role',
+          'dispatcher',
+        ],
+        { cwd: muhoHome, env: opEnv },
+      );
+      await execCli(
+        [
+          'node',
+          'add',
+          'peer_agent',
+          '-m',
+          'app',
+          '--machine',
+          'local',
+          '--workspace',
+          workDir,
+          '--client',
+          'codex',
+          '--role',
+          'worker',
+        ],
+        { cwd: muhoHome, env: opEnv },
+      );
+
+      const dispToken = daemon.auth.issueNodeToken('app', 'dispatcher');
+      const dispEnv = {
+        MUHO_NODE_TOKEN: dispToken,
+        MUHO_MISSION: 'app',
+        MUHO_NODE: 'dispatcher',
+        MUHO_HUB_URL: info.url,
+      };
+      const peerToken = daemon.auth.issueNodeToken('app', 'peer_agent');
+      const peerEnv = {
+        MUHO_NODE_TOKEN: peerToken,
+        MUHO_MISSION: 'app',
+        MUHO_NODE: 'peer_agent',
+        MUHO_HUB_URL: info.url,
+      };
+
+      // 1) Spawn Pure Terminal with --cmd -> persisted in mission.yaml
+      const spawnRes = await execCli(
+        ['spawn-terminal', 'dev-stack', '--workspace', workDir, '--cmd', 'pnpm dev'],
+        { cwd: workDir, env: dispEnv },
+      );
+      expect(spawnRes.code).toBe(CLI_EXIT_CODES.OK);
+      const yamlAfterSpawn = daemon.store.readMissionYaml('app');
+      const devCfg = yamlAfterSpawn.nodes.find((n) => n.id === 'dev-stack');
+      expect(devCfg?.cmd).toBe('pnpm dev');
+      const firstAddr = JSON.parse(spawnRes.stdout).node.hcAddress as string;
+
+      // 2) Re-spawning same id without --replace gives actionable hint
+      const dupRes = await execCli(
+        ['spawn-terminal', 'dev-stack', '--workspace', workDir, '--cmd', 'pnpm dev'],
+        { cwd: workDir, env: dispEnv },
+      );
+      expect(dupRes.code).toBe(CLI_EXIT_CODES.INVALID_ARGS);
+      expect(dupRes.stderr).toContain('muho terminal restart dev-stack');
+      expect(dupRes.stderr).toContain('--replace');
+
+      // 3) Attempting `muho node archive` on Pure Terminal gives actionable hint
+      const archiveRes = await execCli(['node', 'archive', 'dev-stack'], {
+        cwd: workDir,
+        env: dispEnv,
+      });
+      expect(archiveRes.code).toBe(CLI_EXIT_CODES.INVALID_ARGS);
+      expect(archiveRes.stderr).toContain('muho terminal restart dev-stack');
+
+      // 4) Unrelated peer_agent cannot restart or rm dispatcher's child terminal
+      const peerRestart = await execCli(['terminal', 'restart', 'dev-stack'], {
+        cwd: workDir,
+        env: peerEnv,
+      });
+      expect(peerRestart.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+      const peerRm = await execCli(['terminal', 'rm', 'dev-stack'], {
+        cwd: workDir,
+        env: peerEnv,
+      });
+      expect(peerRm.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+
+      // 5) Even parent/dispatcher cannot use `terminal restart/rm` on an Agent node
+      const agentRestart = await execCli(['terminal', 'restart', 'peer_agent'], {
+        cwd: workDir,
+        env: dispEnv,
+      });
+      expect(agentRestart.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+
+      // 6) Direct parent restarts `dev-stack` in-place -> kills old PTY & re-runs persisted `pnpm dev`
+      const runCalls: Array<{ line?: string }> = [];
+      const origRun = hc.terminalRun.bind(hc);
+      hc.terminalRun = async (params) => {
+        runCalls.push({ line: params.line });
+        return await origRun(params);
+      };
+
+      const restartRes = await execCli(['terminal', 'restart', 'dev-stack'], {
+        cwd: workDir,
+        env: dispEnv,
+      });
+      expect(restartRes.code).toBe(CLI_EXIT_CODES.OK);
+      const restartJson = JSON.parse(restartRes.stdout) as { address: string; cmd: string };
+      expect(restartJson.address).not.toBe(firstAddr);
+      expect(restartJson.cmd).toBe('pnpm dev');
+      expect(runCalls[runCalls.length - 1]?.line).toBe('pnpm dev');
+      expect((await hc.terminalGet(firstAddr)).state).toBe('finished');
+
+      // 7) `spawn-terminal --replace --cmd "pnpm dev:web"` updates cmd & restarts in-place
+      const replaceRes = await execCli(
+        [
+          'spawn-terminal',
+          'dev-stack',
+          '--workspace',
+          workDir,
+          '--cmd',
+          'pnpm dev:web',
+          '--replace',
+        ],
+        { cwd: workDir, env: dispEnv },
+      );
+      expect(replaceRes.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(replaceRes.stdout).replaced).toBe(true);
+      expect(daemon.store.readMissionYaml('app').nodes.find((n) => n.id === 'dev-stack')?.cmd).toBe(
+        'pnpm dev:web',
+      );
+      expect(runCalls[runCalls.length - 1]?.line).toBe('pnpm dev:web');
+
+      // 8) Direct parent removes Pure Terminal cleanly via `muho terminal rm`
+      const rmRes = await execCli(['terminal', 'rm', 'dev-stack'], {
+        cwd: workDir,
+        env: dispEnv,
+      });
+      expect(rmRes.code).toBe(CLI_EXIT_CODES.OK);
+      expect(daemon.store.readMissionYaml('app').nodes.some((n) => n.id === 'dev-stack')).toBe(
+        false,
+      );
+    } finally {
+      await daemon.stop();
+      rmSync(muhoHome, { recursive: true, force: true });
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

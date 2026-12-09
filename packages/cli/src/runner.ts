@@ -334,8 +334,8 @@ Collaboration & Execution Commands:
   muho send <to_node> <msg|-> [options]     Send message (--urgent, --expects-reply, --kind)
   muho ask-human --title <t> --question <q> Escalate decision to Priority Inbox ([--summary <s>] [--option <opt>]...)
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
-  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>]
-  muho terminal read <node_id> [--lines 80] Read live stdout/stderr tail of a terminal node
+  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
+  muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] | rm <node_id>
   muho session read <node_or_session> [--tail 10]
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
@@ -372,11 +372,11 @@ Group B (Operator & Managed Node):
   muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
-  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>]
+  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho session read <node_or_session> [--tail 10]
-  muho terminal read <node_id> [--lines 80]
+  muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] | rm <node_id>
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for detailed flags.
 `;
@@ -443,22 +443,41 @@ Options:
     return `Usage: muho spawn-terminal <node_id> [options]
 
 Spawns a managed Pure Terminal child node (agent: null, keep=true) attached under your node.
+The startup \`--cmd\` is persisted in mission.yaml so later restarts automatically re-run it.
 
 Options:
   --machine <m>                          Target machine (default: parent node's machine)
   --workspace <path>                     Explicit working directory (use this when launching in a target repo, e.g. ~/delivery/app)
   --inherit-workspace                    Inherit parent node's effective workspace (do NOT combine with --workspace)
-  --cmd <shell_command>                  Command to execute inside the new terminal (e.g. "pnpm dev")
+  --cmd <shell_command>                  Command to execute inside the new terminal (persisted for future restarts)
   --tag <t>                              Custom hc tag (default: <node_id>)
+  --replace                              If <node_id> already exists as your managed Pure Terminal child, update & restart it in-place
 
-Tip: Read live output afterwards with \`muho terminal read <node_id> --lines 100\`.
+Tip: Manage the terminal afterwards with \`muho terminal read|restart|rm <node_id>\`.
 `;
   }
   if (cmd === 'terminal') {
-    return `Usage: muho terminal read <node_id> [-m <id>] [--lines <n>]
+    if (sub === 'restart') {
+      return `Usage: muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
 
-Options:
-  --lines <n>                            Number of trailing screen/scrollback lines to return (default: 80)
+Restarts a managed Pure Terminal node in-place (re-running its saved \`cmd\`, or updating it if \`--cmd\` is passed).
+In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal for dispatcher).
+`;
+    }
+    if (sub === 'rm') {
+      return `Usage: muho terminal rm <node_id> [-m <id>] [--keep-terminal]
+
+Removes a Pure Terminal node from the Mission (killing its managed PTY unless \`--keep-terminal\` is passed;
+adopted external terminals are cleanly detached without killing).
+In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal for dispatcher).
+`;
+    }
+    return `Usage:
+  muho terminal read <node_id> [-m <id>] [--lines <n>]
+  muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
+  muho terminal rm <node_id> [-m <id>] [--keep-terminal]
+
+Run \`muho terminal <subcommand> --help\` for details.
 `;
   }
   if (cmd === 'session') {
@@ -917,7 +936,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
 
-      emitError(io, 'invalid_args', `Unknown machine subcommand: ${sub ?? '(none)'}`, 'Use `muho machine ls`');
+      emitError(
+        io,
+        'invalid_args',
+        `Unknown machine subcommand: ${sub ?? '(none)'}`,
+        'Use `muho machine ls`',
+      );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
@@ -1024,9 +1048,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           return CLI_EXIT_CODES.OK;
         }
         const { data: lsData } = await apiRequest(ctx, 'GET', '/api/ui/skills');
-        const gitSkills = ((lsData.skills ?? []) as Array<{ id: string; source: { type: string } }>).filter(
-          (s) => s.source.type === 'git',
-        );
+        const gitSkills = (
+          (lsData.skills ?? []) as Array<{ id: string; source: { type: string } }>
+        ).filter((s) => s.source.type === 'git');
         const updated: unknown[] = [];
         for (const s of gitSkills) {
           const res = await apiRequest(
@@ -1047,7 +1071,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
       if (sub === 'sync') {
         const body: Record<string, unknown> = {
-          ...(strFlag(parsed.flags, 'machine') ? { machine: strFlag(parsed.flags, 'machine') } : {}),
+          ...(strFlag(parsed.flags, 'machine')
+            ? { machine: strFlag(parsed.flags, 'machine') }
+            : {}),
           ...(strFlag(parsed.flags, 'skill') ? { skill_id: strFlag(parsed.flags, 'skill') } : {}),
           force: boolFlag(parsed.flags, 'force'),
         };
@@ -1606,12 +1632,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         emitError(
           io,
           'invalid_args',
-          'Usage: muho spawn-terminal <node_id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--cmd <cmd>]',
+          'Usage: muho spawn-terminal <node_id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--cmd <cmd>] [--replace]',
         );
         return CLI_EXIT_CODES.INVALID_ARGS;
       }
       if (ctx.mode === 'node') {
         const hasInheritFlag = parsed.flags['inherit-workspace'] === true;
+        const replaceFlag = boolFlag(parsed.flags, 'replace');
         const { data } = await apiRequest(ctx, 'POST', '/api/agent/spawn-terminal', {
           node_id: nodeId,
           machine: strFlag(parsed.flags, 'machine'),
@@ -1619,8 +1646,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           ...(hasInheritFlag ? { inherit_workspace: true } : {}),
           tag: strFlag(parsed.flags, 'tag'),
           cmd: strFlag(parsed.flags, 'cmd'),
+          ...(replaceFlag ? { replace: true } : {}),
         });
-        emitOutput(io, jsonMode, data, () => `Spawned pure terminal node "${nodeId}"`);
+        emitOutput(io, jsonMode, data, () =>
+          data.replaced
+            ? `Replaced and restarted pure terminal node "${nodeId}"`
+            : `Spawned pure terminal node "${nodeId}"`,
+        );
         return CLI_EXIT_CODES.OK;
       }
       emitError(io, 'invalid_args', 'In Operator mode use `muho node add <id> --client none`');
@@ -2196,27 +2228,88 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (cmd === 'terminal') {
       const sub = parsed.positionals[1];
       const target = parsed.positionals[2];
-      if (sub !== 'read' || !target) {
-        emitError(io, 'invalid_args', 'Usage: muho terminal read <node_id> [--lines 80]');
-        return CLI_EXIT_CODES.INVALID_ARGS;
-      }
-      const lines = Number.parseInt(strFlag(parsed.flags, 'lines') ?? '80', 10) || 80;
-      if (ctx.mode === 'node') {
-        const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/read', {
-          target,
-          lines,
-        });
+      if (sub === 'read' && target) {
+        const lines = Number.parseInt(strFlag(parsed.flags, 'lines') ?? '80', 10) || 80;
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/read', {
+            target,
+            lines,
+          });
+          emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/terminal-read?lines=${lines}`,
+        );
         emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
         return CLI_EXIT_CODES.OK;
       }
-      const mid = requireMission();
-      const { data } = await apiRequest(
-        ctx,
-        'GET',
-        `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/terminal-read?lines=${lines}`,
+
+      if (sub === 'restart' && target) {
+        const cmdFlag = strFlag(parsed.flags, 'cmd');
+        const workspaceFlag = strFlag(parsed.flags, 'workspace');
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/restart', {
+            target,
+            ...(cmdFlag !== undefined ? { cmd: cmdFlag } : {}),
+            ...(workspaceFlag !== undefined ? { workspace: workspaceFlag } : {}),
+          });
+          emitOutput(
+            io,
+            jsonMode,
+            data,
+            (d) => `Restarted terminal "${target}" (${String(d.address ?? '')})`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/resume`,
+          {
+            ...(cmdFlag !== undefined ? { cmd: cmdFlag } : {}),
+            ...(workspaceFlag !== undefined ? { workspace: workspaceFlag } : {}),
+          },
+        );
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Restarted terminal "${target}" (${String(d.address ?? '')})`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm' && target) {
+        const keepTerminal = boolFlag(parsed.flags, 'keep-terminal');
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/rm', {
+            target,
+            kill_terminal: !keepTerminal,
+          });
+          emitOutput(io, jsonMode, data, () => `Removed terminal node "${target}"`);
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}?kill_terminal=${keepTerminal ? 'false' : 'true'}`,
+        );
+        emitOutput(io, jsonMode, data, () => `Removed terminal node "${target}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(
+        io,
+        'invalid_args',
+        'Usage: muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] [--workspace <p>] | rm <node_id> [--keep-terminal]',
       );
-      emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
-      return CLI_EXIT_CODES.OK;
+      return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
     if (cmd === 'session') {

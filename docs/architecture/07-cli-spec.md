@@ -133,10 +133,10 @@ muho delegate <node_id> \
   [--client codex|claude|pi|agy] [--tag <hc_tag>] [--space <hc_space>] \
   [--worktree] [--model <model>] [--effort low|medium|high]
 
-# 5. 挂载纯 Terminal 子节点（agent: null，默认继承父节点 effective_workspace_path）
+# 5. 挂载/管理纯 Terminal 子节点（agent: null，默认继承父节点 effective_workspace_path；--cmd 会持久化至 mission.yaml）
 muho spawn-terminal <node_id> \
   [--machine <hc_machine>] [--workspace <path> | --inherit-workspace] \
-  [--tag <hc_tag>] [--cmd <shell_command>]
+  [--tag <hc_tag>] [--cmd <shell_command>] [--replace]
 
 # 6. 内置 shared/kanban/（1-Card-1-File + 乐观锁 + ADR-0007 调度字段）
 muho kanban ls [-m <id>] [--status <s>] [--assignee <nid>] [--field k=v]...
@@ -156,9 +156,11 @@ muho shared write <rel_path> <content | -> [-m <id>] \
   [--mode overwrite|append|create_only] [--sha256 <expected_hex>]
 muho shared stage <rel_path> [--dest <remote_dir>] [-m <id>]   # 大文件经 hc 分片投送至本机目录
 
-# 8. 跨机会话镜像与实时终端输出按需查阅
+# 8. 跨机会话镜像与纯终端输出/重启/清理（Node 模式下 restart/rm 仅限直接 Pure Terminal 子节点或 dispatcher）
 muho session read <node_or_session_id> [-m <id>] [--tail 10]
 muho terminal read <node_id> [-m <id>] [--lines 80]
+muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
+muho terminal rm <node_id> [-m <id>] [--keep-terminal]
 ```
 
 ---
