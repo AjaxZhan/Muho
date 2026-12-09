@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -224,6 +224,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const [manualContent, setManualContent] = useState('# Skill Instructions\n\nDescribe when and how agents should use this skill.\n');
   const [importing, setImporting] = useState(false);
 
+  const onMachinesLoadedRef = useRef(onMachinesLoaded);
+  const onNotifyRef = useRef(onNotify);
+  onMachinesLoadedRef.current = onMachinesLoaded;
+  onNotifyRef.current = onNotify;
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -231,7 +236,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const loadData = useCallback(
     async (refresh = false) => {
       if (!daemonConnected) {
-        onMachinesLoaded?.({
+        onMachinesLoadedRef.current?.({
           online: DEMO_MACHINES.filter((m) => m.state === 'connected').length,
           total: DEMO_MACHINES.length,
         });
@@ -242,12 +247,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         const res = await daemonApi.listSkills(refresh);
         setSkills(res.skills);
         setMachines(res.machines);
-        onMachinesLoaded?.({
+        onMachinesLoadedRef.current?.({
           online: res.machines.filter((m) => m.state === 'connected').length,
           total: res.machines.length,
         });
       } catch (err) {
-        onNotify?.(
+        onNotifyRef.current?.(
           '拉取设备与 Skill 状态失败',
           err instanceof Error ? err.message : String(err),
           'warning',
@@ -256,7 +261,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         setLoading(false);
       }
     },
-    [daemonConnected, onMachinesLoaded, onNotify],
+    [daemonConnected],
   );
 
   useEffect(() => {

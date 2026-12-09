@@ -3037,7 +3037,11 @@ export const App: React.FC = () => {
             <MachinesView
               daemonConnected={daemonConnected}
               initialTab={machinesTab}
-              onMachinesLoaded={setMachineStats}
+              onMachinesLoaded={(next) =>
+                setMachineStats((prev) =>
+                  prev && prev.online === next.online && prev.total === next.total ? prev : next,
+                )
+              }
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }
