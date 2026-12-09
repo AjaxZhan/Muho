@@ -9,10 +9,18 @@ import {
   type HcTerminal,
 } from '@muho/hc-client';
 import {
+  type CardAcceptanceType,
+  type CardComplexity,
+  type GlobalModelProfile,
+  type KnowledgeRef,
   type MissionFile,
   MissionFileSchema,
+  type MissionRecoveryConfig,
+  type MissionSchedulerConfig,
   type NodeConfig,
   NodeConfigSchema,
+  type NodeLifecycle,
+  type NodeRole,
   parseMissionYaml,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
@@ -25,9 +33,12 @@ import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses
 import { CodexAdapter, TerminalAdapter } from '../harnesses/index.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { buildManagedLabels, reconcileMission } from '../reconciler.ts';
-import { KanbanConflictError, KanbanService } from '../shared/kanban.ts';
+import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
+import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
+import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
 import { GLOBAL_AGENTS_MD, GLOBAL_MUHO_SKILL_MD, MissionStore } from '../storage/mission-store.ts';
+import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
@@ -100,6 +111,9 @@ export class MuhoDaemon {
   readonly turnDiff: TurnDiffService;
   readonly tunnelManager: TunnelManager;
   readonly auth: DaemonAuthManager;
+  readonly modelCatalog: ModelCatalogService;
+  readonly scheduler: KanbanSchedulerService;
+  readonly recovery: RecoveryMonitorService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -111,6 +125,7 @@ export class MuhoDaemon {
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
+  private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
@@ -159,6 +174,21 @@ export class MuhoDaemon {
       hc: this.hc,
       localPort: initialPort,
       publicHubUrl: options.publicHubUrl,
+    });
+    this.modelCatalog = new ModelCatalogService(this.muhoHome);
+    this.modelCatalog.ensureCatalog();
+    this.scheduler = new KanbanSchedulerService({
+      store: this.store,
+      kanban: this.kanban,
+      delivery: this.delivery,
+      subs: this.subs,
+      models: this.modelCatalog,
+    });
+    this.recovery = new RecoveryMonitorService({
+      store: this.store,
+      kanban: this.kanban,
+      delivery: this.delivery,
+      subs: this.subs,
     });
 
     this.app = this.buildHonoApp();
@@ -241,6 +271,11 @@ export class MuhoDaemon {
           inherit_from: n.inheritFrom,
         },
         agent: parsedAgent,
+        node_role: n.nodeRole ?? 'normal',
+        lifecycle: n.lifecycle ?? 'normal',
+        interrupt_reason: n.interruptReason ?? null,
+        interrupted_at: n.interruptedAt ?? null,
+        auto_resume_attempts: n.autoResumeAttempts ?? 0,
         session_id: n.sessionId,
         reconcile_state: n.reconcileState,
         hc_status: live?.status?.state ?? n.hcStatus ?? (live ? 'idle' : null),
@@ -256,6 +291,8 @@ export class MuhoDaemon {
     const inbox = this.subs.listInbox(missionId, { includeResolved: true });
     const events = this.store.listEvents(missionId, 100);
     const sharedFiles = this.sharedSpace.list(missionId);
+    const schedulerStatus = this.scheduler.getStatus(missionId);
+    const recoveryConfig = this.recovery.getRecoveryConfig(missionId);
 
     return {
       mission: {
@@ -265,9 +302,12 @@ export class MuhoDaemon {
         status: row.status,
         background: missionFile?.mission.background ?? '',
         knowledge: missionFile?.mission.knowledge ?? [],
+        scheduler: schedulerStatus.config,
+        recovery: recoveryConfig,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       },
+      schedulerStatus,
       nodes,
       kanban: { schema: boardSchema, cards },
       inbox,
@@ -697,12 +737,277 @@ export class MuhoDaemon {
             404,
           );
         }
-        const body = (await c.req.json()) as { name?: string; status?: string };
-        const now = Date.now();
-        this.dbHandle.sqlite
-          .query('UPDATE missions SET name = ?, status = ?, updated_at = ? WHERE id = ?')
-          .run(body.name ?? row.name, body.status ?? row.status, now, id);
-        return c.json(this.buildMissionSnapshot(id));
+        const body = (await c.req.json()) as {
+          name?: string;
+          status?: string;
+          background?: string;
+          knowledge?: KnowledgeRef[];
+          scheduler?: Partial<MissionSchedulerConfig>;
+          recovery?: Partial<MissionRecoveryConfig>;
+          notify_nodes?: boolean;
+        };
+        try {
+          this.store.updateMissionMeta(
+            id,
+            {
+              name: body.name,
+              status: body.status,
+              background: body.background,
+              knowledge: body.knowledge,
+              scheduler: body.scheduler,
+              recovery: body.recovery,
+            },
+            'user:web',
+          );
+          if (
+            body.notify_nodes &&
+            (body.background !== undefined || body.knowledge !== undefined)
+          ) {
+            for (const node of this.store.listNodeRows(id)) {
+              if (node.client && node.hcAddress) {
+                this.delivery.enqueueMessage({
+                  missionId: id,
+                  fromNode: 'system:rules',
+                  toNode: node.id,
+                  relation: 'system',
+                  kind: 'notice',
+                  expectsReply: false,
+                  content:
+                    'Mission background or knowledge references have been updated. Run `muho context` to refresh.',
+                });
+              }
+            }
+          }
+          if (body.scheduler?.enabled) {
+            this.scheduler.evaluateAndWakeDispatcher(id, 'scheduler_enabled');
+          }
+          const liveTerms = await this.hc
+            .terminalList({ all: true, labels: { 'muho.mission': id } })
+            .catch(() => []);
+          const snap = this.buildMissionSnapshot(id, liveTerms);
+          this.broadcastMissionEvent(id, { type: 'mission.updated', mission: snap?.mission });
+          return c.json(snap);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/missions/:id`, async (c) => {
+        const id = c.req.param('id');
+        const row = this.store.getMissionRow(id);
+        if (!row) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const killTerminals = c.req.query('kill_terminals') !== 'false';
+        const purgeFiles = c.req.query('purge_files') === 'true';
+
+        const killedTerminals: string[] = [];
+        if (killTerminals) {
+          const liveTerms = await this.hc
+            .terminalList({ all: true, labels: { 'muho.mission': id } })
+            .catch(() => []);
+          for (const t of liveTerms) {
+            if (t.state === 'live') {
+              await this.hc.terminalKill(t.address).catch(() => {});
+              killedTerminals.push(t.address);
+              this.terminalAddrToNode.delete(t.address);
+            }
+          }
+        }
+
+        const result = this.store.deleteMission(id, { purgeFiles });
+        this.broadcastMissionEvent(id, { type: 'mission.deleted', missionId: id });
+        return c.json({
+          ok: result.deleted,
+          deleted: id,
+          killedTerminals,
+          trashPath: result.trashPath,
+          purged: purgeFiles,
+        });
+      });
+
+      // Global Settings: Model Catalog (`$MUHO_HOME/models.yaml`, ADR-0007 D2)
+      app.get(`${prefix}/models`, (c) => {
+        return c.json(this.modelCatalog.readCatalog());
+      });
+
+      app.put(`${prefix}/models`, async (c) => {
+        const body = (await c.req.json()) as { models?: GlobalModelProfile[] };
+        try {
+          const catalog = this.modelCatalog.replaceModels(body.models ?? []);
+          return c.json(catalog);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.post(`${prefix}/models`, async (c) => {
+        const body = (await c.req.json()) as GlobalModelProfile;
+        try {
+          const catalog = this.modelCatalog.upsertModel(body);
+          return c.json(catalog, 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/models/:modelId`, (c) => {
+        const modelId = c.req.param('modelId');
+        const res = this.modelCatalog.deleteModel(modelId);
+        if (!res.deleted) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Model profile "${modelId}" not found` } },
+            404,
+          );
+        }
+        return c.json({ ok: true, deleted: modelId, catalog: res.catalog });
+      });
+
+      // Global Settings: Global AGENTS.md, Global SKILL.md & Harnesses probe (ADR-0007 D7)
+      app.get(`${prefix}/global/agents-md`, (c) => {
+        return c.json({
+          path: this.store.globalAgentsMdPath(),
+          content: this.store.readGlobalAgentsMd(),
+        });
+      });
+
+      app.put(`${prefix}/global/agents-md`, async (c) => {
+        const body = (await c.req.json()) as { content?: string };
+        const hash = this.store.writeGlobalAgentsMd(body.content ?? '');
+        return c.json({ ok: true, sha256: hash });
+      });
+
+      app.get(`${prefix}/global/skill`, (c) => {
+        return c.json({
+          path: this.store.globalSkillMdPath(),
+          content: this.store.readGlobalSkillMd(),
+        });
+      });
+
+      app.put(`${prefix}/global/skill`, async (c) => {
+        const body = (await c.req.json()) as { content?: string };
+        const hash = this.store.writeGlobalSkillMd(body.content ?? '');
+        return c.json({ ok: true, sha256: hash });
+      });
+
+      app.get(`${prefix}/harnesses`, async (c) => {
+        const machines = await this.hc.machineList().catch(() => []);
+        return c.json({
+          harnesses: [
+            {
+              client: 'codex',
+              resumeSyntax: 'codex --no-daemon ... resume <session_id>',
+              capabilities: this.codexAdapter.capabilities,
+              providerMode: 'native_inherited',
+            },
+            {
+              client: 'claude',
+              resumeSyntax: 'claude --resume <session_id>',
+              capabilities: {
+                emitsOsc7501: true,
+                supportsHooks: true,
+                supportsDeterministicSessionId: true,
+                supportsResume: true,
+                supportsDeveloperInstructions: false,
+              },
+              providerMode: 'native_inherited',
+            },
+            {
+              client: 'agy',
+              resumeSyntax: 'agy --conversation <session_id>',
+              capabilities: {
+                emitsOsc7501: true,
+                supportsHooks: false,
+                supportsDeterministicSessionId: false,
+                supportsResume: true,
+                supportsDeveloperInstructions: false,
+              },
+              providerMode: 'native_inherited',
+            },
+            {
+              client: 'pi',
+              resumeSyntax: 'pi --session <session_id>',
+              capabilities: {
+                emitsOsc7501: false,
+                supportsHooks: false,
+                supportsDeterministicSessionId: false,
+                supportsResume: true,
+                supportsDeveloperInstructions: false,
+              },
+              providerMode: 'native_inherited',
+            },
+          ],
+          machines,
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      // Mission Scheduler & Recovery Control Endpoints (ADR-0007 D1/D3/D5)
+      app.get(`${prefix}/missions/:id/scheduler/status`, (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        return c.json({
+          scheduler: this.scheduler.getStatus(id),
+          recovery: this.recovery.getRecoveryConfig(id),
+        });
+      });
+
+      app.post(`${prefix}/missions/:id/scheduler/tick`, (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const res = this.scheduler.evaluateAndWakeDispatcher(id, 'manual_tick', { force: true });
+        return c.json(res);
+      });
+
+      app.post(`${prefix}/missions/:id/recovery/trigger`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const body = (await c.req.json().catch(() => ({}))) as { trigger?: RecoveryTriggerKind };
+        const res = this.recovery.triggerRecovery(id, body.trigger ?? 'network.restored');
+        this.broadcastMissionEvent(id, { type: 'recovery.triggered', ...res });
+        return c.json(res);
       });
 
       app.post(`${prefix}/missions/:id/reconcile`, async (c) => {
@@ -1331,28 +1636,73 @@ export class MuhoDaemon {
       app.get(`${prefix}/missions/:id/kanban`, handleKanbanList);
       app.get(`${prefix}/missions/:id/kanban/cards`, handleKanbanList);
 
+      const parseKanbanCardBody = (
+        body: Record<string, unknown>,
+        actorNode: string,
+        forcedId?: string,
+      ) => ({
+        id: forcedId ?? (typeof body.id === 'string' && body.id.trim() ? body.id : undefined),
+        title: typeof body.title === 'string' && body.title.trim() ? body.title : undefined,
+        status: typeof body.status === 'string' && body.status.trim() ? body.status : undefined,
+        priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
+        assignee_node:
+          body.assignee_node === null || typeof body.assignee_node === 'string'
+            ? body.assignee_node
+            : undefined,
+        complexity:
+          body.complexity === null ||
+          body.complexity === 'low' ||
+          body.complexity === 'medium' ||
+          body.complexity === 'high'
+            ? (body.complexity as CardComplexity | null)
+            : undefined,
+        t_machine:
+          body.t_machine === null || typeof body.t_machine === 'string'
+            ? (body.t_machine as string | null)
+            : undefined,
+        t_workspace:
+          body.t_workspace === null || typeof body.t_workspace === 'string'
+            ? (body.t_workspace as string | null)
+            : undefined,
+        depends_on: Array.isArray(body.depends_on)
+          ? (body.depends_on.filter((d) => typeof d === 'string') as string[])
+          : undefined,
+        acceptance_type:
+          body.acceptance_type === 'dispatcher_quick' ||
+          body.acceptance_type === 'review_agent' ||
+          body.acceptance_type === 'ask_human'
+            ? (body.acceptance_type as CardAcceptanceType)
+            : undefined,
+        acceptance_criteria:
+          body.acceptance_criteria === null || typeof body.acceptance_criteria === 'string'
+            ? (body.acceptance_criteria as string | null)
+            : undefined,
+        lifecycle:
+          body.lifecycle === 'ephemeral' || body.lifecycle === 'normal'
+            ? (body.lifecycle as NodeLifecycle)
+            : undefined,
+        rework_count: typeof body.rework_count === 'number' ? body.rework_count : undefined,
+        fields:
+          body.fields && typeof body.fields === 'object'
+            ? (body.fields as Record<string, unknown>)
+            : undefined,
+        artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
+        expectedVersion: typeof body.version === 'number' ? body.version : undefined,
+        actorNode,
+      });
+
       const handleKanbanUpsert = async (c: import('hono').Context) => {
         const id = c.req.param('id') ?? '';
         const body = (await c.req.json()) as Record<string, unknown>;
         try {
-          const card = await this.kanban.upsertCard(id, {
-            id: typeof body.id === 'string' ? body.id : undefined,
-            title: typeof body.title === 'string' ? body.title : undefined,
-            status: typeof body.status === 'string' ? body.status : undefined,
-            priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
-            assignee_node:
-              body.assignee_node === null || typeof body.assignee_node === 'string'
-                ? body.assignee_node
-                : undefined,
-            fields:
-              body.fields && typeof body.fields === 'object'
-                ? (body.fields as Record<string, unknown>)
-                : undefined,
-            artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
-            expectedVersion: typeof body.version === 'number' ? body.version : undefined,
-            actorNode: 'user:web',
-          });
+          const prevCard = typeof body.id === 'string' ? this.kanban.getCard(id, body.id) : null;
+          const card = await this.kanban.upsertCard(id, parseKanbanCardBody(body, 'user:web'));
           this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
+          if (card.status === 'done' && prevCard?.status !== 'done') {
+            await this.scheduler.handleCardCompleted(id, card).catch(() => {});
+          } else if (card.status === 'todo') {
+            this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
+          }
           return c.json({ card });
         } catch (err) {
           if (err instanceof KanbanConflictError) {
@@ -1366,6 +1716,12 @@ export class MuhoDaemon {
                 },
               },
               409,
+            );
+          }
+          if (err instanceof KanbanCycleError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message, cyclePath: err.cyclePath } },
+              400,
             );
           }
           return c.json(
@@ -1387,28 +1743,27 @@ export class MuhoDaemon {
         const cardId = c.req.param('cardId');
         const body = (await c.req.json()) as Record<string, unknown>;
         try {
-          const card = await this.kanban.upsertCard(id, {
-            id: cardId,
-            title: typeof body.title === 'string' ? body.title : undefined,
-            status: typeof body.status === 'string' ? body.status : undefined,
-            priority: body.priority as 'P0' | 'P1' | 'P2' | undefined,
-            assignee_node:
-              body.assignee_node === null || typeof body.assignee_node === 'string'
-                ? body.assignee_node
-                : undefined,
-            fields:
-              body.fields && typeof body.fields === 'object'
-                ? (body.fields as Record<string, unknown>)
-                : undefined,
-            artifacts: Array.isArray(body.artifacts) ? (body.artifacts as string[]) : undefined,
-            expectedVersion: typeof body.version === 'number' ? body.version : undefined,
-            actorNode: 'user:web',
-          });
+          const prevCard = this.kanban.getCard(id, cardId);
+          const card = await this.kanban.upsertCard(
+            id,
+            parseKanbanCardBody(body, 'user:web', cardId),
+          );
           this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
+          if (card.status === 'done' && prevCard?.status !== 'done') {
+            await this.scheduler.handleCardCompleted(id, card).catch(() => {});
+          } else if (card.status === 'todo') {
+            this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
+          }
           return c.json({ card });
         } catch (err) {
           if (err instanceof KanbanConflictError) {
             return c.json({ error: { kind: err.kind, message: err.message } }, 409);
+          }
+          if (err instanceof KanbanCycleError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message, cyclePath: err.cyclePath } },
+              400,
+            );
           }
           return c.json(
             {
@@ -1418,6 +1773,32 @@ export class MuhoDaemon {
               },
             },
             400,
+          );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/kanban/cards/:cardId/reject`, async (c) => {
+        const id = c.req.param('id');
+        const cardId = c.req.param('cardId');
+        const body = (await c.req.json().catch(() => ({}))) as { feedback?: string };
+        try {
+          const res = await this.scheduler.handleAcceptanceRejected({
+            missionId: id,
+            cardId,
+            feedback: body.feedback?.trim() || 'Acceptance check failed; please review and fix.',
+            actorNode: 'user:web',
+          });
+          this.broadcastMissionEvent(id, { type: 'kanban.updated', card: res.card });
+          return c.json(res);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            404,
           );
         }
       });
@@ -1640,8 +2021,26 @@ export class MuhoDaemon {
       const selfNode = snap.nodes.find((n) => n.id === nodeId) ?? null;
       return c.json({
         mission: snap.mission,
+        schedulerStatus: snap.schedulerStatus,
+        models: this.modelCatalog.listModels(),
         nodes: snap.nodes,
         self: selfNode,
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.get('/api/agent/models', (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      return c.json({
+        ...this.modelCatalog.readCatalog(),
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.post('/api/agent/models', (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      return c.json({
+        ...this.modelCatalog.readCatalog(),
         _state: this.buildNodeStateFooter(missionId, nodeId),
       });
     });
@@ -1716,9 +2115,14 @@ export class MuhoDaemon {
         worktree?: boolean;
         model?: string;
         effort?: 'low' | 'medium' | 'high';
+        node_role?: NodeRole;
+        lifecycle?: NodeLifecycle;
       };
 
       try {
+        const nodeRole: NodeRole = body.node_role ?? 'normal';
+        this.scheduler.assertCanSpawnExecutionNode(missionId, nodeRole);
+
         const current = this.store.readMissionYaml(missionId);
         if (current.nodes.length >= this.maxNodesPerMission) {
           return c.json(
@@ -1747,6 +2151,8 @@ export class MuhoDaemon {
           id: body.node_id,
           description: body.role,
           parent: nodeId,
+          node_role: nodeRole,
+          lifecycle: body.lifecycle ?? 'ephemeral',
           hc: {
             machine: body.machine,
             space: body.space ?? missionId,
@@ -1834,6 +2240,19 @@ export class MuhoDaemon {
           201,
         );
       } catch (err) {
+        if (err instanceof SchedulerQuotaError) {
+          return c.json(
+            {
+              error: {
+                kind: err.kind,
+                message: err.message,
+                activeCount: err.activeCount,
+                maxConcurrent: err.maxConcurrent,
+              },
+            },
+            429,
+          );
+        }
         return c.json(
           {
             error: {
@@ -1943,6 +2362,19 @@ export class MuhoDaemon {
           201,
         );
       } catch (err) {
+        if (err instanceof SchedulerQuotaError) {
+          return c.json(
+            {
+              error: {
+                kind: err.kind,
+                message: err.message,
+                activeCount: err.activeCount,
+                maxConcurrent: err.maxConcurrent,
+              },
+            },
+            429,
+          );
+        }
         return c.json(
           {
             error: {
@@ -1973,6 +2405,10 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as Record<string, unknown>;
       try {
+        const prevCard =
+          typeof body.id === 'string' && body.id.trim()
+            ? this.kanban.getCard(missionId, body.id.trim())
+            : null;
         const card = await this.kanban.upsertCard(missionId, {
           id: typeof body.id === 'string' && body.id.trim() ? body.id : undefined,
           title: typeof body.title === 'string' && body.title.trim() ? body.title : undefined,
@@ -1982,6 +2418,39 @@ export class MuhoDaemon {
             body.assignee_node === null || typeof body.assignee_node === 'string'
               ? body.assignee_node
               : undefined,
+          complexity:
+            body.complexity === null ||
+            body.complexity === 'low' ||
+            body.complexity === 'medium' ||
+            body.complexity === 'high'
+              ? (body.complexity as CardComplexity | null)
+              : undefined,
+          t_machine:
+            body.t_machine === null || typeof body.t_machine === 'string'
+              ? (body.t_machine as string | null)
+              : undefined,
+          t_workspace:
+            body.t_workspace === null || typeof body.t_workspace === 'string'
+              ? (body.t_workspace as string | null)
+              : undefined,
+          depends_on: Array.isArray(body.depends_on)
+            ? (body.depends_on.filter((d) => typeof d === 'string') as string[])
+            : undefined,
+          acceptance_type:
+            body.acceptance_type === 'dispatcher_quick' ||
+            body.acceptance_type === 'review_agent' ||
+            body.acceptance_type === 'ask_human'
+              ? (body.acceptance_type as CardAcceptanceType)
+              : undefined,
+          acceptance_criteria:
+            body.acceptance_criteria === null || typeof body.acceptance_criteria === 'string'
+              ? (body.acceptance_criteria as string | null)
+              : undefined,
+          lifecycle:
+            body.lifecycle === 'ephemeral' || body.lifecycle === 'normal'
+              ? (body.lifecycle as NodeLifecycle)
+              : undefined,
+          rework_count: typeof body.rework_count === 'number' ? body.rework_count : undefined,
           fields:
             body.fields && typeof body.fields === 'object'
               ? (body.fields as Record<string, unknown>)
@@ -1991,10 +2460,21 @@ export class MuhoDaemon {
           actorNode: nodeId,
         });
         this.broadcastMissionEvent(missionId, { type: 'kanban.updated', card });
+        if (card.status === 'done' && prevCard?.status !== 'done') {
+          await this.scheduler.handleCardCompleted(missionId, card).catch(() => {});
+        } else if (card.status === 'todo') {
+          this.scheduler.evaluateAndWakeDispatcher(missionId, `card_todo:${card.id}`);
+        }
         return c.json({ card, _state: this.buildNodeStateFooter(missionId, nodeId) });
       } catch (err) {
         if (err instanceof KanbanConflictError) {
           return c.json({ error: { kind: err.kind, message: err.message } }, 409);
+        }
+        if (err instanceof KanbanCycleError) {
+          return c.json(
+            { error: { kind: err.kind, message: err.message, cyclePath: err.cyclePath } },
+            400,
+          );
         }
         return c.json(
           {
@@ -2028,6 +2508,19 @@ export class MuhoDaemon {
           _state: this.buildNodeStateFooter(missionId, nodeId),
         });
       } catch (err) {
+        if (err instanceof SchedulerQuotaError) {
+          return c.json(
+            {
+              error: {
+                kind: err.kind,
+                message: err.message,
+                activeCount: err.activeCount,
+                maxConcurrent: err.maxConcurrent,
+              },
+            },
+            429,
+          );
+        }
         return c.json(
           {
             error: {
@@ -2323,7 +2816,14 @@ export class MuhoDaemon {
           });
           if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
+            this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`);
           }
+          this.recovery.observeNodeTransition({
+            missionId: cached.missionId,
+            nodeId: cached.nodeId,
+            previousStatus: prevNode.hcStatus,
+            status: statusObj,
+          });
           void this.subs
             .handleNodeTransition({
               missionId: cached.missionId,
@@ -2374,7 +2874,15 @@ export class MuhoDaemon {
     // Trigger state-aware delivery flush when target enters idle or done
     if (term.state === 'live' && (nextHcStatus === 'idle' || nextHcStatus === 'done')) {
       void this.delivery.flushTarget(missionId, nodeId);
+      this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`);
     }
+    this.recovery.observeNodeTransition({
+      missionId,
+      nodeId,
+      previousStatus: prevNode.hcStatus,
+      status: term.status,
+      screenTail: term.screen,
+    });
 
     // Trigger turn diff snapshot + session mirror on turn increment
     if (term.turn > prevTurn) {
@@ -2515,6 +3023,17 @@ export class MuhoDaemon {
     if (this.enableBackgroundLoops) {
       this.delivery.start();
       await this.startHcEventBridge();
+      this.sleepMonitorTimer = setInterval(() => {
+        const wake = this.recovery.checkClockJump();
+        if (wake.woke) {
+          for (const m of this.store.listMissions()) {
+            this.recovery.triggerRecovery(m.id, 'system.wake');
+          }
+        }
+      }, 5_000);
+      if (typeof this.sleepMonitorTimer.unref === 'function') {
+        this.sleepMonitorTimer.unref();
+      }
     }
 
     return this.runtimeInfo;
@@ -2708,6 +3227,10 @@ export class MuhoDaemon {
   }
 
   async stop(): Promise<void> {
+    if (this.sleepMonitorTimer) {
+      clearInterval(this.sleepMonitorTimer);
+      this.sleepMonitorTimer = null;
+    }
     this.delivery.stop();
     this.hcEventSub?.close();
     this.hcEventSub = null;

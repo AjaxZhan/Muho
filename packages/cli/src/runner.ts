@@ -65,6 +65,20 @@ const VALUE_FLAGS = new Set([
   'sha256',
   'dest',
   'tail',
+  'complexity',
+  't-machine',
+  't-workspace',
+  'depends-on',
+  'acceptance-type',
+  'acceptance-criteria',
+  'lifecycle',
+  'node-role',
+  'scheduler-enabled',
+  'max-concurrent',
+  'max-rework',
+  'recovery-auto-resume',
+  'max-resume-attempts',
+  'dispatcher-node',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact']);
@@ -483,6 +497,68 @@ Group B (Operator & Managed Node):
         return CLI_EXIT_CODES.OK;
       }
 
+      if (sub === 'edit') {
+        const mid = parsed.positionals[2] || requireMission();
+        const name = strFlag(parsed.flags, 'name');
+        const bgFlag = strFlag(parsed.flags, 'bg');
+        const background = bgFlag !== undefined ? await resolveTextOrStdin(bgFlag, io) : undefined;
+        const statusVal = strFlag(parsed.flags, 'status');
+        const schedEnabled = strFlag(parsed.flags, 'scheduler-enabled');
+        const maxConcurrent = strFlag(parsed.flags, 'max-concurrent');
+        const maxRework = strFlag(parsed.flags, 'max-rework');
+        const dispatcherNode = strFlag(parsed.flags, 'dispatcher-node');
+        const recAuto = strFlag(parsed.flags, 'recovery-auto-resume');
+        const maxResume = strFlag(parsed.flags, 'max-resume-attempts');
+
+        const schedulerPatch: Record<string, unknown> = {};
+        if (schedEnabled !== undefined) schedulerPatch.enabled = schedEnabled === 'true';
+        if (maxConcurrent !== undefined)
+          schedulerPatch.max_concurrent_nodes = Number.parseInt(maxConcurrent, 10);
+        if (maxRework !== undefined)
+          schedulerPatch.max_rework_rounds = Number.parseInt(maxRework, 10);
+        if (dispatcherNode !== undefined) schedulerPatch.dispatcher_node = dispatcherNode;
+
+        const recoveryPatch: Record<string, unknown> = {};
+        if (recAuto !== undefined) recoveryPatch.auto_resume = recAuto === 'true';
+        if (maxResume !== undefined) recoveryPatch.max_attempts = Number.parseInt(maxResume, 10);
+
+        const body: Record<string, unknown> = {
+          ...(name !== undefined ? { name } : {}),
+          ...(background !== undefined ? { background } : {}),
+          ...(statusVal !== undefined ? { status: statusVal } : {}),
+          ...(Object.keys(schedulerPatch).length > 0 ? { scheduler: schedulerPatch } : {}),
+          ...(Object.keys(recoveryPatch).length > 0 ? { recovery: recoveryPatch } : {}),
+          ...(boolFlag(parsed.flags, 'notify-nodes') ? { notify_nodes: true } : {}),
+        };
+        const { data } = await apiRequest(
+          ctx,
+          'PATCH',
+          `/api/ui/missions/${encodeURIComponent(mid)}`,
+          body,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const m = d.mission as { id: string; name: string };
+          return `Updated mission "${m.id}" (${m.name})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const mid = parsed.positionals[2] || requireMission();
+        const qs = new URLSearchParams();
+        if (boolFlag(parsed.flags, 'keep-terminals')) qs.set('kill_terminals', 'false');
+        if (boolFlag(parsed.flags, 'purge-files')) qs.set('purge_files', 'true');
+        if (boolFlag(parsed.flags, 'no-archive-sessions')) qs.set('archive_sessions', 'false');
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/missions/${encodeURIComponent(mid)}${suffix}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => `Deleted mission "${String(d.deleted ?? mid)}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
       emitError(io, 'invalid_args', `Unknown mission subcommand: ${sub ?? '(none)'}`);
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
@@ -880,6 +956,8 @@ Group B (Operator & Managed Node):
           worktree: boolFlag(parsed.flags, 'worktree'),
           model: strFlag(parsed.flags, 'model'),
           effort: strFlag(parsed.flags, 'effort'),
+          node_role: strFlag(parsed.flags, 'node-role'),
+          lifecycle: strFlag(parsed.flags, 'lifecycle'),
         });
         emitOutput(io, jsonMode, data, () => `Delegated child node "${nodeId}" on ${machine}`);
         return CLI_EXIT_CODES.OK;
@@ -947,6 +1025,75 @@ Group B (Operator & Managed Node):
       return CLI_EXIT_CODES.OK;
     }
 
+    if (cmd === 'models') {
+      const sub = parsed.positionals[1] ?? 'ls';
+      if (sub === 'ls') {
+        const endpoint = ctx.mode === 'node' ? '/api/agent/models' : '/api/ui/models';
+        const { data } = await apiRequest(ctx, 'GET', endpoint);
+        emitOutput(io, jsonMode, data, (d) => {
+          const list = (d.models ?? []) as Array<{
+            id: string;
+            client: string;
+            model_name: string;
+            effort: string;
+            description: string;
+          }>;
+          if (list.length === 0) return 'No model profiles configured.';
+          return list
+            .map((m) => `${m.id}\t${m.client}/${m.model_name} [${m.effort}]\t${m.description}`)
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (ctx.mode === 'node') {
+        emitError(io, 'forbidden', 'Only Operator mode can mutate global models catalog');
+        return CLI_EXIT_CODES.FORBIDDEN;
+      }
+      if (sub === 'add') {
+        const id = parsed.positionals[2];
+        const client = strFlag(parsed.flags, 'client');
+        const modelName = strFlag(parsed.flags, 'model');
+        if (!id || !client || !modelName) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho models add <id> --client codex|claude|agy|pi --model <name> [--effort low|medium|high] [--desc <text>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/models', {
+          id,
+          client,
+          model_name: modelName,
+          effort: strFlag(parsed.flags, 'effort') ?? 'medium',
+          description: strFlag(parsed.flags, 'desc') ?? '',
+        });
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          () => `Saved model profile "${id}" (${client}/${modelName})`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'rm') {
+        const id = parsed.positionals[2];
+        if (!id) {
+          emitError(io, 'invalid_args', 'Usage: muho models rm <id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/models/${encodeURIComponent(id)}`,
+        );
+        emitOutput(io, jsonMode, data, () => `Removed model profile "${id}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', `Unknown models subcommand: ${sub}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
     if (cmd === 'kanban') {
       const sub = parsed.positionals[1];
       if (sub === 'ls') {
@@ -983,6 +1130,7 @@ Group B (Operator & Managed Node):
         const fields = parseKeyValues(listFlag(parsed.flags, 'field'));
         const artifacts = listFlag(parsed.flags, 'artifact');
         const versionRaw = strFlag(parsed.flags, 'version');
+        const depsRaw = strFlag(parsed.flags, 'depends-on');
         const body: Record<string, unknown> = {
           ...(cardId ? { id: cardId } : {}),
           ...(strFlag(parsed.flags, 'title') ? { title: strFlag(parsed.flags, 'title') } : {}),
@@ -992,6 +1140,32 @@ Group B (Operator & Managed Node):
             : {}),
           ...(strFlag(parsed.flags, 'assignee')
             ? { assignee_node: strFlag(parsed.flags, 'assignee') }
+            : {}),
+          ...(strFlag(parsed.flags, 'complexity')
+            ? { complexity: strFlag(parsed.flags, 'complexity') }
+            : {}),
+          ...(strFlag(parsed.flags, 't-machine')
+            ? { t_machine: strFlag(parsed.flags, 't-machine') }
+            : {}),
+          ...(strFlag(parsed.flags, 't-workspace')
+            ? { t_workspace: strFlag(parsed.flags, 't-workspace') }
+            : {}),
+          ...(depsRaw !== undefined
+            ? {
+                depends_on: depsRaw
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              }
+            : {}),
+          ...(strFlag(parsed.flags, 'acceptance-type')
+            ? { acceptance_type: strFlag(parsed.flags, 'acceptance-type') }
+            : {}),
+          ...(strFlag(parsed.flags, 'acceptance-criteria')
+            ? { acceptance_criteria: strFlag(parsed.flags, 'acceptance-criteria') }
+            : {}),
+          ...(strFlag(parsed.flags, 'lifecycle')
+            ? { lifecycle: strFlag(parsed.flags, 'lifecycle') }
             : {}),
           ...(Object.keys(fields).length > 0 ? { fields } : {}),
           ...(artifacts.length > 0 ? { artifacts } : {}),

@@ -1,0 +1,380 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { MissionFileSchema } from '@muho/shared';
+import { MuhoDaemon, RecoveryMonitorService } from '../src/index.ts';
+
+const tmpDirs: string[] = [];
+const daemons: MuhoDaemon[] = [];
+
+function makeTmpDir(prefix = 'muho-adr7-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (daemons.length > 0) {
+    const d = daemons.pop();
+    if (d) await d.stop().catch(() => {});
+  }
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission Edit/Delete', () => {
+  test('Scheduler excludes dispatcher, pure terminal, and review nodes from concurrency; prevents review deadlock; handles handover & rework circuit breaker', async () => {
+    const home = makeTmpDir();
+    const userWorkDir = makeTmpDir('user-work-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const missionFile = MissionFileSchema.parse({
+      version: 1,
+      mission: { id: 'sched-m', name: 'Sched Mission', background: 'Test auto dispatch' },
+      scheduler: {
+        enabled: true,
+        dispatcher_node: 'dispatcher',
+        max_concurrent_nodes: 1,
+        max_rework_rounds: 2,
+      },
+      recovery: { auto_resume: true, max_attempts: 2 },
+      nodes: [
+        {
+          id: 'dispatcher',
+          description: 'Mission dispatcher',
+          parent: null,
+          node_role: 'dispatcher',
+          lifecycle: 'normal',
+          hc: { machine: 'local', space: 'sched-m', tag: 'disp', address: null },
+          workspace: { path: userWorkDir, isolation: 'none' },
+          agent: { client: 'codex', session_id: null, role: 'dispatcher' },
+        },
+        {
+          id: 'exec_1',
+          description: 'Active executor',
+          parent: 'dispatcher',
+          node_role: 'normal',
+          lifecycle: 'ephemeral',
+          hc: { machine: 'local', space: 'sched-m', tag: 'exec1', address: null },
+          workspace: { path: userWorkDir, isolation: 'none' },
+          agent: { client: 'codex', session_id: null, role: 'executor' },
+        },
+        {
+          id: 'term_1',
+          description: 'Pure terminal runner',
+          parent: 'exec_1',
+          hc: { machine: 'local', space: 'sched-m', tag: 'term', address: null },
+          workspace: { path: userWorkDir, isolation: 'none', inherit_from: 'exec_1' },
+          agent: null,
+        },
+        {
+          id: 'rev_1',
+          description: 'Independent review agent',
+          parent: 'dispatcher',
+          node_role: 'review',
+          lifecycle: 'ephemeral',
+          hc: { machine: 'local', space: 'sched-m', tag: 'rev', address: null },
+          workspace: { path: userWorkDir, isolation: 'none' },
+          agent: { client: 'codex', session_id: null, role: 'reviewer' },
+        },
+      ],
+    });
+    daemon.store.createMission(missionFile);
+
+    // Mark dispatcher, term_1, and rev_1 as working — activeCount MUST still be 0!
+    daemon.store.patchNodeRuntime('sched-m', 'dispatcher', {
+      hcStatus: 'working',
+      reconcileState: 'synced',
+    });
+    daemon.store.patchNodeRuntime('sched-m', 'term_1', {
+      hcStatus: 'working',
+      reconcileState: 'synced',
+    });
+    daemon.store.patchNodeRuntime('sched-m', 'rev_1', {
+      hcStatus: 'working',
+      reconcileState: 'synced',
+    });
+    daemon.store.patchNodeRuntime('sched-m', 'exec_1', {
+      hcStatus: 'idle',
+      reconcileState: 'synced',
+    });
+
+    const s0 = daemon.scheduler.getStatus('sched-m');
+    expect(s0.activeCount).toBe(0);
+    expect(s0.availableSlots).toBe(1);
+
+    // Add backlog card (must NOT wake) and todo card KB-01 + dependent KB-02
+    await daemon.kanban.upsertCard('sched-m', {
+      id: 'KB-00',
+      title: 'Draft idea',
+      status: 'backlog',
+    });
+    const wakeBacklog = daemon.scheduler.evaluateAndWakeDispatcher('sched-m', 'test', {
+      force: true,
+    });
+    expect(wakeBacklog.woke).toBe(false);
+    expect(wakeBacklog.skippedReason).toBe('no_ready_todo_cards');
+
+    await daemon.kanban.upsertCard('sched-m', {
+      id: 'KB-01',
+      title: 'Step 1',
+      status: 'todo',
+      complexity: 'medium',
+      t_machine: 'local',
+      t_workspace: userWorkDir,
+      acceptance_type: 'review_agent',
+      lifecycle: 'ephemeral',
+    });
+    await daemon.kanban.upsertCard('sched-m', {
+      id: 'KB-02',
+      title: 'Step 2 depends on Step 1',
+      status: 'todo',
+      complexity: 'low',
+      t_machine: 'local',
+      t_workspace: userWorkDir,
+      depends_on: ['KB-01'],
+      lifecycle: 'ephemeral',
+    });
+
+    const wakeReady = daemon.scheduler.evaluateAndWakeDispatcher('sched-m', 'card_added', {
+      force: true,
+    });
+    expect(wakeReady.woke).toBe(true);
+    expect(wakeReady.status.readyTodoCards.map((c) => c.id)).toEqual(['KB-01']);
+    expect(wakeReady.status.blockedByDepsCards.map((c) => c.id)).toEqual(['KB-02']);
+
+    // Now mark exec_1 as working on KB-01 (fills max_concurrent_nodes = 1)
+    daemon.store.patchNodeRuntime('sched-m', 'exec_1', { hcStatus: 'working' });
+    await daemon.kanban.upsertCard('sched-m', {
+      id: 'KB-01',
+      status: 'running',
+      assignee_node: 'exec_1',
+    });
+    expect(daemon.scheduler.getStatus('sched-m').activeCount).toBe(1);
+
+    // Agent delegate of normal execution node must be rejected with 429 quota_exceeded
+    const dispToken = daemon.auth.issueNodeToken('sched-m', 'dispatcher');
+    const fullRes = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${dispToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        node_id: 'exec_2',
+        machine: 'local',
+        workspace: userWorkDir,
+        role: 'second worker',
+        node_role: 'normal',
+      }),
+    });
+    expect(fullRes.status).toBe(429);
+    const fullErr = (await fullRes.json()) as { error: { kind: string } };
+    expect(fullErr.error.kind).toBe('quota_exceeded');
+
+    // Agent delegate of independent Review Agent MUST STILL SUCCEED (no deadlock!)
+    const revRes = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${dispToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        node_id: 'rev_kb01',
+        machine: 'local',
+        workspace: userWorkDir,
+        role: 'Review KB-01',
+        node_role: 'review',
+        lifecycle: 'ephemeral',
+      }),
+    });
+    expect(revRes.status).toBe(201);
+
+    // Test rework circuit breaker (max_rework_rounds = 2 -> 3rd reject escalates to Priority Inbox)
+    const r1 = await daemon.scheduler.handleAcceptanceRejected({
+      missionId: 'sched-m',
+      cardId: 'KB-01',
+      feedback: 'Missing unit test',
+    });
+    expect(r1.escalated).toBe(false);
+    expect(r1.reworkCount).toBe(1);
+    const r2 = await daemon.scheduler.handleAcceptanceRejected({
+      missionId: 'sched-m',
+      cardId: 'KB-01',
+      feedback: 'Still failing lint',
+    });
+    expect(r2.escalated).toBe(false);
+    expect(r2.reworkCount).toBe(2);
+    const r3 = await daemon.scheduler.handleAcceptanceRejected({
+      missionId: 'sched-m',
+      cardId: 'KB-01',
+      feedback: 'Third failure',
+    });
+    expect(r3.escalated).toBe(true);
+    expect(r3.card.status).toBe('review');
+    expect(
+      daemon.subs.listInbox('sched-m').some((i) => i.title.includes('max_rework_rounds')),
+    ).toBe(true);
+
+    // Complete KB-01 -> must trigger dependency Handover to KB-02 rather than deleting exec_1!
+    const archivedNodes: string[] = [];
+    daemon.scheduler.setEphemeralArchiveHandler(async ({ nodeId }) => {
+      archivedNodes.push(nodeId);
+    });
+    const done1 = await daemon.kanban.upsertCard('sched-m', { id: 'KB-01', status: 'done' });
+    const handover = await daemon.scheduler.handleCardCompleted('sched-m', done1);
+    expect(handover.action).toBe('handover');
+    expect(handover.downstreamCardIds).toEqual(['KB-02']);
+    expect(archivedNodes).toEqual([]);
+
+    // Now complete KB-02 on exec_1 (no remaining downstream card) -> invokes ephemeral archive hook!
+    await daemon.kanban.upsertCard('sched-m', {
+      id: 'KB-02',
+      status: 'running',
+      assignee_node: 'exec_1',
+    });
+    const done2 = await daemon.kanban.upsertCard('sched-m', { id: 'KB-02', status: 'done' });
+    const cleanup = await daemon.scheduler.handleCardCompleted('sched-m', done2);
+    expect(cleanup.action).toBe('archived');
+    expect(archivedNodes).toEqual(['exec_1']);
+
+    // Verify Global Models API + /api/agent/context embeds models
+    const ctxRes = await fetch(`${info.url}/api/agent/context`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(ctxRes.status).toBe(200);
+    const ctxData = (await ctxRes.json()) as { models: unknown[]; schedulerStatus: unknown };
+    expect(ctxData.models.length).toBeGreaterThanOrEqual(3);
+    expect(ctxData.schedulerStatus).toBeDefined();
+
+    // Verify Global Settings endpoints
+    const modelsPost = await fetch(`${info.url}/api/ui/models`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: 'claude-deep',
+        client: 'claude',
+        model_name: 'claude-opus-4-6',
+        effort: 'high',
+        description: '深度架构与论文写作',
+      }),
+    });
+    expect(modelsPost.status).toBe(201);
+    const harnessRes = await fetch(`${info.url}/api/ui/harnesses`, { headers: authHeaders });
+    expect(harnessRes.status).toBe(200);
+  });
+
+  test('RecoveryMonitorService works independently of scheduler (manual Mission direct resume + scheduled Mission dispatcher resume + max_attempts escalation)', async () => {
+    const home = makeTmpDir();
+    const userWorkDir = makeTmpDir('manual-work-');
+    writeFileSync(join(userWorkDir, 'keep-me.txt'), 'precious user file');
+
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Pure manual Mission: scheduler.enabled = false, recovery.auto_resume = true
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'manual-m', name: 'Manual Mission', background: 'Paper writing' },
+        scheduler: {
+          enabled: false,
+          dispatcher_node: 'dispatcher',
+          max_concurrent_nodes: 3,
+          max_rework_rounds: 2,
+        },
+        recovery: { auto_resume: true, max_attempts: 2 },
+        nodes: [
+          {
+            id: 'writer',
+            description: 'Manual writer',
+            parent: null,
+            hc: { machine: 'local', space: 'manual-m', tag: 'w', address: null },
+            workspace: { path: userWorkDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'writer' },
+          },
+        ],
+      }),
+    );
+
+    // Simulate transient network error (hc_status stays native 'error')
+    expect(RecoveryMonitorService.isTransientNetworkError('ECONNRESET: stream disconnected')).toBe(
+      true,
+    );
+    expect(RecoveryMonitorService.isTransientNetworkError('SyntaxError: unexpected token')).toBe(
+      false,
+    );
+
+    const obs = daemon.recovery.observeNodeTransition({
+      missionId: 'manual-m',
+      nodeId: 'writer',
+      previousStatus: 'working',
+      status: { state: 'error', msg: 'API stream disconnected (ECONNRESET)' },
+    });
+    expect(obs.tagged).toBe(true);
+    expect(daemon.store.getNodeRow('manual-m', 'writer')?.interruptReason).toBe('network_or_sleep');
+
+    // Trigger recovery #1 -> routed directly (no dispatcher!)
+    const t1 = daemon.recovery.triggerRecovery('manual-m', 'network.restored');
+    expect(t1.routedVia).toBe('direct');
+    expect(t1.resumedNodes).toEqual(['writer']);
+    const msgs = daemon.delivery.listMessages('manual-m');
+    expect(msgs.some((m) => m.fromNode === 'system:recovery' && m.toNode === 'writer')).toBe(true);
+
+    // Trigger recovery #2 -> still within max_attempts=2
+    const t2 = daemon.recovery.triggerRecovery('manual-m', 'system.wake');
+    expect(t2.resumedNodes).toEqual(['writer']);
+
+    // Trigger recovery #3 -> exceeds max_attempts=2 -> escalates to Priority Inbox
+    const t3 = daemon.recovery.triggerRecovery('manual-m', 'network.restored');
+    expect(t3.escalatedNodes).toEqual(['writer']);
+    expect(
+      daemon.subs.listInbox('manual-m').some((i) => i.title.includes('auto-resume limit')),
+    ).toBe(true);
+
+    // Test Mission Edit API (updates mission.yaml & SQLite)
+    const editRes = await fetch(`${info.url}/api/ui/missions/manual-m`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: 'Renamed Manual Mission',
+        background: 'Updated paper scope',
+        recovery: { auto_resume: false, max_attempts: 4 },
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    const updatedYaml = readFileSync(daemon.store.missionYamlPath('manual-m'), 'utf8');
+    expect(updatedYaml).toContain('Renamed Manual Mission');
+    expect(updatedYaml).toContain('auto_resume: false');
+
+    // Test Mission Safe Delete API: moves control dir to .trash AND NEVER touches userWorkDir!
+    const delRes = await fetch(`${info.url}/api/ui/missions/manual-m`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    expect(delRes.status).toBe(200);
+    const delData = (await delRes.json()) as { deleted: string; trashPath: string };
+    expect(delData.deleted).toBe('manual-m');
+    expect(existsSync(delData.trashPath)).toBe(true);
+    expect(existsSync(join(userWorkDir, 'keep-me.txt'))).toBe(true);
+  });
+});

@@ -9,6 +9,8 @@ export * from './harnesses/codex-assets.ts';
 export * from './harnesses/index.ts';
 export * from './harnesses/session-mirror.ts';
 export * from './reconciler.ts';
+export * from './scheduler/kanban-scheduler.ts';
+export * from './scheduler/recovery-monitor.ts';
 export * from './shared/kanban.ts';
 export * from './shared/shared-space.ts';
 export * from './storage/mission-store.ts';
