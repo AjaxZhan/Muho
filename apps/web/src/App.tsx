@@ -35,12 +35,17 @@ import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { AgentGuideModal } from './components/AgentGuideModal';
+import { SettingsView, SettingsSectionId } from './components/SettingsView';
+import { EditMissionModal, EditMissionPayload } from './components/EditMissionModal';
+import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
 import { buildWebSocketUrl, daemonApi, DaemonHealthResult } from './api/daemonClient';
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
-  const [activeView, setActiveView] = useState<'overview' | 'console'>('console');
+  const [activeView, setActiveView] = useState<'overview' | 'console' | 'settings'>('console');
+  const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console'>('console');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
   const [activePane, setActivePane] = useState<'topology' | 'meta' | string>('topology');
@@ -60,6 +65,8 @@ export const App: React.FC = () => {
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
   const [editTargetNodeId, setEditTargetNodeId] = useState<string | null>(null);
+  const [editMissionId, setEditMissionId] = useState<string | null>(null);
+  const [deleteMissionId, setDeleteMissionId] = useState<string | null>(null);
   const [deleteTargetNodeId, setDeleteTargetNodeId] = useState<string | null>(null);
   const [deleteKillTerminal, setDeleteKillTerminal] = useState(true);
   const [deletingNode, setDeletingNode] = useState(false);
@@ -1997,6 +2004,13 @@ export const App: React.FC = () => {
             status: patch.status,
             priority: patch.priority,
             assignee_node: patch.assigneeNodeId,
+            complexity: patch.complexity,
+            t_machine: patch.tMachine,
+            t_workspace: patch.tWorkspace,
+            depends_on: patch.dependsOn,
+            acceptance_type: patch.acceptanceType,
+            acceptance_criteria: patch.acceptanceCriteria,
+            lifecycle: patch.lifecycle,
             fields: nextFields,
             version: existing?.version,
           });
@@ -2061,6 +2075,13 @@ export const App: React.FC = () => {
             status: card.status,
             priority: card.priority,
             assignee_node: card.assigneeNodeId,
+            complexity: card.complexity,
+            t_machine: card.tMachine,
+            t_workspace: card.tWorkspace,
+            depends_on: card.dependsOn,
+            acceptance_type: card.acceptanceType,
+            acceptance_criteria: card.acceptanceCriteria,
+            lifecycle: card.lifecycle,
             fields: {
               ...card.customValues,
               ...(card.summary ? { summary: card.summary } : {}),
@@ -2476,7 +2497,109 @@ export const App: React.FC = () => {
     });
   };
 
-  const effectiveView = !activeMission ? 'overview' : activeView;
+  const openSettings = useCallback(
+    (section: SettingsSectionId = 'models') => {
+      closeAllOverlays();
+      if (activeView !== 'settings') {
+        setPrevNonSettingsView(activeView);
+      }
+      setSettingsSection(section);
+      setActiveView('settings');
+    },
+    [activeView, closeAllOverlays],
+  );
+
+  const handleSaveMissionEdit = async (missionId: string, payload: EditMissionPayload) => {
+    const existing = missions.find((m) => m.id === missionId);
+    if (daemonConnected) {
+      try {
+        const updated = await daemonApi.updateMission(missionId, payload, existing);
+        setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
+        pushToast({
+          tone: 'success',
+          title: `已更新 Mission「${missionId}」`,
+          description: '已保留注释写回 mission.yaml 并同步 SQLite',
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '更新 Mission 失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      name: payload.name,
+      background: payload.background,
+      knowledge: payload.knowledge,
+      scheduler: payload.scheduler,
+      recovery: payload.recovery,
+    }));
+    pushToast({ tone: 'success', title: `已更新 Mission「${missionId}」` });
+  };
+
+  const handleConfirmDeleteMission = async (missionId: string, options: DeleteMissionOptions) => {
+    if (daemonConnected) {
+      try {
+        await daemonApi.deleteMission(missionId, options);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '删除 Mission 失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+    setMissions((prev) => {
+      const next = prev.filter((m) => m.id !== missionId);
+      if (activeMissionId === missionId) {
+        setActiveMissionId(next[0]?.id ?? '');
+        setActiveView('overview');
+      }
+      return next;
+    });
+    pushToast({
+      tone: 'info',
+      title: `已删除 Mission「${missionId}」`,
+      description: options.purgeFiles
+        ? '已清除控制目录（未触碰业务工作区）'
+        : '控制目录已安全移入 .muho/.trash/',
+    });
+  };
+
+  const handleTickScheduler = async (missionId: string) => {
+    if (!daemonConnected) {
+      pushToast({ tone: 'info', title: '演示模式', description: '连接 Daemon 后可触发真实调度巡检' });
+      return;
+    }
+    try {
+      const res = await daemonApi.tickScheduler(missionId);
+      await refreshActiveMissionFromDaemon(missionId);
+      pushToast({
+        tone: res.woke ? 'success' : 'info',
+        title: res.woke ? '已唤醒 dispatcher_node' : '暂无可调度任务',
+        description: res.woke ? '已通过状态感知投递队列发送待办清单' : res.skippedReason,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '调度巡检失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const effectiveView =
+    activeView === 'settings' ? 'settings' : !activeMission ? 'overview' : activeView;
+  const editMissionTarget = editMissionId
+    ? missions.find((m) => m.id === editMissionId) ?? null
+    : null;
+  const deleteMissionTarget = deleteMissionId
+    ? missions.find((m) => m.id === deleteMissionId) ?? null
+    : null;
   const mirrorNode =
     mirrorNodeId && activeMission
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
@@ -2502,8 +2625,11 @@ export const App: React.FC = () => {
           onSelectMission={handleSelectMission}
           onSelectMeta={handleActivateMeta}
           onSelectNode={handleJumpToNode}
+          onEditMission={(mid) => setEditMissionId(mid)}
+          onDeleteMission={(mid) => setDeleteMissionId(mid)}
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
+          onOpenSettings={() => openSettings('models')}
           onOpenWizard={() => {
             closeAllOverlays();
             setWizardMode('agent');
@@ -2519,10 +2645,25 @@ export const App: React.FC = () => {
 
         {/* Main Content Area */}
         <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
-          {effectiveView === 'overview' || !activeMission ? (
+          {effectiveView === 'settings' ? (
+            <SettingsView
+              daemonConnected={daemonConnected}
+              theme={theme}
+              missions={missions}
+              initialSection={settingsSection}
+              onChangeTheme={setTheme}
+              onClose={() => setActiveView(prevNonSettingsView)}
+              onEditMission={(mid) => setEditMissionId(mid)}
+              onNotify={(title, description, tone = 'info') =>
+                pushToast({ title, description, tone })
+              }
+            />
+          ) : effectiveView === 'overview' || !activeMission ? (
             <MissionOverview
               missions={missions}
               onSelectMission={handleSelectMission}
+              onEditMission={(mid) => setEditMissionId(mid)}
+              onDeleteMission={(mid) => setDeleteMissionId(mid)}
               onOpenWizard={(mode = 'agent') => {
                 setWizardMode(mode);
                 setShowWizard(true);
@@ -2536,6 +2677,7 @@ export const App: React.FC = () => {
                 activeTab={activeTab}
                 liveMode={daemonConnected}
                 onOpenInbox={() => setShowInbox(true)}
+                onEditMission={() => setEditMissionId(activeMission.id)}
                 onOpenMissionTree={() => setShowMissionTree(true)}
                 onChangeTab={setActiveTab}
                 onSimulateDrift={handleSimulateDrift}
@@ -2580,6 +2722,8 @@ export const App: React.FC = () => {
                   onDeleteCard={handleDeleteCard}
                   onAddField={handleAddField}
                   onJumpToNode={handleJumpToNode}
+                  onEditMission={() => setEditMissionId(activeMission.id)}
+                  onTickScheduler={() => void handleTickScheduler(activeMission.id)}
                 />
               )}
 
@@ -2622,6 +2766,22 @@ export const App: React.FC = () => {
       />
 
       {/* Modals & Drawers */}
+      {editMissionTarget && (
+        <EditMissionModal
+          mission={editMissionTarget}
+          onSave={(payload) => handleSaveMissionEdit(editMissionTarget.id, payload)}
+          onClose={() => setEditMissionId(null)}
+        />
+      )}
+
+      {deleteMissionTarget && (
+        <DeleteMissionModal
+          mission={deleteMissionTarget}
+          onConfirm={(options) => handleConfirmDeleteMission(deleteMissionTarget.id, options)}
+          onClose={() => setDeleteMissionId(null)}
+        />
+      )}
+
       {showWizard && (
         <CreateMissionWizard
           existingMissionIds={missions.map((m) => m.id)}

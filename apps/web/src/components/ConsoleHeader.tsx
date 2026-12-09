@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Inbox,
   FileCode2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -22,6 +23,7 @@ interface ConsoleHeaderProps {
   activeTab: ConsoleTab;
   liveMode?: boolean;
   onOpenInbox?: () => void;
+  onEditMission?: () => void;
   onOpenMissionTree: () => void;
   onChangeTab: (tab: ConsoleTab) => void;
   onSimulateDrift: (scenario: DriftScenario) => void;
@@ -33,6 +35,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   activeTab,
   liveMode = false,
   onOpenInbox,
+  onEditMission,
   onOpenMissionTree,
   onChangeTab,
   onSimulateDrift,
@@ -101,12 +104,24 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
     <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none">
       {/* Left: Mission ID + generous 14px navigation tabs */}
       <div className="flex items-center gap-4 min-w-0 h-full">
-        <span
-          title={mission.name}
-          className="truncate text-[15px] font-semibold text-primary max-w-[220px]"
-        >
-          {mission.id}
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            title={mission.name}
+            className="truncate text-[15px] font-semibold text-primary max-w-[220px]"
+          >
+            {mission.id}
+          </span>
+          {onEditMission && (
+            <button
+              type="button"
+              onClick={onEditMission}
+              title="编辑 Mission / 配置自动调度与恢复"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
 
         <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
 

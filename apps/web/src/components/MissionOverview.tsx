@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, ArrowRight, AlertTriangle, Layers, Sparkles, BookOpen } from 'lucide-react';
+import { Plus, ArrowRight, AlertTriangle, Layers, Sparkles, BookOpen, Pencil, Trash2 } from 'lucide-react';
 import { Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -7,6 +7,8 @@ import { shortHost, StatusDot } from './StatusBadge';
 interface MissionOverviewProps {
   missions: Mission[];
   onSelectMission: (missionId: string) => void;
+  onEditMission?: (missionId: string) => void;
+  onDeleteMission?: (missionId: string) => void;
   onOpenWizard: (mode?: 'agent' | 'manual') => void;
   onOpenAgentGuide: () => void;
 }
@@ -14,6 +16,8 @@ interface MissionOverviewProps {
 export const MissionOverview: React.FC<MissionOverviewProps> = ({
   missions,
   onSelectMission,
+  onEditMission,
+  onDeleteMission,
   onOpenWizard,
   onOpenAgentGuide,
 }) => {
@@ -144,12 +148,40 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                       )}
                     </div>
 
-                    {pendingInbox > 0 && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/14 px-2.5 py-0.5 text-[12px] font-medium text-amber-800 dark:text-amber-300">
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                        {pendingInbox} 待处理
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      {pendingInbox > 0 && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/14 px-2.5 py-0.5 text-[12px] font-medium text-amber-800 dark:text-amber-300">
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                          {pendingInbox} 待处理
+                        </span>
+                      )}
+                      {onEditMission && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditMission(mission.id);
+                          }}
+                          title={`编辑 Mission ${mission.id}`}
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:bg-elevated hover:text-primary transition-all cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {onDeleteMission && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteMission(mission.id);
+                          }}
+                          title={`删除 Mission ${mission.id}`}
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:bg-rose-500/12 hover:text-rose-600 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-[13.5px] text-secondary line-clamp-2 leading-relaxed">

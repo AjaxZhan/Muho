@@ -9,8 +9,18 @@ import {
   ArrowRight,
   FileCode2,
   Trash2,
+  SlidersHorizontal,
+  Play,
 } from 'lucide-react';
-import { KanbanCard, KanbanField, KanbanStatus, Mission } from '../types/muho';
+import {
+  CardAcceptanceType,
+  CardComplexity,
+  KanbanCard,
+  KanbanField,
+  KanbanStatus,
+  Mission,
+  NodeLifecycle,
+} from '../types/muho';
 import {
   generateKanbanCardYaml,
   generateKanbanSchemaYaml,
@@ -27,9 +37,12 @@ interface KanbanTabProps {
   onDeleteCard?: (cardId: string) => void;
   onAddField: (field: KanbanField) => void;
   onJumpToNode: (nodeId: string) => void;
+  onEditMission?: () => void;
+  onTickScheduler?: () => void;
 }
 
 const COLUMNS: { id: KanbanStatus; label: string; dotClass: string }[] = [
+  { id: 'backlog', label: 'Backlog', dotClass: 'bg-zinc-500' },
   { id: 'todo', label: 'Todo', dotClass: 'bg-zinc-400' },
   { id: 'running', label: 'Running', dotClass: 'bg-sky-500' },
   { id: 'review', label: 'Review', dotClass: 'bg-amber-500' },
@@ -49,6 +62,8 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   onDeleteCard,
   onAddField,
   onJumpToNode,
+  onEditMission,
+  onTickScheduler,
 }) => {
   const [viewMode, setViewMode] = useState<'board' | 'table'>('board');
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
@@ -66,9 +81,17 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
   const [cardTitle, setCardTitle] = useState('');
   const [cardSummary, setCardSummary] = useState('');
-  const [cardPriority, setCardPriority] = useState<'P0' | 'P1' | 'P2'>('P0');
-  const [cardStatus, setCardStatus] = useState<KanbanStatus>('todo');
-  const [cardAssignee, setCardAssignee] = useState<string>(mission.nodes[0]?.id ?? '');
+  const [cardPriority, setCardPriority] = useState<'P0' | 'P1' | 'P2'>('P1');
+  const [cardStatus, setCardStatus] = useState<KanbanStatus>('backlog');
+  const [cardAssignee, setCardAssignee] = useState<string>('');
+  const [cardComplexity, setCardComplexity] = useState<string>('');
+  const [cardTMachine, setCardTMachine] = useState<string>('');
+  const [cardTWorkspace, setCardTWorkspace] = useState<string>('');
+  const [cardDependsOnRaw, setCardDependsOnRaw] = useState<string>('');
+  const [cardAcceptanceType, setCardAcceptanceType] =
+    useState<CardAcceptanceType>('dispatcher_quick');
+  const [cardAcceptanceCriteria, setCardAcceptanceCriteria] = useState<string>('');
+  const [cardLifecycle, setCardLifecycle] = useState<NodeLifecycle>('ephemeral');
   const [cardCustomValues, setCardCustomValues] = useState<Record<string, string>>({});
 
   const [fieldLabel, setFieldLabel] = useState('');
@@ -136,6 +159,10 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   const handleCreateCardSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!cardTitle.trim()) return;
+    const deps = cardDependsOnRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const newCard: KanbanCard = {
       id: nextKanbanCardId(mission),
       title: cardTitle.trim(),
@@ -143,6 +170,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       status: cardStatus,
       priority: cardPriority,
       assigneeNodeId: cardAssignee || null,
+      complexity: (cardComplexity || null) as CardComplexity | null,
+      tMachine: cardTMachine.trim() || null,
+      tWorkspace: cardTWorkspace.trim() || null,
+      dependsOn: deps,
+      acceptanceType: cardAcceptanceType,
+      acceptanceCriteria: cardAcceptanceCriteria.trim() || null,
+      lifecycle: cardLifecycle,
+      reworkCount: 0,
       updatedAt: nowTimeStr().slice(0, 5),
       version: 1,
       customValues: { ...cardCustomValues },
@@ -150,6 +185,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
     onCreateCard(newCard);
     setCardTitle('');
     setCardSummary('');
+    setCardComplexity('');
+    setCardTMachine('');
+    setCardTWorkspace('');
+    setCardDependsOnRaw('');
+    setCardAcceptanceCriteria('');
     setCardCustomValues({});
     setShowNewCard(false);
   };
@@ -251,6 +291,45 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Mission Scheduler & Recovery compact pill */}
+          <div className="hidden lg:flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 h-7 text-[11px] text-secondary">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                mission.scheduler?.enabled ? 'bg-emerald-500' : 'bg-zinc-400'
+              }`}
+            />
+            <span>
+              调度 {mission.scheduler?.enabled ? 'ON' : 'OFF'} · 并发{' '}
+              {mission.schedulerStatus?.activeCount ?? 0}/
+              {mission.scheduler?.max_concurrent_nodes ?? 3}
+            </span>
+            {mission.recovery?.auto_resume && (
+              <span className="rounded bg-sky-500/12 px-1 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                断网自愈
+              </span>
+            )}
+            {onTickScheduler && mission.scheduler?.enabled && (
+              <button
+                type="button"
+                onClick={onTickScheduler}
+                title="立即触发调度巡检"
+                className="ml-0.5 rounded p-0.5 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <Play className="h-3 w-3" />
+              </button>
+            )}
+            {onEditMission && (
+              <button
+                type="button"
+                onClick={onEditMission}
+                title="配置 Mission 调度与恢复策略"
+                className="rounded p-0.5 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
           <button
             onClick={() => setShowSchemaDrawer(true)}
             title="查看 shared/kanban/_schema.yaml"
@@ -282,7 +361,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       {/* Main content */}
       <div className="flex-1 min-h-0 overflow-hidden p-4">
         {viewMode === 'board' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 h-full min-h-0">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3 h-full min-h-0">
             {COLUMNS.map((col) => {
               const cards = filteredCards.filter((c) => c.status === col.id);
               const nextCol =
@@ -375,6 +454,45 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                           <div className="text-[12.5px] font-medium leading-snug text-primary line-clamp-2">
                             {card.title}
                           </div>
+
+                          {/* Layer 2.5: ADR-0007 Scheduling Metadata Pills */}
+                          {(card.complexity ||
+                            card.tMachine ||
+                            (card.dependsOn && card.dependsOn.length > 0) ||
+                            card.acceptanceType === 'review_agent' ||
+                            card.acceptanceType === 'ask_human' ||
+                            card.lifecycle === 'ephemeral') && (
+                            <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono-code">
+                              {card.complexity && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 ${
+                                    card.complexity === 'high'
+                                      ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                                      : card.complexity === 'medium'
+                                        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                        : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {card.complexity}
+                                </span>
+                              )}
+                              {card.tMachine && (
+                                <span className="rounded bg-elevated px-1.5 py-0.5 text-secondary">
+                                  @{card.tMachine}
+                                </span>
+                              )}
+                              {card.dependsOn && card.dependsOn.length > 0 && (
+                                <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-sky-700 dark:text-sky-300">
+                                  dep:{card.dependsOn.join(',')}
+                                </span>
+                              )}
+                              {card.acceptanceType && card.acceptanceType !== 'dispatcher_quick' && (
+                                <span className="rounded bg-subtle px-1.5 py-0.5 text-muted">
+                                  {card.acceptanceType}
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {/* Layer 3: Compact Assignee + jump icon */}
                           <div
@@ -668,6 +786,119 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   </div>
                 </div>
 
+                {/* ADR-0007 Scheduling Fields in Inspector */}
+                <div className="rounded-lg border border-hairline bg-canvas/40 p-3 space-y-2.5">
+                  <div className="text-[11px] font-semibold text-secondary">自动调度与验收元数据</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10.5px] text-muted mb-1">复杂度</label>
+                      <select
+                        value={inspectedCard.complexity ?? ''}
+                        onChange={(e) =>
+                          patchCard(inspectedCard, {
+                            complexity: (e.target.value || null) as CardComplexity | null,
+                          })
+                        }
+                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
+                      >
+                        <option value="">待评估</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-muted mb-1">验收方式</label>
+                      <select
+                        value={inspectedCard.acceptanceType ?? 'dispatcher_quick'}
+                        onChange={(e) =>
+                          patchCard(inspectedCard, {
+                            acceptanceType: e.target.value as CardAcceptanceType,
+                          })
+                        }
+                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
+                      >
+                        <option value="dispatcher_quick">dispatcher_quick</option>
+                        <option value="review_agent">review_agent</option>
+                        <option value="ask_human">ask_human</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-muted mb-1">节点周期</label>
+                      <select
+                        value={inspectedCard.lifecycle ?? 'ephemeral'}
+                        onChange={(e) =>
+                          patchCard(inspectedCard, {
+                            lifecycle: e.target.value as NodeLifecycle,
+                          })
+                        }
+                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
+                      >
+                        <option value="ephemeral">ephemeral (验收归档)</option>
+                        <option value="normal">normal (常驻)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10.5px] text-muted mb-1">目标机器 (t_machine)</label>
+                      <input
+                        key={`tm-${inspectedCard.id}-v${inspectedCard.version}`}
+                        defaultValue={inspectedCard.tMachine ?? ''}
+                        placeholder="local / gpu1"
+                        onBlur={(e) =>
+                          patchCard(inspectedCard, { tMachine: e.target.value.trim() || null })
+                        }
+                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-muted mb-1">前置依赖 (depends_on)</label>
+                      <input
+                        key={`dep-${inspectedCard.id}-v${inspectedCard.version}`}
+                        defaultValue={(inspectedCard.dependsOn ?? []).join(', ')}
+                        placeholder="KB-01, KB-02"
+                        onBlur={(e) =>
+                          patchCard(inspectedCard, {
+                            dependsOn: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] text-muted mb-1">目标工作区 (t_workspace)</label>
+                    <input
+                      key={`tw-${inspectedCard.id}-v${inspectedCard.version}`}
+                      defaultValue={inspectedCard.tWorkspace ?? ''}
+                      placeholder="/data/work/repo"
+                      onBlur={(e) =>
+                        patchCard(inspectedCard, { tWorkspace: e.target.value.trim() || null })
+                      }
+                      className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] text-muted mb-1">验收标准 (acceptance_criteria)</label>
+                    <textarea
+                      key={`ac-${inspectedCard.id}-v${inspectedCard.version}`}
+                      rows={2}
+                      defaultValue={inspectedCard.acceptanceCriteria ?? ''}
+                      placeholder="如：bun test 全通过，结果写入 shared/report.md"
+                      onBlur={(e) =>
+                        patchCard(inspectedCard, {
+                          acceptanceCriteria: e.target.value.trim() || null,
+                        })
+                      }
+                      className="w-full rounded-md border border-hairline bg-surface p-2 text-[11.5px] text-primary"
+                    />
+                  </div>
+                </div>
+
                 {mission.kanbanFields.map((field) => (
                   <div key={field.key}>
                     <label className="block text-[11px] text-muted mb-1">{field.label}</label>
@@ -863,6 +1094,86 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     className="w-full"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">复杂度</label>
+                  <select
+                    value={cardComplexity}
+                    onChange={(e) => setCardComplexity(e.target.value)}
+                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                  >
+                    <option value="">待 Agent 评估</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">验收方式</label>
+                  <select
+                    value={cardAcceptanceType}
+                    onChange={(e) => setCardAcceptanceType(e.target.value as CardAcceptanceType)}
+                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                  >
+                    <option value="dispatcher_quick">dispatcher_quick</option>
+                    <option value="review_agent">review_agent</option>
+                    <option value="ask_human">ask_human</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">节点周期</label>
+                  <select
+                    value={cardLifecycle}
+                    onChange={(e) => setCardLifecycle(e.target.value as NodeLifecycle)}
+                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                  >
+                    <option value="ephemeral">ephemeral</option>
+                    <option value="normal">normal</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">目标机器 (t_machine)</label>
+                  <input
+                    value={cardTMachine}
+                    onChange={(e) => setCardTMachine(e.target.value)}
+                    placeholder="local / gpu1"
+                    className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">前置依赖 (depends_on)</label>
+                  <input
+                    value={cardDependsOnRaw}
+                    onChange={(e) => setCardDependsOnRaw(e.target.value)}
+                    placeholder="KB-01, KB-02"
+                    className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted mb-1">目标工作区 (t_workspace)</label>
+                <input
+                  value={cardTWorkspace}
+                  onChange={(e) => setCardTWorkspace(e.target.value)}
+                  placeholder="/path/to/workspace"
+                  className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted mb-1">验收标准 (acceptance_criteria)</label>
+                <input
+                  value={cardAcceptanceCriteria}
+                  onChange={(e) => setCardAcceptanceCriteria(e.target.value)}
+                  placeholder="可选：测试命令或产出文件预期"
+                  className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
+                />
               </div>
 
               {mission.kanbanFields.map((field) => (

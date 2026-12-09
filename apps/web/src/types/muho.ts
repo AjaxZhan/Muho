@@ -110,6 +110,10 @@ export interface MuhoNode {
       effort?: string;
     };
   } | null;
+  nodeRole?: 'normal' | 'dispatcher' | 'review';
+  lifecycle?: 'normal' | 'ephemeral';
+  interruptReason?: string | null;
+  autoResumeAttempts?: number;
   status: NodeStatus;
   statusReason?: string;
   reconcileState: ReconcileState;
@@ -123,7 +127,11 @@ export interface MuhoNode {
   };
 }
 
-export type KanbanStatus = 'todo' | 'running' | 'review' | 'done';
+export type KanbanStatus = 'backlog' | 'todo' | 'running' | 'review' | 'done';
+
+export type CardComplexity = 'low' | 'medium' | 'high';
+export type CardAcceptanceType = 'dispatcher_quick' | 'review_agent' | 'ask_human';
+export type NodeLifecycle = 'normal' | 'ephemeral';
 
 export interface KanbanField {
   key: string;
@@ -139,9 +147,71 @@ export interface KanbanCard {
   priority: 'P0' | 'P1' | 'P2';
   assigneeNodeId: string | null;
   summary: string;
+  complexity?: CardComplexity | null;
+  tMachine?: string | null;
+  tWorkspace?: string | null;
+  dependsOn?: string[];
+  acceptanceType?: CardAcceptanceType;
+  acceptanceCriteria?: string | null;
+  lifecycle?: NodeLifecycle;
+  reworkCount?: number;
   updatedAt: string;
   version: number;
   customValues: Record<string, string>;
+}
+
+export interface GlobalModelProfile {
+  id: string;
+  client: HarnessClient;
+  model_name: string;
+  effort: 'low' | 'medium' | 'high';
+  description: string;
+}
+
+export interface MissionSchedulerConfig {
+  enabled: boolean;
+  dispatcher_node: string;
+  max_concurrent_nodes: number;
+  max_rework_rounds: number;
+}
+
+export interface MissionRecoveryConfig {
+  auto_resume: boolean;
+  max_attempts: number;
+}
+
+export interface MissionSchedulerStatus {
+  dispatcherExists: boolean;
+  dispatcherStatus: string | null;
+  activeExecutionNodes: string[];
+  activeCount: number;
+  availableSlots: number;
+  readyTodoCount: number;
+  blockedByDepsCount: number;
+}
+
+export interface ArchivedSessionItem {
+  archive_id: string;
+  mission_id: string;
+  origin_mission_deleted: boolean;
+  title: string;
+  summary: string;
+  tags: string[];
+  origin_node_id: string;
+  kanban_card_id: string | null;
+  client: HarnessClient;
+  session_id: string | null;
+  rollout_path: string | null;
+  mirror_path: string | null;
+  machine: string;
+  workspace_path: string;
+  effective_workspace_path: string;
+  isolation: 'none' | 'git-worktree';
+  worktree_preserved: boolean;
+  model: string | null;
+  effort: 'low' | 'medium' | 'high' | null;
+  resume_mode: 'native' | 'snapshot_only';
+  archived_at: string;
 }
 
 export type DeliveryType =
@@ -214,6 +284,9 @@ export interface Mission {
   background: string;
   agentsMd: string;
   knowledge: KnowledgeLink[];
+  scheduler?: MissionSchedulerConfig;
+  recovery?: MissionRecoveryConfig;
+  schedulerStatus?: MissionSchedulerStatus;
   metaAgent?: MetaAgentSession;
   nodes: MuhoNode[];
   kanbanFields: KanbanField[];

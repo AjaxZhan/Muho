@@ -1,15 +1,22 @@
 import {
+  ArchivedSessionItem,
   AuditEvent,
+  CardAcceptanceType,
+  CardComplexity,
   DeliveryType,
   DiffFile,
   DiffLine,
+  GlobalModelProfile,
   HarnessClient,
   InboxItem,
   KanbanCard,
   KanbanField,
   KanbanStatus,
   Mission,
+  MissionRecoveryConfig,
+  MissionSchedulerConfig,
   MuhoNode,
+  NodeLifecycle,
   NodeStatus,
   QueuedMessage,
   ReconcileState,
@@ -75,13 +82,28 @@ interface RawDaemonSnapshot {
     status: string;
     background: string;
     knowledge: Array<{ name: string; location: string }>;
+    scheduler?: MissionSchedulerConfig;
+    recovery?: MissionRecoveryConfig;
     createdAt: number;
     updatedAt: number;
+  };
+  schedulerStatus?: {
+    dispatcherExists: boolean;
+    dispatcherStatus: string | null;
+    activeExecutionNodes: string[];
+    activeCount: number;
+    availableSlots: number;
+    readyTodoCards: unknown[];
+    blockedByDepsCards: unknown[];
   };
   nodes: Array<{
     id: string;
     parent: string | null;
     description: string;
+    node_role?: 'normal' | 'dispatcher' | 'review';
+    lifecycle?: NodeLifecycle;
+    interrupt_reason?: string | null;
+    auto_resume_attempts?: number;
     hc: { machine: string; space: string; tag: string; address: string | null };
     workspace: {
       path: string;
@@ -114,6 +136,14 @@ interface RawDaemonSnapshot {
       status: string;
       priority: 'P0' | 'P1' | 'P2';
       assignee_node: string | null;
+      complexity?: CardComplexity | null;
+      t_machine?: string | null;
+      t_workspace?: string | null;
+      depends_on?: string[];
+      acceptance_type?: CardAcceptanceType;
+      acceptance_criteria?: string | null;
+      lifecycle?: NodeLifecycle;
+      rework_count?: number;
       fields: Record<string, unknown>;
       artifacts: string[];
       version: number;
@@ -402,6 +432,10 @@ export function mapDaemonSnapshotToMission(
             config: n.agent.config,
           }
         : null,
+      nodeRole: n.node_role ?? 'normal',
+      lifecycle: n.lifecycle ?? 'normal',
+      interruptReason: n.interrupt_reason ?? null,
+      autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
       statusReason: n.hc_status_detail?.msg ?? prev?.statusReason,
       reconcileState: n.reconcile_state,
@@ -427,13 +461,21 @@ export function mapDaemonSnapshotToMission(
     return {
       id: c.id,
       title: c.title,
-      status: (['todo', 'running', 'review', 'done'].includes(c.status)
+      status: (['backlog', 'todo', 'running', 'review', 'done'].includes(c.status)
         ? c.status
         : 'todo') as KanbanStatus,
       priority: c.priority,
       assigneeNodeId: c.assignee_node,
       summary:
         fieldSummary || (c.artifacts.length > 0 ? `Artifacts: ${c.artifacts.join(', ')}` : ''),
+      complexity: c.complexity ?? null,
+      tMachine: c.t_machine ?? null,
+      tWorkspace: c.t_workspace ?? null,
+      dependsOn: c.depends_on ?? [],
+      acceptanceType: c.acceptance_type ?? 'dispatcher_quick',
+      acceptanceCriteria: c.acceptance_criteria ?? null,
+      lifecycle: c.lifecycle ?? 'ephemeral',
+      reworkCount: c.rework_count ?? 0,
       updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
       version: c.version,
       customValues: Object.fromEntries(
@@ -520,6 +562,27 @@ export function mapDaemonSnapshotToMission(
     background: snap.mission.background,
     agentsMd: snap.agentsMd,
     knowledge: snap.mission.knowledge ?? [],
+    scheduler: snap.mission.scheduler ?? {
+      enabled: false,
+      dispatcher_node: 'dispatcher',
+      max_concurrent_nodes: 3,
+      max_rework_rounds: 2,
+    },
+    recovery: snap.mission.recovery ?? {
+      auto_resume: false,
+      max_attempts: 3,
+    },
+    schedulerStatus: snap.schedulerStatus
+      ? {
+          dispatcherExists: snap.schedulerStatus.dispatcherExists,
+          dispatcherStatus: snap.schedulerStatus.dispatcherStatus,
+          activeExecutionNodes: snap.schedulerStatus.activeExecutionNodes,
+          activeCount: snap.schedulerStatus.activeCount,
+          availableSlots: snap.schedulerStatus.availableSlots,
+          readyTodoCount: snap.schedulerStatus.readyTodoCards.length,
+          blockedByDepsCount: snap.schedulerStatus.blockedByDepsCards.length,
+        }
+      : undefined,
     metaAgent: existing?.metaAgent,
     nodes,
     kanbanFields,
@@ -776,6 +839,13 @@ export const daemonApi = {
       status?: string;
       priority?: 'P0' | 'P1' | 'P2';
       assignee_node?: string | null;
+      complexity?: CardComplexity | null;
+      t_machine?: string | null;
+      t_workspace?: string | null;
+      depends_on?: string[];
+      acceptance_type?: CardAcceptanceType;
+      acceptance_criteria?: string | null;
+      lifecycle?: NodeLifecycle;
       fields?: Record<string, unknown>;
       version?: number;
     },
@@ -784,6 +854,127 @@ export const daemonApi = {
       method: 'POST',
       body: JSON.stringify(card),
     });
+  },
+
+  rejectKanbanCard(
+    missionId: string,
+    cardId: string,
+    feedback: string,
+  ): Promise<{ escalated: boolean; reworkCount: number; card: unknown }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards/${encodeURIComponent(cardId)}/reject`,
+      { method: 'POST', body: JSON.stringify({ feedback }) },
+    );
+  },
+
+  async updateMission(
+    missionId: string,
+    patch: {
+      name?: string;
+      status?: string;
+      background?: string;
+      knowledge?: Array<{ name: string; location: string }>;
+      scheduler?: Partial<MissionSchedulerConfig>;
+      recovery?: Partial<MissionRecoveryConfig>;
+      notify_nodes?: boolean;
+    },
+    existing?: Mission,
+  ): Promise<Mission> {
+    const snap = await daemonFetch<RawDaemonSnapshot>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+    return mapDaemonSnapshotToMission(snap, existing);
+  },
+
+  deleteMission(
+    missionId: string,
+    options?: { killTerminals?: boolean; archiveSessions?: boolean; purgeFiles?: boolean },
+  ): Promise<{ ok: boolean; deleted: string; trashPath: string | null }> {
+    const qs = new URLSearchParams({
+      kill_terminals: String(options?.killTerminals ?? true),
+      archive_sessions: String(options?.archiveSessions ?? true),
+      purge_files: String(options?.purgeFiles ?? false),
+    });
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}?${qs.toString()}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  listModels(): Promise<{ version: number; models: GlobalModelProfile[] }> {
+    return daemonFetch('/api/ui/models');
+  },
+
+  upsertModel(profile: GlobalModelProfile): Promise<{ version: number; models: GlobalModelProfile[] }> {
+    return daemonFetch('/api/ui/models', { method: 'POST', body: JSON.stringify(profile) });
+  },
+
+  deleteModel(modelId: string): Promise<{ ok: boolean; catalog: { version: number; models: GlobalModelProfile[] } }> {
+    return daemonFetch(`/api/ui/models/${encodeURIComponent(modelId)}`, { method: 'DELETE' });
+  },
+
+  getGlobalAgentsMd(): Promise<{ path: string; content: string }> {
+    return daemonFetch('/api/ui/global/agents-md');
+  },
+
+  saveGlobalAgentsMd(content: string): Promise<{ ok: boolean; sha256: string }> {
+    return daemonFetch('/api/ui/global/agents-md', {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  getGlobalSkill(): Promise<{ path: string; content: string }> {
+    return daemonFetch('/api/ui/global/skill');
+  },
+
+  saveGlobalSkill(content: string): Promise<{ ok: boolean; sha256: string }> {
+    return daemonFetch('/api/ui/global/skill', {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  getHarnesses(): Promise<{
+    harnesses: Array<{
+      client: HarnessClient;
+      resumeSyntax: string;
+      capabilities: Record<string, boolean>;
+      providerMode: string;
+    }>;
+    machines: DaemonMachineInfo[];
+    muhoHome: string;
+  }> {
+    return daemonFetch('/api/ui/harnesses');
+  },
+
+  tickScheduler(missionId: string): Promise<{ woke: boolean; skippedReason?: string }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/scheduler/tick`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  triggerRecovery(
+    missionId: string,
+    trigger: 'network.restored' | 'system.wake' | 'machine.reconnected' = 'network.restored',
+  ): Promise<{ resumedNodes: string[]; escalatedNodes: string[]; routedVia: string }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/recovery/trigger`, {
+      method: 'POST',
+      body: JSON.stringify({ trigger }),
+    });
+  },
+
+  listArchives(params?: { mission?: string; q?: string; client?: string }): Promise<{
+    archives: ArchivedSessionItem[];
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.mission) qs.set('mission', params.mission);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.client) qs.set('client', params.client);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return daemonFetch(`/api/ui/archives${suffix}`);
   },
 
   deleteKanbanCard(missionId: string, cardId: string): Promise<{ ok: boolean }> {

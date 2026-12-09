@@ -53,6 +53,21 @@ export function generateMissionYaml(mission: Mission): string {
     }
   }
 
+  if (mission.scheduler) {
+    lines.push('');
+    lines.push('scheduler:');
+    lines.push(`  enabled: ${mission.scheduler.enabled}`);
+    lines.push(`  dispatcher_node: ${mission.scheduler.dispatcher_node}`);
+    lines.push(`  max_concurrent_nodes: ${mission.scheduler.max_concurrent_nodes}`);
+    lines.push(`  max_rework_rounds: ${mission.scheduler.max_rework_rounds}`);
+  }
+  if (mission.recovery) {
+    lines.push('');
+    lines.push('recovery:');
+    lines.push(`  auto_resume: ${mission.recovery.auto_resume}`);
+    lines.push(`  max_attempts: ${mission.recovery.max_attempts}`);
+  }
+
   lines.push('');
   lines.push('# 扁平化跨机拓扑节点列表（通过 parent 构成森林，由 Muho Reconcile 与 hc-core 保持一致）');
   lines.push('nodes:');
@@ -111,6 +126,7 @@ export function generateKanbanSchemaYaml(mission: Mission): string {
     `mission_id: ${mission.id}`,
     'storage: 1-card-1-file  # cards/<CARD_ID>.yaml + SQLite 索引 + version 乐观锁',
     'columns:',
+    '  - { id: backlog, label: Backlog }',
     '  - { id: todo, label: Todo }',
     '  - { id: running, label: Running }',
     '  - { id: review, label: Review }',
@@ -140,6 +156,13 @@ export function generateKanbanCardYaml(card: KanbanCard): string {
     `status: ${card.status}`,
     `priority: ${card.priority}`,
     `assignee_node: ${card.assigneeNodeId ?? 'null'}`,
+    `complexity: ${card.complexity ?? 'null'}`,
+    `t_machine: ${card.tMachine ?? 'null'}`,
+    `t_workspace: ${card.tWorkspace ?? 'null'}`,
+    `depends_on: [${(card.dependsOn ?? []).join(', ')}]`,
+    `acceptance_type: ${card.acceptanceType ?? 'dispatcher_quick'}`,
+    ...(card.acceptanceCriteria ? [`acceptance_criteria: "${card.acceptanceCriteria}"`] : []),
+    `lifecycle: ${card.lifecycle ?? 'ephemeral'}`,
     `updated_at: "${card.updatedAt}"`,
     'summary: |',
     `  ${card.summary}`,

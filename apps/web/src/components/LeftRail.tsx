@@ -9,6 +9,7 @@ import {
   Sparkles,
   Pencil,
   Trash2,
+  Settings,
 } from 'lucide-react';
 import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -16,7 +17,7 @@ import { ThemePicker } from './ThemePicker';
 
 interface LeftRailProps {
   missions: Mission[];
-  activeView: 'overview' | 'console';
+  activeView: 'overview' | 'console' | 'settings';
   activeTab: ConsoleTab;
   activeMissionId: string;
   activePane: 'topology' | 'meta' | string;
@@ -27,8 +28,11 @@ interface LeftRailProps {
   onSelectMission: (missionId: string) => void;
   onSelectMeta: () => void;
   onSelectNode: (nodeId: string) => void;
+  onEditMission?: (missionId: string) => void;
+  onDeleteMission?: (missionId: string) => void;
   onEditNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
+  onOpenSettings: () => void;
   onOpenWizard: () => void;
   onOpenAgentGuide: () => void;
   onOpenCommandPalette: () => void;
@@ -73,8 +77,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectMission,
   onSelectMeta,
   onSelectNode,
+  onEditMission,
+  onDeleteMission,
   onEditNode,
   onDeleteNode,
+  onOpenSettings,
   onOpenWizard,
   onOpenAgentGuide,
   onOpenCommandPalette,
@@ -130,6 +137,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             direction="up"
             compact
           />
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="全局设置"
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'settings'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Settings className="h-[18px] w-[18px]" />
+          </button>
         </div>
       </aside>
     );
@@ -251,11 +270,43 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     </span>
 
                     {pendingCount > 0 ? (
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[11.5px] font-semibold text-amber-700 dark:text-amber-300">
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[11.5px] font-semibold text-amber-700 dark:text-amber-300 group-hover:hidden">
                         {pendingCount}
                       </span>
                     ) : (
-                      <span className="text-[12px] text-muted">{mission.nodes.length}</span>
+                      <span className="text-[12px] text-muted group-hover:hidden">{mission.nodes.length}</span>
+                    )}
+                    {(onEditMission || onDeleteMission) && (
+                      <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                        {onEditMission && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditMission(mission.id);
+                            }}
+                            title={`编辑 Mission ${mission.id}`}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </span>
+                        )}
+                        {onDeleteMission && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteMission(mission.id);
+                            }}
+                            title={`删除 Mission ${mission.id}`}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                      </span>
                     )}
                   </button>
 
@@ -342,14 +393,28 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         )}
       </div>
 
-      {/* Bottom Theme & Quick Create */}
+      {/* Bottom Settings, Theme & Quick Create (Orca-style bottom-left gear) */}
       <div className="flex items-center justify-between border-t border-hairline px-3 py-2.5">
-        <ThemePicker
-          theme={theme}
-          onChange={onChangeTheme}
-          align="left"
-          direction="up"
-        />
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="全局设置（模型目录 / Harness / 会话归档）"
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+              activeView === 'settings'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+          <ThemePicker
+            theme={theme}
+            onChange={onChangeTheme}
+            align="left"
+            direction="up"
+          />
+        </div>
         <button
           type="button"
           onClick={onOpenWizard}
