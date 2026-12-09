@@ -238,21 +238,22 @@ export class SessionArchiveService {
       if (options.dropWorktree) {
         const on = nodeRow.hcMachine !== 'local' ? nodeRow.hcMachine : undefined;
         const managedWtDir = join(nodeRow.workspacePath, '.muho-worktrees', missionId, nodeId);
-        await this.hc
+        const wtRes = await this.hc
           .machineExec({
             on,
             cwd: nodeRow.workspacePath,
             argv: ['git', 'worktree', 'remove', '--force', managedWtDir],
           })
-          .catch(() =>
-            this.hc
-              .machineExec({
-                on,
-                cwd: nodeRow.workspacePath,
-                argv: ['rm', '-rf', managedWtDir],
-              })
-              .catch(() => {}),
-          );
+          .catch(() => ({ code: 1, stdout: '', stderr: '' }));
+        if (wtRes.code !== 0) {
+          await this.hc
+            .machineExec({
+              on,
+              cwd: nodeRow.workspacePath,
+              argv: ['rm', '-rf', managedWtDir],
+            })
+            .catch(() => {});
+        }
         worktreePreserved = false;
       } else {
         worktreePreserved = true;
@@ -356,12 +357,70 @@ export class SessionArchiveService {
   }
 
   /**
+   * Migrates any previously archived sessions of a Mission into durable global
+   * `$MUHO_HOME/archives/` and marks `origin_mission_deleted = true` BEFORE
+   * the Mission directory is trashed or purged (ADR-0008).
+   */
+  migrateMissionArchivesBeforeDelete(
+    missionId: string,
+    options?: { worktreesPurged?: boolean },
+  ): void {
+    const existingRows = this.store.db
+      .select()
+      .from(schema.archivedSessions)
+      .where(eq(schema.archivedSessions.missionId, missionId))
+      .all();
+
+    if (existingRows.length === 0) return;
+
+    const globalDir = this.store.globalArchivesDir();
+    mkdirSync(globalDir, { recursive: true });
+
+    for (const row of existingRows) {
+      const arc = this.rowToArchive(row);
+      let nextMirrorPath = arc.mirror_path;
+      const resolvedMirror = this.resolveMirrorFilePath(arc);
+      if (resolvedMirror && existsSync(resolvedMirror)) {
+        const globalMirror = join(globalDir, `${arc.archive_id}.jsonl`);
+        if (resolvedMirror !== globalMirror) {
+          copyFileSync(resolvedMirror, globalMirror);
+        }
+        nextMirrorPath = globalMirror;
+      }
+
+      const nextWorktreePreserved =
+        options?.worktreesPurged && arc.isolation === 'git-worktree'
+          ? false
+          : arc.worktree_preserved;
+
+      const updatedRecord: ArchivedSession = {
+        ...arc,
+        origin_mission_deleted: true,
+        mirror_path: nextMirrorPath,
+        worktree_preserved: nextWorktreePreserved,
+      };
+
+      this.store.db
+        .update(schema.archivedSessions)
+        .set({
+          originMissionDeleted: true,
+          mirrorPath: nextMirrorPath,
+          worktreePreserved: nextWorktreePreserved,
+        })
+        .where(eq(schema.archivedSessions.archiveId, arc.archive_id))
+        .run();
+
+      writeAtomicFile(join(globalDir, `${arc.archive_id}.yaml`), stringify(updatedRecord));
+    }
+  }
+
+  /**
    * Archives all active Agent Nodes of a Mission into durable global `$MUHO_HOME/archives/`
    * immediately before Mission deletion (ADR-0007 D8 + ADR-0008).
    */
   async archiveMissionNodesBeforeDelete(
     missionId: string,
-    options?: { keepTerminals?: boolean },
+    options?: { keepTerminals?: boolean; dropWorktree?: boolean },
   ): Promise<ArchivedSession[]> {
     const nodeRows = this.store.listNodeRows(missionId);
     const archived: ArchivedSession[] = [];
@@ -372,6 +431,7 @@ export class SessionArchiveService {
           missionId,
           nodeId: n.id,
           keepTerminal: options?.keepTerminals,
+          dropWorktree: options?.dropWorktree,
           copyToGlobal: true,
           originMissionDeleted: true,
           actorNode: 'system:mission_delete',
@@ -381,12 +441,9 @@ export class SessionArchiveService {
         // Best-effort archive during mission deletion
       }
     }
-    // Also mark any previously archived sessions of this mission as origin_mission_deleted
-    this.store.db
-      .update(schema.archivedSessions)
-      .set({ originMissionDeleted: true })
-      .where(eq(schema.archivedSessions.missionId, missionId))
-      .run();
+    this.migrateMissionArchivesBeforeDelete(missionId, {
+      worktreesPurged: options?.dropWorktree,
+    });
 
     return archived;
   }

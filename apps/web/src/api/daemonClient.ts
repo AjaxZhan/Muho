@@ -1030,6 +1030,21 @@ export const daemonApi = {
     });
   },
 
+  getNodeWorktreeStatus(
+    missionId: string,
+    nodeId: string,
+  ): Promise<{
+    isWorktree: boolean;
+    dirty: boolean;
+    changedFilesCount: number;
+    sampleFiles: string[];
+    effectivePath?: string;
+  }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/worktree-status`,
+    );
+  },
+
   deleteArchive(archiveId: string): Promise<{ ok: boolean; deleted: string }> {
     return daemonFetch(`/api/ui/archives/${encodeURIComponent(archiveId)}`, {
       method: 'DELETE',

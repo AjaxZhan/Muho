@@ -526,11 +526,18 @@ export class MuhoDaemon {
       await next();
     };
 
-    app.use('/api/ui/*', uiGuard);
-    app.use('/api/missions/*', uiGuard);
-    app.use('/api/missions', uiGuard);
-    app.use('/api/health', uiGuard);
-    app.use('/api/auth/me', uiGuard);
+    app.use('/api/*', async (c, next) => {
+      const reqPath = c.req.path;
+      if (
+        reqPath === '/api/auth/bootstrap' ||
+        reqPath === '/api/ui/auth/bootstrap' ||
+        reqPath.startsWith('/api/agent/')
+      ) {
+        await next();
+        return;
+      }
+      return uiGuard(c, next);
+    });
 
     // 3) Node token auth guard for `/api/agent/*`
     app.use('/api/agent/*', async (c, next) => {
@@ -846,12 +853,33 @@ export class MuhoDaemon {
         const archiveSessions = c.req.query('archive_sessions') !== 'false';
         const purgeFiles = c.req.query('purge_files') === 'true';
 
-        // ADR-0007 D8 + ADR-0008: archive active Agent sessions into durable global storage before deletion
+        // Collect all git-worktree targets BEFORE archiving/removing nodes so `purge_files=true`
+        // cannot miss `.muho-worktrees/<missionId>` (ADR-0007 D8 + ADR-0008).
+        const worktreeTargets = new Set<string>();
+        if (purgeFiles) {
+          for (const n of this.store.listNodeRows(id)) {
+            if (n.isolation === 'git-worktree' && n.workspacePath) {
+              worktreeTargets.add(`${n.hcMachine}::${n.workspacePath}`);
+            }
+          }
+          for (const arc of this.archives.listArchives({ missionId: id })) {
+            if (arc.isolation === 'git-worktree' && arc.workspace_path) {
+              worktreeTargets.add(`${arc.machine}::${arc.workspace_path}`);
+            }
+          }
+        }
+
+        // ADR-0007 D8 + ADR-0008: archive active Agent sessions into durable global storage before deletion,
+        // and ALWAYS migrate pre-existing Mission archives to `$MUHO_HOME/archives/` with `origin_mission_deleted=true`.
         const archivedBeforeDelete = archiveSessions
           ? await this.archives.archiveMissionNodesBeforeDelete(id, {
               keepTerminals: !killTerminals,
+              dropWorktree: purgeFiles,
             })
           : [];
+        this.archives.migrateMissionArchivesBeforeDelete(id, {
+          worktreesPurged: purgeFiles,
+        });
 
         const liveTerms = await this.hc
           .terminalList({ all: true, labels: { 'muho.mission': id } })
@@ -883,12 +911,6 @@ export class MuhoDaemon {
 
         // If purging, clean up only Muho-managed `.muho-worktrees/<missionId>` (NEVER main repos)
         if (purgeFiles) {
-          const worktreeTargets = new Set<string>();
-          for (const n of this.store.listNodeRows(id)) {
-            if (n.isolation === 'git-worktree' && n.workspacePath) {
-              worktreeTargets.add(`${n.hcMachine}::${n.workspacePath}`);
-            }
-          }
           for (const key of worktreeTargets) {
             const [machine, repoPath] = key.split('::');
             const on = machine && machine !== 'local' ? machine : undefined;
@@ -898,6 +920,13 @@ export class MuhoDaemon {
                 on,
                 cwd: repoPath,
                 argv: ['rm', '-rf', wtMissionDir],
+              })
+              .catch(() => {});
+            await this.hc
+              .machineExec({
+                on,
+                cwd: repoPath,
+                argv: ['git', 'worktree', 'prune'],
               })
               .catch(() => {});
           }
@@ -1011,6 +1040,60 @@ export class MuhoDaemon {
         });
       });
 
+      // ADR-0008: Pre-check git uncommitted changes for git-worktree nodes before archiving
+      app.get(`${prefix}/missions/:id/nodes/:nid/worktree-status`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        if (nodeRow.isolation !== 'git-worktree') {
+          return c.json({
+            isWorktree: false,
+            dirty: false,
+            changedFilesCount: 0,
+            sampleFiles: [],
+          });
+        }
+        const cwd =
+          nodeRow.hcMachine === 'local'
+            ? this.resolveLocalWorkspacePath(
+                nodeRow.effectiveWorkspacePath || nodeRow.workspacePath,
+              )
+            : nodeRow.effectiveWorkspacePath || nodeRow.workspacePath;
+        const on = nodeRow.hcMachine !== 'local' ? nodeRow.hcMachine : undefined;
+        try {
+          const res = await this.hc.machineExec({
+            on,
+            cwd,
+            argv: ['git', 'status', '--porcelain'],
+          });
+          const decodedStdout = res.stdout
+            ? Buffer.from(res.stdout, 'base64').toString('utf8')
+            : '';
+          const lines = decodedStdout
+            .split('\n')
+            .map((l) => l.trimEnd())
+            .filter(Boolean);
+          return c.json({
+            isWorktree: true,
+            dirty: lines.length > 0,
+            changedFilesCount: lines.length,
+            sampleFiles: lines.slice(0, 5),
+            effectivePath: cwd,
+          });
+        } catch {
+          return c.json({
+            isWorktree: true,
+            dirty: false,
+            changedFilesCount: 0,
+            sampleFiles: [],
+            effectivePath: cwd,
+          });
+        }
+      });
+
       // ADR-0008: Session-Centric Archiving & Cross-Harness Restore endpoints
       app.post(`${prefix}/missions/:id/nodes/:nid/archive`, async (c) => {
         const id = c.req.param('id');
@@ -1108,46 +1191,77 @@ export class MuhoDaemon {
             actorNode: 'user:web',
           });
 
+          const targetYaml = this.store.readMissionYaml(plan.targetMissionId);
+          if (targetYaml.nodes.length >= this.maxNodesPerMission) {
+            return c.json(
+              {
+                error: {
+                  kind: 'rate_limited',
+                  message: `Mission "${plan.targetMissionId}" reached max_nodes_per_mission (${this.maxNodesPerMission})`,
+                },
+              },
+              429,
+            );
+          }
+          if (computeTreeDepth(targetYaml.nodes, plan.node.parent) > this.maxTreeDepth) {
+            return c.json(
+              {
+                error: {
+                  kind: 'invalid_params',
+                  message: `Restoring node "${plan.node.id}" exceeds max_tree_depth (${this.maxTreeDepth})`,
+                },
+              },
+              400,
+            );
+          }
+
           this.store.addNodeToMission(plan.targetMissionId, plan.node);
           let launchedArgv: string[] = [];
-          const herdrSpaceByName = await this.getHerdrSpaceMap();
-          const rec = await reconcileMission({
-            missionId: plan.targetMissionId,
-            desiredNodes: this.store.readMissionYaml(plan.targetMissionId).nodes,
-            hc: this.hc,
-            effectiveWorkspaces: {
-              [plan.node.id]:
-                plan.node.hc.machine === 'local'
-                  ? this.resolveLocalWorkspacePath(plan.node.workspace.path)
-                  : plan.node.workspace.path,
-            },
-            herdrSpaceByName,
-            resolveLaunch: async (ctx) => {
-              if (
-                ctx.node.id === plan.node.id &&
-                plan.restoreMode === 'native' &&
-                plan.resumeSessionArg
-              ) {
-                const spec = await this.buildLaunchForNode({
-                  ...ctx,
-                  action: 'resume',
-                  node: {
-                    ...ctx.node,
-                    agent: ctx.node.agent
-                      ? { ...ctx.node.agent, session_id: plan.resumeSessionArg }
-                      : null,
-                  },
-                });
-                launchedArgv = spec.argv ?? [];
+          let rec: Awaited<ReturnType<typeof reconcileMission>>;
+          try {
+            const herdrSpaceByName = await this.getHerdrSpaceMap();
+            rec = await reconcileMission({
+              missionId: plan.targetMissionId,
+              desiredNodes: this.store.readMissionYaml(plan.targetMissionId).nodes,
+              hc: this.hc,
+              effectiveWorkspaces: {
+                [plan.node.id]:
+                  plan.node.hc.machine === 'local'
+                    ? this.resolveLocalWorkspacePath(plan.node.workspace.path)
+                    : plan.node.workspace.path,
+              },
+              herdrSpaceByName,
+              resolveLaunch: async (ctx) => {
+                if (
+                  ctx.node.id === plan.node.id &&
+                  plan.restoreMode === 'native' &&
+                  plan.resumeSessionArg
+                ) {
+                  const spec = await this.buildLaunchForNode({
+                    ...ctx,
+                    action: 'resume',
+                    node: {
+                      ...ctx.node,
+                      agent: ctx.node.agent
+                        ? { ...ctx.node.agent, session_id: plan.resumeSessionArg }
+                        : null,
+                    },
+                  });
+                  launchedArgv = spec.argv ?? [];
+                  return spec;
+                }
+                const spec = await this.buildLaunchForNode(ctx);
+                if (ctx.node.id === plan.node.id) {
+                  launchedArgv = spec.argv ?? [];
+                }
                 return spec;
-              }
-              const spec = await this.buildLaunchForNode(ctx);
-              if (ctx.node.id === plan.node.id) {
-                launchedArgv = spec.argv ?? [];
-              }
-              return spec;
-            },
-          });
+              },
+            });
+          } catch (spawnErr) {
+            // Roll back mission.yaml & SQLite node entry if reconcile/spawn fails
+            this.store.removeNodeFromMission(plan.targetMissionId, plan.node.id);
+            throw spawnErr;
+          }
 
           const spawned = rec.applied.find((a) => a.nodeId === plan.node.id);
           if (spawned) {
@@ -1266,17 +1380,26 @@ export class MuhoDaemon {
         }
         if (!dryRun) {
           for (const node of missionFile.nodes) {
-            if (node.workspace.isolation === 'git-worktree' && !effectiveWorkspaces[node.id]) {
+            const expectedWtSegment = join('.muho-worktrees', id, node.id);
+            const currentEff = effectiveWorkspaces[node.id];
+            const needsWorktree =
+              node.workspace.isolation === 'git-worktree' &&
+              !currentEff?.includes(expectedWtSegment);
+            if (needsWorktree) {
+              const repoPath =
+                node.hc.machine === 'local'
+                  ? this.resolveLocalWorkspacePath(node.workspace.path)
+                  : node.workspace.path;
               try {
                 effectiveWorkspaces[node.id] = await ensureNodeWorktree({
                   hc: this.hc,
                   machine: node.hc.machine,
-                  repoPath: node.workspace.path,
+                  repoPath,
                   missionId: id,
                   nodeId: node.id,
                 });
               } catch {
-                effectiveWorkspaces[node.id] = node.workspace.path;
+                effectiveWorkspaces[node.id] = repoPath;
               }
             }
           }
@@ -1489,17 +1612,26 @@ export class MuhoDaemon {
                 effectiveWorkspaces[nr.id] = nr.effectiveWorkspacePath;
               }
             }
-            if (node.workspace.isolation === 'git-worktree' && !effectiveWorkspaces[node.id]) {
+            const expectedWtSegment = join('.muho-worktrees', id, node.id);
+            const currentEff = effectiveWorkspaces[node.id];
+            if (
+              node.workspace.isolation === 'git-worktree' &&
+              !currentEff?.includes(expectedWtSegment)
+            ) {
+              const repoPath =
+                node.hc.machine === 'local'
+                  ? this.resolveLocalWorkspacePath(node.workspace.path)
+                  : node.workspace.path;
               try {
                 effectiveWorkspaces[node.id] = await ensureNodeWorktree({
                   hc: this.hc,
                   machine: node.hc.machine,
-                  repoPath: node.workspace.path,
+                  repoPath,
                   missionId: id,
                   nodeId: node.id,
                 });
               } catch {
-                effectiveWorkspaces[node.id] = node.workspace.path;
+                effectiveWorkspaces[node.id] = repoPath;
               }
             }
 
@@ -2915,7 +3047,7 @@ export class MuhoDaemon {
 
     app.post('/api/agent/node/archive', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
-      const body = (await c.req.json()) as {
+      const body = (await c.req.json().catch(() => ({}))) as {
         target_node_id?: string;
         title?: string;
         summary?: string;

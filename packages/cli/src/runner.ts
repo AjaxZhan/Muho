@@ -84,7 +84,7 @@ const VALUE_FLAGS = new Set([
   'tags',
 ]);
 
-const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact']);
+const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
 
 export function parseArgv(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -131,6 +131,7 @@ function strFlag(flags: ParsedArgs['flags'], ...names: string[]): string | undef
   for (const n of names) {
     const v = flags[n];
     if (typeof v === 'string') return v;
+    if (Array.isArray(v) && v.length > 0) return v[v.length - 1];
   }
   return undefined;
 }
@@ -588,13 +589,17 @@ Group B (Operator & Managed Node):
 
       if (sub === 'archive') {
         const nodeId = parsed.positionals[2];
-        const rawTags = [
-          ...(strFlag(parsed.flags, 'tags') ?? '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-          ...(strFlag(parsed.flags, 'tag') ? [strFlag(parsed.flags, 'tag') as string] : []),
-        ];
+        const rawTags = Array.from(
+          new Set([
+            ...(strFlag(parsed.flags, 'tags') ?? '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+            ...listFlag(parsed.flags, 'tag')
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ]),
+        );
         const body = {
           ...(nodeId ? { target_node_id: nodeId } : {}),
           ...(strFlag(parsed.flags, 'title') ? { title: strFlag(parsed.flags, 'title') } : {}),
@@ -621,7 +626,7 @@ Group B (Operator & Managed Node):
           emitError(
             io,
             'invalid_args',
-            'Usage: muho node archive <node_id> [-m <id>] [--title <t>] [--summary <s>] [--tags a,b] [--drop-worktree]',
+            'Usage: muho node archive <node_id> [-m <id>] [--title <t>] [--summary <s>] [--tag <t>]... [--tags a,b] [--drop-worktree]',
           );
           return CLI_EXIT_CODES.INVALID_ARGS;
         }

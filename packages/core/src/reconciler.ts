@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
 import type { NodeConfig, ReconcileState } from '@muho/shared';
-import { CodexAdapter, TerminalAdapter } from './harnesses/index.ts';
+import { getHarnessAdapter, TerminalAdapter } from './harnesses/index.ts';
 
 export interface ReconcileEntry {
   nodeId: string;
@@ -326,7 +326,7 @@ function defaultResolveLaunch(ctx: {
   action: 'spawn' | 'resume';
   effectiveWorkspacePath: string;
 }): ReconcileLaunchSpec {
-  const adapter = ctx.node.agent?.client === 'codex' ? new CodexAdapter() : new TerminalAdapter();
+  const adapter = ctx.node.agent ? getHarnessAdapter(ctx.node.agent.client) : new TerminalAdapter();
   const launchCtx = {
     missionId: ctx.missionId,
     node: ctx.node,

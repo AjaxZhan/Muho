@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Archive, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Archive, CheckCircle2, X } from 'lucide-react';
+import { daemonApi } from '../api/daemonClient';
 import { MuhoNode } from '../types/muho';
 
 export interface ArchiveNodePayload {
@@ -27,8 +28,37 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
   const [tagsRaw, setTagsRaw] = useState('');
   const [dropWorktree, setDropWorktree] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [wtStatus, setWtStatus] = useState<{
+    checked: boolean;
+    dirty: boolean;
+    changedFilesCount: number;
+    sampleFiles: string[];
+  }>({ checked: false, dirty: false, changedFilesCount: 0, sampleFiles: [] });
 
   const isWorktree = node.workspace.isolation === 'git-worktree';
+
+  useEffect(() => {
+    if (!isWorktree) return;
+    let active = true;
+    daemonApi
+      .getNodeWorktreeStatus(missionId, node.id)
+      .then((res) => {
+        if (!active) return;
+        setWtStatus({
+          checked: true,
+          dirty: Boolean(res.dirty),
+          changedFilesCount: res.changedFilesCount ?? 0,
+          sampleFiles: res.sampleFiles ?? [],
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setWtStatus({ checked: false, dirty: false, changedFilesCount: 0, sampleFiles: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [isWorktree, missionId, node.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,20 +151,44 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
           </div>
 
           {isWorktree ? (
-            <label className="flex items-start gap-2.5 rounded-lg border border-hairline bg-canvas/40 p-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={dropWorktree}
-                onChange={(e) => setDropWorktree(e.target.checked)}
-                className="mt-0.5"
-              />
-              <div>
-                <div className="font-medium text-primary">同时清理临时 git-worktree 目录</div>
-                <div className="text-[11.5px] text-muted">
-                  默认保留 worktree 以支持原目录原生 Resume；清理后下次恢复将自动切回主仓库并走镜像摘要降级恢复
+            <div className="space-y-2">
+              {wtStatus.checked ? (
+                wtStatus.dirty ? (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-[12px] text-amber-200">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
+                    <div className="space-y-1">
+                      <div className="font-medium">
+                        检测到 {wtStatus.changedFilesCount} 处未提交改动，建议保留 worktree
+                      </div>
+                      {wtStatus.sampleFiles.length > 0 ? (
+                        <div className="font-mono-code text-[11px] opacity-85 truncate">
+                          {wtStatus.sampleFiles.join(' · ')}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[12px] text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>工作树干净（无未提交改动），可按需保留或安全清理临时 worktree</span>
+                  </div>
+                )
+              ) : null}
+              <label className="flex items-start gap-2.5 rounded-lg border border-hairline bg-canvas/40 p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dropWorktree}
+                  onChange={(e) => setDropWorktree(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-medium text-primary">同时清理临时 git-worktree 目录</div>
+                  <div className="text-[11.5px] text-muted">
+                    默认保留 worktree 以支持原目录原生 Resume；清理后下次恢复将自动切回主仓库并走镜像摘要降级恢复
+                  </div>
                 </div>
-              </div>
-            </label>
+              </label>
+            </div>
           ) : (
             <div className="text-[11.5px] text-muted">
               普通工作目录文件不会被删除，仅关闭终端并释放活跃节点。

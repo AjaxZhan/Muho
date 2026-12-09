@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import { MissionFileSchema } from '@muho/shared';
-import { getHarnessAdapter, MuhoDaemon } from '../src/index.ts';
+import {
+  buildThinClientScript,
+  getHarnessAdapter,
+  MuhoDaemon,
+  reconcileMission,
+} from '../src/index.ts';
 
 const tmpDirs: string[] = [];
 const daemons: MuhoDaemon[] = [];
@@ -398,5 +404,375 @@ describe('ADR-0008: Session-Centric Archiving & Multi-Harness Native Resume', ()
     expect(revived.node.id).toBe('revived_lead');
     expect(revived.node.missionId).toBe('m-dest');
     expect(revived.restoreMode).toBe('native');
+  });
+
+  test('QA regressions: /api/* auth guard, pre-existing archive migration on Mission delete, empty agent archive body, thin-client tags, and reconciler default launch', async () => {
+    const muhoHome = makeTmpDir();
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome, hc, port: 0, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const opHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        schema_version: 1,
+        mission: { id: 'sec-m', name: 'Security & Migration' },
+        nodes: [
+          {
+            id: 'lead',
+            description: 'Lead',
+            parent: null,
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: '/tmp', isolation: 'none' },
+            agent: { client: 'codex', role: 'Lead' },
+          },
+          {
+            id: 'pre_arc',
+            description: 'Archived before delete',
+            parent: 'lead',
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: '/tmp', isolation: 'none' },
+            agent: { client: 'claude', role: 'Helper' },
+          },
+        ],
+      }),
+    );
+
+    const nodeToken = daemon.auth.issueNodeToken('sec-m', 'lead');
+    const nodeHeaders = {
+      Authorization: `Bearer ${nodeToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Blocker #1: /api/* aliases MUST reject unauthenticated (401) and Node-token (403) requests
+    const protectedEndpoints: Array<[string, string]> = [
+      ['GET', '/api/archives'],
+      ['GET', '/api/models'],
+      ['GET', '/api/global/agents-md'],
+      ['GET', '/api/harnesses'],
+      ['GET', '/api/fs/dirs'],
+      ['POST', '/api/auth/bootstrap-code'],
+    ];
+    for (const [method, path] of protectedEndpoints) {
+      const noAuth = await fetch(`${info.url}${path}`, { method });
+      expect(noAuth.status).toBe(401);
+      const asNode = await fetch(`${info.url}${path}`, { method, headers: nodeHeaders });
+      expect(asNode.status).toBe(403);
+    }
+
+    // Major #2: pre-existing archived session retains transcript turns after origin Mission delete
+    // (both with archive_sessions=true&purge_files=true and with archive_sessions=false)
+    daemon.store.patchNodeRuntime('sec-m', 'pre_arc', { sessionId: 'sess-pre-1' });
+    const mirrorDir = join(daemon.store.missionRoot('sec-m'), 'sessions');
+    mkdirSync(mirrorDir, { recursive: true });
+    writeFileSync(
+      join(mirrorDir, 'sess-pre-1.jsonl'),
+      `${JSON.stringify({ role: 'user', text: 'Draft outline' })}\n${JSON.stringify({ role: 'assistant', text: 'Done outline' })}\n`,
+      'utf8',
+    );
+    const arcRes = await fetch(`${info.url}/api/ui/missions/sec-m/nodes/pre_arc/archive`, {
+      method: 'POST',
+      headers: opHeaders,
+      body: JSON.stringify({ title: 'Pre-archived session' }),
+    });
+    expect(arcRes.status).toBe(201);
+    const { archive: preArc } = (await arcRes.json()) as { archive: { archive_id: string } };
+
+    // Delete Mission with archive_sessions=false & purge_files=true -> pre-existing archive MUST migrate & survive!
+    const delNoArc = await fetch(
+      `${info.url}/api/ui/missions/sec-m?archive_sessions=false&purge_files=true`,
+      { method: 'DELETE', headers: opHeaders },
+    );
+    expect(delNoArc.status).toBe(200);
+
+    const showAfterDelete = await fetch(
+      `${info.url}/api/ui/archives/${preArc.archive_id}?tail=10`,
+      {
+        headers: opHeaders,
+      },
+    );
+    expect(showAfterDelete.status).toBe(200);
+    const showData = (await showAfterDelete.json()) as {
+      archive: { origin_mission_deleted: boolean };
+      turns: Array<{ text: string }>;
+    };
+    expect(showData.archive.origin_mission_deleted).toBe(true);
+    expect(showData.turns.length).toBe(2);
+
+    // Minor #8: POST /api/agent/node/archive with empty body MUST NOT throw 500
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        schema_version: 1,
+        mission: { id: 'empty-body-m', name: 'Empty Body' },
+        nodes: [
+          {
+            id: 'solo',
+            description: 'Solo',
+            parent: null,
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: '/tmp', isolation: 'none' },
+            agent: { client: 'agy', role: 'Solo' },
+          },
+        ],
+      }),
+    );
+    const soloToken = daemon.auth.issueNodeToken('empty-body-m', 'solo');
+    const emptyBodyRes = await fetch(`${info.url}/api/agent/node/archive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${soloToken}` },
+    });
+    expect(emptyBodyRes.status).toBe(201);
+
+    // Minor #9: Thin client passes POSIX `sh -n`, documents `node archive`, and parses `--tag`/`--tags` live
+    const thinPath = join(muhoHome, 'muho-thin.sh');
+    writeFileSync(thinPath, buildThinClientScript(), { mode: 0o755 });
+    execFileSync('sh', ['-n', thinPath]);
+    const helpOut = execFileSync('sh', [thinPath, '--help'], {
+      encoding: 'utf8',
+      env: { ...process.env, MUHO_NODE_TOKEN: soloToken },
+    });
+    expect(helpOut).toContain('node archive');
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        schema_version: 1,
+        mission: { id: 'thin-tags-m', name: 'Thin Tags' },
+        nodes: [
+          {
+            id: 'thin_n',
+            description: 'Thin Node',
+            parent: null,
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: '/tmp', isolation: 'none' },
+            agent: { client: 'codex', role: 'Thin' },
+          },
+        ],
+      }),
+    );
+    const thinToken = daemon.auth.issueNodeToken('thin-tags-m', 'thin_n');
+    const proc = Bun.spawn(
+      [
+        'sh',
+        thinPath,
+        'node',
+        'archive',
+        '--title',
+        'Thin Tagged',
+        '--tag',
+        'alpha',
+        '--tag',
+        'beta',
+        '--tags',
+        'gamma,delta',
+      ],
+      {
+        env: {
+          ...process.env,
+          MUHO_HUB_URL: info.url,
+          MUHO_NODE_TOKEN: thinToken,
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    );
+    const thinArcOut = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    const thinArcJson = JSON.parse(thinArcOut) as { archive: { tags: string[] } };
+    expect(thinArcJson.archive.tags).toEqual(['alpha', 'beta', 'gamma', 'delta']);
+
+    // Minor #11: reconciler defaultResolveLaunch supports claude/agy/pi adapters
+    const recHc = new MockHcClient();
+    const recRes = await reconcileMission({
+      missionId: 'rec-harnesses',
+      hc: recHc,
+      desiredNodes: [
+        {
+          id: 'n_claude',
+          description: '',
+          parent: null,
+          hc: { machine: 'local', space: 'main', tag: 'n', address: null },
+          workspace: { path: '/tmp', isolation: 'none' },
+          agent: { client: 'claude', session_id: null, role: 'C' },
+        },
+        {
+          id: 'n_agy',
+          description: '',
+          parent: null,
+          hc: { machine: 'local', space: 'main', tag: 'n', address: null },
+          workspace: { path: '/tmp', isolation: 'none' },
+          agent: { client: 'agy', session_id: null, role: 'A' },
+        },
+      ],
+    });
+    expect(recRes.applied.length).toBe(2);
+    const terms = await recHc.terminalList({ all: true });
+    expect(terms.some((t) => t.argv?.[0] === 'claude')).toBe(true);
+    expect(terms.some((t) => t.argv?.[0] === 'agy')).toBe(true);
+  });
+
+  test('QA regressions: git-worktree provisioning on reconcile, worktree-status dirty check, non-zero dropWorktree fallback, purge_files worktree cleanup, and restore rollback', async () => {
+    const muhoHome = makeTmpDir('muho-adr8-wt-');
+    const repoDir = realpathSync(makeTmpDir('muho-adr8-repo-'));
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'qa@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'QA'], { cwd: repoDir });
+    writeFileSync(join(repoDir, 'README.md'), '# hello\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    const hc = new MockHcClient();
+    // Run real local commands for git/rm in machineExec (base64 stdout/stderr matching hc 0.1.23)
+    hc.machineExec = async (opts) => {
+      const argv = opts.argv ?? [];
+      try {
+        const stdout = execFileSync(argv[0], argv.slice(1), {
+          cwd: opts.cwd ?? repoDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from(stdout, 'utf8').toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        };
+      } catch (err) {
+        const e = err as { status?: number; stdout?: string; stderr?: string };
+        return {
+          code: e.status ?? 1,
+          signal: null,
+          stdout: Buffer.from(String(e.stdout ?? ''), 'utf8').toString('base64'),
+          stderr: Buffer.from(String(e.stderr ?? ''), 'utf8').toString('base64'),
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        };
+      }
+    };
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      port: 0,
+      enableBackgroundLoops: false,
+      maxNodesPerMission: 3,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Major #4: Reconcile MUST provision `.muho-worktrees/<mission>/<node>` even when syncNodesToDb set default effectiveWorkspacePath
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        schema_version: 1,
+        mission: { id: 'wt-qa', name: 'Worktree QA' },
+        nodes: [
+          {
+            id: 'wt_node',
+            description: 'Worktree Worker',
+            parent: null,
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: repoDir, isolation: 'git-worktree' },
+            agent: { client: 'codex', role: 'Worker' },
+          },
+        ],
+      }),
+    );
+
+    const recRes = await fetch(`${info.url}/api/ui/missions/wt-qa/reconcile`, {
+      method: 'POST',
+      headers,
+    });
+    expect(recRes.status).toBe(200);
+    const expectedWtPath = join(repoDir, '.muho-worktrees', 'wt-qa', 'wt_node');
+    expect(existsSync(expectedWtPath)).toBe(true);
+    expect(daemon.store.getNodeRow('wt-qa', 'wt_node')?.effectiveWorkspacePath).toBe(
+      expectedWtPath,
+    );
+
+    // Minor #10: worktree-status reports clean, then dirty after uncommitted file creation
+    const cleanSt = await (
+      await fetch(`${info.url}/api/ui/missions/wt-qa/nodes/wt_node/worktree-status`, { headers })
+    ).json();
+    expect((cleanSt as { dirty: boolean }).dirty).toBe(false);
+
+    writeFileSync(join(expectedWtPath, 'dirty.txt'), 'uncommitted\n', 'utf8');
+    const dirtySt = await (
+      await fetch(`${info.url}/api/ui/missions/wt-qa/nodes/wt_node/worktree-status`, { headers })
+    ).json();
+    expect((dirtySt as { dirty: boolean; changedFilesCount: number }).dirty).toBe(true);
+    expect((dirtySt as { changedFilesCount: number }).changedFilesCount).toBe(1);
+
+    // Major #3: DELETE mission?archive_sessions=true&purge_files=true MUST remove `.muho-worktrees/wt-qa`,
+    // keep main repo intact, and record `worktree_preserved: false`!
+    const delRes = await fetch(
+      `${info.url}/api/ui/missions/wt-qa?archive_sessions=true&purge_files=true`,
+      { method: 'DELETE', headers },
+    );
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { archivedSessions: string[] };
+    expect(delBody.archivedSessions.length).toBe(1);
+    expect(existsSync(join(repoDir, '.muho-worktrees', 'wt-qa'))).toBe(false);
+    expect(existsSync(join(repoDir, 'README.md'))).toBe(true);
+    const archivedWt = daemon.archives.getArchive(delBody.archivedSessions[0]);
+    expect(archivedWt?.worktree_preserved).toBe(false);
+
+    // Minor #6: dropWorktree fallback to `rm -rf` when `git worktree remove` returns non-zero exit code
+    const bogusWtDir = join(repoDir, '.muho-worktrees', 'wt-fallback', 'w1');
+    mkdirSync(bogusWtDir, { recursive: true });
+    writeFileSync(join(bogusWtDir, 'temp.txt'), 'x', 'utf8');
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        schema_version: 1,
+        mission: { id: 'wt-fallback', name: 'Worktree Fallback' },
+        nodes: [
+          {
+            id: 'w1',
+            description: 'Non-registered wt dir',
+            parent: null,
+            hc: { machine: 'local', space: 'main', tag: 'n' },
+            workspace: { path: repoDir, isolation: 'git-worktree' },
+            agent: { client: 'codex', role: 'W' },
+          },
+        ],
+      }),
+    );
+    const fbArc = await fetch(`${info.url}/api/ui/missions/wt-fallback/nodes/w1/archive`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ drop_worktree: true }),
+    });
+    expect(fbArc.status).toBe(201);
+    expect(existsSync(bogusWtDir)).toBe(false);
+
+    // Minor #7: restoreArchive rolls back mission.yaml if spawn fails
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async () => {
+      throw new Error('simulated spawn failure');
+    };
+    const failRestore = await fetch(
+      `${info.url}/api/ui/archives/${delBody.archivedSessions[0]}/restore`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ mission_id: 'wt-fallback', node_id: 'should_rollback' }),
+      },
+    );
+    expect(failRestore.status).toBe(400);
+    expect(daemon.store.getNodeRow('wt-fallback', 'should_rollback')).toBeUndefined();
+    expect(
+      daemon.store.readMissionYaml('wt-fallback').nodes.some((n) => n.id === 'should_rollback'),
+    ).toBe(false);
+    hc.terminalRun = origRun;
   });
 });

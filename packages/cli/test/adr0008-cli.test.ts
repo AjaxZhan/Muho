@@ -64,7 +64,7 @@ describe('@muho/cli ADR-0008 commands: node archive & archive ls/show/restore/rm
       ).toBe(CLI_EXIT_CODES.OK);
       daemon.store.patchNodeRuntime('beta', 'temp_doc', { sessionId: 'claude-sess-99' });
 
-      // Archive via CLI
+      // Archive via CLI with repeated `--tag` flags + `--tags` (QA Major #5 regression)
       const arc = await execCli(
         [
           'node',
@@ -76,6 +76,10 @@ describe('@muho/cli ADR-0008 commands: node archive & archive ls/show/restore/rm
           'Proposal Doc',
           '--summary',
           'Draft complete',
+          '--tag',
+          'alpha',
+          '--tag',
+          'beta',
           '--tags',
           'doc,temp',
           '--json',
@@ -83,7 +87,10 @@ describe('@muho/cli ADR-0008 commands: node archive & archive ls/show/restore/rm
         { cwd: muhoHome, env },
       );
       expect(arc.code).toBe(CLI_EXIT_CODES.OK);
-      const { archive } = JSON.parse(arc.stdout) as { archive: { archive_id: string } };
+      const { archive } = JSON.parse(arc.stdout) as {
+        archive: { archive_id: string; tags: string[] };
+      };
+      expect(archive.tags).toEqual(['doc', 'temp', 'alpha', 'beta']);
 
       // List & show
       const ls = await execCli(['archive', 'ls', '--all', '--q', 'Proposal', '--json'], {
