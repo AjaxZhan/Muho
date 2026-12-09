@@ -194,6 +194,21 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [injectedHint, setInjectedHint] = useState(false);
+  const [opTabMenu, setOpTabMenu] = useState<{ opId: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!opTabMenu) return;
+    const dismiss = () => setOpTabMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpTabMenu(null);
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [opTabMenu]);
 
   // New session form state
   const [newTitle, setNewTitle] = useState('');
@@ -328,7 +343,12 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   setShowCreateForm(false);
                   onSelectOperator(op.id);
                 }}
-                title={`${op.title} · ${meta.label} (${op.hcStatus})`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setOpTabMenu({ opId: op.id, x: e.clientX, y: e.clientY });
+                }}
+                title={`${op.title} · ${meta.label} (${op.hcStatus}) — 右键打开操作菜单`}
                 className={`group inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
@@ -408,6 +428,64 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
       </div>
 
       {/* Inline Create New Operator Session Panel */}
+      {opTabMenu && (() => {
+        const targetOp = operators.find((o) => o.id === opTabMenu.opId);
+        if (!targetOp) return null;
+        return (
+          <div
+            style={{
+              left: Math.min(opTabMenu.x, window.innerWidth - 224),
+              top: Math.min(opTabMenu.y, window.innerHeight - 150),
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="fixed z-50 w-52 rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px] select-none"
+          >
+            <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted truncate border-b border-hairline mb-1">
+              {targetOp.title}
+            </div>
+            <button
+              type="button"
+              disabled={restartingId === targetOp.id}
+              onClick={() => {
+                setOpTabMenu(null);
+                void handleRestart(targetOp.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw
+                className={`h-3.5 w-3.5 text-emerald-500 ${restartingId === targetOp.id ? 'animate-spin' : ''}`}
+              />
+              <span>重启终端并重载环境</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpTabMenu(null);
+                onSelectOperator(targetOp.id);
+                setShowCreateForm(false);
+                setShowConfigForm(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>配置 Harness / 模型</span>
+            </button>
+            <div className="my-1 h-px bg-[var(--border-hairline)]" />
+            <button
+              type="button"
+              onClick={() => {
+                setOpTabMenu(null);
+                void onDeleteOperator(targetOp.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>关闭并移除会话</span>
+            </button>
+          </div>
+        );
+      })()}
+
       {showCreateForm && (
         <form
           onSubmit={handleSubmitCreate}

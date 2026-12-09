@@ -29,6 +29,7 @@ import {
   Bot,
   Pencil,
   Trash2,
+  PowerOff,
 } from 'lucide-react';
 import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -589,7 +590,22 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
+  const [tabMenu, setTabMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const draggingRef = useRef(false);
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    const dismiss = () => setTabMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabMenu(null);
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [tabMenu]);
 
   const nodeMap = useMemo(
     () => new Map(mission.nodes.map((n) => [n.id, n])),
@@ -670,7 +686,12 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 <div
                   key={nodeId}
                   onClick={() => onOpenNodeTab(nodeId)}
-                  title={`${node.id} · ${node.hc.machine} (${node.status})`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
+                  }}
+                  title={`${node.id} · ${node.hc.machine} (${node.status}) — 右键打开操作菜单`}
                   className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
@@ -734,6 +755,88 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Custom Node Tab Right-Click Context Menu (replaces WebView native Reload menu) */}
+        {tabMenu && (() => {
+          const targetNode = nodeMap.get(tabMenu.nodeId);
+          if (!targetNode) return null;
+          const isRestarting = Boolean(restartingNodeIds?.has(targetNode.id));
+          return (
+            <div
+              style={{
+                left: Math.min(tabMenu.x, window.innerWidth - 236),
+                top: Math.min(tabMenu.y, window.innerHeight - 180),
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="fixed z-50 w-56 rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px] select-none"
+            >
+              <div className="px-2.5 py-1 text-[10.5px] font-mono-code text-muted truncate border-b border-hairline mb-1">
+                {targetNode.id} · {targetNode.hc.machine}
+              </div>
+              {liveMode && onRestartNode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isRestarting}
+                    onClick={() => {
+                      setTabMenu(null);
+                      onRestartNode(targetNode.id, { fresh: false });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCcw
+                      className={`h-3.5 w-3.5 text-emerald-500 ${isRestarting ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {isRestarting
+                        ? '重启中…'
+                        : targetNode.agent
+                          ? '重启终端并重载环境'
+                          : '重启终端 (PTY)'}
+                    </span>
+                  </button>
+                  {targetNode.agent && (
+                    <button
+                      type="button"
+                      disabled={isRestarting}
+                      onClick={() => {
+                        setTabMenu(null);
+                        onRestartNode(targetNode.id, { fresh: true });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <PowerOff className="h-3.5 w-3.5 text-amber-500" />
+                      <span>全新重启（新建会话）</span>
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setTabMenu(null);
+                  onEditNode(targetNode.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>编辑节点 / 切换 Harness</span>
+              </button>
+              <div className="my-1 h-px bg-[var(--border-hairline)]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setTabMenu(null);
+                  onCloseNodeTab(targetNode.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>关闭标签（不停止终端）</span>
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
         {!activeNode && (

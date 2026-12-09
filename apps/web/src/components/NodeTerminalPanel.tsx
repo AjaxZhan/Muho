@@ -432,7 +432,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         {restarting
                           ? '重启中…'
                           : node.agent
-                            ? '重启 Harness（恢复会话）'
+                            ? '重启终端并重载环境（恢复会话）'
                             : '重启终端 (PTY)'}
                       </button>
                       {node.agent && (

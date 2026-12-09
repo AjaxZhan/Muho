@@ -10,6 +10,7 @@ import {
   getHarnessAdapter,
   MuhoDaemon,
   reconcileMission,
+  unwrapShellWrappedArgv,
 } from '../src/index.ts';
 
 const tmpDirs: string[] = [];
@@ -257,7 +258,7 @@ describe('ADR-0008: Session-Centric Archiving & Multi-Harness Native Resume', ()
     };
     expect(nativeData.restoreMode).toBe('native');
     expect(nativeData.node.id).toBe('proposal_helper_r1');
-    expect(nativeData.launchedArgv.slice(0, 3)).toEqual([
+    expect(unwrapShellWrappedArgv(nativeData.launchedArgv).slice(0, 3)).toEqual([
       'agy',
       '--conversation',
       'conv_nsfc_2027',

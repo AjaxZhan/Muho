@@ -25,6 +25,8 @@ import {
   parseOpenCodeModelsOutput,
   parsePiModelsOutput,
   PiAdapter,
+  unwrapShellWrappedArgv,
+  wrapArgvWithShellProfile,
 } from '../src/index.ts';
 
 const tmpDirs: string[] = [];
@@ -645,9 +647,9 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     });
     expect(recRes.status).toBe(200);
     const terms = await hc.terminalList({ all: true });
-    expect(terms.some((t) => t.argv?.[0] === 'agy')).toBe(true);
-    expect(terms.some((t) => t.argv?.[0] === 'kimi')).toBe(true);
-    const ocTerm = terms.find((t) => t.argv?.[0] === 'opencode');
+    expect(terms.some((t) => unwrapShellWrappedArgv(t.argv)[0] === 'agy')).toBe(true);
+    expect(terms.some((t) => unwrapShellWrappedArgv(t.argv)[0] === 'kimi')).toBe(true);
+    const ocTerm = terms.find((t) => unwrapShellWrappedArgv(t.argv)[0] === 'opencode');
     expect(ocTerm).toBeDefined();
     expect(existsSync(join(home, 'missions', 'six-test', 'runtime', 'opencode-n_oc.md'))).toBe(
       true,
@@ -878,5 +880,35 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     );
     expect(ocVariant.argv).toContain('--variant');
     expect(ocVariant.argv).toContain('xhigh');
+  });
+
+  test('wrapArgvWithShellProfile reloads fresh .zshrc env (e.g. proxy) and preserves MUHO_BIN_DIR on PATH before exec', () => {
+    const fakeHome = makeTmpDir('muho-shell-rc-');
+    writeFileSync(
+      join(fakeHome, '.zshrc'),
+      'export https_proxy="http://127.0.0.1:7897"\nexport PATH="/custom/tool/bin:$PATH"\n',
+      'utf8',
+    );
+    const wrapped = wrapArgvWithShellProfile(
+      ['/usr/bin/env'],
+      { preferredShell: '/bin/zsh' },
+    );
+    expect(unwrapShellWrappedArgv(wrapped)).toEqual(['/usr/bin/env']);
+    const proc = Bun.spawnSync(wrapped, {
+      env: {
+        HOME: fakeHome,
+        PATH: '/usr/bin:/bin',
+        MUHO_BIN_DIR: '/tmp/muho-test-bin',
+        MUHO_EXTRA_PATH: '/tmp/muho-extra-bin',
+      },
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString('utf8');
+    expect(out).toContain('https_proxy=http://127.0.0.1:7897');
+    const pathLine = out
+      .split('\n')
+      .find((l) => l.startsWith('PATH=')) ?? '';
+    expect(pathLine).toContain('/custom/tool/bin');
+    expect(pathLine.startsWith('PATH=/tmp/muho-test-bin:')).toBe(true);
   });
 });

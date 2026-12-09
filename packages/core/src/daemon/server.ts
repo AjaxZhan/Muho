@@ -35,7 +35,12 @@ import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
-import { getHarnessAdapter, listHarnessMetadata } from '../harnesses/index.ts';
+import {
+  getHarnessAdapter,
+  listHarnessMetadata,
+  unwrapShellWrappedArgv,
+  wrapArgvWithShellProfile,
+} from '../harnesses/index.ts';
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
@@ -883,8 +888,15 @@ export class MuhoDaemon {
       COLORFGBG: isLightBg ? '0;15' : '15;0',
     };
 
+    const wrappedArgv =
+      built.argv.length > 0
+        ? wrapArgvWithShellProfile(built.argv, {
+            preferredShell: ctx.node.hc.machine === 'local' ? process.env.SHELL : undefined,
+          })
+        : undefined;
+
     return {
-      argv: built.argv.length > 0 ? built.argv : undefined,
+      argv: wrappedArgv,
       cwd: resolvedCwd,
       env: envWithTheme,
       display: { ...this.activeDisplayFacts },
@@ -1013,9 +1025,13 @@ export class MuhoDaemon {
     };
 
     const herdrSpaceByName = await this.getHerdrSpaceMap();
+    const wrappedArgv =
+      built.argv.length > 0
+        ? wrapArgvWithShellProfile(built.argv, { preferredShell: process.env.SHELL })
+        : undefined;
     const spawned = await this.hc.terminalRun({
       cwd: resolvedCwd,
-      argv: built.argv.length > 0 ? built.argv : undefined,
+      argv: wrappedArgv,
       env: envWithTheme,
       labels: {
         'muho.managed': '1',
@@ -2257,12 +2273,12 @@ export class MuhoDaemon {
                         : null,
                     },
                   });
-                  launchedArgv = spec.argv ?? [];
+                  launchedArgv = unwrapShellWrappedArgv(spec.argv);
                   return spec;
                 }
                 const spec = await this.buildLaunchForNode(ctx);
                 if (ctx.node.id === plan.node.id) {
-                  launchedArgv = spec.argv ?? [];
+                  launchedArgv = unwrapShellWrappedArgv(spec.argv);
                 }
                 return spec;
               },

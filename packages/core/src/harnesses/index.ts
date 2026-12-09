@@ -90,6 +90,9 @@ function buildMuhoEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<st
     PATH: fullPath,
     MUHO_BIN_DIR: assets.remoteBinDir,
   };
+  if (assets.extraPathDirs && assets.extraPathDirs.length > 0) {
+    env.MUHO_EXTRA_PATH = assets.extraPathDirs.join(':');
+  }
   if (ctx.operatorMode) {
     if (ctx.muhoHome) env.MUHO_HOME = ctx.muhoHome;
     if (ctx.hubUrl) env.MUHO_HUB_URL = ctx.hubUrl;
@@ -1211,4 +1214,66 @@ export function buildContextBootstrapMessage(
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/**
+ * Wraps a harness CLI argv in the user's login shell so `~/.zprofile` + `~/.zshrc`
+ * (or `~/.bash_profile` + `~/.bashrc`) are freshly reloaded on every launch/restart
+ * (picking up updated proxy, API keys, and PATH), then `exec "$@"` replaces the
+ * shell in-place so `hc-core` sees the target harness process directly.
+ */
+export function wrapArgvWithShellProfile(
+  argv: string[],
+  options?: { preferredShell?: string },
+): string[] {
+  if (argv.length === 0) return argv;
+  const rcTail =
+    '[ -n "${MUHO_EXTRA_PATH-}" ] && export PATH="$MUHO_EXTRA_PATH:$PATH"; ' +
+    '[ -n "${MUHO_BIN_DIR-}" ] && export PATH="$MUHO_BIN_DIR:$PATH"; ' +
+    'exec "$@"';
+  const preferred = options?.preferredShell?.trim();
+
+  if (preferred && /(^|\/)zsh$/.test(preferred)) {
+    return [
+      preferred,
+      '-lc',
+      `[ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1 || true; ${rcTail}`,
+      '--',
+      ...argv,
+    ];
+  }
+  if (preferred && /(^|\/)bash$/.test(preferred)) {
+    return [
+      preferred,
+      '-lc',
+      `[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc" >/dev/null 2>&1 || true; ${rcTail}`,
+      '--',
+      ...argv,
+    ];
+  }
+
+  const dispatchScript = [
+    's="${SHELL:-}"',
+    'case "$s" in',
+    `  *zsh) exec "$s" -lc '[ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1 || true; ${rcTail}' -- "$@" ;;`,
+    `  *bash) exec "$s" -lc '[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc" >/dev/null 2>&1 || true; ${rcTail}' -- "$@" ;;`,
+    '  *)',
+    `    if [ -x /bin/zsh ]; then exec /bin/zsh -lc '[ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1 || true; ${rcTail}' -- "$@"; fi`,
+    `    if [ -x /bin/bash ]; then exec /bin/bash -lc '[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc" >/dev/null 2>&1 || true; ${rcTail}' -- "$@"; fi`,
+    '    [ -f "$HOME/.profile" ] && . "$HOME/.profile" >/dev/null 2>&1 || true',
+    `    ${rcTail}`,
+    '    ;;',
+    'esac',
+  ].join('\n');
+  return ['/bin/sh', '-c', dispatchScript, '--', ...argv];
+}
+
+/** Extracts the inner target harness argv when wrapped by `wrapArgvWithShellProfile`. */
+export function unwrapShellWrappedArgv(argv: string[] | undefined): string[] {
+  if (!argv || argv.length === 0) return [];
+  const sepIdx = argv.indexOf('--');
+  if (sepIdx >= 2 && sepIdx < argv.length - 1 && /(^|\/)(zsh|bash|sh)$/.test(argv[0] ?? '')) {
+    return argv.slice(sepIdx + 1);
+  }
+  return argv;
 }

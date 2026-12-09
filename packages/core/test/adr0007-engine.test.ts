@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import { MissionFileSchema } from '@muho/shared';
-import { MuhoDaemon, RecoveryMonitorService } from '../src/index.ts';
+import { MuhoDaemon, RecoveryMonitorService, unwrapShellWrappedArgv } from '../src/index.ts';
 
 const tmpDirs: string[] = [];
 const daemons: MuhoDaemon[] = [];
@@ -583,7 +583,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     // Verify live hc terminal was spawned with agy --dangerously-skip-permissions
     const terms = await hc.terminalList({ all: true, labels: { 'muho.mission': 'spaceup-dev' } });
     expect(terms).toHaveLength(1);
-    expect(terms[0].argv?.[0]).toBe('agy');
+    expect(unwrapShellWrappedArgv(terms[0].argv)[0]).toBe('agy');
     expect(terms[0].argv).toContain('--dangerously-skip-permissions');
 
     // Re-saving PATCH with scheduler still enabled is idempotent (no duplicate node or extra terminal)
@@ -648,7 +648,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     const terms1 = await hc.terminalList({ all: true, labels: { 'muho.mission': 'disp-switch' } });
     expect(terms1).toHaveLength(1);
     const oldAddr = terms1[0].address;
-    expect(terms1[0].argv?.[0]).toBe('claude');
+    expect(unwrapShellWrappedArgv(terms1[0].argv)[0]).toBe('claude');
     expect(terms1[0].argv).toContain('--model');
     expect(terms1[0].argv).toContain('claude-sonnet-4-6');
     expect(terms1[0].argv).toContain('--effort');
@@ -692,7 +692,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(oldTerm.state).toBe('finished');
     const newTerm = await hc.terminalGet(switchJson.node.hcAddress);
     expect(newTerm.state).toBe('live');
-    expect(newTerm.argv?.[0]).toBe('agy');
+    expect(unwrapShellWrappedArgv(newTerm.argv)[0]).toBe('agy');
     expect(newTerm.argv).toContain('--model');
     expect(newTerm.argv).toContain('gemini-4-neon');
     expect(newTerm.argv).toContain('--effort');
