@@ -48,7 +48,7 @@ export interface HarnessAdapter {
 1. **认知层**：极简 `.muho/AGENTS.md`（< 18 行）+ 按需加载的 `.muho/skills/muho/SKILL.md`（明确三条铁律：纵向向 `parent` 汇报、需要人类拍板调 `muho ask-human`、横向按需直连且公共状态入 `shared/kanban/`；同时定义 `<muho_msg>` / `<muho_inbox>` 的阅读规范：按 `relation` 区分用户指令与子节点汇报，`reply="none"` 严禁礼貌性回复，长内容写文件并在正文提及路径）。
 2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应末尾附紧凑 `[muho_state]` 抗压缩提示。
 3. **确定性 Hooks 层**：
-   - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)` 与 `herdr-app do`（提示改用 `muho send` / `muho delegate`），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）。
+   - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)`、`herdr-app do` 以及受管节点读取 `$MUHO_HOME/daemon.json` / `auth.json` 控制面凭据（提示改用 `muho` CLI），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）；本机与远端受管节点启动时均自动非破坏式合并安装门控 Hooks。
    - **`Stop` Hook**：委派子节点结束回合时若未汇报父节点也未更新看板，注入温和提醒。
 
 ## 4. 六大 Harness 启动、免审批默认参数、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）

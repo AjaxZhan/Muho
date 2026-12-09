@@ -20,6 +20,7 @@ import {
   type NormalizedTurn,
 } from '../harnesses/index.ts';
 import type { SessionMirrorService } from '../harnesses/session-mirror.ts';
+import { stripMuhoLabels } from '../reconciler.ts';
 import { type MissionStore, writeAtomicFile } from './mission-store.ts';
 import { redactSecrets } from './redact.ts';
 
@@ -329,9 +330,10 @@ export class SessionArchiveService {
       : join(this.missionArchivesDir(missionId), `${archiveId}.yaml`);
     writeAtomicFile(yamlMetaPath, stringify(record));
 
-    // Step 4: Kill live PTY (unless keepTerminal is set) & remove node from active mission.yaml + SQLite nodes
+    // Step 4: Kill live PTY (unless keepTerminal is set) & strip muho.* labels so future nodes with the same ID never collide with this finished terminal
     if (nodeRow.hcAddress && !options.keepTerminal) {
       await this.hc.terminalKill(nodeRow.hcAddress).catch(() => {});
+      await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
     }
 
     // Re-parent any surviving child nodes to this node's parent before removing from mission.yaml

@@ -251,7 +251,7 @@ export function computeReconcilePlan(
       (addrMatch?.state === 'live' ? addrMatch : undefined) ??
       liveTerminalByNodeId.get(node.id) ??
       addrMatch ??
-      finishedTerminalByNodeId.get(node.id);
+      (node.hc.address ? finishedTerminalByNodeId.get(node.id) : undefined);
 
     if (!matched) {
       if (node.ownership === 'adopted') {

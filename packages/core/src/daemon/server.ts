@@ -42,7 +42,14 @@ import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../co
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
-import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
+import {
+  evaluatePreToolUseCommand,
+  mergeGatedAgyHooks,
+  mergeGatedClaudeHooks,
+  mergeGatedCodexHooks,
+  mergeGatedKimiHooks,
+  syncRemoteFileIfChanged,
+} from '../harnesses/codex-assets.ts';
 import {
   getHarnessAdapter,
   listHarnessMetadata,
@@ -735,10 +742,10 @@ export class MuhoDaemon {
     }
 
     const prevAddress = nodeRow.hcAddress;
-    // Kill old live managed PTY before launching replacement to prevent duplicate orphans
+    // Kill old live managed PTY & strip muho.* labels before launching replacement
     if (nodeRow.hcAddress) {
       if (nodeCfg.ownership !== 'adopted') {
-        await this.hc.terminalKill(nodeRow.hcAddress).catch(() => {});
+        await this.killAndCleanManagedTerminal(nodeRow.hcAddress);
       }
       this.terminalAddrToNode.delete(nodeRow.hcAddress);
     }
@@ -867,6 +874,138 @@ export class MuhoDaemon {
   }
 
   /**
+   * Terminates a managed `hc` terminal and strips `muho.*` labels so historical `finished`
+   * terminals never collide with future nodes created under the same `node_id`.
+   */
+  private async killAndCleanManagedTerminal(address: string): Promise<void> {
+    await this.hc.terminalKill(address).catch(() => {});
+    await stripMuhoLabels(this.hc, address).catch(() => {});
+  }
+
+  /**
+   * Non-destructively merges token-gated Muho hooks (`SessionStart`, `PreToolUse`, `Stop`)
+   * on the `local` host for the target Harness. Skips mutating real `~/` when running with an
+   * isolated custom `$MUHO_HOME` unless `localHomeDir` was explicitly supplied.
+   */
+  private ensureLocalHarnessHooks(client: HarnessClient | 'terminal'): void {
+    if (client === 'terminal') return;
+    const home =
+      this.localHomeDir ??
+      (this.muhoHome === resolve(join(homedir(), '.muho')) ? homedir() : null);
+    if (!home) return;
+
+    const writeIfChanged = (filePath: string, nextContent: string) => {
+      const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
+      if (existing !== nextContent) {
+        writeAtomicFile(filePath, nextContent);
+      }
+    };
+
+    try {
+      if (client === 'codex') {
+        const p = join(home, '.codex', 'hooks.json');
+        const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
+        writeIfChanged(p, `${JSON.stringify(mergeGatedCodexHooks(existing), null, 2)}\n`);
+      } else if (client === 'claude') {
+        const p = join(home, '.claude', 'settings.json');
+        const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
+        writeIfChanged(p, `${JSON.stringify(mergeGatedClaudeHooks(existing), null, 2)}\n`);
+      } else if (client === 'agy') {
+        const p = join(home, '.gemini', 'config', 'hooks.json');
+        const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
+        writeIfChanged(p, `${JSON.stringify(mergeGatedAgyHooks(existing), null, 2)}\n`);
+      } else if (client === 'kimi') {
+        const p = join(home, '.kimi-code', 'config.toml');
+        const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
+        writeIfChanged(p, mergeGatedKimiHooks(existing));
+      }
+    } catch {
+      // Best-effort local hook provisioning
+    }
+  }
+
+  /**
+   * Refreshes an Agent Node's `session_id` & `rollout_path` via adapter fallback discovery
+   * (catching resumed Codex rollouts `<id>_<resume_id>.jsonl` and pre-hook live sessions),
+   * then runs incremental `SessionMirrorService.syncNodeSession`.
+   */
+  private async refreshAndSyncNodeSession(missionId: string, nodeId: string): Promise<void> {
+    const nodeRow = this.store.getNodeRow(missionId, nodeId);
+    if (!nodeRow || !nodeRow.client) return;
+
+    const client = nodeRow.client as HarnessClient;
+    const adapter = getHarnessAdapter(client);
+    const needsDiscovery = !nodeRow.sessionId || !nodeRow.rolloutPath || client === 'codex';
+
+    if (needsDiscovery) {
+      try {
+        const missionFile = this.store.readMissionYaml(missionId);
+        const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
+        if (nodeCfg) {
+          const rawCwd = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
+          const resolvedCwd =
+            nodeRow.hcMachine === 'local' ? this.resolveLocalWorkspacePath(rawCwd) : rawCwd;
+          const discovered = await adapter
+            .discoverSessionFallback(
+              {
+                missionId,
+                node: nodeCfg,
+                effectiveWorkspacePath: resolvedCwd,
+                nodeToken: '',
+                developerInstructions: '',
+              },
+              this.hc,
+            )
+            .catch(() => null);
+
+          if (discovered?.sessionId && discovered.logPath) {
+            const sameWorkspacePeers = this.store
+              .listNodeRows(missionId)
+              .filter(
+                (n) =>
+                  n.id !== nodeId &&
+                  n.client === client &&
+                  n.hcMachine === nodeRow.hcMachine &&
+                  (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwd &&
+                  n.reconcileState !== 'stopped',
+              );
+
+            const isUnbound = !nodeRow.sessionId || !nodeRow.rolloutPath;
+            const isSameSessionNewRollout =
+              discovered.sessionId === nodeRow.sessionId &&
+              discovered.logPath !== nodeRow.rolloutPath;
+            const isSoleNodeSessionShift =
+              sameWorkspacePeers.length === 0 &&
+              (discovered.sessionId !== nodeRow.sessionId ||
+                discovered.logPath !== nodeRow.rolloutPath);
+
+            if (isUnbound || isSameSessionNewRollout || isSoleNodeSessionShift) {
+              this.mirror.bindSession({
+                missionId,
+                nodeId,
+                machine: nodeRow.hcMachine,
+                sessionId: discovered.sessionId,
+                remotePath: discovered.logPath,
+              });
+              if (discovered.sessionId !== nodeRow.sessionId) {
+                this.broadcastMissionEvent(missionId, {
+                  type: 'session.bound',
+                  nodeId,
+                  sessionId: discovered.sessionId,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal fallback discovery error
+      }
+    }
+
+    await this.mirror.syncNodeSession(missionId, nodeId).catch(() => null);
+  }
+
+  /**
    * Mirrors `$MUHO_HOME/skills/*` to local `~/.agents/skills/` and installed local harness skill dirs
    * via `SkillSyncService` (ADR-0009). Safely skips touching real `~/` when running with an isolated
    * custom `$MUHO_HOME` unless `localHomeDir` was explicitly supplied.
@@ -924,6 +1063,7 @@ export class MuhoDaemon {
       assets = await adapter.prepareRemoteAssets(launchCtx, this.hc);
     } else {
       this.syncLocalMuhoSkill(client);
+      this.ensureLocalHarnessHooks(client);
       assets = {
         remoteBinDir: this.ensureLocalCliBin(),
         ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
@@ -1700,7 +1840,7 @@ export class MuhoDaemon {
             (t.labels['muho.node'] ? adoptedNodeIds.has(t.labels['muho.node']) : false);
           const shouldKill = isAdopted ? killAdopted : killTerminals;
           if (shouldKill) {
-            await this.hc.terminalKill(t.address).catch(() => {});
+            await this.killAndCleanManagedTerminal(t.address);
             if (this.syncHerdrApp && !isAdopted) {
               const machine = t.address.includes('/')
                 ? t.address.slice(0, t.address.indexOf('/'))
@@ -3657,7 +3797,7 @@ export class MuhoDaemon {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
         if (killTerminal && existing.hcAddress) {
-          await this.hc.terminalKill(existing.hcAddress).catch(() => {});
+          await this.killAndCleanManagedTerminal(existing.hcAddress);
           if (this.syncHerdrApp && existing.ownership !== 'adopted') {
             await this.herdrSync
               .removeTerminalFromHerdrSpace({
@@ -3878,7 +4018,7 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const nid = c.req.param('nid');
         const tail = Number.parseInt(c.req.query('tail') ?? '20', 10) || 20;
-        await this.mirror.syncNodeSession(id, nid).catch(() => null);
+        await this.refreshAndSyncNodeSession(id, nid);
         return c.json(this.mirror.readSessionTurns(id, nid, tail));
       });
 
@@ -4783,6 +4923,25 @@ export class MuhoDaemon {
             effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
             reconcileState: 'synced',
           });
+        } else {
+          const planEntry = rec.after.find((e) => e.nodeId === pureNode.id);
+          // Roll back unsynced declaration only when machine wasn't offline (or surface explicit failure)
+          this.store.removeNodeFromMission(missionId, pureNode.id);
+          const isOffline = planEntry?.state === 'machine_offline';
+          return c.json(
+            {
+              error: {
+                kind: isOffline ? 'machine_offline' : 'io',
+                message:
+                  planEntry?.detail ??
+                  `Failed to launch terminal for node "${pureNode.id}" on "${machine}"`,
+                hint: isOffline
+                  ? `Reconnect machine "${machine}" and retry \`muho spawn-terminal\`.`
+                  : `Check hc-core connectivity and retry \`muho spawn-terminal\`.`,
+              },
+            },
+            isOffline ? 503 : 502,
+          );
         }
 
         this.store.appendEvent({
@@ -5088,7 +5247,7 @@ export class MuhoDaemon {
     app.post('/api/agent/session/read', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as { target: string; tail?: number };
-      await this.mirror.syncNodeSession(missionId, body.target).catch(() => null);
+      await this.refreshAndSyncNodeSession(missionId, body.target);
       const res = this.mirror.readSessionTurns(missionId, body.target, body.tail ?? 10);
       return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
     });
@@ -5340,7 +5499,7 @@ export class MuhoDaemon {
       const killTerminal = targetRow.ownership !== 'adopted' && body.kill_terminal !== false;
       if (targetRow.hcAddress) {
         if (killTerminal) {
-          await this.hc.terminalKill(targetRow.hcAddress).catch(() => {});
+          await this.killAndCleanManagedTerminal(targetRow.hcAddress);
           if (this.syncHerdrApp) {
             await this.herdrSync
               .removeTerminalFromHerdrSpace({
@@ -5866,9 +6025,9 @@ export class MuhoDaemon {
       this.recovery.triggerRecovery(missionId, 'system.wake');
     }
 
-    // Trigger turn diff snapshot + session mirror on turn increment
+    // Trigger turn diff snapshot + session mirror (with active session/rollout refresh) on turn increment
     if (term.turn > prevTurn) {
-      void this.mirror.syncNodeSession(missionId, nodeId).catch(() => {});
+      void this.refreshAndSyncNodeSession(missionId, nodeId).catch(() => {});
       void this.turnDiff
         .captureTurnSnapshot({
           machine: prevNode.hcMachine,
