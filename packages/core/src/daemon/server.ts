@@ -75,6 +75,11 @@ export interface MuhoDaemonOptions {
   maxTreeDepth?: number;
   /** Disable background hc events.subscribe & sweep timers in lightweight unit tests. */
   enableBackgroundLoops?: boolean;
+  /**
+   * Opt-in sync of Muho-managed terminals into Herdr App's `herdr-app` hc document.
+   * Disabled by default so Muho stays decoupled from Herdr App's internal Space/Tab layout.
+   */
+  syncHerdrApp?: boolean;
 }
 
 type WsData =
@@ -155,6 +160,7 @@ export class MuhoDaemon {
   private readonly maxTreeDepth: number;
   private readonly webDistDir?: string;
   private readonly enableBackgroundLoops: boolean;
+  private readonly syncHerdrApp: boolean;
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
@@ -185,6 +191,7 @@ export class MuhoDaemon {
     this.maxNodesPerMission = options.maxNodesPerMission ?? 16;
     this.maxTreeDepth = options.maxTreeDepth ?? 4;
     this.enableBackgroundLoops = options.enableBackgroundLoops ?? true;
+    this.syncHerdrApp = options.syncHerdrApp ?? false;
 
     const initialPort = options.port ?? 3721;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
@@ -498,7 +505,14 @@ export class MuhoDaemon {
     return `${base}_${idx}`;
   }
 
+  private get activeHerdrSync(): HerdrSpaceSyncService | undefined {
+    return this.syncHerdrApp ? this.herdrSync : undefined;
+  }
+
   private async getHerdrSpaceMap(): Promise<Record<string, string>> {
+    if (!this.syncHerdrApp) {
+      return {};
+    }
     const [terminals, docSpaces] = await Promise.all([
       this.hc.terminalList({ all: true }).catch(() => []),
       this.herdrSync.discoverSpacesFromDoc('local').catch(() => []),
@@ -517,6 +531,7 @@ export class MuhoDaemon {
   }
 
   private async backfillManagedTerminalsToHerdr(terminals: HcTerminal[]): Promise<void> {
+    if (!this.syncHerdrApp) return;
     const herdrSpaceByName = await this.getHerdrSpaceMap();
     for (const t of terminals) {
       if (t.state !== 'live') continue;
@@ -647,7 +662,7 @@ export class MuhoDaemon {
         respawnStopped: true,
         effectiveWorkspaces,
         herdrSpaceByName,
-        herdrSync: this.herdrSync,
+        herdrSync: this.activeHerdrSync,
         resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
       });
       for (const entry of rec.after) {
@@ -783,7 +798,7 @@ export class MuhoDaemon {
       keep: true,
       display: launch.display,
     });
-    if (nodeCfg.ownership !== 'adopted') {
+    if (this.syncHerdrApp && nodeCfg.ownership !== 'adopted') {
       const tabName =
         nodeCfg.hc.tag && nodeCfg.hc.tag !== nodeCfg.id
           ? `${nodeCfg.hc.tag}:${nodeCfg.id}`
@@ -1112,18 +1127,20 @@ export class MuhoDaemon {
       display: { ...this.activeDisplayFacts },
     });
 
-    const opRow = this.store.getOperatorSession(session.id);
-    await this.herdrSync
-      .syncTerminalToHerdrSpace({
-        machine: 'local',
-        spaceName: 'Muho 总控台',
-        existingSpaceId: herdrSpaceByName['Muho 总控台'],
-        tabName: opRow?.title ?? session.hcTag,
-        cwd: resolvedCwd,
-        address: spawned.address,
-        previousAddress: prevAddress,
-      })
-      .catch(() => {});
+    if (this.syncHerdrApp) {
+      const opRow = this.store.getOperatorSession(session.id);
+      await this.herdrSync
+        .syncTerminalToHerdrSpace({
+          machine: 'local',
+          spaceName: 'Muho 总控台',
+          existingSpaceId: herdrSpaceByName['Muho 总控台'],
+          tabName: opRow?.title ?? session.hcTag,
+          cwd: resolvedCwd,
+          address: spawned.address,
+          previousAddress: prevAddress,
+        })
+        .catch(() => {});
+    }
 
     this.terminalAddrToOperator.set(spawned.address, session.id);
     return this.store.updateOperatorSession(session.id, {
@@ -1691,7 +1708,7 @@ export class MuhoDaemon {
           const shouldKill = isAdopted ? killAdopted : killTerminals;
           if (shouldKill) {
             await this.hc.terminalKill(t.address).catch(() => {});
-            if (!isAdopted) {
+            if (this.syncHerdrApp && !isAdopted) {
               const machine = t.address.includes('/')
                 ? t.address.slice(0, t.address.indexOf('/'))
                 : 'local';
@@ -2142,9 +2159,11 @@ export class MuhoDaemon {
         const killTerminal = c.req.query('kill_terminal') !== 'false';
         if (killTerminal && existing.hcAddress) {
           await this.hc.terminalKill(existing.hcAddress).catch(() => {});
-          await this.herdrSync
-            .removeTerminalFromHerdrSpace({ machine: 'local', address: existing.hcAddress })
-            .catch(() => {});
+          if (this.syncHerdrApp) {
+            await this.herdrSync
+              .removeTerminalFromHerdrSpace({ machine: 'local', address: existing.hcAddress })
+              .catch(() => {});
+          }
           this.terminalAddrToOperator.delete(existing.hcAddress);
         }
         this.store.deleteOperatorSession(id);
@@ -2363,7 +2382,7 @@ export class MuhoDaemon {
                     : plan.node.workspace.path,
               },
               herdrSpaceByName,
-              herdrSync: this.herdrSync,
+              herdrSync: this.activeHerdrSync,
               resolveLaunch: async (ctx) => {
                 if (
                   ctx.node.id === plan.node.id &&
@@ -2560,7 +2579,7 @@ export class MuhoDaemon {
           respawnStopped,
           effectiveWorkspaces,
           herdrSpaceByName,
-          herdrSync: dryRun ? undefined : this.herdrSync,
+          herdrSync: dryRun ? undefined : this.activeHerdrSync,
           resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
         });
 
@@ -3113,7 +3132,7 @@ export class MuhoDaemon {
               hc: this.hc,
               effectiveWorkspaces,
               herdrSpaceByName,
-              herdrSync: this.herdrSync,
+              herdrSync: this.activeHerdrSync,
               resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
             });
             for (const entry of rec.after) {
@@ -3273,7 +3292,7 @@ export class MuhoDaemon {
         }
         if (killTerminal && existing.hcAddress) {
           await this.hc.terminalKill(existing.hcAddress).catch(() => {});
-          if (existing.ownership !== 'adopted') {
+          if (this.syncHerdrApp && existing.ownership !== 'adopted') {
             await this.herdrSync
               .removeTerminalFromHerdrSpace({
                 machine: existing.hcMachine,
@@ -4163,7 +4182,7 @@ export class MuhoDaemon {
                     : effectivePath,
               },
               herdrSpaceByName,
-              herdrSync: this.herdrSync,
+              herdrSync: this.activeHerdrSync,
               resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
             });
             const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
@@ -4303,7 +4322,7 @@ export class MuhoDaemon {
               : {}),
           },
           herdrSpaceByName,
-          herdrSync: this.herdrSync,
+          herdrSync: this.activeHerdrSync,
           resolveLaunch: async (ctx) => {
             const base = await this.buildLaunchForNode(ctx);
             return ctx.node.id === pureNode.id && body.cmd ? { ...base, line: body.cmd } : base;
@@ -4911,7 +4930,9 @@ export class MuhoDaemon {
       for (const t of sub.initialTerminals) {
         this.applyTerminalSnapshot(t);
       }
-      void this.backfillManagedTerminalsToHerdr(sub.initialTerminals);
+      if (this.syncHerdrApp) {
+        void this.backfillManagedTerminalsToHerdr(sub.initialTerminals);
+      }
       sub.onEvent((ev) => {
         void this.handleHcEvent(ev);
       });
