@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { HcClient, HcDisplayFacts, HcMachine, HcTerminal } from '@muho/hc-client';
 import type { NodeConfig, ReconcileState } from '@muho/shared';
 import { getHarnessAdapter, TerminalAdapter } from './harnesses/index.ts';
+import type { HerdrSpaceSyncService } from './herdr-sync.ts';
 
 export interface ReconcileEntry {
   nodeId: string;
@@ -47,6 +48,8 @@ export interface ReconcileMissionOptions {
   effectiveWorkspaces?: Record<string, string>;
   /** Optional map of Herdr App space display name (or ID) -> `sp...` ID for live Herdr App sidebar visibility. */
   herdrSpaceByName?: Record<string, string>;
+  /** Optional Herdr App `herdr-app` document sync service to register Spaces/Tabs natively in Herdr App. */
+  herdrSync?: HerdrSpaceSyncService;
   /** Custom launch spec resolver; falls back to HarnessAdapter / plain shell when omitted. */
   resolveLaunch?: (ctx: {
     missionId: string;
@@ -539,6 +542,26 @@ export async function reconcileMission(
     });
 
     addressByNodeId.set(node.id, spawned.address);
+
+    if (options.herdrSync && node.ownership !== 'adopted') {
+      const tabName =
+        node.hc.tag && node.hc.tag !== node.id ? `${node.hc.tag}:${node.id}` : node.id;
+      const synced = await options.herdrSync
+        .syncTerminalToHerdrSpace({
+          machine: node.hc.machine,
+          spaceName: node.hc.space,
+          existingSpaceId: options.herdrSpaceByName?.[node.hc.space],
+          tabName,
+          cwd: launch.cwd ?? effectiveWorkspacePath,
+          address: spawned.address,
+          previousAddress: entry.hcAddress,
+        })
+        .catch(() => null);
+      if (synced && options.herdrSpaceByName) {
+        options.herdrSpaceByName[node.hc.space] = synced.spaceId;
+      }
+    }
+
     applied.push({
       nodeId: node.id,
       action,

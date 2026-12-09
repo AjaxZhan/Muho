@@ -5,6 +5,10 @@ import {
   type HcAttachStream,
   type HcClient,
   type HcDisplayFacts,
+  type HcDocGetParams,
+  type HcDocGetResult,
+  type HcDocSetParams,
+  type HcDocSetResult,
   type HcEventPayload,
   type HcEventSubscription,
   type HcExecParams,
@@ -40,6 +44,7 @@ export class MockHcClient implements HcClient {
   private terminals = new Map<string, HcTerminal>();
   private machines = new Map<string, HcMachine>();
   private files = new Map<string, string>();
+  private docs = new Map<string, { value: unknown; version: number }>();
   private subscriptions = new Set<MockSubscriptionEntry>();
   private nextId = 1;
   private nextChannel = 1;
@@ -418,6 +423,37 @@ export class MockHcClient implements HcClient {
     }
     this.files.set(key, bytes.toString('utf8'));
     return { bytes: bytes.byteLength, path: params.path };
+  }
+
+  async docGet(params: HcDocGetParams): Promise<HcDocGetResult> {
+    const key = `${params.on && params.on !== 'local' ? params.on : 'local'}:${params.name}`;
+    const entry = this.docs.get(key);
+    if (!entry) {
+      return { value: null, version: 0 };
+    }
+    return {
+      value: structuredClone(entry.value),
+      version: entry.version,
+    };
+  }
+
+  async docSet(params: HcDocSetParams): Promise<HcDocSetResult> {
+    const key = `${params.on && params.on !== 'local' ? params.on : 'local'}:${params.name}`;
+    const existing = this.docs.get(key);
+    const currentVersion = existing?.version ?? 0;
+    if (params.version !== currentVersion) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'conflict',
+        message: `doc version conflict: expected ${currentVersion}, got ${params.version}`,
+      });
+    }
+    const nextVersion = currentVersion + 1;
+    this.docs.set(key, {
+      value: structuredClone(params.value),
+      version: nextVersion,
+    });
+    return { version: nextVersion };
   }
 
   getTerminalArgv(address: string): string[] | undefined {

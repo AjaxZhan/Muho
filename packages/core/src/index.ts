@@ -9,6 +9,7 @@ export * from './harnesses/codex-assets.ts';
 export * from './harnesses/index.ts';
 export * from './harnesses/model-discovery.ts';
 export * from './harnesses/session-mirror.ts';
+export * from './herdr-sync.ts';
 export * from './reconciler.ts';
 export * from './scheduler/kanban-scheduler.ts';
 export * from './scheduler/recovery-monitor.ts';

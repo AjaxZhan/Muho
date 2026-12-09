@@ -277,6 +277,27 @@ export interface HcEventSubscription {
   close(): void;
 }
 
+export interface HcDocGetParams {
+  name: string;
+  on?: string;
+}
+
+export interface HcDocGetResult {
+  value: unknown;
+  version: number;
+}
+
+export interface HcDocSetParams {
+  name: string;
+  on?: string;
+  value: unknown;
+  version: number;
+}
+
+export interface HcDocSetResult {
+  version: number;
+}
+
 /**
  * Contract for communicating with hc-core (real `hc connect` framed JSON-RPC 2.0
  * implementation or deterministic MockHcClient in unit tests).
@@ -297,5 +318,7 @@ export interface HcClient {
   machineExec(params: HcExecParams): Promise<HcExecResult>;
   fileRead(params: HcFileReadParams): Promise<HcFileReadResult>;
   fileWrite(params: HcFileWriteParams): Promise<HcFileWriteResult>;
+  docGet?(params: HcDocGetParams): Promise<HcDocGetResult>;
+  docSet?(params: HcDocSetParams): Promise<HcDocSetResult>;
   close?(): Promise<void>;
 }

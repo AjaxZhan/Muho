@@ -22,6 +22,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 - **核心启动参数**：`no_notify: true`（关闭裸父通知）、`outlive_parent: true`（父重启不杀子）、`keep: true`（OSC 7577 断线原地恢复）、`on: machine`（`local` 时省略）。
 - **逻辑父节点真值**：`hc` 原生 `Terminal.parent` 仅在启动时写入不可变，故以 `muho.parent=<parent_node_id>` label（可经 `terminal.label` 热更新；根节点在 `terminal.run` 时省略，热更新为根节点时传 `muho.parent=""` 触发删除）+ SQLite/`mission.yaml` 为唯一真值。
 - **标准 Labels**：`muho.managed=1`、`muho.mission=<id>`、`muho.node=<nid>`、`muho.parent=<pid>`（非根时）、`muho.space=<space>`、`muho.tag=<tag>`、`where=<space> / <tag>:<nid>`。
+- **Herdr App 原生 Space/Tab 双向同步（`doc.get` / `doc.set` `"herdr-app"`）**：Herdr 桌面端通过各机器 `hc-core` 内的 `"herdr-app"` 文档驱动侧边栏 Spaces/Tabs 列表，而不仅扫描裸终端。Muho 在派生/重启受管节点与全局总控终端时，通过 `HerdrSpaceSyncService` 以乐观锁 CAS 写入对应机器的 `"herdr-app"` 文档（复用同名 Space 或自动新建命名 Space，重启时原地替换终端地址避免遗留死标签，删除并终止终端时同步清理空 Tab/Space）并同步 `herdr.space` / `herdr.tab` / `herdr.seen` 标签；Daemon 启动时自动补录已运行但尚未写入文档的受管终端。
 - **已有终端无损接入（`ownership: adopted`）**：接入现存 `hc` 终端（如 Herdr Space 中正在运行的 `npm run dev` / `uvicorn`）时，仅经 `terminal.label` 叠加 `muho.*` + `muho.ownership=adopted`，**绝不覆写已有的 `herdr.space` / `herdr.tab` / `herdr.seen` / `where`**；解绑或删除 Mission 时默认仅剥离 `muho.*` 标签（保留原进程继续运行），且 Reconciler 拒绝跨 Mission 抢占已归属其他 Mission 的活终端。
 
 ## 3. Worktree 生命周期与子节点路径继承

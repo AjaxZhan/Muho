@@ -19,6 +19,10 @@ import {
   type HcAttachStream,
   type HcClient,
   type HcDisplayFacts,
+  type HcDocGetParams,
+  type HcDocGetResult,
+  type HcDocSetParams,
+  type HcDocSetResult,
   type HcEventPayload,
   type HcEventSubscription,
   type HcExecParams,
@@ -1367,6 +1371,22 @@ export class HcConnectClient implements HcClient {
     if (params.cwd !== undefined) wire.cwd = params.cwd;
 
     return this.rpc<HcFileWriteResult>('file.write', wire);
+  }
+
+  async docGet(params: HcDocGetParams): Promise<HcDocGetResult> {
+    const wire: Record<string, unknown> = { name: params.name };
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    return this.rpc<HcDocGetResult>('doc.get', wire);
+  }
+
+  async docSet(params: HcDocSetParams): Promise<HcDocSetResult> {
+    const wire: Record<string, unknown> = {
+      name: params.name,
+      value: params.value,
+      version: params.version,
+    };
+    if (params.on && params.on !== 'local') wire.on = params.on;
+    return this.rpc<HcDocSetResult>('doc.set', wire);
   }
 
   async close(): Promise<void> {
