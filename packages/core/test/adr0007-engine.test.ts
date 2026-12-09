@@ -941,5 +941,47 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     const flushAfterPause = await daemon.delivery.flushTarget('loop-guard', 'dispatcher');
     expect(flushAfterPause.delivered).toBe(0);
     expect(hc.sentMessages.length).toBe(0);
+
+    // 7) notify_nodes skips fresh empty sessions (lastTurn === 0, idle) and notifies only active/conversational nodes
+    daemon.store.addNodeToMission('loop-guard', {
+      id: 'active_worker',
+      description: 'Already conversed',
+      parent: 'dispatcher',
+      node_role: 'normal',
+      lifecycle: 'normal',
+      ownership: 'managed',
+      hc: { machine: 'local', space: 'loop-guard', tag: 'active_worker' },
+      workspace: { path: home, isolation: 'none' },
+      agent: { client: 'codex', role: 'Worker' },
+    });
+    const activeTerm = await hc.terminalRun({
+      cwd: home,
+      labels: { 'muho.managed': '1', 'muho.mission': 'loop-guard', 'muho.node': 'active_worker' },
+    });
+    daemon.store.patchNodeRuntime('loop-guard', 'dispatcher', {
+      hcStatus: 'idle',
+      lastTurn: 0,
+      reconcileState: 'synced',
+    });
+    daemon.store.patchNodeRuntime('loop-guard', 'active_worker', {
+      address: activeTerm.address,
+      hcStatus: 'idle',
+      lastTurn: 2,
+      reconcileState: 'synced',
+    });
+
+    await fetch(`${info.url}/api/ui/missions/loop-guard`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        knowledge: [{ name: 'Repo', location: '/tmp/repo' }],
+        notify_nodes: true,
+      }),
+    });
+    await daemon.delivery.flushTarget('loop-guard', 'dispatcher');
+    await daemon.delivery.flushTarget('loop-guard', 'active_worker');
+    // Fresh idle dispatcher (turn=0) gets 0 messages; active_worker (turn=2) gets the context refresh notice
+    expect(hc.sentMessages.filter((m) => m.terminal === dispTerm.address)).toHaveLength(0);
+    expect(hc.sentMessages.filter((m) => m.terminal === activeTerm.address)).toHaveLength(1);
   });
 });

@@ -282,7 +282,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                     onChange={(e) => setNotifyNodes(e.target.checked)}
                     className="rounded border-hairline"
                   />
-                  <span>保存后向本 Mission 活跃节点发送通知刷新 muho context</span>
+                  <span>保存后通知已开展对话的节点刷新 muho context（跳过空白会话）</span>
                 </label>
               </>
             ) : (

@@ -1518,7 +1518,12 @@ export class MuhoDaemon {
             (body.background !== undefined || body.knowledge !== undefined)
           ) {
             for (const node of this.store.listNodeRows(id)) {
-              if (node.client && node.hcAddress) {
+              const hasStartedConversation = node.lastTurn > 0 || node.hcStatus === 'working';
+              const isLiveSynced =
+                Boolean(node.hcAddress) &&
+                node.reconcileState !== 'stopped' &&
+                node.reconcileState !== 'machine_offline';
+              if (node.client && isLiveSynced && hasStartedConversation) {
                 this.delivery.enqueueMessage({
                   missionId: id,
                   fromNode: 'system:rules',
