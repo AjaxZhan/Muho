@@ -148,6 +148,19 @@ const XTERM_THEMES: Record<ThemeId, ITheme> = {
   },
 };
 
+export function getXtermDisplayFacts(theme: ThemeId): {
+  fg: string;
+  bg: string;
+  cursor: string;
+} {
+  const t = XTERM_THEMES[theme] ?? XTERM_THEMES.porcelain;
+  return {
+    fg: t.foreground ?? '#1f2328',
+    bg: t.background ?? '#ffffff',
+    cursor: t.cursor ?? '#1f2328',
+  };
+}
+
 // ANSI helpers
 const RST = '\x1b[0m';
 const BOLD = '\x1b[1m';
@@ -384,6 +397,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
   // Latest callbacks & flags for onData listener
   const latestRef = useRef({
+    theme,
     disabled,
     readOnly,
     isTerminal: node.agent === null,
@@ -395,6 +409,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onInterrupt,
   });
   latestRef.current = {
+    theme,
     disabled,
     readOnly,
     isTerminal: node.agent === null,
@@ -679,11 +694,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     return () => cancelAnimationFrame(raf);
   }, [visible]);
 
-  // Dynamically update xterm theme & convertEol without resetting buffer
+  // Dynamically update xterm theme & report display facts to hc-core without resetting buffer
   useEffect(() => {
     const term = termRef.current;
-    if (!term) return;
-    term.options.theme = XTERM_THEMES[theme];
+    if (term) {
+      term.options.theme = XTERM_THEMES[theme];
+    }
+    const ws = wsRef.current;
+    if (latestRef.current.liveMode && !serverObserveRef.current && ws && ws.readyState === WebSocket.OPEN) {
+      const facts = getXtermDisplayFacts(theme);
+      ws.send(JSON.stringify({ type: 'facts', ...facts }));
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -714,8 +735,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const rows = Math.max(12, term.rows || 36);
     lastSentSizeRef.current = { cols, rows };
     const sep = liveWsUrl.includes('?') ? '&' : '?';
+    const facts = getXtermDisplayFacts(latestRef.current.theme);
     // Attach directly in interactive mode; daemon automatically falls back to observe=true if another tab holds control
-    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false`;
+    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}`;
 
     term.reset();
     latestRef.current.onWsStatusChange?.('connecting');

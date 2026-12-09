@@ -1042,6 +1042,13 @@ export const daemonApi = {
     return daemonFetch(`/api/ui/harnesses/models?${qs.toString()}`);
   },
 
+  setDisplayFacts(display: { fg: string; bg: string; cursor: string }): Promise<{ ok: boolean }> {
+    return daemonFetch('/api/ui/display', {
+      method: 'PUT',
+      body: JSON.stringify(display),
+    });
+  },
+
   tickScheduler(
     missionId: string,
   ): Promise<{ woke: boolean; skippedReason?: string; dispatcherProvisioned?: boolean }> {

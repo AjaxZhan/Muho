@@ -4,6 +4,7 @@ import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   type HcAttachStream,
   type HcClient,
+  type HcDisplayFacts,
   type HcEventSubscription,
   HcRpcError,
   type HcTerminal,
@@ -71,6 +72,7 @@ type WsData =
       rows: number;
       observe: boolean;
       history: number;
+      display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
     };
@@ -137,6 +139,12 @@ export class MuhoDaemon {
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
+  /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
+  private activeDisplayFacts: HcDisplayFacts = {
+    fg: '#1f2328',
+    bg: '#ffffff',
+    cursor: '#1f2328',
+  };
   private runtimeInfo: DaemonRuntimeInfo | null = null;
 
   constructor(options: MuhoDaemonOptions) {
@@ -657,6 +665,7 @@ export class MuhoDaemon {
       no_notify: true,
       outlive_parent: true,
       keep: true,
+      display: launch.display,
     });
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
@@ -739,10 +748,26 @@ export class MuhoDaemon {
         ? adapter.buildResumeArgv(launchCtx, ctx.node.agent.session_id, assets)
         : adapter.buildLaunchArgv(launchCtx, assets);
 
+    const bgHex = this.activeDisplayFacts.bg ?? '#ffffff';
+    const isLightBg = (() => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(bgHex.trim());
+      if (!m) return true;
+      const n = Number.parseInt(m[1], 16);
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128;
+    })();
+    const envWithTheme: Record<string, string> = {
+      ...built.env,
+      COLORFGBG: isLightBg ? '0;15' : '15;0',
+    };
+
     return {
       argv: built.argv.length > 0 ? built.argv : undefined,
       cwd: resolvedCwd,
-      env: built.env,
+      env: envWithTheme,
+      display: { ...this.activeDisplayFacts },
     };
   }
 
@@ -1420,6 +1445,27 @@ export class MuhoDaemon {
           machines,
           muhoHome: this.muhoHome,
         });
+      });
+
+      // Sync active UI terminal palette so hc-core answers OSC 10/11 color queries consistently
+      app.put(`${prefix}/display`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as HcDisplayFacts;
+        const next: HcDisplayFacts = {
+          fg: typeof body.fg === 'string' && body.fg.trim() ? body.fg.trim() : this.activeDisplayFacts.fg,
+          bg: typeof body.bg === 'string' && body.bg.trim() ? body.bg.trim() : this.activeDisplayFacts.bg,
+          cursor:
+            typeof body.cursor === 'string' && body.cursor.trim()
+              ? body.cursor.trim()
+              : this.activeDisplayFacts.cursor,
+        };
+        this.activeDisplayFacts = next;
+        for (const ws of this.terminalControllers.values()) {
+          if (ws.data.kind === 'node_terminal') {
+            ws.data.display = next;
+            ws.data.attachStream?.facts(next);
+          }
+        }
+        return c.json({ ok: true, display: next });
       });
 
       app.get(`${prefix}/harnesses/models`, async (c) => {
@@ -4308,8 +4354,22 @@ export class MuhoDaemon {
             const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
             // Default to observe: true (read-only) so multiple tabs never fight over RESIZE
             const observe = url.searchParams.get('observe') !== 'false';
+            const fg = url.searchParams.get('fg')?.trim() || undefined;
+            const bg = url.searchParams.get('bg')?.trim() || undefined;
+            const cursor = url.searchParams.get('cursor')?.trim() || undefined;
+            const display: HcDisplayFacts =
+              fg || bg || cursor
+                ? {
+                    fg: fg ?? this.activeDisplayFacts.fg,
+                    bg: bg ?? this.activeDisplayFacts.bg,
+                    cursor: cursor ?? this.activeDisplayFacts.cursor,
+                  }
+                : { ...this.activeDisplayFacts };
+            if (fg || bg || cursor) {
+              this.activeDisplayFacts = display;
+            }
             const upgraded = server.upgrade(req, {
-              data: { kind: 'node_terminal', missionId, nodeId, cols, rows, observe, history },
+              data: { kind: 'node_terminal', missionId, nodeId, cols, rows, observe, history, display },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -4419,6 +4479,7 @@ export class MuhoDaemon {
         history,
         observe: effectiveObserve,
         resize_notifications: true,
+        display: ws.data.display ?? this.activeDisplayFacts,
       });
       ws.data.attachStream = stream;
       ws.data.observe = effectiveObserve;
@@ -4482,6 +4543,9 @@ export class MuhoDaemon {
           cols?: number;
           rows?: number;
           focused?: boolean;
+          fg?: string;
+          bg?: string;
+          cursor?: string;
         };
 
         if (cmd.type === 'takeover') {
@@ -4557,6 +4621,23 @@ export class MuhoDaemon {
         if (cmd.type === 'focus' && typeof cmd.focused === 'boolean') {
           if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
             ws.data.attachStream?.focus(cmd.focused);
+          }
+          return;
+        }
+
+        if (cmd.type === 'facts') {
+          const nextDisplay: HcDisplayFacts = {
+            fg: typeof cmd.fg === 'string' && cmd.fg.trim() ? cmd.fg.trim() : this.activeDisplayFacts.fg,
+            bg: typeof cmd.bg === 'string' && cmd.bg.trim() ? cmd.bg.trim() : this.activeDisplayFacts.bg,
+            cursor:
+              typeof cmd.cursor === 'string' && cmd.cursor.trim()
+                ? cmd.cursor.trim()
+                : this.activeDisplayFacts.cursor,
+          };
+          ws.data.display = nextDisplay;
+          this.activeDisplayFacts = nextDisplay;
+          if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+            ws.data.attachStream?.facts(nextDisplay);
           }
           return;
         }

@@ -111,6 +111,7 @@ export interface HcRunParams {
   rm?: boolean;
   wait?: boolean;
   timeout?: number;
+  display?: HcDisplayFacts;
   size?: HcInitialSize;
   /** Convenience shorthand; serialized as `size: { cols, rows }` on wire. */
   cols?: number;

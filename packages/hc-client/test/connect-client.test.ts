@@ -202,6 +202,7 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
       no_notify: true,
       outlive_parent: true,
       keep: true,
+      display: { fg: '#1f2328', bg: '#ffffff', cursor: '#1f2328' },
     });
     expect(term.address).toBe('t1');
 
@@ -209,6 +210,7 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
     expect(runReq?.params.on).toBeUndefined();
     expect(runReq?.params.size).toEqual({ cols: 140, rows: 45 });
     expect(runReq?.params.cols).toBeUndefined();
+    expect(runReq?.params.display).toEqual({ fg: '#1f2328', bg: '#ffffff', cursor: '#1f2328' });
 
     const written = await client.fileWrite({
       on: 'local',

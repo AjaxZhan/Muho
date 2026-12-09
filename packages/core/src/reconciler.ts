@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
+import type { HcClient, HcDisplayFacts, HcMachine, HcTerminal } from '@muho/hc-client';
 import type { NodeConfig, ReconcileState } from '@muho/shared';
 import { getHarnessAdapter, TerminalAdapter } from './harnesses/index.ts';
 
@@ -24,6 +24,7 @@ export interface ReconcileLaunchSpec {
   cwd?: string;
   env?: Record<string, string>;
   name?: string;
+  display?: HcDisplayFacts;
   size?: { cols: number; rows: number };
 }
 
@@ -533,6 +534,7 @@ export async function reconcileMission(
       no_notify: true,
       outlive_parent: true,
       keep: true,
+      display: launch.display,
       size: launch.size,
     });
 

@@ -1029,6 +1029,7 @@ export class HcConnectClient implements HcClient {
     if (params.rm !== undefined) wire.rm = params.rm;
     if (params.wait !== undefined) wire.wait = params.wait;
     if (params.timeout !== undefined) wire.timeout = params.timeout;
+    if (params.display !== undefined) wire.display = params.display;
 
     const size =
       params.size ??

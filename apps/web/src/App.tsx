@@ -17,6 +17,7 @@ import {
   ToastNotice,
 } from './types/muho';
 import { isDarkTheme } from './components/ThemePicker';
+import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { LeftRail } from './components/LeftRail';
@@ -107,7 +108,10 @@ export const App: React.FC = () => {
     } else {
       root.classList.remove('dark');
     }
-  }, [theme]);
+    if (daemonConnected) {
+      void daemonApi.setDisplayFacts(getXtermDisplayFacts(theme)).catch(() => {});
+    }
+  }, [theme, daemonConnected]);
 
   const activeMission =
     missions.find((m) => m.id === activeMissionId) ?? missions[0];
