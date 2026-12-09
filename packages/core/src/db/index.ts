@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   last_turn_tree_ref TEXT,
   node_role TEXT NOT NULL DEFAULT 'normal',
   lifecycle TEXT NOT NULL DEFAULT 'normal',
+  ownership TEXT NOT NULL DEFAULT 'managed',
   interrupt_reason TEXT,
   interrupted_at INTEGER,
   auto_resume_attempts INTEGER NOT NULL DEFAULT 0
@@ -173,6 +174,7 @@ CREATE INDEX IF NOT EXISTS archived_sessions_client_idx ON archived_sessions (cl
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
   { table: 'nodes', column: 'node_role', definition: "TEXT NOT NULL DEFAULT 'normal'" },
   { table: 'nodes', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'normal'" },
+  { table: 'nodes', column: 'ownership', definition: "TEXT NOT NULL DEFAULT 'managed'" },
   { table: 'nodes', column: 'interrupt_reason', definition: 'TEXT' },
   { table: 'nodes', column: 'interrupted_at', definition: 'INTEGER' },
   { table: 'nodes', column: 'auto_resume_attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },

@@ -30,6 +30,9 @@ export type NodeRole = z.infer<typeof NodeRoleSchema>;
 export const NodeLifecycleSchema = z.enum(['normal', 'ephemeral']);
 export type NodeLifecycle = z.infer<typeof NodeLifecycleSchema>;
 
+export const NodeOwnershipSchema = z.enum(['managed', 'adopted']);
+export type NodeOwnership = z.infer<typeof NodeOwnershipSchema>;
+
 export const InterruptReasonSchema = z.enum(['network_or_sleep']);
 export type InterruptReason = z.infer<typeof InterruptReasonSchema>;
 
@@ -146,6 +149,7 @@ export const NodeConfigSchema = z.object({
   parent: z.string().nullable().default(null),
   node_role: NodeRoleSchema.optional(),
   lifecycle: NodeLifecycleSchema.optional(),
+  ownership: NodeOwnershipSchema.optional(),
   hc: HcCoordinateSchema,
   workspace: WorkspaceConfigSchema,
   agent: AgentConfigSchema.nullable().default(null),

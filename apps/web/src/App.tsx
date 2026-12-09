@@ -42,7 +42,12 @@ import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMis
 import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
 import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
-import { buildWebSocketUrl, daemonApi, DaemonHealthResult } from './api/daemonClient';
+import {
+  AdoptTerminalInput,
+  buildWebSocketUrl,
+  daemonApi,
+  DaemonHealthResult,
+} from './api/daemonClient';
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
@@ -1751,7 +1756,9 @@ export const App: React.FC = () => {
   };
 
   const requestDeleteNode = (nodeId: string) => {
-    setDeleteKillTerminal(true);
+    const targetNode = activeMission?.nodes.find((n) => n.id === nodeId);
+    // Adopted external terminals default to detach (preserve running process in Herdr)
+    setDeleteKillTerminal(targetNode?.ownership !== 'adopted');
     setDeleteTargetNodeId(nodeId);
   };
 
@@ -1797,6 +1804,41 @@ export const App: React.FC = () => {
     if (selectedNodeId === nodeId) setSelectedNodeId('');
     setDeleteTargetNodeId(null);
     pushToast({ tone: 'success', title: `已删除节点 ${nodeId}` });
+  };
+
+  // Adopt one or more existing live hc terminals into the Mission without restarting them
+  const handleAdoptNodes = async (items: AdoptTerminalInput[]) => {
+    const missionId = activeMission.id;
+    if (!daemonConnected || items.length === 0) return;
+    try {
+      const res = await daemonApi.adoptNodes(missionId, items);
+      setSpawnParentId(undefined);
+      await refreshActiveMissionFromDaemon(missionId);
+      const adoptedIds = (res.adopted ?? []).map((n) => n.id).filter(Boolean);
+      if (adoptedIds.length > 0) {
+        const firstId = adoptedIds[0];
+        setSelectedNodeId(firstId);
+        setActivePane(firstId);
+        setOpenNodeTabs((prev) => {
+          const next = [...prev];
+          for (const id of adoptedIds) {
+            if (!next.includes(id)) next.push(id);
+          }
+          return next;
+        });
+      }
+      pushToast({
+        tone: 'success',
+        title: `已无损接入 ${adoptedIds.length || items.length} 个现有终端`,
+        description: `原进程保持运行并保留原 Herdr 分组：${adoptedIds.join(', ')}`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '接入已有终端失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   // Spawn a child node dynamically
@@ -2990,6 +3032,7 @@ export const App: React.FC = () => {
           defaultCwd={daemonHealth?.cwd ?? daemonHealth?.homeDir}
           onClose={() => setSpawnParentId(undefined)}
           onSpawn={handleSpawnNode}
+          onAdopt={handleAdoptNodes}
         />
       )}
 
@@ -3024,7 +3067,8 @@ export const App: React.FC = () => {
             <div className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden">
               <div className="px-6 pt-5 pb-4 space-y-3">
                 <h3 className="text-[16px] font-semibold text-primary">
-                  删除节点 <code className="font-mono-code">{targetNode.id}</code>
+                  {targetNode.ownership === 'adopted' ? '解绑接入终端' : '删除节点'}{' '}
+                  <code className="font-mono-code">{targetNode.id}</code>
                 </h3>
                 {childNodes.length > 0 ? (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[13px] text-amber-800 dark:text-amber-300">
@@ -3036,7 +3080,16 @@ export const App: React.FC = () => {
                 ) : (
                   <>
                     <p className="text-[13.5px] text-secondary">
-                      将从 <code className="font-mono-code">mission.yaml</code> 中移除该节点。
+                      {targetNode.ownership === 'adopted' ? (
+                        <>
+                          将从 <code className="font-mono-code">mission.yaml</code>{' '}
+                          移除该节点并剥离 Muho 标签，默认保留原进程在 Herdr 中继续运行。
+                        </>
+                      ) : (
+                        <>
+                          将从 <code className="font-mono-code">mission.yaml</code> 中移除该节点。
+                        </>
+                      )}
                     </p>
                     {daemonConnected && targetNode.hc.paneId && (
                       <label className="flex items-center gap-2.5 rounded-lg border border-hairline bg-elevated/50 px-3 py-2.5 text-[13px] text-primary cursor-pointer">
@@ -3070,7 +3123,11 @@ export const App: React.FC = () => {
                   onClick={() => void handleConfirmDeleteNode()}
                   className="h-9 rounded-lg bg-rose-600 px-4 text-[13.5px] font-medium text-white hover:bg-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {deletingNode ? '删除中…' : '删除节点'}
+                  {deletingNode
+                    ? '处理中…'
+                    : targetNode.ownership === 'adopted' && !deleteKillTerminal
+                      ? '解绑节点'
+                      : '删除节点'}
                 </button>
               </div>
             </div>

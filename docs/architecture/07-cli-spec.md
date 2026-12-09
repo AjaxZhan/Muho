@@ -81,9 +81,11 @@ muho node add <node_id> [-m <id>] \
   [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
 
 muho node ls [-m <id>]
+muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--space <s>] [--tag <t>] [--desc <desc>]
 muho node rm <node_id> [-m <id>] [--kill-terminal]
 muho node resume <node_id> [-m <id>]              # 原坐标重建并 --resume 复活
 muho node attach <node_id> [-m <id>] [--observe] # 本地终端直连 hc attach
+muho hc ls [--machine <m>] [--space <s>] [--unmanaged] # 发现可接入的现有活跃 hc 终端
 
 # 拓扑对齐、同步与全局状态
 muho reconcile [-m <id>] [--dry-run]             # 默认 --dry-run 预览；或 --apply 执行对齐
@@ -144,8 +146,9 @@ muho shared write <rel_path> <content | -> [-m <id>] \
   [--mode overwrite|append|create_only] [--sha256 <expected_hex>]
 muho shared stage <rel_path> [--dest <remote_dir>] [-m <id>]   # 大文件经 hc 分片投送至本机目录
 
-# 8. 跨机会话镜像按需查阅
+# 8. 跨机会话镜像与实时终端输出按需查阅
 muho session read <node_or_session_id> [-m <id>] [--tail 10]
+muho terminal read <node_id> [-m <id>] [--lines 80]
 ```
 
 ---

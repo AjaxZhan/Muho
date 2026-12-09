@@ -35,6 +35,34 @@ export interface HerdrSpaceInfo {
   name: string;
 }
 
+export interface HcLiveTerminalInfo {
+  address: string;
+  machine: string;
+  name: string | null;
+  title: string | null;
+  cwd: string;
+  state: 'live' | 'finished';
+  status: string | null;
+  argv: string[];
+  pid: number | null;
+  where: string | null;
+  herdrSpaceId: string | null;
+  herdrSpaceName: string | null;
+  herdrTag: string | null;
+  herdrTab: string | null;
+  managedBy: { missionId: string; nodeId: string | null } | null;
+  ownership: string | null;
+}
+
+export interface AdoptTerminalInput {
+  address: string;
+  node_id?: string;
+  parent?: string | null;
+  description?: string;
+  space?: string;
+  tag?: string;
+}
+
 export interface DirectoryListingResult {
   machine: string;
   path: string;
@@ -102,6 +130,7 @@ interface RawDaemonSnapshot {
     description: string;
     node_role?: 'normal' | 'dispatcher' | 'review';
     lifecycle?: NodeLifecycle;
+    ownership?: 'managed' | 'adopted';
     interrupt_reason?: string | null;
     auto_resume_attempts?: number;
     hc: { machine: string; space: string; tag: string; address: string | null };
@@ -364,6 +393,13 @@ function formatAuditSummary(
       const kindLabel = payload.agent ? String(payload.agent) : '纯终端';
       return `添加节点 ${target}${machine ? ` (${machine} · ${kindLabel})` : ''}`.trim();
     }
+    case 'node.adopted': {
+      const addr = payload.address ? String(payload.address) : '';
+      const space = payload.space ? String(payload.space) : '';
+      return `接入已有终端 ${target}${addr ? ` (${addr}${space ? ` · ${space}` : ''})` : ''}`.trim();
+    }
+    case 'terminal.read':
+      return `读取终端 ${target} 最近 ${payload.lines ?? 80} 行输出`.trim();
     case 'node.delegated':
       return `派生子智能体 ${target}`.trim();
     case 'node.updated':
@@ -434,6 +470,7 @@ export function mapDaemonSnapshotToMission(
         : null,
       nodeRole: n.node_role ?? 'normal',
       lifecycle: n.lifecycle ?? 'normal',
+      ownership: n.ownership ?? 'managed',
       interruptReason: n.interrupt_reason ?? null,
       autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
@@ -723,6 +760,29 @@ export const daemonApi = {
       `/api/ui/missions/${encodeURIComponent(missionId)}/reconcile?${qs.toString()}`,
       { method: 'POST', body: '{}' },
     );
+  },
+
+  listHcTerminals(params?: {
+    machine?: string;
+    space?: string;
+    unmanagedOnly?: boolean;
+  }): Promise<{ terminals: HcLiveTerminalInfo[]; herdrSpaces: HerdrSpaceInfo[] }> {
+    const qs = new URLSearchParams();
+    if (params?.machine) qs.set('machine', params.machine);
+    if (params?.space) qs.set('space', params.space);
+    if (params?.unmanagedOnly) qs.set('unmanaged_only', 'true');
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    return daemonFetch(`/api/ui/hc/terminals${q}`);
+  },
+
+  adoptNodes(
+    missionId: string,
+    terminals: AdoptTerminalInput[],
+  ): Promise<{ ok: boolean; adopted: Array<{ id: string; hcAddress?: string | null }> }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/nodes/adopt`, {
+      method: 'POST',
+      body: JSON.stringify({ terminals }),
+    });
   },
 
   addNode(

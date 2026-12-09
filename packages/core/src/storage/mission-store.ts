@@ -55,6 +55,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Archive**: \`muho node archive <id>\` — archive a temporary session without keeping the node in the active tree.
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
 - **Session Mirror**: \`muho session read <node_or_session> --tail 10\` — inspect peer/child recent turns.
+- **Terminal Output**: \`muho terminal read <node_id> [--lines 80]\` — read live stdout/stderr tail of a pure terminal or adopted dev server node (e.g. \`npm run dev\`, \`uvicorn\`).
 
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
@@ -317,6 +318,7 @@ export class MissionStore {
           lastTurnTreeRef: prev?.lastTurnTreeRef ?? null,
           nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
           lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
+          ownership: node.ownership ?? prev?.ownership ?? 'managed',
           interruptReason: prev?.interruptReason ?? null,
           interruptedAt: prev?.interruptedAt ?? null,
           autoResumeAttempts: prev?.autoResumeAttempts ?? 0,
@@ -338,6 +340,7 @@ export class MissionStore {
             sessionId,
             nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
             lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
+            ownership: node.ownership ?? prev?.ownership ?? 'managed',
           },
         })
         .run();

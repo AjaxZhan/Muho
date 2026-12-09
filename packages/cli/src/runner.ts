@@ -303,6 +303,7 @@ const GROUP_A_COMMANDS = new Set([
   'serve',
   'mission',
   'node',
+  'hc',
   'archive',
   'reconcile',
   'sync',
@@ -327,7 +328,9 @@ Group A (Operator Mode):
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission ls | show [-m <id>]
   muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
+  muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--desc <text>]
   muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe]
+  muho hc ls [--machine <m>] [--space <space>] [--unmanaged]
   muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
   muho sync [-m <id>] [--push-cli]
   muho status [-m <id>]
@@ -342,6 +345,7 @@ Group B (Operator & Managed Node):
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho session read <node_or_session> [--tail 10]
+  muho terminal read <node_id> [--lines 80]
 `);
     return CLI_EXIT_CODES.OK;
   }
@@ -728,6 +732,42 @@ Group B (Operator & Managed Node):
           { node },
         );
         emitOutput(io, jsonMode, data, () => `Added node "${nodeId}" to mission "${mid}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'adopt') {
+        const address = parsed.positionals[2];
+        const nodeId = parsed.positionals[3];
+        if (!address) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--desc <text>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const payload: Record<string, unknown> = {
+          address,
+          ...(nodeId ? { node_id: nodeId } : {}),
+          ...(strFlag(parsed.flags, 'parent') ? { parent: strFlag(parsed.flags, 'parent') } : {}),
+          ...(strFlag(parsed.flags, 'space') ? { space: strFlag(parsed.flags, 'space') } : {}),
+          ...(strFlag(parsed.flags, 'tag') ? { tag: strFlag(parsed.flags, 'tag') } : {}),
+          ...(strFlag(parsed.flags, 'desc') ? { description: strFlag(parsed.flags, 'desc') } : {}),
+        };
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/adopt`,
+          payload,
+        );
+        const adoptedNode = data.node as { id?: string; hcAddress?: string } | undefined;
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          () =>
+            `Adopted hc terminal "${adoptedNode?.hcAddress ?? address}" as node "${adoptedNode?.id ?? nodeId ?? address}" in mission "${mid}"`,
+        );
         return CLI_EXIT_CODES.OK;
       }
 
@@ -1589,6 +1629,76 @@ Group B (Operator & Managed Node):
 
       emitError(io, 'invalid_args', `Unknown shared subcommand: ${sub ?? '(none)'}`);
       return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'hc') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const qs = new URLSearchParams();
+        const machine = strFlag(parsed.flags, 'machine');
+        const space = strFlag(parsed.flags, 'space');
+        if (machine) qs.set('machine', machine);
+        if (space) qs.set('space', space);
+        if (boolFlag(parsed.flags, 'unmanaged')) qs.set('unmanaged_only', 'true');
+        const q = qs.toString() ? `?${qs.toString()}` : '';
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/hc/terminals${q}`);
+        emitOutput(io, jsonMode, data, (d) => {
+          const list = (d.terminals ?? []) as Array<{
+            address: string;
+            machine: string;
+            herdrSpaceName: string | null;
+            herdrTag: string | null;
+            cwd: string;
+            title: string | null;
+            status: string | null;
+            managedBy: { missionId: string; nodeId: string | null } | null;
+          }>;
+          if (list.length === 0) return 'No live hc terminals found.';
+          return list
+            .map((t) => {
+              const loc = `${t.herdrSpaceName ?? '-'}/${t.herdrTag ?? '-'}`;
+              const owner = t.managedBy
+                ? `mission=${t.managedBy.missionId}:${t.managedBy.nodeId ?? '?'}`
+                : 'unmanaged';
+              return `${t.address}\t${t.machine}\t${loc}\tstatus=${t.status ?? '-'}\t${owner}\tcwd=${t.cwd}${t.title ? `\t${t.title}` : ''}`;
+            })
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(
+        io,
+        'invalid_args',
+        `Unknown hc subcommand: ${sub ?? '(none)'}`,
+        'Use `muho hc ls`',
+      );
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'terminal') {
+      const sub = parsed.positionals[1];
+      const target = parsed.positionals[2];
+      if (sub !== 'read' || !target) {
+        emitError(io, 'invalid_args', 'Usage: muho terminal read <node_id> [--lines 80]');
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+      const lines = Number.parseInt(strFlag(parsed.flags, 'lines') ?? '80', 10) || 80;
+      if (ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/read', {
+          target,
+          lines,
+        });
+        emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
+        return CLI_EXIT_CODES.OK;
+      }
+      const mid = requireMission();
+      const { data } = await apiRequest(
+        ctx,
+        'GET',
+        `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/terminal-read?lines=${lines}`,
+      );
+      emitOutput(io, jsonMode, data, (d) => String(d.text ?? ''));
+      return CLI_EXIT_CODES.OK;
     }
 
     if (cmd === 'session') {

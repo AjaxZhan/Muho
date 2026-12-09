@@ -120,7 +120,15 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             </span>
           )}
           {isTerminal ? (
-            <span title="纯终端" className="group-hover:hidden">
+            <span
+              title={muhoNode.ownership === 'adopted' ? '接入的已有终端 (Adopted)' : '纯终端'}
+              className="group-hover:hidden inline-flex items-center gap-1"
+            >
+              {muhoNode.ownership === 'adopted' && (
+                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[9.5px] text-emerald-700 dark:text-emerald-300">
+                  已接入
+                </span>
+              )}
               <Terminal className="h-3.5 w-3.5 text-muted" />
             </span>
           ) : (

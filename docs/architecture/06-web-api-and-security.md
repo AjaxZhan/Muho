@@ -17,20 +17,20 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | 端点 | 用途 |
 | :--- | :--- |
 | `GET / POST /api/auth/bootstrap?code=<code>` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie |
-| `GET /api/ui/health`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>` | Daemon/hc 探活、Herdr Space 发现与本机/远端工作目录层级浏览 |
+| `GET /api/ui/health`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Herdr Space 发现、现有活跃 `hc` 终端列表与本机/远端工作目录层级浏览 |
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）与安全删除（含 `kill_terminals/archive_sessions/purge_files`） |
 | `GET / POST / PUT / DELETE /api/ui/models` & `GET /api/agent/models` | 全局 `$MUHO_HOME/models.yaml` 模型目录管理（继承原生 Provider + `model_name` + `effort` + 自然语言描述） |
 | `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses` | Orca 风格全局设置界面的全局规则、全局 Skill 编辑与多 Harness 能力探测 |
 | `GET /api/ui/missions/:id/nodes/:nid/worktree-status`, `POST /api/ui/missions/:id/nodes/:nid/archive`, `GET / DELETE /api/ui/archives/:archiveId`, `POST /api/ui/archives/:archiveId/restore` | ADR-0008 worktree 脏状态预检、会话级归档、跨 Mission 全局归档搜索与多 Harness 原生 Resume / 降级恢复 |
 | `GET /api/ui/missions/:id/scheduler/status`, `POST .../scheduler/tick`, `POST .../recovery/trigger` | Mission 自动调度状态查询、手动触发巡检与断网/休眠恢复触发 |
 | `POST /api/ui/missions/:id/reconcile?dry_run=true\|false` | Reconcile 干跑预览与一键对齐 |
-| `POST /api/ui/missions/:id/nodes`, `PATCH /DELETE .../nodes/:nid`, `POST .../nodes/:nid/resume` | 动态派生、编辑、删除节点与一键 `--resume` 复活 |
+| `POST /api/ui/missions/:id/nodes`, `POST .../nodes/adopt`, `PATCH /DELETE .../nodes/:nid`, `POST .../nodes/:nid/resume`, `GET .../nodes/:nid/terminal-read` | 动态派生、批量无损接入已有 `hc` 终端、编辑、安全解绑/删除节点、一键 `--resume` 复活与实时读屏 |
 | `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
 | `GET .../messages`, `GET .../events`, `POST .../inbox/:itemId/resolve` | 通信审计、全局事件流与 Priority Inbox 一键回复 |
 | `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |
-| `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
+| `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,terminal/read,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
 | `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管） |
 

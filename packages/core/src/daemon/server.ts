@@ -34,7 +34,7 @@ import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
 import { getHarnessAdapter, listHarnessMetadata } from '../harnesses/index.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
-import { buildManagedLabels, reconcileMission } from '../reconciler.ts';
+import { buildManagedLabels, reconcileMission, stripMuhoLabels } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
@@ -306,6 +306,7 @@ export class MuhoDaemon {
         agent: parsedAgent,
         node_role: n.nodeRole ?? 'normal',
         lifecycle: n.lifecycle ?? 'normal',
+        ownership: (n.ownership as 'managed' | 'adopted') ?? 'managed',
         interrupt_reason: n.interruptReason ?? null,
         interrupted_at: n.interruptedAt ?? null,
         auto_resume_attempts: n.autoResumeAttempts ?? 0,
@@ -382,6 +383,78 @@ export class MuhoDaemon {
     return Array.from(byName.entries())
       .map(([name, id]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private parseHcTerminalView(t: HcTerminal) {
+    const machine = t.address.includes('/') ? t.address.slice(0, t.address.indexOf('/')) : 'local';
+    const where = t.labels?.where ?? '';
+    let whereSpace = '';
+    let whereTag = '';
+    if (where.includes(' / ')) {
+      const idx = where.indexOf(' / ');
+      whereSpace = where.slice(0, idx).trim();
+      whereTag = where.slice(idx + 3).trim();
+    } else if (where.trim()) {
+      whereTag = where.trim();
+    }
+    const herdrSpaceId = t.labels?.['herdr.space'] ?? null;
+    const herdrSpaceName = whereSpace || t.labels?.['muho.space'] || herdrSpaceId || null;
+    const herdrTag = whereTag || t.labels?.['muho.tag'] || t.name || null;
+    const managedMission = t.labels?.['muho.mission'] ?? null;
+    const managedNode = t.labels?.['muho.node'] ?? null;
+    return {
+      address: t.address,
+      machine,
+      name: t.name,
+      title: t.title ?? null,
+      cwd: t.cwd,
+      state: t.state,
+      status: t.status?.state ?? null,
+      statusDetail: t.status ?? null,
+      argv: t.argv ?? [],
+      pid: t.pid ?? null,
+      where: where || null,
+      herdrSpaceId,
+      herdrSpaceName,
+      herdrTag,
+      herdrTab: t.labels?.['herdr.tab'] ?? null,
+      managedBy: managedMission ? { missionId: managedMission, nodeId: managedNode } : null,
+      ownership: t.labels?.['muho.ownership'] ?? (managedMission ? 'managed' : null),
+    };
+  }
+
+  private suggestAdoptedNodeId(
+    term: ReturnType<MuhoDaemon['parseHcTerminalView']>,
+    takenIds: Set<string>,
+  ): string {
+    const candidates = [
+      term.herdrTag,
+      term.name,
+      term.cwd ? term.cwd.split('/').filter(Boolean).pop() : null,
+      `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    ];
+    let base = '';
+    for (const c of candidates) {
+      if (!c) continue;
+      const cleaned = c
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 36);
+      if (cleaned && /^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+        base = cleaned;
+        break;
+      }
+    }
+    if (!base) {
+      base = `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    }
+    if (!takenIds.has(base)) return base;
+    let idx = 2;
+    while (takenIds.has(`${base}_${idx}`)) {
+      idx += 1;
+    }
+    return `${base}_${idx}`;
   }
 
   private async getHerdrSpaceMap(): Promise<Record<string, string>> {
@@ -577,6 +650,41 @@ export class MuhoDaemon {
           cwd: process.cwd() === '/' ? homedir() : process.cwd(),
           homeDir: homedir(),
         });
+      });
+
+      app.get(`${prefix}/hc/terminals`, async (c) => {
+        const machineFilter = c.req.query('machine')?.trim() || '';
+        const spaceFilter = c.req.query('space')?.trim() || '';
+        const unmanagedOnly = c.req.query('unmanaged_only') === 'true';
+        const includeAll = c.req.query('all') === 'true';
+
+        const rawTerminals = await this.hc.terminalList({ all: includeAll }).catch(() => []);
+        const herdrSpaces = this.discoverHerdrSpaces(rawTerminals);
+        let terminals = rawTerminals.map((t) => this.parseHcTerminalView(t));
+        if (!includeAll) {
+          terminals = terminals.filter((t) => t.state === 'live');
+        }
+        if (machineFilter) {
+          terminals = terminals.filter((t) => t.machine === machineFilter);
+        }
+        if (spaceFilter) {
+          terminals = terminals.filter(
+            (t) => t.herdrSpaceName === spaceFilter || t.herdrSpaceId === spaceFilter,
+          );
+        }
+        if (unmanagedOnly) {
+          terminals = terminals.filter((t) => !t.managedBy);
+        }
+        terminals.sort((a, b) => {
+          const aManaged = a.managedBy ? 1 : 0;
+          const bManaged = b.managedBy ? 1 : 0;
+          if (aManaged !== bManaged) return aManaged - bManaged;
+          const spaceCmp = (a.herdrSpaceName ?? '~').localeCompare(b.herdrSpaceName ?? '~');
+          if (spaceCmp !== 0) return spaceCmp;
+          return a.address.localeCompare(b.address);
+        });
+
+        return c.json({ terminals, herdrSpaces });
       });
 
       app.get(`${prefix}/auth/me`, (c) => c.json({ ok: true, mode: 'operator' }));
@@ -850,8 +958,20 @@ export class MuhoDaemon {
           );
         }
         const killTerminals = c.req.query('kill_terminals') !== 'false';
+        const killAdopted = c.req.query('kill_adopted') === 'true';
         const archiveSessions = c.req.query('archive_sessions') !== 'false';
         const purgeFiles = c.req.query('purge_files') === 'true';
+
+        // Track adopted terminals BEFORE removing node rows so mission deletion detaches
+        // pre-existing user terminals by default instead of killing them.
+        const adoptedAddrs = new Set<string>();
+        const adoptedNodeIds = new Set<string>();
+        for (const n of this.store.listNodeRows(id)) {
+          if (n.ownership === 'adopted') {
+            adoptedNodeIds.add(n.id);
+            if (n.hcAddress) adoptedAddrs.add(n.hcAddress);
+          }
+        }
 
         // Collect all git-worktree targets BEFORE archiving/removing nodes so `purge_files=true`
         // cannot miss `.muho-worktrees/<missionId>` (ADR-0007 D8 + ADR-0008).
@@ -890,21 +1010,17 @@ export class MuhoDaemon {
         for (const t of liveTerms) {
           this.terminalAddrToNode.delete(t.address);
           if (t.state !== 'live') continue;
-          if (killTerminals) {
+          const isAdopted =
+            t.labels['muho.ownership'] === 'adopted' ||
+            adoptedAddrs.has(t.address) ||
+            (t.labels['muho.node'] ? adoptedNodeIds.has(t.labels['muho.node']) : false);
+          const shouldKill = isAdopted ? killAdopted : killTerminals;
+          if (shouldKill) {
             await this.hc.terminalKill(t.address).catch(() => {});
             killedTerminals.push(t.address);
           } else {
             // Strip Muho managed labels so surviving terminals are cleanly unmanaged (ADR-0007 D8)
-            await this.hc
-              .terminalLabel(t.address, {
-                'muho.managed': '',
-                'muho.mission': '',
-                'muho.node': '',
-                'muho.parent': '',
-                'muho.space': '',
-                'muho.tag': '',
-              })
-              .catch(() => {});
+            await stripMuhoLabels(this.hc, t.address).catch(() => {});
             detachedTerminals.push(t.address);
           }
         }
@@ -1445,11 +1561,15 @@ export class MuhoDaemon {
           for (const entry of result.after) {
             if (entry.state === 'orphaned') continue;
             const updatedNode = result.updatedNodes.find((n) => n.id === entry.nodeId);
+            const resolvedAddr = updatedNode?.hc.address ?? entry.hcAddress;
             this.store.patchNodeRuntime(id, entry.nodeId, {
-              address: updatedNode?.hc.address ?? entry.hcAddress,
+              address: resolvedAddr,
               effectiveWorkspacePath: result.effectiveWorkspaces[entry.nodeId],
               reconcileState: entry.state,
             });
+            if (resolvedAddr && (entry.state === 'synced' || entry.state === 'drifted')) {
+              this.terminalAddrToNode.set(resolvedAddr, { missionId: id, nodeId: entry.nodeId });
+            }
           }
 
           if (reconnectedMachines.size > 0) {
@@ -1553,6 +1673,300 @@ export class MuhoDaemon {
           return c.json(
             { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
             500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/adopt`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        try {
+          type AdoptItemInput = {
+            address: string;
+            node_id?: string;
+            parent?: string | null;
+            description?: string;
+            space?: string;
+            tag?: string;
+          };
+          const body = (await c.req.json()) as { terminals: AdoptItemInput[] } | AdoptItemInput;
+          const items: AdoptItemInput[] =
+            'terminals' in body && Array.isArray(body.terminals)
+              ? body.terminals
+              : [body as AdoptItemInput];
+          if (items.length === 0) {
+            return c.json(
+              {
+                error: {
+                  kind: 'invalid_params',
+                  message: 'Provide at least one terminal to adopt',
+                },
+              },
+              400,
+            );
+          }
+
+          const current = this.store.readMissionYaml(id);
+          if (current.nodes.length + items.length > this.maxNodesPerMission) {
+            return c.json(
+              {
+                error: {
+                  kind: 'rate_limited',
+                  message: `Adopting ${items.length} terminal(s) exceeds max_nodes_per_mission (${this.maxNodesPerMission})`,
+                },
+              },
+              429,
+            );
+          }
+
+          const seenAddrs = new Set<string>();
+          const existingNodes = [...current.nodes];
+          const takenIds = new Set(existingNodes.map((n) => n.id));
+          const prepared: Array<{ node: NodeConfig; live: HcTerminal }> = [];
+
+          for (const item of items) {
+            const addr = item.address?.trim();
+            if (!addr) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: 'Each adopted terminal requires a non-empty address',
+                  },
+                },
+                400,
+              );
+            }
+            if (seenAddrs.has(addr)) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Duplicate terminal address "${addr}" in adopt request`,
+                  },
+                },
+                400,
+              );
+            }
+            seenAddrs.add(addr);
+
+            let live: HcTerminal;
+            try {
+              live = await this.hc.terminalGet(addr);
+            } catch {
+              return c.json(
+                { error: { kind: 'not_found', message: `hc terminal "${addr}" not found` } },
+                404,
+              );
+            }
+            if (live.state !== 'live') {
+              return c.json(
+                {
+                  error: {
+                    kind: 'conflict',
+                    message: `hc terminal "${addr}" is not live (state=${live.state})`,
+                  },
+                },
+                409,
+              );
+            }
+            const existingMission = live.labels['muho.mission'];
+            if (existingMission && existingMission !== id) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'conflict',
+                    message: `Terminal "${addr}" is already managed by mission "${existingMission}" (node "${live.labels['muho.node'] ?? '?'}")`,
+                  },
+                },
+                409,
+              );
+            }
+            if (
+              existingMission === id &&
+              live.labels['muho.node'] &&
+              takenIds.has(live.labels['muho.node'])
+            ) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'conflict',
+                    message: `Terminal "${addr}" is already attached to node "${live.labels['muho.node']}" in mission "${id}"`,
+                  },
+                },
+                409,
+              );
+            }
+
+            const view = this.parseHcTerminalView(live);
+            const nodeId = item.node_id?.trim() || this.suggestAdoptedNodeId(view, takenIds);
+            if (!/^[a-zA-Z0-9_-]+$/.test(nodeId)) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Invalid node ID "${nodeId}" (must contain only letters, digits, underscores, or hyphens)`,
+                  },
+                },
+                400,
+              );
+            }
+            if (takenIds.has(nodeId)) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'conflict',
+                    message: `Node "${nodeId}" already exists in mission "${id}"`,
+                  },
+                },
+                409,
+              );
+            }
+
+            const parentId = item.parent?.trim() ? item.parent.trim() : null;
+            if (parentId && !takenIds.has(parentId)) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Parent node "${parentId}" not found in mission "${id}"`,
+                  },
+                },
+                400,
+              );
+            }
+            if (computeTreeDepth(existingNodes, parentId) > this.maxTreeDepth) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Adopting node "${nodeId}" exceeds max_tree_depth (${this.maxTreeDepth})`,
+                  },
+                },
+                400,
+              );
+            }
+
+            const defaultDesc =
+              view.title?.trim() ||
+              (view.argv.length > 0 ? view.argv.join(' ') : '') ||
+              `Adopted hc terminal (${live.address})`;
+            const node = NodeConfigSchema.parse({
+              id: nodeId,
+              description: item.description?.trim() || defaultDesc,
+              parent: parentId,
+              ownership: 'adopted',
+              hc: {
+                machine: view.machine,
+                space: item.space?.trim() || view.herdrSpaceName || id,
+                tag: item.tag?.trim() || view.herdrTag || nodeId,
+                address: live.address,
+              },
+              workspace: {
+                path: live.cwd || '.',
+                isolation: 'none',
+              },
+              agent: null,
+            });
+            takenIds.add(node.id);
+            existingNodes.push(node);
+            prepared.push({ node, live });
+          }
+
+          const adoptedRows = [];
+          for (const { node, live } of prepared) {
+            await this.hc.terminalLabel(
+              live.address,
+              buildManagedLabels(id, node, {
+                forLabelUpdate: true,
+                preserveHerdrLabels: true,
+              }),
+            );
+            this.store.addNodeToMission(id, node);
+            this.store.patchNodeRuntime(id, node.id, {
+              address: live.address,
+              effectiveWorkspacePath: live.cwd || node.workspace.path,
+              reconcileState: 'synced',
+              hcStatus: live.status?.state ?? 'idle',
+              lastTurn: live.turn,
+            });
+            this.terminalAddrToNode.set(live.address, { missionId: id, nodeId: node.id });
+            this.store.appendEvent({
+              missionId: id,
+              actorNode: 'operator:web',
+              targetNode: node.id,
+              kind: 'node.adopted',
+              payload: {
+                address: live.address,
+                machine: node.hc.machine,
+                space: node.hc.space,
+                tag: node.hc.tag,
+                cwd: live.cwd,
+                parent: node.parent,
+              },
+            });
+            this.broadcastMissionEvent(id, {
+              type: 'node.added',
+              nodeId: node.id,
+              adopted: true,
+              address: live.address,
+            });
+            adoptedRows.push(this.store.getNodeRow(id, node.id));
+          }
+
+          return c.json(
+            {
+              ok: true,
+              node: adoptedRows[0] ?? null,
+              adopted: adoptedRows,
+            },
+            201,
+          );
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/nodes/:nid/terminal-read`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        if (!nodeRow.hcAddress) {
+          return c.json(
+            { error: { kind: 'conflict', message: `Node "${nid}" has no attached hc terminal` } },
+            409,
+          );
+        }
+        const rawLines = Number.parseInt(c.req.query('lines') ?? '80', 10);
+        const lines = Number.isFinite(rawLines) ? Math.min(Math.max(rawLines, 1), 1000) : 80;
+        try {
+          const text = await this.hc.terminalRead(nodeRow.hcAddress, lines);
+          return c.json({
+            node_id: nid,
+            address: nodeRow.hcAddress,
+            lines,
+            text,
+          });
+        } catch (err) {
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            502,
           );
         }
       });
@@ -1784,6 +2198,12 @@ export class MuhoDaemon {
         }
         if (killTerminal && existing.hcAddress) {
           await this.hc.terminalKill(existing.hcAddress).catch(() => {});
+        } else if (existing.hcAddress) {
+          // Detach cleanly by stripping Muho labels while preserving Herdr Space/Tab placement
+          await stripMuhoLabels(this.hc, existing.hcAddress).catch(() => {});
+        }
+        if (existing.hcAddress) {
+          this.terminalAddrToNode.delete(existing.hcAddress);
         }
         try {
           this.store.removeNodeFromMission(id, nid);
@@ -3043,6 +3463,67 @@ export class MuhoDaemon {
       await this.mirror.syncNodeSession(missionId, body.target).catch(() => null);
       const res = this.mirror.readSessionTurns(missionId, body.target, body.tail ?? 10);
       return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+    });
+
+    app.post('/api/agent/terminal/read', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as { target: string; lines?: number };
+      const targetId = body.target?.trim();
+      if (!targetId) {
+        return c.json(
+          { error: { kind: 'invalid_params', message: 'Missing required target node_id' } },
+          400,
+        );
+      }
+      const targetRow = this.store.getNodeRow(missionId, targetId);
+      if (!targetRow) {
+        return c.json(
+          {
+            error: {
+              kind: 'not_found',
+              message: `Node "${targetId}" not found in mission "${missionId}"`,
+            },
+          },
+          404,
+        );
+      }
+      if (!targetRow.hcAddress) {
+        return c.json(
+          {
+            error: {
+              kind: 'conflict',
+              message: `Node "${targetId}" has no live hc terminal attached`,
+            },
+          },
+          409,
+        );
+      }
+      const lines =
+        typeof body.lines === 'number' && Number.isFinite(body.lines)
+          ? Math.min(Math.max(Math.trunc(body.lines), 1), 1000)
+          : 80;
+      try {
+        const text = await this.hc.terminalRead(targetRow.hcAddress, lines);
+        this.store.appendEvent({
+          missionId,
+          actorNode: nodeId,
+          targetNode: targetId,
+          kind: 'terminal.read',
+          payload: { address: targetRow.hcAddress, lines },
+        });
+        return c.json({
+          node_id: targetId,
+          address: targetRow.hcAddress,
+          lines,
+          text,
+          _state: this.buildNodeStateFooter(missionId, nodeId),
+        });
+      } catch (err) {
+        return c.json(
+          { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+          502,
+        );
+      }
     });
 
     app.post('/api/agent/node/archive', async (c) => {

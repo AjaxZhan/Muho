@@ -1,7 +1,28 @@
-import React, { useMemo, useState } from 'react';
-import { X, Bot, Terminal, Plus, AlertCircle, GitBranch, SlidersHorizontal } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  X,
+  Bot,
+  Terminal,
+  Plus,
+  AlertCircle,
+  GitBranch,
+  SlidersHorizontal,
+  Link2,
+  RefreshCw,
+  Search,
+  Check,
+  Loader2,
+  FolderOpen,
+  Lock,
+} from 'lucide-react';
 import { HarnessClient, MuhoNode, TerminalLine } from '../types/muho';
-import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
+import {
+  AdoptTerminalInput,
+  daemonApi,
+  DaemonMachineInfo,
+  HcLiveTerminalInfo,
+  HerdrSpaceInfo,
+} from '../api/daemonClient';
 import { nowTimeStr } from '../utils/missionYaml';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
@@ -16,6 +37,7 @@ interface SpawnNodeModalProps {
   defaultCwd?: string;
   onClose: () => void;
   onSpawn: (node: MuhoNode, startupCommand?: string) => Promise<void> | void;
+  onAdopt?: (items: AdoptTerminalInput[]) => Promise<void> | void;
 }
 
 const HARNESS_OPTIONS: SelectOption[] = [
@@ -24,6 +46,36 @@ const HARNESS_OPTIONS: SelectOption[] = [
   { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
   { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
 ];
+
+function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>): string {
+  const cwdBase = term.cwd ? term.cwd.split('/').filter(Boolean).pop() : undefined;
+  const candidates = [
+    term.herdrTag,
+    term.name,
+    cwdBase,
+    `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+  ];
+  let base = '';
+  for (const c of candidates) {
+    if (!c) continue;
+    const cleaned = c
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 36);
+    if (cleaned && /^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+      base = cleaned;
+      break;
+    }
+  }
+  if (!base) {
+    base = `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  }
+  if (!taken.has(base)) return base;
+  let idx = 2;
+  while (taken.has(`${base}_${idx}`)) idx += 1;
+  return `${base}_${idx}`;
+}
 
 export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   missionId,
@@ -35,7 +87,9 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   defaultCwd,
   onClose,
   onSpawn,
+  onAdopt,
 }) => {
+  const [modalMode, setModalMode] = useState<'create' | 'adopt'>('create');
   const initialParent = existingNodes.find((n) => n.id === defaultParentId);
   const fallbackNode = initialParent ?? existingNodes[0];
   const cwdBasename = defaultCwd?.split('/').filter(Boolean).pop();
@@ -83,6 +137,136 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [client, setClient] = useState<HarnessClient>('codex');
   const [role, setRole] = useState('执行父节点委托的子任务并按需汇报结果');
   const [showAdvanced, setShowAdvanced] = useState(false);
+
+  // Adopt existing hc terminal state
+  const [hcTerminals, setHcTerminals] = useState<HcLiveTerminalInfo[]>([]);
+  const [discoveredSpaces, setDiscoveredSpaces] = useState<HerdrSpaceInfo[]>(herdrSpaces);
+  const [loadingTerminals, setLoadingTerminals] = useState(false);
+  const [adoptLoadError, setAdoptLoadError] = useState<string | null>(null);
+  const [adoptSpaceFilter, setAdoptSpaceFilter] = useState<string>('');
+  const [adoptQuery, setAdoptQuery] = useState('');
+  const [unmanagedOnly, setUnmanagedOnly] = useState(true);
+  const [selectedAddrs, setSelectedAddrs] = useState<string[]>([]);
+  const [adoptNodeIds, setAdoptNodeIds] = useState<Record<string, string>>({});
+
+  const fetchLiveHcTerminals = useCallback(async () => {
+    if (!liveMode) return;
+    setLoadingTerminals(true);
+    setAdoptLoadError(null);
+    try {
+      const res = await daemonApi.listHcTerminals();
+      setHcTerminals(res.terminals);
+      if (res.herdrSpaces.length > 0) {
+        setDiscoveredSpaces(res.herdrSpaces);
+      }
+    } catch (err) {
+      setAdoptLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTerminals(false);
+    }
+  }, [liveMode]);
+
+  useEffect(() => {
+    if (modalMode === 'adopt' && liveMode) {
+      void fetchLiveHcTerminals();
+    }
+  }, [modalMode, liveMode, fetchLiveHcTerminals]);
+
+  const filteredHcTerminals = useMemo(() => {
+    const q = adoptQuery.trim().toLowerCase();
+    return hcTerminals.filter((t) => {
+      if (unmanagedOnly && t.managedBy) return false;
+      if (
+        adoptSpaceFilter &&
+        t.herdrSpaceName !== adoptSpaceFilter &&
+        t.herdrSpaceId !== adoptSpaceFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        t.address,
+        t.machine,
+        t.herdrSpaceName ?? '',
+        t.herdrTag ?? '',
+        t.name ?? '',
+        t.title ?? '',
+        t.cwd,
+        t.argv.join(' '),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [hcTerminals, unmanagedOnly, adoptSpaceFilter, adoptQuery]);
+
+  const adoptSpaceOptions = useMemo<SelectOption[]>(() => {
+    const map = new Map<string, SelectOption>();
+    map.set('', { value: '', label: '全部 Space' });
+    for (const sp of discoveredSpaces) {
+      map.set(sp.name, {
+        value: sp.name,
+        label: sp.name,
+        dotClass: 'bg-emerald-500',
+        meta: 'Herdr',
+      });
+    }
+    for (const t of hcTerminals) {
+      if (t.herdrSpaceName && !map.has(t.herdrSpaceName)) {
+        map.set(t.herdrSpaceName, {
+          value: t.herdrSpaceName,
+          label: t.herdrSpaceName,
+          dotClass: 'bg-sky-500',
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [discoveredSpaces, hcTerminals]);
+
+  const toggleSelectTerminal = (term: HcLiveTerminalInfo) => {
+    if (term.managedBy) return;
+    setSelectedAddrs((prev) => {
+      if (prev.includes(term.address)) {
+        return prev.filter((a) => a !== term.address);
+      }
+      setAdoptNodeIds((idMap) => {
+        if (idMap[term.address]) return idMap;
+        const taken = new Set<string>([
+          ...existingNodes.map((n) => n.id),
+          ...prev.map((a) => idMap[a]).filter(Boolean),
+        ]);
+        return {
+          ...idMap,
+          [term.address]: suggestNodeIdForTerminal(term, taken),
+        };
+      });
+      return [...prev, term.address];
+    });
+  };
+
+  const adoptValidation = useMemo(() => {
+    const existingSet = new Set(existingNodes.map((n) => n.id));
+    const seen = new Set<string>();
+    const errors: Record<string, string> = {};
+    for (const addr of selectedAddrs) {
+      const id = (adoptNodeIds[addr] ?? '').trim();
+      if (!id) {
+        errors[addr] = '节点 ID 不能为空';
+      } else if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        errors[addr] = '仅支持字母、数字、下划线和短横线';
+      } else if (existingSet.has(id)) {
+        errors[addr] = `ID「${id}」已存在`;
+      } else if (seen.has(id)) {
+        errors[addr] = `ID「${id}」与所选其他终端重复`;
+      } else {
+        seen.add(id);
+      }
+    }
+    return {
+      errors,
+      hasErrors: Object.keys(errors).length > 0,
+    };
+  }, [selectedAddrs, adoptNodeIds, existingNodes]);
 
   const selectedParentNode = existingNodes.find((n) => n.id === parent) ?? null;
   const cleanId = nodeId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -169,6 +353,28 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (modalMode === 'adopt') {
+      if (submitting || selectedAddrs.length === 0 || adoptValidation.hasErrors || !onAdopt) return;
+      setSubmitting(true);
+      try {
+        const termByAddr = new Map(hcTerminals.map((t) => [t.address, t]));
+        const items: AdoptTerminalInput[] = selectedAddrs.map((addr) => {
+          const t = termByAddr.get(addr);
+          return {
+            address: addr,
+            node_id: (adoptNodeIds[addr] ?? '').trim(),
+            parent: parent || null,
+            space: t?.herdrSpaceName ?? undefined,
+            tag: t?.herdrTag ?? undefined,
+          };
+        });
+        await onAdopt(items);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (submitting || !cleanId || isDuplicateId || isRoleMissing) return;
     setSubmitting(true);
     const t = nowTimeStr();
@@ -245,10 +451,40 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+        className={`w-full ${modalMode === 'adopt' ? 'max-w-xl' : 'max-w-lg'} rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden transition-all`}
       >
-        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
-          <h3 className="text-[16px] font-semibold text-primary">添加节点</h3>
+        <div className="flex items-center justify-between gap-3 border-b border-hairline px-6 py-4">
+          <div className="flex items-center gap-3">
+            <h3 className="text-[16px] font-semibold text-primary">添加节点</h3>
+            {onAdopt && (
+              <div className="inline-flex items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => setModalMode('create')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    modalMode === 'create'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建节点
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalMode('adopt')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    modalMode === 'adopt'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  接入已有终端
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -258,6 +494,214 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           </button>
         </div>
 
+        {modalMode === 'adopt' ? (
+          <div className="p-5 space-y-3.5 text-[13px] max-h-[75vh] overflow-y-auto">
+            {!liveMode ? (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-[12.5px] text-amber-800 dark:text-amber-300">
+                当前处于离线演示模式，需要连接本地 Muho Daemon 与 hc-core 后才能扫描并接入现有终端。
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[160px]">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted" />
+                    <input
+                      value={adoptQuery}
+                      onChange={(e) => setAdoptQuery(e.target.value)}
+                      placeholder="搜索地址、Tag、进程命令或路径…"
+                      className="h-8 w-full rounded-lg border border-hairline bg-canvas pl-8 pr-2.5 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                  <div className="w-36 shrink-0">
+                    <Select
+                      size="md"
+                      value={adoptSpaceFilter}
+                      options={adoptSpaceOptions}
+                      onChange={setAdoptSpaceFilter}
+                      className="w-full"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchLiveHcTerminals()}
+                    disabled={loadingTerminals}
+                    title="刷新活终端列表"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingTerminals ? 'animate-spin' : ''}`} />
+                    刷新
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 text-[12px]">
+                  <label className="inline-flex items-center gap-1.5 text-secondary cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={unmanagedOnly}
+                      onChange={(e) => setUnmanagedOnly(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>仅显示未接入终端</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted">挂载父节点</span>
+                    <div className="w-40">
+                      <Select
+                        size="sm"
+                        mono
+                        value={parent}
+                        options={parentOptions}
+                        onChange={setParent}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {adoptLoadError && (
+                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                    读取 hc 终端失败：{adoptLoadError}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-hairline bg-canvas divide-y divide-hairline max-h-64 overflow-y-auto">
+                  {loadingTerminals && hcTerminals.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-10 text-secondary">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>正在扫描 hc-core 活跃终端…</span>
+                    </div>
+                  ) : filteredHcTerminals.length === 0 ? (
+                    <div className="py-10 text-center text-[12.5px] text-muted">
+                      没有找到符合条件的活跃 hc 终端
+                    </div>
+                  ) : (
+                    filteredHcTerminals.map((term) => {
+                      const isSelected = selectedAddrs.includes(term.address);
+                      const isLocked = Boolean(term.managedBy);
+                      const cmdPreview =
+                        term.title?.trim() ||
+                        (term.argv.length > 0 ? term.argv.join(' ') : '') ||
+                        term.name ||
+                        'shell';
+                      return (
+                        <button
+                          key={term.address}
+                          type="button"
+                          disabled={isLocked}
+                          onClick={() => toggleSelectTerminal(term)}
+                          className={`w-full text-left px-3.5 py-2.5 flex items-start gap-3 transition-colors ${
+                            isLocked
+                              ? 'opacity-55 cursor-not-allowed'
+                              : isSelected
+                                ? 'bg-accent-soft/60 cursor-pointer'
+                                : 'hover:bg-elevated/60 cursor-pointer'
+                          }`}
+                        >
+                          <div
+                            className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                              isLocked
+                                ? 'border-hairline bg-elevated text-muted'
+                                : isSelected
+                                  ? 'border-accent bg-accent text-white'
+                                  : 'border-strong bg-surface'
+                            }`}
+                          >
+                            {isLocked ? (
+                              <Lock className="h-2.5 w-2.5" />
+                            ) : isSelected ? (
+                              <Check className="h-3 w-3" />
+                            ) : null}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center flex-wrap gap-1.5">
+                              <code className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] font-semibold text-primary">
+                                {term.address}
+                              </code>
+                              <span className="rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono-code text-[10.5px] text-secondary">
+                                {term.machine}
+                              </span>
+                              {(term.herdrSpaceName || term.herdrTag) && (
+                                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono-code text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                                  {term.herdrSpaceName ?? 'default'}
+                                  {term.herdrTag ? ` / ${term.herdrTag}` : ''}
+                                </span>
+                              )}
+                              {term.managedBy && (
+                                <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[10.5px] text-amber-800 dark:text-amber-300">
+                                  已归属 {term.managedBy.missionId}
+                                  {term.managedBy.nodeId ? `:${term.managedBy.nodeId}` : ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-[12px] text-primary">{cmdPreview}</div>
+                            <div className="flex items-center gap-1 truncate font-mono-code text-[11px] text-muted">
+                              <FolderOpen className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{term.cwd}</span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {selectedAddrs.length > 0 && (
+                  <div className="rounded-xl border border-hairline bg-elevated/35 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[11.5px] font-medium text-secondary">
+                      <span>已选终端（将无损接入，不中断进程，保留原 Herdr 分组）</span>
+                      <span className="font-mono-code text-primary">{selectedAddrs.length} 个</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {selectedAddrs.map((addr) => {
+                        const err = adoptValidation.errors[addr];
+                        return (
+                          <div key={addr} className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <code className="w-24 shrink-0 truncate font-mono-code text-[11.5px] text-secondary">
+                                {addr}
+                              </code>
+                              <input
+                                value={adoptNodeIds[addr] ?? ''}
+                                onChange={(e) =>
+                                  setAdoptNodeIds((prev) => ({
+                                    ...prev,
+                                    [addr]: e.target.value,
+                                  }))
+                                }
+                                placeholder="节点 ID"
+                                className={`h-7 flex-1 rounded-lg border bg-surface px-2 font-mono-code text-[12px] text-primary focus:outline-none ${
+                                  err
+                                    ? 'border-rose-500 focus:border-rose-500'
+                                    : 'border-hairline focus:border-accent'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedAddrs((prev) => prev.filter((a) => a !== addr))
+                                }
+                                className="rounded p-1 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+                                title="取消选择"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            {err && (
+                              <div className="pl-26 flex items-center gap-1 text-[10.5px] text-rose-600 dark:text-rose-400">
+                                <AlertCircle className="h-3 w-3" />
+                                {err}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
         <div className="p-6 space-y-4 text-[13.5px] max-h-[75vh] overflow-y-auto">
           {/* Node type switcher */}
           <div className="grid grid-cols-2 gap-2">
@@ -489,6 +933,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             )}
           </div>
         </div>
+        )}
 
         <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
           <button
@@ -499,14 +944,32 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           >
             取消
           </button>
-          <button
-            type="submit"
-            disabled={submitting || !cleanId || isDuplicateId || isRoleMissing}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            {submitting ? '创建中…' : '添加节点'}
-          </button>
+          {modalMode === 'adopt' ? (
+            <button
+              type="submit"
+              disabled={
+                submitting ||
+                !liveMode ||
+                selectedAddrs.length === 0 ||
+                adoptValidation.hasErrors
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Link2 className="h-4 w-4" />
+              {submitting
+                ? '接入中…'
+                : `接入所选终端${selectedAddrs.length > 0 ? ` (${selectedAddrs.length})` : ''}`}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={submitting || !cleanId || isDuplicateId || isRoleMissing}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              {submitting ? '创建中…' : '添加节点'}
+            </button>
+          )}
         </div>
       </form>
     </div>

@@ -63,29 +63,58 @@ export interface ReconcileMissionResult {
   effectiveWorkspaces: Record<string, string>;
 }
 
+/** Labels stripped when detaching a terminal from Muho without killing it (preserves Herdr labels). */
+export const MUHO_DETACH_LABELS: Readonly<Record<string, string>> = {
+  'muho.managed': '',
+  'muho.mission': '',
+  'muho.node': '',
+  'muho.parent': '',
+  'muho.space': '',
+  'muho.tag': '',
+  'muho.ownership': '',
+};
+
+/** Removes all `muho.*` management labels from an hc terminal while leaving Herdr labels untouched. */
+export async function stripMuhoLabels(hc: HcClient, address: string): Promise<void> {
+  await hc.terminalLabel(address, { ...MUHO_DETACH_LABELS });
+}
+
 /**
  * Builds canonical Muho labels for an hc-core terminal (see 02-hc-bridge-and-reconcile.md §2).
  *
  * When `forLabelUpdate` is true and `node.parent` is null, emits `'muho.parent': ''` so
  * `hc terminal.label` removes any stale `muho.parent` label. On initial `terminal.run`,
  * omits empty `muho.parent` to avoid passing empty label values.
+ *
+ * For adopted terminals (`node.ownership === 'adopted'` or `preserveHerdrLabels: true`),
+ * omits `where` and `herdr.*` so the existing Herdr App Space/Tab placement is never disrupted.
  */
 export function buildManagedLabels(
   missionId: string,
   node: NodeConfig,
-  options?: { forLabelUpdate?: boolean; herdrSpaceId?: string },
+  options?: {
+    forLabelUpdate?: boolean;
+    herdrSpaceId?: string;
+    preserveHerdrLabels?: boolean;
+  },
 ): Record<string, string> {
-  const herdrSpaceId = options?.herdrSpaceId;
+  const preserveHerdr = options?.preserveHerdrLabels ?? node.ownership === 'adopted';
+  const herdrSpaceId = preserveHerdr ? undefined : options?.herdrSpaceId;
   const labels: Record<string, string> = {
     'muho.managed': '1',
     'muho.mission': missionId,
     'muho.node': node.id,
     'muho.space': node.hc.space,
     'muho.tag': node.hc.tag,
-    where: herdrSpaceId
-      ? `${node.hc.space} / ${node.hc.tag}`
-      : `${node.hc.space} / ${node.hc.tag}:${node.id}`,
   };
+  if (node.ownership === 'adopted') {
+    labels['muho.ownership'] = 'adopted';
+  }
+  if (!preserveHerdr) {
+    labels.where = herdrSpaceId
+      ? `${node.hc.space} / ${node.hc.tag}`
+      : `${node.hc.space} / ${node.hc.tag}:${node.id}`;
+  }
   if (herdrSpaceId) {
     labels['herdr.space'] = herdrSpaceId;
     if (!options?.forLabelUpdate) {
@@ -199,6 +228,21 @@ export function computeReconcilePlan(
     }
 
     const addrMatch = node.hc.address ? terminalByAddr.get(node.hc.address) : undefined;
+    if (
+      addrMatch?.state === 'live' &&
+      addrMatch.labels['muho.mission'] &&
+      addrMatch.labels['muho.mission'] !== missionId
+    ) {
+      results.push({
+        nodeId: node.id,
+        state: 'drifted',
+        hcAddress: addrMatch.address,
+        action: 'cold_restart',
+        detail: `Terminal ${addrMatch.address} is already managed by mission "${addrMatch.labels['muho.mission']}" (node "${addrMatch.labels['muho.node'] ?? '?'}")`,
+      });
+      continue;
+    }
+
     const matched =
       (addrMatch?.state === 'live' ? addrMatch : undefined) ??
       liveTerminalByNodeId.get(node.id) ??
@@ -206,6 +250,16 @@ export function computeReconcilePlan(
       finishedTerminalByNodeId.get(node.id);
 
     if (!matched) {
+      if (node.ownership === 'adopted') {
+        results.push({
+          nodeId: node.id,
+          state: 'stopped',
+          hcAddress: node.hc.address,
+          action: 'none',
+          detail: `Adopted terminal ${node.hc.address ?? '(unknown)'} is no longer present in hc-core; detach from mission or recreate as a managed node`,
+        });
+        continue;
+      }
       results.push({
         nodeId: node.id,
         state: 'missing',
@@ -217,6 +271,16 @@ export function computeReconcilePlan(
     }
 
     if (matched.state !== 'live') {
+      if (node.ownership === 'adopted') {
+        results.push({
+          nodeId: node.id,
+          state: 'stopped',
+          hcAddress: matched.address,
+          action: 'none',
+          detail: `Adopted terminal ${matched.address} exited; detach from mission or recreate as a managed node`,
+        });
+        continue;
+      }
       results.push({
         nodeId: node.id,
         state: 'stopped',
@@ -248,9 +312,12 @@ export function computeReconcilePlan(
 
     const expectedParent = node.parent ?? '';
     const labelDrift =
+      matched.labels['muho.mission'] !== missionId ||
+      matched.labels['muho.node'] !== node.id ||
       (matched.labels['muho.parent'] ?? '') !== expectedParent ||
       matched.labels['muho.space'] !== node.hc.space ||
-      matched.labels['muho.tag'] !== node.hc.tag;
+      matched.labels['muho.tag'] !== node.hc.tag ||
+      (node.ownership === 'adopted' && matched.labels['muho.ownership'] !== 'adopted');
 
     if (labelDrift) {
       results.push({
@@ -438,7 +505,9 @@ export async function reconcileMission(
       continue;
     }
 
-    const shouldSpawn = entry.state === 'missing' || (entry.state === 'stopped' && respawnStopped);
+    const shouldSpawn =
+      entry.state === 'missing' ||
+      (entry.state === 'stopped' && respawnStopped && entry.action !== 'none');
     if (!shouldSpawn) continue;
 
     const action: 'spawn' | 'resume' = entry.state === 'stopped' && node.agent ? 'resume' : 'spawn';

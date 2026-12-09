@@ -191,9 +191,16 @@ export class MockHcClient implements HcClient {
     return { started: true, status: t.status?.state ?? null, turn: t.turn };
   }
 
-  async terminalRead(terminal: string): Promise<string> {
-    await this.terminalGet(terminal);
-    return '';
+  setScreen(terminal: string, text: string): void {
+    const t = this.terminals.get(terminal);
+    if (t) t.screen = text;
+  }
+
+  async terminalRead(terminal: string, lines?: number): Promise<string> {
+    const t = await this.terminalGet(terminal);
+    const raw = t.screen ?? '';
+    if (!lines || !raw) return raw;
+    return raw.split('\n').slice(-lines).join('\n');
   }
 
   async terminalKill(terminal: string): Promise<void> {

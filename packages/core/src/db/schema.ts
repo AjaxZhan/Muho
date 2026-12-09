@@ -40,6 +40,8 @@ export const nodes = sqliteTable(
     nodeRole: text('node_role').notNull().default('normal'),
     /** ADR-0007: normal | ephemeral */
     lifecycle: text('lifecycle').notNull().default('normal'),
+    /** managed (spawned by Muho) | adopted (attached from existing hc terminal) */
+    ownership: text('ownership').notNull().default('managed'),
     /** ADR-0007 D5: lightweight interrupt tag without creating a parallel Node State machine */
     interruptReason: text('interrupt_reason'),
     interruptedAt: integer('interrupted_at'),

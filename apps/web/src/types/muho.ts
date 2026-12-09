@@ -112,6 +112,7 @@ export interface MuhoNode {
   } | null;
   nodeRole?: 'normal' | 'dispatcher' | 'review';
   lifecycle?: 'normal' | 'ephemeral';
+  ownership?: 'managed' | 'adopted';
   interruptReason?: string | null;
   autoResumeAttempts?: number;
   status: NodeStatus;

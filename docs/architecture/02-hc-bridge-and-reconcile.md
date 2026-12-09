@@ -22,6 +22,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 - **核心启动参数**：`no_notify: true`（关闭裸父通知）、`outlive_parent: true`（父重启不杀子）、`keep: true`（OSC 7577 断线原地恢复）、`on: machine`（`local` 时省略）。
 - **逻辑父节点真值**：`hc` 原生 `Terminal.parent` 仅在启动时写入不可变，故以 `muho.parent=<parent_node_id>` label（可经 `terminal.label` 热更新；根节点在 `terminal.run` 时省略，热更新为根节点时传 `muho.parent=""` 触发删除）+ SQLite/`mission.yaml` 为唯一真值。
 - **标准 Labels**：`muho.managed=1`、`muho.mission=<id>`、`muho.node=<nid>`、`muho.parent=<pid>`（非根时）、`muho.space=<space>`、`muho.tag=<tag>`、`where=<space> / <tag>:<nid>`。
+- **已有终端无损接入（`ownership: adopted`）**：接入现存 `hc` 终端（如 Herdr Space 中正在运行的 `npm run dev` / `uvicorn`）时，仅经 `terminal.label` 叠加 `muho.*` + `muho.ownership=adopted`，**绝不覆写已有的 `herdr.space` / `herdr.tab` / `herdr.seen` / `where`**；解绑或删除 Mission 时默认仅剥离 `muho.*` 标签（保留原进程继续运行），且 Reconciler 拒绝跨 Mission 抢占已归属其他 Mission 的活终端。
 
 ## 3. Worktree 生命周期与子节点路径继承
 - 节点开启 `isolation: git-worktree` 时，经 `hc machine.exec` 在 `<repo>/.muho-worktrees/<mission_id>/<node_id>` 创建独立 worktree（并登记 `.git/info/exclude` 防污染 `git status`），持久化为 **`effective_workspace_path`**。
