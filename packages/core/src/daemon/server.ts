@@ -189,6 +189,9 @@ export class MuhoDaemon {
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
   private readonly terminalAddrToOperator = new Map<string, string>();
+  /** Addresses intentionally killed by Muho (restart/delete/stop); suppresses spurious watchdog `finished` alerts. */
+  private readonly intentionallyKilledAddresses = new Map<string, number>();
+  private static readonly INTENTIONAL_KILL_TTL_MS = 60_000;
   /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
   private readonly hcEventLocks = new Map<string, Promise<void>>();
   /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
@@ -854,6 +857,7 @@ export class MuhoDaemon {
       autoResumeAttempts: 0,
       ...(options?.forceFresh ? { sessionId: null, rolloutPath: null } : {}),
     });
+    this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
     return { address: spawned.address, action, sessionId: effectiveSessionId };
   }
@@ -873,13 +877,44 @@ export class MuhoDaemon {
       .join('\n\n');
   }
 
+  private markAddressIntentionallyKilled(address: string): void {
+    const now = Date.now();
+    this.intentionallyKilledAddresses.set(address, now + MuhoDaemon.INTENTIONAL_KILL_TTL_MS);
+    if (this.intentionallyKilledAddresses.size > 64) {
+      for (const [addr, expiresAt] of this.intentionallyKilledAddresses) {
+        if (expiresAt <= now) {
+          this.intentionallyKilledAddresses.delete(addr);
+        }
+      }
+    }
+  }
+
+  private isAddressIntentionallyKilled(address: string): boolean {
+    const expiresAt = this.intentionallyKilledAddresses.get(address);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.intentionallyKilledAddresses.delete(address);
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Terminates a managed `hc` terminal and strips `muho.*` labels so historical `finished`
-   * terminals never collide with future nodes created under the same `node_id`.
+   * terminals never collide with future nodes created under the same `node_id` or trigger
+   * spurious Child Watchdog `terminal finished` notifications on intentional restart/delete.
    */
   private async killAndCleanManagedTerminal(address: string): Promise<void> {
+    this.markAddressIntentionallyKilled(address);
+    this.terminalAddrToNode.delete(address);
+    const strippedBeforeKill = await stripMuhoLabels(this.hc, address).then(
+      () => true,
+      () => false,
+    );
     await this.hc.terminalKill(address).catch(() => {});
-    await stripMuhoLabels(this.hc, address).catch(() => {});
+    if (!strippedBeforeKill) {
+      await stripMuhoLabels(this.hc, address).catch(() => {});
+    }
   }
 
   /**
@@ -5791,6 +5826,10 @@ export class MuhoDaemon {
   }
 
   private applyTerminalSnapshot(term: HcTerminal): void {
+    if (this.isAddressIntentionallyKilled(term.address)) {
+      this.terminalAddrToNode.delete(term.address);
+      return;
+    }
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       this.terminalAddrToOperator.set(term.address, operatorId);
@@ -5810,10 +5849,15 @@ export class MuhoDaemon {
     const missionId = term.labels['muho.mission'];
     const nodeId = term.labels['muho.node'];
     if (!missionId || !nodeId) return;
-    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
 
     const prevNode = this.store.getNodeRow(missionId, nodeId);
     if (!prevNode) return;
+    // Ignore stale events from a superseded/previous terminal address for this node
+    if (prevNode.hcAddress && prevNode.hcAddress !== term.address) {
+      this.terminalAddrToNode.delete(term.address);
+      return;
+    }
+    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
     const nextHcStatus = term.status?.state ?? null;
     const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';
     if (
@@ -5883,6 +5927,11 @@ export class MuhoDaemon {
       data?: Record<string, unknown>;
     },
   ): Promise<void> {
+    // Ignore lifecycle/status events from terminals intentionally killed by Muho (restart/delete/stop)
+    if (this.isAddressIntentionallyKilled(addr)) {
+      this.terminalAddrToNode.delete(addr);
+      return;
+    }
 
     // Fast path for `status` events: use payload directly without extra hc.terminalGet RPC round-trip
     if (ev.type === 'status' && ev.data && 'status' in ev.data) {
@@ -5898,6 +5947,10 @@ export class MuhoDaemon {
       const cached = this.terminalAddrToNode.get(addr);
       if (cached) {
         const prevNode = this.store.getNodeRow(cached.missionId, cached.nodeId);
+        if (prevNode && prevNode.hcAddress && prevNode.hcAddress !== addr) {
+          this.terminalAddrToNode.delete(addr);
+          return;
+        }
         if (prevNode) {
           const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
           const nextHcStatus = statusObj?.state ?? null;
@@ -5977,10 +6030,15 @@ export class MuhoDaemon {
     const missionId = term.labels['muho.mission'];
     const nodeId = term.labels['muho.node'];
     if (!missionId || !nodeId) return;
-    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
 
     const prevNode = this.store.getNodeRow(missionId, nodeId);
     if (!prevNode) return;
+    // Ignore stale events from a superseded/previous terminal address for this node
+    if (prevNode.hcAddress && prevNode.hcAddress !== term.address) {
+      this.terminalAddrToNode.delete(term.address);
+      return;
+    }
+    this.terminalAddrToNode.set(term.address, { missionId, nodeId });
     const prevTurn = prevNode.lastTurn;
     const nextHcStatus = term.status?.state ?? null;
     const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';

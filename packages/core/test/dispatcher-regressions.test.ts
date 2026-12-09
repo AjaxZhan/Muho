@@ -352,4 +352,120 @@ describe('Dispatcher trajectory regressions: reuse node_id, local hooks/session 
     expect(evaluatePreToolUseCommand('hc ls --json').allowed).toBe(true);
     expect(evaluatePreToolUseCommand('git status --short').allowed).toBe(true);
   });
+
+  it('suppresses false-positive Child Watchdog finished alerts on intentional terminal restart while still alerting on unexpected crashes', async () => {
+    const muhoHome = makeTmp('muho-reg-watchdog-');
+    const workspaceDir = makeTmp('muho-reg-watchdog-ws-');
+    const localHome = makeTmp('muho-reg-watchdog-home-');
+
+    const hc = new MockHcClient({
+      machines: [{ name: 'local', state: 'connected' }],
+    });
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      port: 0,
+      enableBackgroundLoops: true,
+      localHomeDir: localHome,
+    });
+    const info = await daemon.start(0);
+
+    try {
+      daemon.store.createMission({
+        version: 1,
+        mission: {
+          id: 'spaceg-dev',
+          name: 'SpaceG',
+          background: 'Test watchdog restart suppression',
+          knowledge: [],
+        },
+        nodes: [
+          {
+            id: 'dispatcher',
+            description: 'Dispatcher',
+            parent: null,
+            node_role: 'dispatcher',
+            lifecycle: 'normal',
+            ownership: 'managed',
+            hc: { machine: 'local', space: 'spaceg-dev', tag: 'dispatcher', address: null },
+            workspace: { path: muhoHome, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'Dispatcher' },
+          },
+        ],
+        shared: { dir: 'shared' },
+      });
+
+      const nodeToken = daemon.auth.issueNodeToken('spaceg-dev', 'dispatcher');
+
+      // 1. Spawn Pure Terminal child `dev-stack`
+      const spawnRes = await fetch(`${info.url}/api/agent/spawn-terminal`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${nodeToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          node_id: 'dev-stack',
+          machine: 'local',
+          workspace: workspaceDir,
+          cmd: 'pnpm dev',
+        }),
+      });
+      expect(spawnRes.status).toBe(201);
+      const spawnJson = (await spawnRes.json()) as {
+        node: { id: string; hcAddress: string | null };
+      };
+      const oldAddr = spawnJson.node.hcAddress ?? '';
+      expect(oldAddr.length).toBeGreaterThan(0);
+
+      // 2. Intentionally restart `dev-stack` via `muho terminal restart` endpoint
+      const restartRes = await fetch(`${info.url}/api/agent/terminal/restart`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${nodeToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target: 'dev-stack' }),
+      });
+      expect(restartRes.status).toBe(200);
+      const restartJson = (await restartRes.json()) as { address: string };
+      const newAddr = restartJson.address;
+      expect(newAddr).toBeTruthy();
+      expect(newAddr).not.toBe(oldAddr);
+
+      // Wait briefly for any async hc event handlers to settle
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Verify NO false-positive Child Watchdog finished message was queued for dispatcher
+      const eventsAfterRestart = daemon.store.listEvents('spaceg-dev', 100);
+      const watchdogAfterRestart = eventsAfterRestart.filter(
+        (e) =>
+          e.actorNode === 'system:watchdog' &&
+          e.kind === 'message.queued' &&
+          e.payloadJson.includes('entered terminal finished'),
+      );
+      expect(watchdogAfterRestart.length).toBe(0);
+
+      // Node runtime row must remain synced on the new terminal address
+      const devStackAfterRestart = daemon.store.getNodeRow('spaceg-dev', 'dev-stack');
+      expect(devStackAfterRestart?.hcAddress).toBe(newAddr);
+      expect(devStackAfterRestart?.reconcileState).toBe('synced');
+
+      // 3. Simulate an unexpected crash on the active new terminal (outside Muho)
+      await hc.terminalKill(newAddr);
+      await new Promise((r) => setTimeout(r, 40));
+
+      const eventsAfterCrash = daemon.store.listEvents('spaceg-dev', 100);
+      const watchdogAfterCrash = eventsAfterCrash.filter(
+        (e) =>
+          e.actorNode === 'system:watchdog' &&
+          e.kind === 'message.queued' &&
+          e.payloadJson.includes('entered terminal finished'),
+      );
+      expect(watchdogAfterCrash.length).toBe(1);
+    } finally {
+      await daemon.stop();
+    }
+  });
 });
