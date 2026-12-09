@@ -125,9 +125,6 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
   return (
     <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
     >
       <div className="flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">

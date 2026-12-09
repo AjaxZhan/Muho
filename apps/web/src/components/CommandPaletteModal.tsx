@@ -252,7 +252,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   return (
     <div
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 backdrop-blur-xs pt-[12vh] px-4"
