@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Plus, Trash2, SlidersHorizontal, FileText } from 'lucide-react';
 import {
+  HarnessClient,
   KnowledgeLink,
   Mission,
   MissionRecoveryConfig,
@@ -15,6 +16,7 @@ export interface EditMissionPayload {
   scheduler: MissionSchedulerConfig;
   recovery: MissionRecoveryConfig;
   notify_nodes: boolean;
+  dispatcher_client?: HarnessClient;
 }
 
 interface EditMissionModalProps {
@@ -40,6 +42,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   const [dispatcherNode, setDispatcherNode] = useState(
     mission.scheduler?.dispatcher_node ?? 'dispatcher',
   );
+  const [dispatcherClient, setDispatcherClient] = useState<HarnessClient>(
+    mission.nodes.find((n) => n.agent?.client)?.agent?.client ?? 'codex',
+  );
   const [maxConcurrent, setMaxConcurrent] = useState(
     mission.scheduler?.max_concurrent_nodes ?? 3,
   );
@@ -53,6 +58,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   );
   const [saving, setSaving] = useState(false);
 
+  const targetDispatcherId = dispatcherNode.trim() || 'dispatcher';
+  const existingDispatcher = mission.nodes.find((n) => n.id === targetDispatcherId);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -65,7 +73,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
         knowledge: knowledge.filter((k) => k.name.trim() && k.location.trim()),
         scheduler: {
           enabled: schedulerEnabled,
-          dispatcher_node: dispatcherNode.trim() || 'dispatcher',
+          dispatcher_node: targetDispatcherId,
           max_concurrent_nodes: Math.max(1, Number(maxConcurrent) || 1),
           max_rework_rounds: Math.max(0, Number(maxRework) || 0),
         },
@@ -74,6 +82,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
           max_attempts: Math.max(1, Number(recoveryMaxAttempts) || 1),
         },
         notify_nodes: notifyNodes,
+        ...(schedulerEnabled && !existingDispatcher ? { dispatcher_client: dispatcherClient } : {}),
       });
       onClose();
     } finally {
@@ -297,6 +306,44 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                       />
                     </div>
                   </div>
+
+                  {schedulerEnabled && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-hairline bg-surface px-3 py-2.5 text-[12px]">
+                      {existingDispatcher ? (
+                        <div className="flex items-center gap-2 text-secondary">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                          <span>
+                            调度节点{' '}
+                            <code className="font-mono-code text-primary">{targetDispatcherId}</code>{' '}
+                            已存在（{existingDispatcher.agent?.client ?? 'agent'} ·{' '}
+                            {existingDispatcher.status}）
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="text-secondary">
+                            保存后将自动创建并启动常驻调度节点{' '}
+                            <code className="font-mono-code text-primary">{targetDispatcherId}</code>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-muted">Harness</span>
+                            <select
+                              value={dispatcherClient}
+                              onChange={(e) => setDispatcherClient(e.target.value as HarnessClient)}
+                              className="h-7 rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                            >
+                              <option value="codex">Codex</option>
+                              <option value="claude">Claude</option>
+                              <option value="agy">Antigravity</option>
+                              <option value="pi">Pi</option>
+                              <option value="opencode">OpenCode</option>
+                              <option value="kimi">Kimi Code</option>
+                            </select>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Independent Recovery block */}

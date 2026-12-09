@@ -522,4 +522,81 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(survivingTerm.labels['muho.mission']).toBeUndefined();
     expect(survivingTerm.labels['muho.node']).toBeUndefined();
   });
+
+  test('Enabling scheduler automatically creates and spawns the resident dispatcher_node with Mission space', async () => {
+    const home = makeTmpDir('muho-autodisp-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Create a brand-new Mission with 0 nodes and scheduler disabled
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'spaceup-dev', name: 'SpaceUp Dev', background: 'Auto dispatcher test' },
+        nodes: [],
+      }),
+    );
+
+    // Enable scheduler via PATCH /api/ui/missions/:id with explicit dispatcher_client
+    const patchRes = await fetch(`${info.url}/api/ui/missions/spaceup-dev`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        scheduler: {
+          enabled: true,
+          dispatcher_node: 'dispatcher',
+          max_concurrent_nodes: 3,
+          max_rework_rounds: 2,
+        },
+        dispatcher_client: 'agy',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const snap = (await patchRes.json()) as {
+      nodes: Array<{
+        id: string;
+        parent: string | null;
+        node_role: string;
+        hc: { machine: string; space: string; address: string | null };
+        agent: { client: string } | null;
+      }>;
+      schedulerStatus: { dispatcherExists: boolean; activeCount: number };
+    };
+
+    expect(snap.schedulerStatus.dispatcherExists).toBe(true);
+    expect(snap.schedulerStatus.activeCount).toBe(0);
+    const dispNode = snap.nodes.find((n) => n.id === 'dispatcher');
+    expect(dispNode).toBeDefined();
+    expect(dispNode?.parent).toBeNull();
+    expect(dispNode?.node_role).toBe('dispatcher');
+    expect(dispNode?.hc.machine).toBe('local');
+    expect(dispNode?.hc.space).toBe('spaceup-dev');
+    expect(dispNode?.hc.address).toBeTruthy();
+    expect(dispNode?.agent?.client).toBe('agy');
+
+    // Verify live hc terminal was spawned with agy --dangerously-skip-permissions
+    const terms = await hc.terminalList({ all: true, labels: { 'muho.mission': 'spaceup-dev' } });
+    expect(terms).toHaveLength(1);
+    expect(terms[0].argv?.[0]).toBe('agy');
+    expect(terms[0].argv).toContain('--dangerously-skip-permissions');
+
+    // Re-saving PATCH with scheduler still enabled is idempotent (no duplicate node or extra terminal)
+    const patchAgain = await fetch(`${info.url}/api/ui/missions/spaceup-dev`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ scheduler: { enabled: true, max_concurrent_nodes: 4 } }),
+    });
+    expect(patchAgain.status).toBe(200);
+    const termsAfter = await hc.terminalList({
+      all: true,
+      labels: { 'muho.mission': 'spaceup-dev' },
+    });
+    expect(termsAfter).toHaveLength(1);
+  });
 });

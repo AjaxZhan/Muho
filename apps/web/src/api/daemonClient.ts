@@ -937,6 +937,7 @@ export const daemonApi = {
       scheduler?: Partial<MissionSchedulerConfig>;
       recovery?: Partial<MissionRecoveryConfig>;
       notify_nodes?: boolean;
+      dispatcher_client?: HarnessClient;
     },
     existing?: Mission,
   ): Promise<Mission> {
@@ -1010,7 +1011,9 @@ export const daemonApi = {
     return daemonFetch('/api/ui/harnesses');
   },
 
-  tickScheduler(missionId: string): Promise<{ woke: boolean; skippedReason?: string }> {
+  tickScheduler(
+    missionId: string,
+  ): Promise<{ woke: boolean; skippedReason?: string; dispatcherProvisioned?: boolean }> {
     return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/scheduler/tick`, {
       method: 'POST',
       body: '{}',

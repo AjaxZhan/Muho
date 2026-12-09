@@ -2569,10 +2569,19 @@ export const App: React.FC = () => {
       try {
         const updated = await daemonApi.updateMission(missionId, payload, existing);
         setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
+        const dispatcherId = payload.scheduler.dispatcher_node || 'dispatcher';
+        const dispatcherNewlyCreated =
+          payload.scheduler.enabled &&
+          !existing?.nodes.some((n) => n.id === dispatcherId) &&
+          updated.nodes.some((n) => n.id === dispatcherId);
         pushToast({
           tone: 'success',
-          title: `已更新 Mission「${missionId}」`,
-          description: '已保留注释写回 mission.yaml 并同步 SQLite',
+          title: dispatcherNewlyCreated
+            ? `已开启自动调度并创建节点「${dispatcherId}」`
+            : `已更新 Mission「${missionId}」`,
+          description: dispatcherNewlyCreated
+            ? '已自动启动常驻 dispatcher 节点并写入 mission.yaml'
+            : '已保留注释写回 mission.yaml 并同步 SQLite',
         });
       } catch (err) {
         pushToast({
@@ -2633,9 +2642,17 @@ export const App: React.FC = () => {
       const res = await daemonApi.tickScheduler(missionId);
       await refreshActiveMissionFromDaemon(missionId);
       pushToast({
-        tone: res.woke ? 'success' : 'info',
-        title: res.woke ? '已唤醒 dispatcher_node' : '暂无可调度任务',
-        description: res.woke ? '已通过状态感知投递队列发送待办清单' : res.skippedReason,
+        tone: res.woke || res.dispatcherProvisioned ? 'success' : 'info',
+        title: res.woke
+          ? '已唤醒 dispatcher_node'
+          : res.dispatcherProvisioned
+            ? '已自动创建并启动 dispatcher_node'
+            : '暂无可调度任务',
+        description: res.woke
+          ? '已通过状态感知投递队列发送待办清单'
+          : res.dispatcherProvisioned
+            ? '常驻调度节点已就绪，放入 todo 卡片后将自动派发'
+            : res.skippedReason,
       });
     } catch (err) {
       pushToast({

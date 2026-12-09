@@ -468,6 +468,120 @@ export class MuhoDaemon {
     return map;
   }
 
+  /**
+   * Ensures the Mission's resident `dispatcher_node` exists in `mission.yaml`/SQLite
+   * and has a live `hc` terminal when `scheduler.enabled === true` (ADR-0007 D3).
+   */
+  private async ensureDispatcherNode(
+    missionId: string,
+    opts?: { client?: HarnessClient; model?: string; effort?: EffortLevel },
+  ): Promise<{ created: boolean; spawned: boolean; nodeId: string }> {
+    const missionRow = this.store.getMissionRow(missionId);
+    if (!missionRow) {
+      return { created: false, spawned: false, nodeId: 'dispatcher' };
+    }
+    const sched = this.scheduler.getSchedulerConfig(missionId);
+    const dispatcherId = sched.dispatcher_node?.trim() || 'dispatcher';
+    const current = this.store.readMissionYaml(missionId);
+    let dispatcherCfg = current.nodes.find((n) => n.id === dispatcherId);
+    let created = false;
+
+    if (!dispatcherCfg) {
+      const existingAgentClient = current.nodes.find((n) => n.agent?.client)?.agent?.client;
+      const client: HarnessClient = opts?.client ?? existingAgentClient ?? 'codex';
+      const defaultSpace = current.nodes[0]?.hc.space ?? missionId;
+
+      dispatcherCfg = NodeConfigSchema.parse({
+        id: dispatcherId,
+        description: 'Mission 常驻看板调度与验收节点',
+        parent: null,
+        node_role: 'dispatcher',
+        lifecycle: 'normal',
+        hc: {
+          machine: 'local',
+          space: defaultSpace,
+          tag: dispatcherId,
+          address: null,
+        },
+        workspace: {
+          path: missionRow.rootPath,
+          isolation: 'none',
+        },
+        agent: {
+          client,
+          session_id: null,
+          role: 'Mission 常驻看板调度员：负责评估看板 todo 卡片、查询全局模型目录选型、按依赖链复用或通过 muho delegate 派生执行节点，并协调验收与返工闭环。',
+          config:
+            opts?.model || opts?.effort
+              ? {
+                  ...(opts.model ? { model: opts.model } : {}),
+                  ...(opts.effort ? { effort: opts.effort } : {}),
+                }
+              : undefined,
+        },
+      });
+
+      this.store.addNodeToMission(missionId, dispatcherCfg);
+      this.store.appendEvent({
+        missionId,
+        actorNode: 'system:scheduler',
+        targetNode: dispatcherId,
+        kind: 'node.added',
+        payload: {
+          machine: dispatcherCfg.hc.machine,
+          parent: null,
+          node_role: 'dispatcher',
+          agent: client,
+          auto_created: true,
+        },
+      });
+      created = true;
+    }
+
+    let spawned = false;
+    try {
+      const existingRow = this.store.getNodeRow(missionId, dispatcherId);
+      const effectiveWorkspaces: Record<string, string> = {
+        [dispatcherId]: existingRow?.effectiveWorkspacePath
+          ? this.resolveLocalWorkspacePath(existingRow.effectiveWorkspacePath)
+          : this.resolveLocalWorkspacePath(dispatcherCfg.workspace.path),
+      };
+      const herdrSpaceByName = await this.getHerdrSpaceMap();
+      const rec = await reconcileMission({
+        missionId,
+        desiredNodes: [dispatcherCfg],
+        hc: this.hc,
+        respawnStopped: true,
+        effectiveWorkspaces,
+        herdrSpaceByName,
+        resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+      });
+      for (const entry of rec.after) {
+        if (entry.nodeId !== dispatcherId) continue;
+        const updatedNode = rec.updatedNodes.find((n) => n.id === dispatcherId);
+        this.store.patchNodeRuntime(missionId, dispatcherId, {
+          address: updatedNode?.hc.address ?? entry.hcAddress,
+          effectiveWorkspacePath: rec.effectiveWorkspaces[dispatcherId],
+          reconcileState: entry.state,
+        });
+      }
+      spawned = rec.applied.some(
+        (a) => a.nodeId === dispatcherId && (a.action === 'spawn' || a.action === 'resume'),
+      );
+    } catch {
+      // Keep the declared dispatcher node in mission.yaml even if hc spawn fails transiently;
+      // the node remains visible in topology so the user can retry via Reconcile.
+    }
+
+    if (created || spawned) {
+      this.broadcastMissionEvent(missionId, {
+        type: 'node.added',
+        nodeId: dispatcherId,
+      });
+    }
+    return { created, spawned, nodeId: dispatcherId };
+  }
+
   private buildDeveloperInstructions(
     missionId: string,
     node: { id: string; parent?: string | null; role?: string | null },
@@ -918,6 +1032,9 @@ export class MuhoDaemon {
           scheduler?: Partial<MissionSchedulerConfig>;
           recovery?: Partial<MissionRecoveryConfig>;
           notify_nodes?: boolean;
+          dispatcher_client?: HarnessClient;
+          dispatcher_model?: string;
+          dispatcher_effort?: EffortLevel;
         };
         try {
           this.store.updateMissionMeta(
@@ -952,6 +1069,11 @@ export class MuhoDaemon {
             }
           }
           if (body.scheduler?.enabled) {
+            await this.ensureDispatcherNode(id, {
+              client: body.dispatcher_client,
+              model: body.dispatcher_model,
+              effort: body.dispatcher_effort,
+            });
             this.scheduler.evaluateAndWakeDispatcher(id, 'scheduler_enabled');
           }
           const liveTerms = await this.hc
@@ -1476,7 +1598,7 @@ export class MuhoDaemon {
         });
       });
 
-      app.post(`${prefix}/missions/:id/scheduler/tick`, (c) => {
+      app.post(`${prefix}/missions/:id/scheduler/tick`, async (c) => {
         const id = c.req.param('id');
         if (!this.store.getMissionRow(id)) {
           return c.json(
@@ -1484,8 +1606,14 @@ export class MuhoDaemon {
             404,
           );
         }
+        const preStatus = this.scheduler.getStatus(id);
+        let dispatcherProvisioned = false;
+        if (preStatus.config.enabled && !preStatus.dispatcherExists) {
+          const ensured = await this.ensureDispatcherNode(id);
+          dispatcherProvisioned = ensured.created || ensured.spawned;
+        }
         const res = this.scheduler.evaluateAndWakeDispatcher(id, 'manual_tick', { force: true });
-        return c.json(res);
+        return c.json({ ...res, dispatcherProvisioned });
       });
 
       app.post(`${prefix}/missions/:id/recovery/trigger`, async (c) => {
