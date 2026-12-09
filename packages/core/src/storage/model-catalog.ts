@@ -7,6 +7,8 @@ import {
   GlobalModelProfileSchema,
   type GlobalModelsFile,
   GlobalModelsFileSchema,
+  type OperatorDefaults,
+  OperatorDefaultsSchema,
 } from '@muho/shared';
 import { parse, stringify } from 'yaml';
 import { writeAtomicFile } from './mission-store.ts';
@@ -90,6 +92,48 @@ export class ModelCatalogService {
     const validated = GlobalModelsFileSchema.parse({
       version: 1,
       dispatcher_defaults: nextDefaults,
+      ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      models: current.models,
+    });
+    writeAtomicFile(this.modelsPath, stringify(validated));
+    return validated;
+  }
+
+  getOperatorDefaults(): OperatorDefaults {
+    const current = this.readCatalog();
+    if (current.operator_defaults) {
+      return OperatorDefaultsSchema.parse(current.operator_defaults);
+    }
+    return OperatorDefaultsSchema.parse({
+      client: current.dispatcher_defaults?.client ?? 'codex',
+      ...(current.dispatcher_defaults?.model ? { model: current.dispatcher_defaults.model } : {}),
+      ...(current.dispatcher_defaults?.effort ? { effort: current.dispatcher_defaults.effort } : {}),
+    });
+  }
+
+  setOperatorDefaults(defaults: Partial<OperatorDefaults>): GlobalModelsFile {
+    const current = this.readCatalog();
+    const cleanedModel =
+      typeof defaults.model === 'string' && defaults.model.trim()
+        ? defaults.model.trim()
+        : undefined;
+    const cleanedEffort =
+      typeof defaults.effort === 'string' && defaults.effort.trim()
+        ? defaults.effort.trim()
+        : undefined;
+    const cleanedCwd =
+      typeof defaults.cwd === 'string' && defaults.cwd.trim() ? defaults.cwd.trim() : undefined;
+    const nextClient = defaults.client ?? current.operator_defaults?.client ?? 'codex';
+    const nextDefaults = OperatorDefaultsSchema.parse({
+      client: nextClient,
+      ...(nextClient !== 'terminal' && cleanedModel ? { model: cleanedModel } : {}),
+      ...(nextClient !== 'terminal' && cleanedEffort ? { effort: cleanedEffort } : {}),
+      ...(cleanedCwd ? { cwd: cleanedCwd } : {}),
+    });
+    const validated = GlobalModelsFileSchema.parse({
+      version: 1,
+      ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
+      operator_defaults: nextDefaults,
       models: current.models,
     });
     writeAtomicFile(this.modelsPath, stringify(validated));
@@ -101,6 +145,7 @@ export class ModelCatalogService {
     const validated = GlobalModelsFileSchema.parse({
       version: 1,
       ...(current?.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
+      ...(current?.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
       models,
     });
     const ids = new Set<string>();

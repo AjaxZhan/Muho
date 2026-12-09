@@ -320,6 +320,13 @@ export interface ToastNotice {
   onAction?: () => void;
 }
 
+export interface OperatorDefaults {
+  client: HarnessClient | 'terminal';
+  model?: string;
+  effort?: string;
+  cwd?: string;
+}
+
 export interface OperatorSession {
   id: string;
   title: string;

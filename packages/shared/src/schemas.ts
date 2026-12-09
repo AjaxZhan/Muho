@@ -78,9 +78,18 @@ export const DispatcherDefaultsSchema = z.object({
 });
 export type DispatcherDefaults = z.infer<typeof DispatcherDefaultsSchema>;
 
+export const OperatorDefaultsSchema = z.object({
+  client: z.union([HarnessClientSchema, z.literal('terminal')]).default('codex'),
+  model: z.string().trim().min(1).optional(),
+  effort: EffortLevelSchema.optional(),
+  cwd: z.string().trim().min(1).optional(),
+});
+export type OperatorDefaults = z.infer<typeof OperatorDefaultsSchema>;
+
 export const GlobalModelsFileSchema = z.object({
   version: z.literal(1).default(1),
   dispatcher_defaults: DispatcherDefaultsSchema.optional(),
+  operator_defaults: OperatorDefaultsSchema.optional(),
   models: z.array(GlobalModelProfileSchema).default([]),
 });
 export type GlobalModelsFile = z.infer<typeof GlobalModelsFileSchema>;

@@ -5,13 +5,13 @@ import {
   AuditEvent,
   ConsoleTab,
   DiffComment,
-  HarnessClient,
   InboxItem,
   KanbanCard,
   KanbanField,
   Mission,
   MuhoNode,
   NodeStatus,
+  OperatorDefaults,
   OperatorSession,
   QueuedMessage,
   ReconcileState,
@@ -75,7 +75,7 @@ export const App: React.FC = () => {
   const [operators, setOperators] = useState<OperatorSession[]>([]);
   const [activeOperatorId, setActiveOperatorId] = useState<string | null>(null);
   const [operatorMuhoHome, setOperatorMuhoHome] = useState<string>('~/.muho');
-  const [operatorDefaultClient, setOperatorDefaultClient] = useState<HarnessClient>('codex');
+  const [operatorDefaults, setOperatorDefaults] = useState<OperatorDefaults>({ client: 'codex' });
   const [operatorDrawerOpen, setOperatorDrawerOpen] = useState(false);
   const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(520);
   const [creatingOperator, setCreatingOperator] = useState(false);
@@ -2474,6 +2474,7 @@ export const App: React.FC = () => {
       const res = await daemonApi.listOperators();
       setOperators(res.operators);
       if (res.muhoHome) setOperatorMuhoHome(res.muhoHome);
+      if (res.defaults) setOperatorDefaults(res.defaults);
       setActiveOperatorId((prev) =>
         prev && res.operators.some((o) => o.id === prev)
           ? prev
@@ -2488,9 +2489,10 @@ export const App: React.FC = () => {
     if (!daemonConnected) return;
     void refreshOperators();
     void daemonApi
-      .getDispatcherDefaults()
+      .getOperatorDefaults()
       .then((res) => {
-        if (res.defaults?.client) setOperatorDefaultClient(res.defaults.client);
+        if (res.defaults) setOperatorDefaults(res.defaults);
+        if (res.muhoHome) setOperatorMuhoHome(res.muhoHome);
       })
       .catch(() => {});
   }, [daemonConnected, refreshOperators]);
@@ -2563,14 +2565,15 @@ export const App: React.FC = () => {
           return;
         }
         // Demo fallback
+        const effectiveClient = payload.client ?? operatorDefaults.client ?? 'codex';
         const id = `op-demo-${Date.now().toString(36).slice(-4)}`;
         const demoOp: OperatorSession = {
           id,
-          title: payload.title?.trim() || `${payload.client.toUpperCase()} 总控`,
-          client: payload.client,
-          model: payload.model ?? null,
-          effort: payload.effort ?? null,
-          cwd: payload.cwd?.trim() || '~/.muho',
+          title: payload.title?.trim() || `${effectiveClient.toUpperCase()} 总控`,
+          client: effectiveClient,
+          model: payload.model !== undefined ? payload.model : (operatorDefaults.model ?? null),
+          effort: payload.effort !== undefined ? payload.effort : (operatorDefaults.effort ?? null),
+          cwd: payload.cwd?.trim() || operatorDefaults.cwd || '~/.muho',
           hcSpace: '_muho-operator',
           hcTag: id,
           hcAddress: null,
@@ -2591,7 +2594,7 @@ export const App: React.FC = () => {
         setCreatingOperator(false);
       }
     },
-    [daemonConnected, pushToast],
+    [daemonConnected, operatorDefaults, pushToast],
   );
 
   const handleUpdateOperator = useCallback(
@@ -2733,7 +2736,10 @@ export const App: React.FC = () => {
     setOperatorDrawerOpen(true);
     if (operators.length === 0 && !creatingOperator) {
       void handleCreateOperator({
-        client: operatorDefaultClient,
+        client: operatorDefaults.client,
+        model: operatorDefaults.client === 'terminal' ? null : operatorDefaults.model,
+        effort: operatorDefaults.client === 'terminal' ? null : operatorDefaults.effort,
+        cwd: operatorDefaults.cwd,
         missionId: activeMission?.id,
       });
     }
@@ -2742,7 +2748,7 @@ export const App: React.FC = () => {
     prevNonOperatorView,
     operators.length,
     creatingOperator,
-    operatorDefaultClient,
+    operatorDefaults,
     activeMission?.id,
     handleCreateOperator,
   ]);
@@ -2994,6 +3000,7 @@ export const App: React.FC = () => {
               onClose={() => setActiveView(prevNonSettingsView)}
               onEditMission={(mid) => setEditMissionId(mid)}
               onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
+              onOperatorDefaultsSaved={setOperatorDefaults}
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }
@@ -3009,6 +3016,7 @@ export const App: React.FC = () => {
                 setShowWizard(true);
               }}
               onOpenAgentGuide={() => setShowAgentGuide(true)}
+              onOpenOperator={handleOpenOperatorFull}
             />
           ) : (
             <>
@@ -3131,13 +3139,14 @@ export const App: React.FC = () => {
               operators={operators}
               activeOperatorId={activeOperatorId}
               activeMission={activeMission}
-              defaultClient={operatorDefaultClient}
+              operatorDefaults={operatorDefaults}
               creating={creatingOperator}
               onSelectOperator={setActiveOperatorId}
               onCreateOperator={handleCreateOperator}
               onUpdateOperator={handleUpdateOperator}
               onRestartOperator={handleRestartOperator}
               onDeleteOperator={handleDeleteOperator}
+              onOpenOperatorSettings={() => openSettings('operator')}
               onExpandToFull={handleOpenOperatorFull}
               onSwitchToDrawer={() => {
                 setActiveView(prevNonOperatorView);

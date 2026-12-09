@@ -20,6 +20,7 @@ import {
   MuhoNode,
   NodeLifecycle,
   NodeStatus,
+  OperatorDefaults,
   OperatorSession,
   QueuedMessage,
   ReconcileState,
@@ -1309,7 +1310,24 @@ export const daemonApi = {
 
   // ---- Global Operator Sessions (above all Missions) ----
 
-  listOperators(): Promise<{ operators: OperatorSession[]; muhoHome: string }> {
+  getOperatorDefaults(): Promise<{ defaults: OperatorDefaults; muhoHome: string }> {
+    return daemonFetch('/api/ui/operators/defaults');
+  },
+
+  saveOperatorDefaults(
+    defaults: OperatorDefaults,
+  ): Promise<{ defaults: OperatorDefaults; muhoHome: string }> {
+    return daemonFetch('/api/ui/operators/defaults', {
+      method: 'PUT',
+      body: JSON.stringify(defaults),
+    });
+  },
+
+  listOperators(): Promise<{
+    operators: OperatorSession[];
+    defaults?: OperatorDefaults;
+    muhoHome: string;
+  }> {
     return daemonFetch('/api/ui/operators');
   },
 

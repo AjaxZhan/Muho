@@ -18,26 +18,30 @@ import {
   Copy,
   Sun,
   Moon,
+  Sparkles,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
   GlobalModelProfile,
   HarnessClient,
   Mission,
+  OperatorDefaults,
   ThemeId,
 } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
+import { Select } from './Select';
 
 export type SettingsSectionId =
+  | 'operator'
   | 'models'
   | 'scheduler'
   | 'skills'
   | 'archives'
   | 'appearance';
 
-type SettingsGroup = 'Dispatch' | 'Agent' | '通用';
+type SettingsGroup = '总控' | 'Dispatch' | 'Agent' | '通用';
 
 interface SettingsNavItem {
   id: SettingsSectionId;
@@ -47,9 +51,16 @@ interface SettingsNavItem {
   icon: React.ReactNode;
 }
 
-const GROUPS: SettingsGroup[] = ['Dispatch', 'Agent', '通用'];
+const GROUPS: SettingsGroup[] = ['总控', 'Dispatch', 'Agent', '通用'];
 
 const NAV_ITEMS: SettingsNavItem[] = [
+  {
+    id: 'operator',
+    group: '总控',
+    label: '默认配置',
+    keywords: 'operator 总控 全局 默认 harness model effort cwd codex claude agy kimi',
+    icon: <Sparkles className="h-4 w-4" />,
+  },
   {
     id: 'models',
     group: 'Dispatch',
@@ -120,6 +131,7 @@ interface SettingsViewProps {
   onClose: () => void;
   onEditMission?: (missionId: string) => void;
   onRestoreArchive?: (archive: ArchivedSessionItem) => void;
+  onOperatorDefaultsSaved?: (defaults: OperatorDefaults) => void;
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -127,16 +139,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   daemonConnected,
   theme,
   missions,
-  initialSection = 'models',
+  initialSection = 'operator',
   onChangeTheme,
   onClose,
   onEditMission,
   onRestoreArchive,
+  onOperatorDefaultsSaved,
   onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [navSearch, setNavSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Global Operator Defaults state
+  const [opClient, setOpClient] = useState<HarnessClient | 'terminal'>('codex');
+  const [opModel, setOpModel] = useState('');
+  const [opEffort, setOpEffort] = useState('');
+  const [opCwd, setOpCwd] = useState('');
+  const [savingOpDefaults, setSavingOpDefaults] = useState(false);
 
   // Dispatch Model Catalog & Default Dispatcher state
   const [models, setModels] = useState<GlobalModelProfile[]>(DEFAULT_DEMO_MODELS);
@@ -194,17 +214,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!daemonConnected) return;
     setLoadingModels(true);
     try {
-      const [mRes, hRes, agRes, skRes] = await Promise.all([
+      const [mRes, hRes, agRes, skRes, opRes] = await Promise.all([
         daemonApi.listModels(),
         daemonApi.getHarnesses(),
         daemonApi.getGlobalAgentsMd(),
         daemonApi.getGlobalSkill(),
+        daemonApi.getOperatorDefaults().catch(() => null),
       ]);
       setModels(mRes.models);
       if (mRes.dispatcher_defaults) {
         setDefaultDispClient(mRes.dispatcher_defaults.client);
         setDefaultDispModel(mRes.dispatcher_defaults.model ?? '');
         setDefaultDispEffort(mRes.dispatcher_defaults.effort ?? '');
+      }
+      if (opRes?.defaults) {
+        setOpClient(opRes.defaults.client);
+        setOpModel(opRes.defaults.model ?? '');
+        setOpEffort(opRes.defaults.effort ?? '');
+        setOpCwd(opRes.defaults.cwd ?? '');
       }
       if (hRes.muhoHome) setMuhoHome(hRes.muhoHome);
       setGlobalAgentsMd(agRes.content);
@@ -505,6 +532,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-8 py-7 select-text">
           <div className="mx-auto max-w-3xl space-y-6">
+            {/* OPERATOR -> DEFAULTS */}
+            {section === 'operator' && (
+              <>
+                <div>
+                  <h1 className="text-[20px] font-semibold text-primary">总控默认配置</h1>
+                  <p className="mt-1 text-[13px] text-secondary">
+                    统一配置全局总控台新建会话时使用的 Harness、模型档位与默认工作目录。
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const nextDefaults: OperatorDefaults = {
+                      client: opClient,
+                      ...(opClient !== 'terminal' && opModel.trim()
+                        ? { model: opModel.trim() }
+                        : {}),
+                      ...(opClient !== 'terminal' && opEffort.trim()
+                        ? { effort: opEffort.trim() }
+                        : {}),
+                      ...(opCwd.trim() ? { cwd: opCwd.trim() } : {}),
+                    };
+                    if (!daemonConnected) {
+                      onOperatorDefaultsSaved?.(nextDefaults);
+                      onNotify?.('已保存总控默认配置（演示模式）', undefined, 'success');
+                      return;
+                    }
+                    setSavingOpDefaults(true);
+                    try {
+                      const res = await daemonApi.saveOperatorDefaults(nextDefaults);
+                      onOperatorDefaultsSaved?.(res.defaults);
+                      onNotify?.(
+                        '已保存总控默认配置',
+                        `新建总控会话将默认使用 ${res.defaults.client}${res.defaults.model ? ` · ${res.defaults.model}` : ''}`,
+                        'success',
+                      );
+                    } catch (err) {
+                      onNotify?.(
+                        '保存总控默认配置失败',
+                        err instanceof Error ? err.message : String(err),
+                        'warning',
+                      );
+                    } finally {
+                      setSavingOpDefaults(false);
+                    }
+                  }}
+                  className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5 space-y-4"
+                >
+                  <div>
+                    <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                      默认 Harness
+                    </label>
+                    <Select
+                      size="sm"
+                      value={opClient}
+                      onChange={(val) => {
+                        const next = val as HarnessClient | 'terminal';
+                        setOpClient(next);
+                        setOpModel('');
+                        setOpEffort('');
+                      }}
+                      options={[
+                        { value: 'codex', label: 'Codex CLI', meta: '--yolo' },
+                        { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
+                        { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
+                        { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
+                        { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
+                        { value: 'opencode', label: 'OpenCode', meta: 'allow' },
+                        { value: 'terminal', label: '纯终端 (Shell)', meta: '无 Agent' },
+                      ]}
+                    />
+                  </div>
+
+                  {opClient !== 'terminal' && (
+                    <ModelEffortFields
+                      client={opClient}
+                      model={opModel}
+                      effort={opEffort}
+                      liveMode={daemonConnected}
+                      size="sm"
+                      onChangeModel={setOpModel}
+                      onChangeEffort={setOpEffort}
+                    />
+                  )}
+
+                  <div>
+                    <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                      默认工作目录（留空则使用 MUHO_HOME）
+                    </label>
+                    <input
+                      type="text"
+                      value={opCwd}
+                      onChange={(e) => setOpCwd(e.target.value)}
+                      placeholder={muhoHome}
+                      className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-hairline">
+                    <span className="text-[11.5px] text-muted">
+                      保存后在总控台点击「+」即可直接按此配置一键启动新会话
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={savingOpDefaults}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>{savingOpDefaults ? '保存中…' : '保存默认配置'}</span>
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+
             {/* DISPATCH -> MODELS */}
             {section === 'models' && (
               <>

@@ -1829,11 +1829,46 @@ export class MuhoDaemon {
         return c.json({ ok: true, display: next });
       });
 
+      // Global Operator Defaults (`$MUHO_HOME/models.yaml` -> `operator_defaults`)
+      app.get(`${prefix}/operators/defaults`, (c) => {
+        return c.json({
+          defaults: this.modelCatalog.getOperatorDefaults(),
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      app.put(`${prefix}/operators/defaults`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          client?: HarnessClient | 'terminal';
+          model?: string;
+          effort?: EffortLevel;
+          cwd?: string;
+        };
+        try {
+          const catalog = this.modelCatalog.setOperatorDefaults(body);
+          return c.json({
+            defaults: catalog.operator_defaults ?? this.modelCatalog.getOperatorDefaults(),
+            muhoHome: this.muhoHome,
+          });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
       // Global Operator Sessions (above all Missions, full Operator CLI privileges)
       app.get(`${prefix}/operators`, async (c) => {
         const operators = await this.reconcileOperatorSessions();
         return c.json({
           operators,
+          defaults: this.modelCatalog.getOperatorDefaults(),
           muhoHome: this.muhoHome,
         });
       });
@@ -1847,8 +1882,8 @@ export class MuhoDaemon {
           cwd?: string;
           missionId?: string;
         };
-        const globalDefaults = this.modelCatalog.getDispatcherDefaults();
-        const rawClient = body.client?.trim() || globalDefaults.client || 'codex';
+        const operatorDefaults = this.modelCatalog.getOperatorDefaults();
+        const rawClient = body.client?.trim() || operatorDefaults.client || 'codex';
         let client: HarnessClient | 'terminal';
         if (rawClient === 'terminal' || rawClient === 'none') {
           client = 'terminal';
@@ -1862,18 +1897,18 @@ export class MuhoDaemon {
           }
           client = parsed.data;
         }
-        const inheritDefault = client === globalDefaults.client;
+        const inheritDefault = client === operatorDefaults.client;
         const model =
           body.model !== undefined
             ? body.model?.trim() || null
             : inheritDefault
-              ? globalDefaults.model ?? null
+              ? operatorDefaults.model ?? null
               : null;
         const effort =
           body.effort !== undefined
             ? body.effort?.trim() || null
             : inheritDefault
-              ? globalDefaults.effort ?? null
+              ? operatorDefaults.effort ?? null
               : null;
 
         const existing = this.store.listOperatorSessions();
@@ -1889,7 +1924,7 @@ export class MuhoDaemon {
           terminal: 'Shell',
         };
         const title = body.title?.trim() || `${labelMap[client]} 总控 #${seq}`;
-        const cwd = body.cwd?.trim() || this.muhoHome;
+        const cwd = body.cwd?.trim() || operatorDefaults.cwd || this.muhoHome;
         const now = Date.now();
         const created = this.store.insertOperatorSession({
           id,

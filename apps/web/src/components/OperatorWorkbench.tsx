@@ -8,6 +8,7 @@ import {
   PanelRight,
   Plus,
   RotateCcw,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Target,
@@ -15,7 +16,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { HarnessClient, Mission, MuhoNode, NodeStatus, OperatorSession, ThemeId } from '../types/muho';
+import {
+  HarnessClient,
+  Mission,
+  MuhoNode,
+  NodeStatus,
+  OperatorDefaults,
+  OperatorSession,
+  ThemeId,
+} from '../types/muho';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
 import { StatusDot } from './StatusBadge';
@@ -23,7 +32,7 @@ import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
 
 export interface CreateOperatorPayload {
   title?: string;
-  client: HarnessClient | 'terminal';
+  client?: HarnessClient | 'terminal';
   model?: string | null;
   effort?: string | null;
   cwd?: string;
@@ -48,13 +57,14 @@ interface OperatorWorkbenchProps {
   operators: OperatorSession[];
   activeOperatorId: string | null;
   activeMission: Mission | null;
-  defaultClient?: HarnessClient;
+  operatorDefaults: OperatorDefaults;
   creating?: boolean;
   onSelectOperator: (id: string) => void;
   onCreateOperator: (payload: CreateOperatorPayload) => Promise<void>;
   onUpdateOperator: (id: string, patch: UpdateOperatorPayload) => Promise<void>;
   onRestartOperator: (id: string) => Promise<void>;
   onDeleteOperator: (id: string) => Promise<void>;
+  onOpenOperatorSettings?: () => void;
   onExpandToFull?: () => void;
   onSwitchToDrawer?: () => void;
   onCloseDrawer?: () => void;
@@ -178,23 +188,42 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   operators,
   activeOperatorId,
   activeMission,
-  defaultClient = 'codex',
+  operatorDefaults,
   creating = false,
   onSelectOperator,
   onCreateOperator,
   onUpdateOperator,
   onRestartOperator,
   onDeleteOperator,
+  onOpenOperatorSettings,
   onExpandToFull,
   onSwitchToDrawer,
   onCloseDrawer,
 }) => {
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [showConfigForm, setShowConfigForm] = useState(false);
+  const [configModalOpId, setConfigModalOpId] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [injectedHint, setInjectedHint] = useState(false);
   const [opTabMenu, setOpTabMenu] = useState<{ opId: string; x: number; y: number } | null>(null);
+
+  // Compact per-session edit modal draft
+  const [editTitle, setEditTitle] = useState('');
+  const [editClient, setEditClient] = useState<HarnessClient | 'terminal'>('codex');
+  const [editModel, setEditModel] = useState('');
+  const [editEffort, setEditEffort] = useState('');
+  const [editCwd, setEditCwd] = useState('');
+
+  const xtermRefs = useRef<Map<string, XtermCanvasHandle | null>>(new Map());
+
+  const activeOperator = useMemo(
+    () => operators.find((o) => o.id === activeOperatorId) ?? operators[0] ?? null,
+    [operators, activeOperatorId],
+  );
+
+  const editingOperator = useMemo(
+    () => (configModalOpId ? operators.find((o) => o.id === configModalOpId) ?? null : null),
+    [operators, configModalOpId],
+  );
 
   useEffect(() => {
     if (!opTabMenu) return;
@@ -210,86 +239,47 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
     };
   }, [opTabMenu]);
 
-  // New session form state
-  const [newTitle, setNewTitle] = useState('');
-  const [newClient, setNewClient] = useState<HarnessClient | 'terminal'>(defaultClient);
-  const [newModel, setNewModel] = useState('');
-  const [newEffort, setNewEffort] = useState('');
-  const [newCwd, setNewCwd] = useState('');
-
-  // Edit active session config form state
-  const [editTitle, setEditTitle] = useState('');
-  const [editClient, setEditClient] = useState<HarnessClient | 'terminal'>('codex');
-  const [editModel, setEditModel] = useState('');
-  const [editEffort, setEditEffort] = useState('');
-  const [editCwd, setEditCwd] = useState('');
-
-  const xtermRefs = useRef<Map<string, XtermCanvasHandle | null>>(new Map());
-
-  const activeOperator = useMemo(
-    () => operators.find((o) => o.id === activeOperatorId) ?? operators[0] ?? null,
-    [operators, activeOperatorId],
-  );
-
   useEffect(() => {
-    setNewClient(defaultClient);
-  }, [defaultClient]);
+    if (!configModalOpId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfigModalOpId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [configModalOpId]);
 
-  useEffect(() => {
-    if (!activeOperator) {
-      setShowConfigForm(false);
-      return;
-    }
-    setEditTitle(activeOperator.title);
-    setEditClient(activeOperator.client);
-    setEditModel(activeOperator.model ?? '');
-    setEditEffort(activeOperator.effort ?? '');
-    setEditCwd(activeOperator.cwd);
-  }, [activeOperator?.id, activeOperator?.updatedAt]);
-
-  const handleOpenCreateForm = () => {
-    setShowConfigForm(false);
-    setNewTitle('');
-    setNewClient(defaultClient);
-    setNewModel('');
-    setNewEffort('');
-    setNewCwd(muhoHome || '');
-    setShowCreateForm(true);
+  const openSessionConfigModal = (op: OperatorSession) => {
+    setEditTitle(op.title);
+    setEditClient(op.client);
+    setEditModel(op.model ?? '');
+    setEditEffort(op.effort ?? '');
+    setEditCwd(op.cwd);
+    setConfigModalOpId(op.id);
   };
 
-  const handleSubmitCreate = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const handleQuickSpawnDefault = async () => {
     await onCreateOperator({
-      title: newTitle.trim() || undefined,
-      client: newClient,
-      model: newClient === 'terminal' ? null : newModel.trim() || undefined,
-      effort: newClient === 'terminal' ? null : newEffort.trim() || undefined,
-      cwd: newCwd.trim() || undefined,
-      missionId: activeMission?.id,
-    });
-    setShowCreateForm(false);
-  };
-
-  const handleQuickCreate = async (client: HarnessClient | 'terminal') => {
-    await onCreateOperator({
-      client,
+      client: operatorDefaults.client,
+      model: operatorDefaults.client === 'terminal' ? null : operatorDefaults.model,
+      effort: operatorDefaults.client === 'terminal' ? null : operatorDefaults.effort,
+      cwd: operatorDefaults.cwd,
       missionId: activeMission?.id,
     });
   };
 
   const handleSubmitConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeOperator) return;
+    if (!editingOperator) return;
     setSavingConfig(true);
     try {
-      await onUpdateOperator(activeOperator.id, {
-        title: editTitle.trim() || activeOperator.title,
+      await onUpdateOperator(editingOperator.id, {
+        title: editTitle.trim() || editingOperator.title,
         client: editClient,
         model: editClient === 'terminal' ? null : editModel.trim() || null,
         effort: editClient === 'terminal' ? null : editEffort.trim() || null,
         cwd: editCwd.trim() || muhoHome,
       });
-      setShowConfigForm(false);
+      setConfigModalOpId(null);
     } finally {
       setSavingConfig(false);
     }
@@ -316,13 +306,13 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   };
 
   const activeMeta = activeOperator ? HARNESS_META[activeOperator.client] : null;
+  const defaultMeta = HARNESS_META[operatorDefaults.client] ?? HARNESS_META.codex;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
       {/* Top Tab Strip (40px, aligned with Herdr / Topology tab strip) */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
-          {/* Brand pill in drawer mode */}
           <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold text-primary">
             <Sparkles className="h-3.5 w-3.5 text-accent" />
             <span>总控台</span>
@@ -339,10 +329,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             return (
               <div
                 key={op.id}
-                onClick={() => {
-                  setShowCreateForm(false);
-                  onSelectOperator(op.id);
-                }}
+                onClick={() => onSelectOperator(op.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -375,24 +362,30 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             );
           })}
 
-          {/* "+" New Operator Session button */}
+          {/* "+" 1-Click New Operator Session using unified Settings -> 总控 defaults */}
           <button
             type="button"
-            onClick={() => (showCreateForm ? setShowCreateForm(false) : handleOpenCreateForm())}
+            onClick={() => void handleQuickSpawnDefault()}
             disabled={creating}
-            title="新建总控会话"
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-              showCreateForm
-                ? 'bg-surface text-primary border border-hairline'
-                : 'text-muted hover:bg-elevated hover:text-primary'
-            }`}
+            title={`新建总控会话（默认 ${defaultMeta.label}${operatorDefaults.model ? ` · ${operatorDefaults.model}` : ''}，可在设置→总控调整）`}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {/* Right actions: Full <-> Drawer & Close */}
+        {/* Right actions: Settings, Full <-> Drawer & Close */}
         <div className="flex items-center gap-1 shrink-0">
+          {onOpenOperatorSettings && (
+            <button
+              type="button"
+              onClick={onOpenOperatorSettings}
+              title="总控默认设置（Harness / 模型 / 目录）"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          )}
           {mode === 'drawer' && onExpandToFull && (
             <button
               type="button"
@@ -427,7 +420,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
         </div>
       </div>
 
-      {/* Inline Create New Operator Session Panel */}
+      {/* Custom Operator Tab Right-Click Context Menu */}
       {opTabMenu && (() => {
         const targetOp = operators.find((o) => o.id === opTabMenu.opId);
         if (!targetOp) return null;
@@ -462,13 +455,12 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               onClick={() => {
                 setOpTabMenu(null);
                 onSelectOperator(targetOp.id);
-                setShowCreateForm(false);
-                setShowConfigForm(true);
+                openSessionConfigModal(targetOp);
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>配置 Harness / 模型</span>
+              <span>调整当前会话配置</span>
             </button>
             <div className="my-1 h-px bg-[var(--border-hairline)]" />
             <button
@@ -486,97 +478,14 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
         );
       })()}
 
-      {showCreateForm && (
-        <form
-          onSubmit={handleSubmitCreate}
-          className="shrink-0 border-b border-hairline bg-rail/40 px-4 py-3 space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-semibold text-primary">新建全局总控会话</span>
-            <button
-              type="button"
-              onClick={() => setShowCreateForm(false)}
-              className="text-[12px] text-muted hover:text-primary cursor-pointer"
-            >
-              取消
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-medium text-secondary mb-1">Harness</label>
-              <Select
-                size="sm"
-                value={newClient}
-                onChange={(val) => {
-                  setNewClient(val as HarnessClient | 'terminal');
-                  setNewModel('');
-                  setNewEffort('');
-                }}
-                options={HARNESS_OPTIONS}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-secondary mb-1">
-                会话名称（可选）
-              </label>
-              <input
-                type="text"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="留空自动命名，如 Codex 总控 #2"
-                className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {newClient !== 'terminal' && (
-            <ModelEffortFields
-              client={newClient}
-              model={newModel}
-              effort={newEffort}
-              liveMode={liveMode}
-              size="sm"
-              onChangeModel={setNewModel}
-              onChangeEffort={setNewEffort}
-            />
-          )}
-
-          <div className="flex items-end gap-2">
-            <div className="flex-1 min-w-0">
-              <label className="block text-[11px] font-medium text-secondary mb-1">
-                工作目录（默认 MUHO_HOME）
-              </label>
-              <input
-                type="text"
-                value={newCwd}
-                onChange={(e) => setNewCwd(e.target.value)}
-                placeholder={muhoHome || '~/.muho'}
-                className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[11.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={creating}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {creating ? '启动中...' : '启动会话'}
-            </button>
-          </div>
-        </form>
-      )}
-
       {/* Active Operator Session Control Strip */}
       {activeOperator && activeMeta && (
         <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-3 text-[12px] select-none">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => {
-                setShowCreateForm(false);
-                setShowConfigForm((v) => !v);
-              }}
-              title="点击切换 Harness / 模型 / Effort 或目录"
+              onClick={() => openSessionConfigModal(activeOperator)}
+              title="点击调整当前会话的 Harness / 模型 / Effort 或目录"
               className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-elevated transition-colors cursor-pointer shrink-0"
             >
               <span className={activeMeta.color}>{activeMeta.icon}</span>
@@ -626,16 +535,9 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                setShowCreateForm(false);
-                setShowConfigForm((v) => !v);
-              }}
-              title="配置 Harness / 模型 / 目录"
-              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                showConfigForm
-                  ? 'bg-elevated text-primary'
-                  : 'text-muted hover:bg-elevated hover:text-primary'
-              }`}
+              onClick={() => openSessionConfigModal(activeOperator)}
+              title="调整当前会话配置"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -644,7 +546,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               type="button"
               onClick={() => void handleRestart(activeOperator.id)}
               disabled={restartingId === activeOperator.id}
-              title="重启当前总控终端"
+              title="重启当前总控终端（重载 .zshrc）"
               className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
             >
               <RotateCcw
@@ -655,135 +557,59 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Inline Edit Active Session Config Panel */}
-      {activeOperator && showConfigForm && (
-        <form
-          onSubmit={handleSubmitConfig}
-          className="shrink-0 border-b border-hairline bg-rail/40 px-4 py-3 space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-semibold text-primary">
-              调整总控会话配置（变更 Harness / 模型 / 目录将自动重启该终端）
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowConfigForm(false)}
-              className="text-[12px] text-muted hover:text-primary cursor-pointer"
-            >
-              取消
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-medium text-secondary mb-1">Harness</label>
-              <Select
-                size="sm"
-                value={editClient}
-                onChange={(val) => {
-                  const next = val as HarnessClient | 'terminal';
-                  setEditClient(next);
-                  if (next !== activeOperator.client) {
-                    setEditModel('');
-                    setEditEffort('');
-                  }
-                }}
-                options={HARNESS_OPTIONS}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-secondary mb-1">会话名称</label>
-              <input
-                type="text"
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary focus:border-accent focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {editClient !== 'terminal' && (
-            <ModelEffortFields
-              client={editClient}
-              model={editModel}
-              effort={editEffort}
-              liveMode={liveMode}
-              size="sm"
-              onChangeModel={setEditModel}
-              onChangeEffort={setEditEffort}
-            />
-          )}
-
-          <div className="flex items-end gap-2">
-            <div className="flex-1 min-w-0">
-              <label className="block text-[11px] font-medium text-secondary mb-1">工作目录</label>
-              <input
-                type="text"
-                value={editCwd}
-                onChange={(e) => setEditCwd(e.target.value)}
-                className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[11.5px] text-primary focus:border-accent focus:outline-none"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setShowConfigForm(false);
-                void onDeleteOperator(activeOperator.id);
-              }}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              删除
-            </button>
-            <button
-              type="submit"
-              disabled={savingConfig}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-            >
-              {savingConfig ? '应用中...' : '应用并生效'}
-            </button>
-          </div>
-        </form>
-      )}
-
       {/* Empty State when no Operator sessions exist */}
-      {operators.length === 0 && !showCreateForm && (
+      {operators.length === 0 && (
         <div className="flex flex-1 min-h-0 flex-col items-center justify-center px-6 py-8 text-center select-none">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-rail text-accent">
             <Sparkles className="h-5 w-5" />
           </div>
           <h3 className="mt-4 text-[15.5px] font-semibold text-primary">全局总控台（Operator）</h3>
           <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-secondary">
-            在所有 Mission 之上直接运行 Codex / Claude / AGY / Kimi，内置完整{' '}
+            在所有 Mission 之上直接运行 Agent，具备完整{' '}
             <span className="font-mono-code text-[12px] text-primary">muho</span> CLI
-            总控权限——新建 Mission、派生节点、管理看板、跨节点协作一步到位，且由 hc-core
-            托管、重启 Muho 不中断。
+            总控权限——新建 Mission、派生节点、管理看板与跨节点协作一步到位。
           </p>
+
+          <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-hairline bg-rail/70 px-3 py-1 text-[11.5px] text-secondary">
+            <span className={defaultMeta.color}>{defaultMeta.icon}</span>
+            <span>默认：{defaultMeta.label}</span>
+            {operatorDefaults.model && (
+              <span className="font-mono-code text-[11px] text-muted">
+                · {operatorDefaults.model}
+              </span>
+            )}
+            {operatorDefaults.effort && (
+              <span className="font-mono-code text-[10.5px] text-muted">
+                ({operatorDefaults.effort})
+              </span>
+            )}
+          </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               disabled={creating}
-              onClick={() => void handleQuickCreate(defaultClient)}
+              onClick={() => void handleQuickSpawnDefault()}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              {creating ? '启动中...' : `启动 ${HARNESS_META[defaultClient].label} 总控`}
+              {creating ? '启动中...' : `启动 ${defaultMeta.label} 总控`}
             </button>
-            <button
-              type="button"
-              disabled={creating}
-              onClick={handleOpenCreateForm}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3.5 text-[13px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              自定义 Harness / 模型
-            </button>
+            {onOpenOperatorSettings && (
+              <button
+                type="button"
+                onClick={onOpenOperatorSettings}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3.5 text-[13px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                总控设置
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Persistent mounted Operator terminal tabs: switching tabs or Full <-> Drawer never drops WS */}
+      {/* Persistent mounted Operator terminal tabs */}
       {operators.map((op) => {
         const isCurrent = activeOperator?.id === op.id;
         const isTabVisible = visible && isCurrent;
@@ -805,7 +631,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   该总控终端当前未运行（{op.title}）
                 </div>
                 <p className="text-[12px] text-secondary max-w-xs">
-                  进程已退出或被关闭，点击下方按钮即可按当前 Harness 配置重新拉起。
+                  进程已退出或被关闭，点击下方按钮即可按当前配置重新拉起。
                 </p>
                 <button
                   type="button"
@@ -837,6 +663,132 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
           </div>
         );
       })}
+
+      {/* Compact Centered Modal for tweaking the active Operator session (max-w-md, no backdrop dismiss) */}
+      {editingOperator && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4">
+          <form
+            onSubmit={handleSubmitConfig}
+            className="w-full max-w-[440px] rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 className="text-[14.5px] font-semibold text-primary truncate">
+                  调整总控会话：{editingOperator.title}
+                </h3>
+                <p className="text-[11.5px] text-muted mt-0.5">
+                  变更 Harness、模型或目录将自动重启该终端
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfigModalOpId(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3.5">
+              <div>
+                <label className="block text-[12px] font-medium text-secondary mb-1">
+                  会话名称
+                </label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-secondary mb-1">
+                  Harness
+                </label>
+                <Select
+                  size="sm"
+                  value={editClient}
+                  onChange={(val) => {
+                    const next = val as HarnessClient | 'terminal';
+                    setEditClient(next);
+                    if (next !== editingOperator.client) {
+                      setEditModel('');
+                      setEditEffort('');
+                    }
+                  }}
+                  options={HARNESS_OPTIONS}
+                />
+              </div>
+
+              {editClient !== 'terminal' && (
+                <ModelEffortFields
+                  client={editClient}
+                  model={editModel}
+                  effort={editEffort}
+                  liveMode={liveMode}
+                  size="sm"
+                  onChangeModel={setEditModel}
+                  onChangeEffort={setEditEffort}
+                />
+              )}
+
+              <div>
+                <label className="block text-[12px] font-medium text-secondary mb-1">
+                  工作目录
+                </label>
+                <input
+                  type="text"
+                  value={editCwd}
+                  onChange={(e) => setEditCwd(e.target.value)}
+                  placeholder={muhoHome}
+                  className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-[11.5px] text-primary focus:border-accent focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-rail/40 px-5 py-3">
+              {onOpenOperatorSettings ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfigModalOpId(null);
+                    onOpenOperatorSettings();
+                  }}
+                  className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>全局默认设置</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = editingOperator.id;
+                    setConfigModalOpId(null);
+                    void onDeleteOperator(targetId);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>删除</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                >
+                  {savingConfig ? '应用中…' : '保存并生效'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -238,6 +238,18 @@ describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
         return origRun(params);
       };
 
+      // 0. Save Operator defaults via unified Settings API & verify POST /api/ui/operators inherits them
+      const putOpDef = await fetch(`${base}/api/ui/operators/defaults`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ client: 'kimi', model: 'kimi-k2.5', effort: 'high' }),
+      });
+      expect(putOpDef.status).toBe(200);
+      const getOpDef = (await (await fetch(`${base}/api/ui/operators/defaults`, { headers })).json()) as {
+        defaults: { client: string; model?: string; effort?: string };
+      };
+      expect(getOpDef.defaults).toEqual({ client: 'kimi', model: 'kimi-k2.5', effort: 'high' });
+
       // 1. Create two parallel Operator sessions (codex + agy)
       const create1 = await fetch(`${base}/api/ui/operators`, {
         method: 'POST',
