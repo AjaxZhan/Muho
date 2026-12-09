@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "prepare:sidecar": "bun run scripts/prepare-sidecar.ts",
-    "dev": "bun run scripts/tauri-run.ts dev",
+    "dev": "bun run prepare:sidecar && bun run scripts/tauri-run.ts dev",
     "build": "bun run prepare:sidecar && bun run scripts/tauri-run.ts build"
   },
   "devDependencies": {
