@@ -34,7 +34,6 @@ import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
 import { MissionLogPanel } from './MissionLogPanel';
-import { MetaAgentPane } from './MetaAgentPane';
 
 interface MuhoNodeCardData extends Record<string, unknown> {
   muhoNode: MuhoNode;
@@ -265,13 +264,10 @@ export interface TopologyConsoleTabProps {
   mission: Mission;
   theme: ThemeId;
   liveMode?: boolean;
-  activePane: 'topology' | 'meta' | string;
+  activePane: 'topology' | string;
   openNodeTabs: string[];
   selectedNodeId: string;
   onActivateTopology: () => void;
-  onActivateMeta: () => void;
-  onRunMetaPrompt: (prompt: string) => void;
-  onOpenMissionTree: () => void;
   onOpenNodeTab: (nodeId: string) => void;
   onCloseNodeTab: (nodeId: string) => void;
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
@@ -295,7 +291,6 @@ const TopologyCanvasInner: React.FC<{
   onOpenSpawnModal: (parentId: string | null) => void;
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
-  onActivateMeta: () => void;
 }> = ({
   mission,
   selectedNodeId,
@@ -304,7 +299,6 @@ const TopologyCanvasInner: React.FC<{
   onOpenSpawnModal,
   onEditNode,
   onDeleteNode,
-  onActivateMeta,
 }) => {
   const { fitView } = useReactFlow();
   const [showLateralEdges, setShowLateralEdges] = useState(true);
@@ -470,14 +464,6 @@ const TopologyCanvasInner: React.FC<{
               <Plus className="h-4 w-4" />
               添加首个节点
             </button>
-            <button
-              type="button"
-              onClick={onActivateMeta}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-4 text-[13.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
-            >
-              <Sparkles className="h-4 w-4" />
-              外部 Agent 编排
-            </button>
           </div>
         </div>
       </div>
@@ -569,9 +555,6 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   openNodeTabs,
   selectedNodeId,
   onActivateTopology,
-  onActivateMeta,
-  onRunMetaPrompt,
-  onOpenMissionTree,
   onOpenNodeTab,
   onCloseNodeTab,
   onSendMessage,
@@ -588,7 +571,6 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
-  const [splitTopologyInMeta, setSplitTopologyInMeta] = useState(false);
   const draggingRef = useRef(false);
 
   const nodeMap = useMemo(
@@ -604,7 +586,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   const openNodeTabSet = useMemo(() => new Set(validOpenTabs), [validOpenTabs]);
 
   const activeNode: MuhoNode | undefined =
-    activePane !== 'topology' && activePane !== 'meta'
+    activePane !== 'topology'
       ? nodeMap.get(activePane)
       : undefined;
 
@@ -637,7 +619,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
-      {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Meta Codex + Open Node Terminals) */}
+      {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Open Node Terminals) */}
       <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
         {/* Herdr-style Top Tab Strip (40px) */}
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
@@ -656,24 +638,6 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               <span className="font-mono-code text-[10px] text-muted">
                 {mission.nodes.length}
               </span>
-            </button>
-
-            {/* Pinned Meta-Agent (Codex) Tab */}
-            <button
-              onClick={onActivateMeta}
-              title="Mission Meta-Agent (Codex) — 管理当前 Mission 拓扑与节点"
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
-                activePane === 'meta'
-                  ? 'bg-surface text-primary border border-accent shadow-2xs'
-                  : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
-              }`}
-            >
-              <Sparkles
-                className={`h-3.5 w-3.5 ${
-                  activePane === 'meta' ? 'text-accent' : 'text-accent/70'
-                }`}
-              />
-              <span>Meta</span>
             </button>
 
             {validOpenTabs.length > 0 && (
@@ -754,51 +718,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         </div>
 
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
-        {activePane === 'meta' && (
-          splitTopologyInMeta ? (
-            <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
-              <div className="flex-1 min-w-0 min-h-0 flex flex-col border-r border-hairline">
-                <ReactFlowProvider>
-                  <TopologyCanvasInner
-                    mission={mission}
-                    selectedNodeId={selectedNodeId}
-                    openNodeTabSet={openNodeTabSet}
-                    onOpenNodeTab={onOpenNodeTab}
-                    onOpenSpawnModal={onOpenSpawnModal}
-                    onEditNode={onEditNode}
-                    onDeleteNode={onDeleteNode}
-                    onActivateMeta={onActivateMeta}
-                  />
-                </ReactFlowProvider>
-              </div>
-              <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-                <MetaAgentPane
-                  mission={mission}
-                  theme={theme}
-                  liveMode={liveMode}
-                  splitTopology={splitTopologyInMeta}
-                  onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
-                  onRunMetaPrompt={onRunMetaPrompt}
-                  onOpenMissionTree={onOpenMissionTree}
-                  onOpenSpawnModal={() => onOpenSpawnModal(selectedNodeId || null)}
-                />
-              </div>
-            </div>
-          ) : (
-            <MetaAgentPane
-              mission={mission}
-              theme={theme}
-              liveMode={liveMode}
-              splitTopology={splitTopologyInMeta}
-              onToggleSplitTopology={() => setSplitTopologyInMeta((v) => !v)}
-              onRunMetaPrompt={onRunMetaPrompt}
-              onOpenMissionTree={onOpenMissionTree}
-              onOpenSpawnModal={() => onOpenSpawnModal(selectedNodeId || null)}
-            />
-          )
-        )}
-
-        {activePane !== 'meta' && !activeNode && (
+        {!activeNode && (
           <ReactFlowProvider>
             <TopologyCanvasInner
               mission={mission}
@@ -808,7 +728,6 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               onOpenSpawnModal={onOpenSpawnModal}
               onEditNode={onEditNode}
               onDeleteNode={onDeleteNode}
-              onActivateMeta={onActivateMeta}
             />
           </ReactFlowProvider>
         )}

@@ -622,7 +622,6 @@ export function mapDaemonSnapshotToMission(
           blockedByDepsCount: snap.schedulerStatus.blockedByDepsCards.length,
         }
       : undefined,
-    metaAgent: existing?.metaAgent,
     nodes,
     kanbanFields,
     kanbanCards,

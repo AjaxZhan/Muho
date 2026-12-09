@@ -294,15 +294,6 @@ export interface KnowledgeLink {
   location: string;
 }
 
-export interface MetaAgentSession {
-  client: HarnessClient;
-  sessionId: string;
-  model: string;
-  effort: string;
-  status: 'idle' | 'working';
-  terminalLines: TerminalLine[];
-}
-
 export interface Mission {
   id: string;
   name: string;
@@ -312,7 +303,6 @@ export interface Mission {
   scheduler?: MissionSchedulerConfig;
   recovery?: MissionRecoveryConfig;
   schedulerStatus?: MissionSchedulerStatus;
-  metaAgent?: MetaAgentSession;
   nodes: MuhoNode[];
   kanbanFields: KanbanField[];
   kanbanCards: KanbanCard[];

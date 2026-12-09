@@ -42,7 +42,6 @@ import { EditMissionModal, EditMissionPayload } from './components/EditMissionMo
 import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
 import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
 import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
-import { buildDefaultMetaLines } from './components/MetaAgentPane';
 import {
   AdoptTerminalInput,
   buildWebSocketUrl,
@@ -57,7 +56,7 @@ export const App: React.FC = () => {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
-  const [activePane, setActivePane] = useState<'topology' | 'meta' | string>('topology');
+  const [activePane, setActivePane] = useState<'topology' | string>('topology');
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('writer');
   const [diffNodeId, setDiffNodeId] = useState<string>('writer');
@@ -624,13 +623,6 @@ export const App: React.FC = () => {
     setActivePane('topology');
   }, []);
 
-  const handleActivateMeta = useCallback(() => {
-    closeAllOverlays();
-    setActiveView('console');
-    setActiveTab('topology');
-    setActivePane('meta');
-  }, [closeAllOverlays]);
-
   const handleJumpToNode = useCallback(
     (nodeId: string) => {
       handleOpenNodeTab(nodeId);
@@ -788,316 +780,6 @@ export const App: React.FC = () => {
       });
     },
     [daemonConnected, pushToast, refreshActiveMissionFromDaemon]
-  );
-
-  // Meta-Agent (Codex) interactive command handler — routes to real Daemon APIs in Live mode
-  const handleRunMetaPrompt = useCallback(
-    (prompt: string) => {
-      const missionId = activeMission.id;
-      const lower = prompt.toLowerCase();
-      if (daemonConnected) {
-        if (lower.includes('reconcile') || lower.includes('对齐') || lower.includes('恢复')) {
-          executeReconcileForMission(missionId, { respawnStopped: true });
-          return;
-        }
-        if (lower.includes('sync') || lower.includes('同步') || lower.includes('agents')) {
-          void (async () => {
-            try {
-              await daemonApi.syncMission(missionId);
-              await refreshActiveMissionFromDaemon(missionId);
-              pushToast({
-                tone: 'success',
-                title: '已同步 AGENTS.md 与全局 Muho Skill',
-                description: `已推送至 Mission ${missionId} 所有机器`,
-              });
-            } catch (err) {
-              pushToast({
-                tone: 'warning',
-                title: '同步失败',
-                description: err instanceof Error ? err.message : String(err),
-              });
-            }
-          })();
-          return;
-        }
-        setSpawnParentId(selectedNodeId || null);
-        return;
-      }
-      const t = nowTimeStr();
-
-      const baseLines =
-        activeMission.metaAgent?.terminalLines ?? buildDefaultMetaLines(activeMission);
-      const userLine = {
-        id: `meta-u-${Date.now()}`,
-        time: t,
-        kind: 'human' as const,
-        text: prompt,
-      };
-
-      const appendMeta = (
-        extraLines: typeof baseLines,
-        extraNodes?: MuhoNode[],
-        auditEv?: AuditEvent
-      ) => {
-        updateMissionById(missionId, (m) => ({
-          ...m,
-          nodes: extraNodes ? [...m.nodes, ...extraNodes] : m.nodes,
-          auditEvents: auditEv ? [auditEv, ...m.auditEvents] : m.auditEvents,
-          metaAgent: {
-            client: 'codex',
-            sessionId: m.metaAgent?.sessionId ?? `cdx_meta_${m.id.slice(0, 6)}`,
-            model: m.metaAgent?.model ?? 'gpt-5-codex',
-            effort: m.metaAgent?.effort ?? 'high',
-            status: 'idle',
-            terminalLines: [...baseLines, userLine, ...extraLines],
-          },
-        }));
-      };
-
-      // 1. Spawn a node via Meta Codex
-      if (
-        lower.includes('新增') ||
-        lower.includes('添加') ||
-        lower.includes('派生') ||
-        lower.includes('spawn') ||
-        lower.includes('node add')
-      ) {
-        const parentNode =
-          activeMission.nodes.find((n) => n.id === 'exp_manager') ??
-          activeMission.nodes[0];
-        const idx = activeMission.nodes.length + 1;
-        const machineMatch = prompt.match(/gpu\d+/i);
-        const targetMachine = machineMatch
-          ? `${machineMatch[0].toLowerCase()}.tailnet`
-          : 'gpu2.tailnet';
-        const newNodeId = `exp_r${idx}`;
-        const newPaneId = `t${10 + idx}`;
-
-        const spawned: MuhoNode = {
-          id: newNodeId,
-          description: `由 Meta Codex 派发的实验节点 (${targetMachine})`,
-          parent: parentNode?.id ?? null,
-          hc: {
-            machine: targetMachine,
-            space: activeMission.id,
-            tag: `exp-r${idx}`,
-            paneId: newPaneId,
-          },
-          workspace: {
-            path: '/data/work/icse27-code',
-            effectivePath: `/data/work/icse27-code/.muho-worktrees/${activeMission.id}/${newNodeId}`,
-            isolation: 'git-worktree',
-            description: 'Meta Codex 自动创建独立 worktree',
-          },
-          agent: {
-            client: 'codex',
-            sessionId: `cdx_r${idx}x${Math.random().toString(36).slice(2, 5)}`,
-            role: prompt,
-            config: { model: 'gpt-5-codex', effort: 'high' },
-          },
-          status: 'working',
-          statusReason: '正在初始化 worktree 并启动实验',
-          reconcileState: 'synced',
-          queuedMessages: [],
-          terminalLines: [
-            {
-              id: `sp-l1-${Date.now()}`,
-              time: t,
-              kind: 'muho',
-              text: `[muho-meta] 由 Meta Codex 派生并绑定父节点 ${parentNode?.id ?? 'root'}（git-worktree 已隔离）`,
-            },
-            {
-              id: `sp-l2-${Date.now()}`,
-              time: t,
-              kind: 'agent',
-              text: `已接收任务目标：${prompt}，正在准备环境并开始运行。`,
-            },
-          ],
-          sessionMirror: [],
-        };
-
-        const ev: AuditEvent = {
-          id: `ev-meta-sp-${Date.now()}`,
-          timestamp: t,
-          from: 'meta-codex',
-          to: newNodeId,
-          deliveryType: 'delegate',
-          summary: `新增节点 ${newNodeId} (${targetMachine})`,
-          payload: { node_id: newNodeId, parent: spawned.parent, machine: targetMachine },
-          hcTrace: {
-            machine: targetMachine,
-            pane: `${activeMission.id} / ${spawned.hc.tag} / ${newPaneId}`,
-            statusAtSend: 'spawned',
-            action: `muho node add ${activeMission.id} --id ${newNodeId} --machine ${targetMachine}`,
-          },
-          relatedNodeId: newNodeId,
-        };
-
-        appendMeta(
-          [
-            {
-              id: `meta-t1-${Date.now()}`,
-              time: t,
-              kind: 'tool',
-              text: `▸ muho node add ${activeMission.id} --id ${newNodeId} --parent ${parentNode?.id ?? 'null'} --machine ${targetMachine} --worktree`,
-            },
-            {
-              id: `meta-s1-${Date.now()}`,
-              time: t,
-              kind: 'success',
-              text: `✓ 已更新 mission.yaml 并创建 ${newNodeId} (${targetMachine} · ${newPaneId})`,
-            },
-            {
-              id: `meta-a1-${Date.now()}`,
-              time: t,
-              kind: 'agent',
-              text: `已在 ${parentNode?.id ?? '根节点'} 下派生 ${newNodeId}，拓扑图与右侧动态流已实时刷新（点击顶部「分屏拓扑」可同屏查看）。`,
-            },
-          ],
-          [spawned],
-          ev
-        );
-        pushToast({
-          tone: 'success',
-          title: `Meta Codex 已新增节点 ${newNodeId}`,
-          description: `已挂载至 ${parentNode?.id ?? '根节点'} 下 (${targetMachine})`,
-        });
-        return;
-      }
-
-      // 2. Reconcile via Meta Codex
-      if (lower.includes('reconcile') || lower.includes('对齐') || lower.includes('恢复')) {
-        const issues = computeMissionReconcileIssues(activeMission.nodes);
-        if (issues.length === 0) {
-          appendMeta([
-            {
-              id: `meta-t1-${Date.now()}`,
-              time: t,
-              kind: 'tool',
-              text: `▸ muho reconcile ${activeMission.id} --dry-run`,
-            },
-            {
-              id: `meta-s1-${Date.now()}`,
-              time: t,
-              kind: 'success',
-              text: `✓ 全部 ${activeMission.nodes.length} 个受管节点均已 synced，无需修复。`,
-            },
-          ]);
-        } else {
-          appendMeta([
-            {
-              id: `meta-t1-${Date.now()}`,
-              time: t,
-              kind: 'tool',
-              text: `▸ muho reconcile ${activeMission.id}  →  fixing ${issues.length} issue(s)`,
-            },
-            {
-              id: `meta-s1-${Date.now()}`,
-              time: t,
-              kind: 'success',
-              text: `✓ 已对齐 ${issues.map((i) => i.nodeId).join(', ')}`,
-            },
-          ]);
-          executeReconcileForMission(missionId);
-        }
-        return;
-      }
-
-      // 3. Sync AGENTS.md via Meta Codex
-      if (lower.includes('sync') || lower.includes('同步') || lower.includes('agents')) {
-        const activeCount = activeMission.nodes.filter((n) => n.agent !== null).length;
-        const ev: AuditEvent = {
-          id: `ev-meta-sync-${Date.now()}`,
-          timestamp: t,
-          from: 'meta-codex',
-          to: `${activeCount} 个节点`,
-          deliveryType: 'reconcile',
-          summary: `同步 AGENTS.md 至 ${activeCount} 个活跃节点`,
-          payload: { mission_id: activeMission.id, targets: activeCount },
-          hcTrace: {
-            machine: 'local',
-            pane: 'control-plane',
-            statusAtSend: 'synced',
-            action: `muho sync ${activeMission.id}`,
-          },
-        };
-        appendMeta(
-          [
-            {
-              id: `meta-t1-${Date.now()}`,
-              time: t,
-              kind: 'tool',
-              text: `▸ muho sync ${activeMission.id}  →  broadcasting AGENTS.md & SKILL.md`,
-            },
-            {
-              id: `meta-s1-${Date.now()}`,
-              time: t,
-              kind: 'success',
-              text: `✓ 已向 ${activeCount} 个智能体节点完成无损规则同步。`,
-            },
-          ],
-          undefined,
-          ev
-        );
-        return;
-      }
-
-      // 4. Status inspection (default for "status" / "状态" / "检查")
-      if (lower.includes('status') || lower.includes('状态') || lower.includes('检查')) {
-        const summaryLines = activeMission.nodes
-          .map(
-            (n) =>
-              `  · ${n.id.padEnd(16)} ${n.status.padEnd(11)} ${n.hc.machine} (${n.hc.tag}/${n.hc.paneId ?? '-'})`
-          )
-          .join('\n');
-        appendMeta([
-          {
-            id: `meta-t1-${Date.now()}`,
-            time: t,
-            kind: 'tool',
-            text: `▸ muho status ${activeMission.id}`,
-          },
-          {
-            id: `meta-o1-${Date.now()}`,
-            time: t,
-            kind: 'stdout',
-            text: summaryLines,
-          },
-          {
-            id: `meta-a1-${Date.now()}`,
-            time: t,
-            kind: 'agent',
-            text: `当前共 ${activeMission.nodes.length} 个受管节点。需要新增、重启或调整父子关系直接告诉我即可。`,
-          },
-        ]);
-        return;
-      }
-
-      // 5. General Meta-Agent natural language response
-      appendMeta([
-        {
-          id: `meta-t1-${Date.now()}`,
-          time: t,
-          kind: 'tool',
-          text: `▸ inspect .muho/missions/${activeMission.id}/mission.yaml (${activeMission.nodes.length} nodes)`,
-        },
-        {
-          id: `meta-a1-${Date.now()}`,
-          time: t,
-          kind: 'agent',
-          text: `已收到指令「${prompt}」。当前已读取 mission.yaml 拓扑定义，可执行 muho node add / reconcile / sync 完成变更。`,
-        },
-      ]);
-    },
-    [
-      activeMission,
-      daemonConnected,
-      selectedNodeId,
-      updateMissionById,
-      executeReconcileForMission,
-      refreshActiveMissionFromDaemon,
-      pushToast,
-    ]
   );
 
   // Multi-state drift simulation (stopped | drifted | machine_offline)
@@ -2791,7 +2473,6 @@ export const App: React.FC = () => {
             setActiveView('overview');
           }}
           onSelectMission={handleSelectMission}
-          onSelectMeta={handleActivateMeta}
           onSelectNode={handleJumpToNode}
           onEditMission={(mid) => setEditMissionId(mid)}
           onDeleteMission={(mid) => setDeleteMissionId(mid)}
@@ -2866,9 +2547,6 @@ export const App: React.FC = () => {
                   openNodeTabs={openNodeTabs}
                   selectedNodeId={selectedNodeId}
                   onActivateTopology={handleActivateTopology}
-                  onActivateMeta={handleActivateMeta}
-                  onRunMetaPrompt={handleRunMetaPrompt}
-                  onOpenMissionTree={() => setShowMissionTree(true)}
                   onOpenNodeTab={handleOpenNodeTab}
                   onCloseNodeTab={handleCloseNodeTab}
                   onSendMessage={handleSendMessage}

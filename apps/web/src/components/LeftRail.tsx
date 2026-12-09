@@ -6,7 +6,6 @@ import {
   Plus,
   PanelLeftClose,
   PanelLeftOpen,
-  Sparkles,
   Pencil,
   Trash2,
   Settings,
@@ -21,13 +20,12 @@ interface LeftRailProps {
   activeView: 'overview' | 'console' | 'settings';
   activeTab: ConsoleTab;
   activeMissionId: string;
-  activePane: 'topology' | 'meta' | string;
+  activePane: 'topology' | string;
   theme: ThemeId;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectOverview: () => void;
   onSelectMission: (missionId: string) => void;
-  onSelectMeta: () => void;
   onSelectNode: (nodeId: string) => void;
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
@@ -77,7 +75,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onToggleCollapse,
   onSelectOverview,
   onSelectMission,
-  onSelectMeta,
   onSelectNode,
   onEditMission,
   onDeleteMission,
@@ -387,19 +384,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           </div>
                         );
                       })}
-
-                      <button
-                        type="button"
-                        onClick={onSelectMeta}
-                        className={`flex w-full items-center gap-2 rounded-lg pl-3 pr-2.5 py-1.5 text-left transition-colors cursor-pointer ${
-                          activeTab === 'topology' && activePane === 'meta'
-                            ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
-                            : 'text-muted hover:bg-elevated/60 hover:text-primary'
-                        }`}
-                      >
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate text-[13px]">外部操控端</span>
-                      </button>
                     </div>
                   )}
                 </div>
