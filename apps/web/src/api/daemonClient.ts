@@ -20,6 +20,7 @@ import {
   MuhoNode,
   NodeLifecycle,
   NodeStatus,
+  OperatorSession,
   QueuedMessage,
   ReconcileState,
   SessionMirrorEvent,
@@ -1231,5 +1232,66 @@ export const daemonApi = {
       method: 'PUT',
       body: JSON.stringify({ content, broadcast }),
     });
+  },
+
+  // ---- Global Operator Sessions (above all Missions) ----
+
+  listOperators(): Promise<{ operators: OperatorSession[]; muhoHome: string }> {
+    return daemonFetch('/api/ui/operators');
+  },
+
+  createOperator(input: {
+    title?: string;
+    client?: HarnessClient | 'terminal';
+    model?: string | null;
+    effort?: string | null;
+    cwd?: string;
+    missionId?: string;
+  }): Promise<{ operator: OperatorSession; warning?: string }> {
+    return daemonFetch('/api/ui/operators', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateOperator(
+    id: string,
+    patch: {
+      title?: string;
+      client?: HarnessClient | 'terminal';
+      model?: string | null;
+      effort?: string | null;
+      cwd?: string;
+      restart?: boolean;
+    },
+  ): Promise<{ operator: OperatorSession; restarted: boolean }> {
+    return daemonFetch(`/api/ui/operators/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  restartOperator(
+    id: string,
+    options?: { missionId?: string },
+  ): Promise<{ operator: OperatorSession }> {
+    return daemonFetch(`/api/ui/operators/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  sendOperatorText(id: string, text: string): Promise<{ ok: boolean }> {
+    return daemonFetch(`/api/ui/operators/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
+  deleteOperator(id: string, killTerminal = true): Promise<{ ok: boolean; id: string }> {
+    return daemonFetch(
+      `/api/ui/operators/${encodeURIComponent(id)}?kill_terminal=${killTerminal ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    );
   },
 };

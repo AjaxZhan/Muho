@@ -27,6 +27,9 @@ export interface NodeLaunchContext {
   hubUrl?: string;
   hubSock?: string;
   developerInstructions: string;
+  /** When true, omits MUHO_NODE_TOKEN / MUHO_MISSION / MUHO_NODE so `muho` CLI runs in full Operator mode. */
+  operatorMode?: boolean;
+  muhoHome?: string;
 }
 
 export interface PreparedAssets {
@@ -85,11 +88,16 @@ function buildMuhoEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<st
 
   const env: Record<string, string> = {
     PATH: fullPath,
-    MUHO_MISSION: ctx.missionId,
-    MUHO_NODE: ctx.node.id,
-    MUHO_NODE_TOKEN: ctx.nodeToken,
     MUHO_BIN_DIR: assets.remoteBinDir,
   };
+  if (ctx.operatorMode) {
+    if (ctx.muhoHome) env.MUHO_HOME = ctx.muhoHome;
+    if (ctx.hubUrl) env.MUHO_HUB_URL = ctx.hubUrl;
+    return env;
+  }
+  env.MUHO_MISSION = ctx.missionId;
+  env.MUHO_NODE = ctx.node.id;
+  env.MUHO_NODE_TOKEN = ctx.nodeToken;
   if (ctx.hubUrl) env.MUHO_HUB_URL = ctx.hubUrl;
   if (ctx.hubSock) env.MUHO_HUB_SOCK = ctx.hubSock;
   return env;

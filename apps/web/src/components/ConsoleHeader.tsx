@@ -13,6 +13,7 @@ import {
   FileCode2,
   SlidersHorizontal,
   Archive,
+  Sparkles,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -27,6 +28,8 @@ interface ConsoleHeaderProps {
   onEditMission?: () => void;
   onOpenArchives?: () => void;
   onOpenMissionTree: () => void;
+  operatorDrawerOpen?: boolean;
+  onToggleOperatorDrawer?: () => void;
   onChangeTab: (tab: ConsoleTab) => void;
   onSimulateDrift: (scenario: DriftScenario) => void;
   onOpenReconcileModal: () => void;
@@ -40,6 +43,8 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   onEditMission,
   onOpenArchives,
   onOpenMissionTree,
+  operatorDrawerOpen = false,
+  onToggleOperatorDrawer,
   onChangeTab,
   onSimulateDrift,
   onOpenReconcileModal,
@@ -264,6 +269,24 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           <FileCode2 className="h-4 w-4" />
           <span>.muho</span>
         </button>
+
+        {onToggleOperatorDrawer && (
+          <button
+            type="button"
+            onClick={onToggleOperatorDrawer}
+            title="打开/收起右侧全局总控台分屏抽屉 (⌘J)"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              operatorDrawerOpen
+                ? 'bg-accent-soft border border-accent text-primary'
+                : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Sparkles
+              className={`h-3.5 w-3.5 ${operatorDrawerOpen ? 'text-accent' : 'text-accent/80'}`}
+            />
+            <span>总控台</span>
+          </button>
+        )}
       </div>
     </header>
   );

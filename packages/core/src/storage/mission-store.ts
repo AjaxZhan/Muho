@@ -752,4 +752,48 @@ export class MissionStore {
       .limit(limit)
       .all();
   }
+
+  // ---- Global Operator Sessions (above all Missions) ----
+
+  listOperatorSessions() {
+    return this.db
+      .select()
+      .from(schema.operatorSessions)
+      .orderBy(schema.operatorSessions.createdAt)
+      .all();
+  }
+
+  getOperatorSession(id: string) {
+    return (
+      this.db
+        .select()
+        .from(schema.operatorSessions)
+        .where(eq(schema.operatorSessions.id, id))
+        .get() ?? null
+    );
+  }
+
+  insertOperatorSession(row: typeof schema.operatorSessions.$inferInsert) {
+    this.db.insert(schema.operatorSessions).values(row).run();
+    return this.getOperatorSession(row.id)!;
+  }
+
+  updateOperatorSession(
+    id: string,
+    patch: Partial<Omit<typeof schema.operatorSessions.$inferInsert, 'id'>>,
+  ) {
+    this.db
+      .update(schema.operatorSessions)
+      .set({ ...patch, updatedAt: Date.now() })
+      .where(eq(schema.operatorSessions.id, id))
+      .run();
+    return this.getOperatorSession(id);
+  }
+
+  deleteOperatorSession(id: string): boolean {
+    const existing = this.getOperatorSession(id);
+    if (!existing) return false;
+    this.db.delete(schema.operatorSessions).where(eq(schema.operatorSessions.id, id)).run();
+    return true;
+  }
 }

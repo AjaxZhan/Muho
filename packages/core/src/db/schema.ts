@@ -177,3 +177,20 @@ export const archivedSessions = sqliteTable('archived_sessions', {
   resumeMode: text('resume_mode').notNull().default('native'),
   archivedAt: integer('archived_at').notNull(),
 });
+
+/** Global Operator sessions running above all Missions in `$MUHO_HOME` (Operator CLI mode, no MUHO_NODE_TOKEN). */
+export const operatorSessions = sqliteTable('operator_sessions', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  client: text('client').notNull(),
+  model: text('model'),
+  effort: text('effort'),
+  cwd: text('cwd').notNull(),
+  hcSpace: text('hc_space').notNull().default('_muho-operator'),
+  hcTag: text('hc_tag').notNull(),
+  hcAddress: text('hc_address'),
+  hcStatus: text('hc_status').notNull().default('stopped'),
+  sessionId: text('session_id'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});

@@ -6,6 +6,7 @@ import {
   Plus,
   PanelLeftClose,
   PanelLeftOpen,
+  Sparkles,
   Pencil,
   Trash2,
   Settings,
@@ -17,14 +18,16 @@ import { ThemePicker } from './ThemePicker';
 
 interface LeftRailProps {
   missions: Mission[];
-  activeView: 'overview' | 'console' | 'settings';
+  activeView: 'overview' | 'console' | 'operator' | 'settings';
   activeTab: ConsoleTab;
   activeMissionId: string;
   activePane: 'topology' | string;
+  operatorCount?: number;
   theme: ThemeId;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectOverview: () => void;
+  onSelectOperator: () => void;
   onSelectMission: (missionId: string) => void;
   onSelectNode: (nodeId: string) => void;
   onEditMission?: (missionId: string) => void;
@@ -70,10 +73,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeTab,
   activeMissionId,
   activePane,
+  operatorCount = 0,
   theme,
   collapsed,
   onToggleCollapse,
   onSelectOverview,
+  onSelectOperator,
   onSelectMission,
   onSelectNode,
   onEditMission,
@@ -98,6 +103,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <PanelLeftOpen className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={onSelectOperator}
+            title="全局总控台 (Operator · ⌘J)"
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'operator'
+                ? 'bg-elevated text-accent'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Sparkles className="h-[18px] w-[18px]" />
           </button>
           <button
             type="button"
@@ -196,6 +213,31 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
       {/* Always-clickable top navigation */}
       <div className="px-2.5 pb-2 space-y-0.5">
+        <button
+          type="button"
+          onClick={onSelectOperator}
+          title="在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)"
+          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
+            activeView === 'operator'
+              ? 'bg-elevated text-primary'
+              : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Sparkles
+              className={`h-4 w-4 shrink-0 ${activeView === 'operator' ? 'text-accent' : 'text-accent/80'}`}
+            />
+            <span className="truncate">总控台</span>
+          </span>
+          {operatorCount > 0 ? (
+            <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
+              {operatorCount}
+            </span>
+          ) : (
+            <span className="font-mono-code text-[11px] text-muted">⌘J</span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onSelectOverview}

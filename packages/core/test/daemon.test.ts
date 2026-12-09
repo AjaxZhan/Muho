@@ -217,4 +217,125 @@ describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
       await env.cleanup();
     }
   });
+
+  test('manages Global Operator multi-sessions in true Operator mode (no MUHO_NODE_TOKEN) with live WS PTY', async () => {
+    const env = await startTestDaemon();
+    try {
+      const base = env.info.url;
+      const headers = {
+        Authorization: `Bearer ${env.info.token}`,
+        'Content-Type': 'application/json',
+      };
+
+      const runCalls: Array<{
+        argv?: string[];
+        env?: Record<string, string>;
+        labels?: Record<string, string>;
+      }> = [];
+      const origRun = env.hc.terminalRun.bind(env.hc);
+      env.hc.terminalRun = async (params) => {
+        runCalls.push({ argv: params.argv, env: params.env, labels: params.labels });
+        return origRun(params);
+      };
+
+      // 1. Create two parallel Operator sessions (codex + agy)
+      const create1 = await fetch(`${base}/api/ui/operators`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ client: 'codex', title: '主总控' }),
+      });
+      expect(create1.status).toBe(201);
+      const { operator: op1 } = (await create1.json()) as {
+        operator: { id: string; title: string; client: string; hcAddress: string; cwd: string };
+      };
+      expect(op1.title).toBe('主总控');
+      expect(op1.client).toBe('codex');
+      expect(op1.hcAddress).toBeTruthy();
+      expect(op1.cwd).toBe(env.muhoHome);
+
+      // Verify hc terminal launch params: Operator mode omits MUHO_NODE_TOKEN and sets MUHO_HOME + muho.role=operator
+      const runParams = runCalls.find((c) => c.labels?.['muho.operator_id'] === op1.id);
+      expect(runParams).toBeTruthy();
+      expect(runParams!.labels?.['muho.role']).toBe('operator');
+      expect(runParams!.labels?.['muho.mission']).toBeUndefined();
+      expect(runParams!.env?.MUHO_NODE_TOKEN).toBeUndefined();
+      expect(runParams!.env?.MUHO_HOME).toBe(env.muhoHome);
+      expect(runParams!.argv).toContain('--yolo');
+
+      const create2 = await fetch(`${base}/api/ui/operators`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ client: 'agy', model: 'gemini-3-pro' }),
+      });
+      expect(create2.status).toBe(201);
+      const { operator: op2 } = (await create2.json()) as {
+        operator: { id: string; client: string; model: string | null };
+      };
+      expect(op2.client).toBe('agy');
+      expect(op2.model).toBe('gemini-3-pro');
+
+      // 2. List reconciles both live sessions
+      const listRes = await fetch(`${base}/api/ui/operators`, { headers });
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as {
+        operators: Array<{ id: string; hcStatus: string }>;
+        muhoHome: string;
+      };
+      expect(listed.operators.length).toBe(2);
+      expect(listed.operators.every((o) => o.hcStatus === 'idle')).toBe(true);
+
+      // 3. Attach live WebSocket to Operator PTY
+      const opWsUrl = `${base.replace('http://', 'ws://')}/ws/operators/${encodeURIComponent(op1.id)}/terminal?cols=100&rows=30&observe=false`;
+      const opWs = new WebSocket(opWsUrl, {
+        headers: { Authorization: `Bearer ${env.info.token}`, Origin: base },
+      } as unknown as string[]);
+      const attached = await new Promise<Record<string, unknown>>((resolve) => {
+        opWs.onmessage = (ev) => {
+          if (typeof ev.data === 'string') {
+            const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+            if (parsed.type === 'attached') resolve(parsed);
+          }
+        };
+      });
+      expect(attached.terminal).toBe(op1.hcAddress);
+      expect(attached.observe).toBe(false);
+      opWs.close();
+
+      // 4. Switch Harness on op1 -> auto-restarts with new PTY address
+      const patchRes = await fetch(`${base}/api/ui/operators/${encodeURIComponent(op1.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ client: 'claude', model: 'claude-sonnet-4-6', effort: 'high' }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        operator: { client: string; hcAddress: string; model: string | null; effort: string | null };
+        restarted: boolean;
+      };
+      expect(patched.restarted).toBe(true);
+      expect(patched.operator.client).toBe('claude');
+      expect(patched.operator.hcAddress).not.toBe(op1.hcAddress);
+
+      // 5. Send text into live operator terminal
+      const sendRes = await fetch(`${base}/api/ui/operators/${encodeURIComponent(op1.id)}/send`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: 'muho mission ls' }),
+      });
+      expect(sendRes.status).toBe(200);
+
+      // 6. Delete operator kills PTY & removes row
+      const delRes = await fetch(`${base}/api/ui/operators/${encodeURIComponent(op1.id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      expect(delRes.status).toBe(200);
+      const afterList = (await (await fetch(`${base}/api/ui/operators`, { headers })).json()) as {
+        operators: Array<{ id: string }>;
+      };
+      expect(afterList.operators.map((o) => o.id)).toEqual([op2.id]);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

@@ -319,3 +319,19 @@ export interface ToastNotice {
   actionLabel?: string;
   onAction?: () => void;
 }
+
+export interface OperatorSession {
+  id: string;
+  title: string;
+  client: HarnessClient | 'terminal';
+  model: string | null;
+  effort: string | null;
+  cwd: string;
+  hcSpace: string;
+  hcTag: string;
+  hcAddress: string | null;
+  hcStatus: 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'stopped';
+  sessionId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}

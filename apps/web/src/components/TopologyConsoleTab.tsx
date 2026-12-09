@@ -276,6 +276,7 @@ export interface TopologyConsoleTabProps {
   onTerminalQuickCommand: (nodeId: string, cmd: string) => void;
   onAppendTerminalLine: (nodeId: string, text: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onOpenOperatorDrawer?: () => void;
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
@@ -289,6 +290,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet: Set<string>;
   onOpenNodeTab: (nodeId: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
+  onOpenOperatorDrawer?: () => void;
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
 }> = ({
@@ -297,6 +299,7 @@ const TopologyCanvasInner: React.FC<{
   openNodeTabSet,
   onOpenNodeTab,
   onOpenSpawnModal,
+  onOpenOperatorDrawer,
   onEditNode,
   onDeleteNode,
 }) => {
@@ -455,7 +458,7 @@ const TopologyCanvasInner: React.FC<{
           <p className="mt-1.5 text-[13.5px] text-secondary">
             添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点
           </p>
-          <div className="mt-5 flex items-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
               onClick={() => onOpenSpawnModal(null)}
@@ -464,6 +467,16 @@ const TopologyCanvasInner: React.FC<{
               <Plus className="h-4 w-4" />
               添加首个节点
             </button>
+            {onOpenOperatorDrawer && (
+              <button
+                type="button"
+                onClick={onOpenOperatorDrawer}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-4 text-[13.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+              >
+                <Sparkles className="h-4 w-4 text-accent" />
+                让总控 Agent 编排
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -563,6 +576,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
+  onOpenOperatorDrawer,
   onEditNode,
   onDeleteNode,
   onToggleWindowClose,
@@ -726,6 +740,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               openNodeTabSet={openNodeTabSet}
               onOpenNodeTab={onOpenNodeTab}
               onOpenSpawnModal={onOpenSpawnModal}
+              onOpenOperatorDrawer={onOpenOperatorDrawer}
               onEditNode={onEditNode}
               onDeleteNode={onDeleteNode}
             />

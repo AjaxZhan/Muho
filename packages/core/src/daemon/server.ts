@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -75,6 +76,17 @@ type WsData =
       display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
+    }
+  | {
+      kind: 'operator_terminal';
+      operatorId: string;
+      cols: number;
+      rows: number;
+      observe: boolean;
+      history: number;
+      display?: HcDisplayFacts;
+      attachStream?: HcAttachStream;
+      msgQueue?: Promise<void>;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -139,6 +151,7 @@ export class MuhoDaemon {
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
+  private readonly terminalAddrToOperator = new Map<string, string>();
   /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
   private activeDisplayFacts: HcDisplayFacts = {
     fg: '#1f2328',
@@ -769,6 +782,198 @@ export class MuhoDaemon {
       env: envWithTheme,
       display: { ...this.activeDisplayFacts },
     };
+  }
+
+  private buildOperatorDeveloperInstructions(initialMissionId?: string): string {
+    const globalAgents = this.store.readGlobalAgentsMd().trim();
+    const missions = this.store.listMissions();
+    const missionSummary =
+      missions.length > 0
+        ? missions.map((m) => `- ${m.id} (${m.name})`).join('\n')
+        : '(currently no missions; create one with `muho mission create <id> --name "<name>"`)';
+    return [
+      'You are the Muho Global Operator running inside the Muho Web Workbench.',
+      `Your working directory is MUHO_HOME (${this.muhoHome}) and you have FULL Operator CLI privileges (no MUHO_NODE_TOKEN).`,
+      'You sit ABOVE all Missions and can manage every Mission, Node Tree, Kanban board, Archive, and Model Catalog using the `muho` CLI:',
+      '- Inspect: `muho mission ls`, `muho status -m <mission>`, `muho node ls -m <mission>`, `muho hc ls`, `muho models ls`',
+      '- Create/Edit Mission: `muho mission create <id> --name "<name>" [--bg "..."]`, `muho mission edit -m <id> ...`',
+      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node adopt <hc_addr> [id] -m <mission>`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
+      '- Coordinate & Reconcile: `muho send <node_id> "<msg>" -m <mission>`, `muho kanban ... -m <mission>`, `muho reconcile -m <mission> --apply`, `muho sync -m <mission>`',
+      'Always use `muho` CLI commands for Mission/Node mutations so mission.yaml, SQLite, and the Web UI Topology update immediately.',
+      `Current Missions:\n${missionSummary}`,
+      initialMissionId ? `User's currently focused Mission in Web UI: ${initialMissionId}` : '',
+      globalAgents,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  private async launchOperatorTerminal(
+    session: {
+      id: string;
+      client: string;
+      model: string | null;
+      effort: string | null;
+      cwd: string;
+      hcSpace: string;
+      hcTag: string;
+      hcAddress: string | null;
+    },
+    options?: { initialMissionId?: string },
+  ) {
+    if (session.hcAddress) {
+      await this.hc.terminalKill(session.hcAddress).catch(() => {});
+      this.terminalAddrToOperator.delete(session.hcAddress);
+    }
+
+    const resolvedCwd = this.resolveLocalWorkspacePath(session.cwd || this.muhoHome);
+    mkdirSync(resolvedCwd, { recursive: true });
+    const client = (
+      session.client === 'terminal' ? 'terminal' : session.client
+    ) as HarnessClient | 'terminal';
+    const adapter = getHarnessAdapter(client);
+    const devInstructions = this.buildOperatorDeveloperInstructions(options?.initialMissionId);
+    const syntheticNode: NodeConfig = {
+      id: session.id,
+      description: 'Muho Global Operator',
+      parent: null,
+      hc: {
+        machine: 'local',
+        space: session.hcSpace,
+        tag: session.hcTag,
+      },
+      workspace: {
+        path: resolvedCwd,
+        isolation: 'none',
+      },
+      agent:
+        client === 'terminal'
+          ? null
+          : {
+              client,
+              role: 'Muho Global Operator',
+              config: {
+                ...(session.model ? { model: session.model } : {}),
+                ...(session.effort ? { effort: session.effort } : {}),
+              },
+            },
+      node_role: 'normal',
+      lifecycle: 'normal',
+      ownership: 'managed',
+    };
+
+    const assets: import('../harnesses/index.ts').PreparedAssets = {
+      remoteBinDir: join(homedir(), '.muho', 'bin'),
+      ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
+    };
+    if (client === 'opencode' && devInstructions.trim()) {
+      const runtimeDir = join(this.muhoHome, 'runtime');
+      mkdirSync(runtimeDir, { recursive: true });
+      const safeId = session.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const instrPath = join(runtimeDir, `opencode-operator-${safeId}.md`);
+      writeFileSync(instrPath, `${devInstructions.trim()}\n`, 'utf8');
+      assets.instructionsFilePath = instrPath;
+    }
+
+    const built = adapter.buildLaunchArgv(
+      {
+        missionId: '_operator',
+        node: syntheticNode,
+        effectiveWorkspacePath: resolvedCwd,
+        nodeToken: '',
+        hubUrl: this.runtimeInfo?.url,
+        developerInstructions: devInstructions,
+        operatorMode: true,
+        muhoHome: this.muhoHome,
+      },
+      assets,
+    );
+
+    const bgHex = this.activeDisplayFacts.bg ?? '#ffffff';
+    const isLightBg = (() => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(bgHex.trim());
+      if (!m) return true;
+      const n = Number.parseInt(m[1], 16);
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b >= 128;
+    })();
+    const envWithTheme: Record<string, string> = {
+      ...built.env,
+      COLORFGBG: isLightBg ? '0;15' : '15;0',
+    };
+
+    const herdrSpaceByName = await this.getHerdrSpaceMap();
+    const spawned = await this.hc.terminalRun({
+      cwd: resolvedCwd,
+      argv: built.argv.length > 0 ? built.argv : undefined,
+      env: envWithTheme,
+      labels: {
+        'muho.managed': '1',
+        'muho.role': 'operator',
+        'muho.operator_id': session.id,
+        'muho.space': session.hcSpace,
+        'muho.tag': session.hcTag,
+        ...(herdrSpaceByName[session.hcSpace]
+          ? { 'herdr.space': herdrSpaceByName[session.hcSpace] }
+          : {}),
+      },
+      no_notify: true,
+      outlive_parent: true,
+      keep: true,
+      display: { ...this.activeDisplayFacts },
+    });
+
+    this.terminalAddrToOperator.set(spawned.address, session.id);
+    return this.store.updateOperatorSession(session.id, {
+      hcAddress: spawned.address,
+      hcStatus: spawned.status?.state ?? 'idle',
+    });
+  }
+
+  private async reconcileOperatorSessions() {
+    const rows = this.store.listOperatorSessions();
+    if (rows.length === 0) return [];
+    const liveTerms = await this.hc
+      .terminalList({ labels: { 'muho.role': 'operator' } })
+      .catch(() => null);
+    if (!liveTerms) {
+      return rows;
+    }
+    const byOperatorId = new Map<string, HcTerminal>();
+    const byAddress = new Map<string, HcTerminal>();
+    for (const t of liveTerms) {
+      byAddress.set(t.address, t);
+      const opId = t.labels['muho.operator_id'];
+      if (opId) {
+        byOperatorId.set(opId, t);
+        this.terminalAddrToOperator.set(t.address, opId);
+      }
+    }
+    return rows.map((row) => {
+      const live = (row.hcAddress ? byAddress.get(row.hcAddress) : undefined) ?? byOperatorId.get(row.id);
+      if (live && live.state === 'live') {
+        const nextStatus = live.status?.state ?? 'idle';
+        if (row.hcAddress !== live.address || row.hcStatus !== nextStatus) {
+          return (
+            this.store.updateOperatorSession(row.id, {
+              hcAddress: live.address,
+              hcStatus: nextStatus,
+            }) ?? row
+          );
+        }
+        return row;
+      }
+      if (row.hcStatus !== 'stopped') {
+        return (
+          this.store.updateOperatorSession(row.id, {
+            hcStatus: 'stopped',
+          }) ?? row
+        );
+      }
+      return row;
+    });
   }
 
   private buildHonoApp(): Hono {
@@ -1460,12 +1665,235 @@ export class MuhoDaemon {
         };
         this.activeDisplayFacts = next;
         for (const ws of this.terminalControllers.values()) {
-          if (ws.data.kind === 'node_terminal') {
+          if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
             ws.data.display = next;
             ws.data.attachStream?.facts(next);
           }
         }
         return c.json({ ok: true, display: next });
+      });
+
+      // Global Operator Sessions (above all Missions, full Operator CLI privileges)
+      app.get(`${prefix}/operators`, async (c) => {
+        const operators = await this.reconcileOperatorSessions();
+        return c.json({
+          operators,
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      app.post(`${prefix}/operators`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          title?: string;
+          client?: string;
+          model?: string | null;
+          effort?: string | null;
+          cwd?: string;
+          missionId?: string;
+        };
+        const globalDefaults = this.modelCatalog.getDispatcherDefaults();
+        const rawClient = body.client?.trim() || globalDefaults.client || 'codex';
+        let client: HarnessClient | 'terminal';
+        if (rawClient === 'terminal' || rawClient === 'none') {
+          client = 'terminal';
+        } else {
+          const parsed = HarnessClientSchema.safeParse(rawClient);
+          if (!parsed.success) {
+            return c.json(
+              { error: { kind: 'invalid_params', message: `Unsupported harness "${rawClient}"` } },
+              400,
+            );
+          }
+          client = parsed.data;
+        }
+        const inheritDefault = client === globalDefaults.client;
+        const model =
+          body.model !== undefined
+            ? body.model?.trim() || null
+            : inheritDefault
+              ? globalDefaults.model ?? null
+              : null;
+        const effort =
+          body.effort !== undefined
+            ? body.effort?.trim() || null
+            : inheritDefault
+              ? globalDefaults.effort ?? null
+              : null;
+
+        const existing = this.store.listOperatorSessions();
+        const seq = existing.length + 1;
+        const id = `op-${Date.now().toString(36).slice(-4)}${randomBytes(2).toString('hex')}`;
+        const labelMap: Record<HarnessClient | 'terminal', string> = {
+          codex: 'Codex',
+          claude: 'Claude',
+          agy: 'Antigravity',
+          pi: 'Pi',
+          opencode: 'OpenCode',
+          kimi: 'Kimi',
+          terminal: 'Shell',
+        };
+        const title = body.title?.trim() || `${labelMap[client]} 总控 #${seq}`;
+        const cwd = body.cwd?.trim() || this.muhoHome;
+        const now = Date.now();
+        const created = this.store.insertOperatorSession({
+          id,
+          title,
+          client,
+          model,
+          effort,
+          cwd,
+          hcSpace: '_muho-operator',
+          hcTag: id,
+          hcAddress: null,
+          hcStatus: 'stopped',
+          sessionId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        try {
+          const launched = await this.launchOperatorTerminal(created, {
+            initialMissionId: body.missionId?.trim() || undefined,
+          });
+          return c.json({ operator: launched ?? created }, 201);
+        } catch (err) {
+          return c.json(
+            {
+              operator: created,
+              warning: err instanceof Error ? err.message : String(err),
+            },
+            201,
+          );
+        }
+      });
+
+      app.patch(`${prefix}/operators/:id`, async (c) => {
+        const id = c.req.param('id');
+        const existing = this.store.getOperatorSession(id);
+        if (!existing) {
+          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+        }
+        const body = (await c.req.json().catch(() => ({}))) as {
+          title?: string;
+          client?: string;
+          model?: string | null;
+          effort?: string | null;
+          cwd?: string;
+          restart?: boolean;
+        };
+        let nextClient = existing.client;
+        if (body.client !== undefined) {
+          const rawClient = body.client.trim();
+          if (rawClient === 'terminal' || rawClient === 'none') {
+            nextClient = 'terminal';
+          } else {
+            const parsed = HarnessClientSchema.safeParse(rawClient);
+            if (!parsed.success) {
+              return c.json(
+                { error: { kind: 'invalid_params', message: `Unsupported harness "${rawClient}"` } },
+                400,
+              );
+            }
+            nextClient = parsed.data;
+          }
+        }
+        const nextTitle = body.title !== undefined ? body.title.trim() || existing.title : existing.title;
+        const nextModel = body.model !== undefined ? body.model?.trim() || null : existing.model;
+        const nextEffort = body.effort !== undefined ? body.effort?.trim() || null : existing.effort;
+        const nextCwd = body.cwd !== undefined ? body.cwd.trim() || this.muhoHome : existing.cwd;
+        const runtimeChanged =
+          nextClient !== existing.client ||
+          nextModel !== existing.model ||
+          nextEffort !== existing.effort ||
+          nextCwd !== existing.cwd;
+
+        const updated = this.store.updateOperatorSession(id, {
+          title: nextTitle,
+          client: nextClient,
+          model: nextModel,
+          effort: nextEffort,
+          cwd: nextCwd,
+        })!;
+
+        const shouldRestart = body.restart === true || (runtimeChanged && body.restart !== false);
+        if (shouldRestart) {
+          try {
+            const relaunched = await this.launchOperatorTerminal(updated);
+            return c.json({ operator: relaunched ?? updated, restarted: true });
+          } catch (err) {
+            return c.json(
+              {
+                error: {
+                  kind: 'internal_error',
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              },
+              500,
+            );
+          }
+        }
+        return c.json({ operator: updated, restarted: false });
+      });
+
+      app.post(`${prefix}/operators/:id/restart`, async (c) => {
+        const id = c.req.param('id');
+        const existing = this.store.getOperatorSession(id);
+        if (!existing) {
+          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+        }
+        const body = (await c.req.json().catch(() => ({}))) as { missionId?: string };
+        try {
+          const launched = await this.launchOperatorTerminal(existing, {
+            initialMissionId: body.missionId?.trim() || undefined,
+          });
+          return c.json({ operator: launched ?? existing });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/operators/:id/send`, async (c) => {
+        const id = c.req.param('id');
+        const existing = this.store.getOperatorSession(id);
+        if (!existing?.hcAddress) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" has no live terminal` } },
+            404,
+          );
+        }
+        const body = (await c.req.json().catch(() => ({}))) as { text?: string };
+        const text = body.text ?? '';
+        if (!text.trim()) {
+          return c.json({ error: { kind: 'invalid_params', message: 'text is required' } }, 400);
+        }
+        await this.hc.terminalSend({
+          terminal: existing.hcAddress,
+          text,
+          enter: true,
+        });
+        return c.json({ ok: true });
+      });
+
+      app.delete(`${prefix}/operators/:id`, async (c) => {
+        const id = c.req.param('id');
+        const existing = this.store.getOperatorSession(id);
+        if (!existing) {
+          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+        }
+        const killTerminal = c.req.query('kill_terminal') !== 'false';
+        if (killTerminal && existing.hcAddress) {
+          await this.hc.terminalKill(existing.hcAddress).catch(() => {});
+          this.terminalAddrToOperator.delete(existing.hcAddress);
+        }
+        this.store.deleteOperatorSession(id);
+        return c.json({ ok: true, id });
       });
 
       app.get(`${prefix}/harnesses/models`, async (c) => {
@@ -4121,6 +4549,22 @@ export class MuhoDaemon {
   }
 
   private applyTerminalSnapshot(term: HcTerminal): void {
+    const operatorId = term.labels['muho.operator_id'];
+    if (operatorId) {
+      this.terminalAddrToOperator.set(term.address, operatorId);
+      const prevOp = this.store.getOperatorSession(operatorId);
+      if (prevOp) {
+        const nextStatus = term.state === 'live' ? (term.status?.state ?? 'idle') : 'stopped';
+        if (prevOp.hcAddress !== term.address || prevOp.hcStatus !== nextStatus) {
+          this.store.updateOperatorSession(operatorId, {
+            hcAddress: term.address,
+            hcStatus: nextStatus,
+          });
+        }
+      }
+      return;
+    }
+
     const missionId = term.labels['muho.mission'];
     const nodeId = term.labels['muho.node'];
     if (!missionId || !nodeId) return;
@@ -4173,6 +4617,15 @@ export class MuhoDaemon {
 
     // Fast path for `status` events: use payload directly without extra hc.terminalGet RPC round-trip
     if (ev.type === 'status' && ev.data && 'status' in ev.data) {
+      const cachedOperatorId = this.terminalAddrToOperator.get(addr);
+      if (cachedOperatorId) {
+        const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
+        this.store.updateOperatorSession(cachedOperatorId, {
+          hcStatus: statusObj?.state ?? 'idle',
+        });
+        return;
+      }
+
       const cached = this.terminalAddrToNode.get(addr);
       if (cached) {
         const prevNode = this.store.getNodeRow(cached.missionId, cached.nodeId);
@@ -4231,8 +4684,23 @@ export class MuhoDaemon {
     try {
       term = await this.hc.terminalGet(addr);
     } catch {
+      const cachedOperatorId = this.terminalAddrToOperator.get(addr);
+      if (cachedOperatorId) {
+        this.store.updateOperatorSession(cachedOperatorId, { hcStatus: 'stopped' });
+      }
       return;
     }
+    const operatorId = term.labels['muho.operator_id'];
+    if (operatorId) {
+      this.terminalAddrToOperator.set(term.address, operatorId);
+      const nextStatus = term.state === 'live' ? (term.status?.state ?? 'idle') : 'stopped';
+      this.store.updateOperatorSession(operatorId, {
+        hcAddress: term.address,
+        hcStatus: nextStatus,
+      });
+      return;
+    }
+
     const missionId = term.labels['muho.mission'];
     const nodeId = term.labels['muho.node'];
     if (!missionId || !nodeId) return;
@@ -4374,6 +4842,33 @@ export class MuhoDaemon {
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
 
+          const opTermMatch = /^\/ws\/operators\/([^/]+)\/terminal$/.exec(url.pathname);
+          if (opTermMatch) {
+            const operatorId = decodeURIComponent(opTermMatch[1]);
+            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
+            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
+            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            const observe = url.searchParams.get('observe') !== 'false';
+            const fg = url.searchParams.get('fg')?.trim() || undefined;
+            const bg = url.searchParams.get('bg')?.trim() || undefined;
+            const cursor = url.searchParams.get('cursor')?.trim() || undefined;
+            const display: HcDisplayFacts =
+              fg || bg || cursor
+                ? {
+                    fg: fg ?? this.activeDisplayFacts.fg,
+                    bg: bg ?? this.activeDisplayFacts.bg,
+                    cursor: cursor ?? this.activeDisplayFacts.cursor,
+                  }
+                : { ...this.activeDisplayFacts };
+            if (fg || bg || cursor) {
+              this.activeDisplayFacts = display;
+            }
+            const upgraded = server.upgrade(req, {
+              data: { kind: 'operator_terminal', operatorId, cols, rows, observe, history, display },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
           return new Response('Unknown WebSocket route', { status: 404 });
         }
 
@@ -4391,7 +4886,7 @@ export class MuhoDaemon {
           void this.openTerminalWs(ws);
         },
         message: (ws, message) => {
-          if (ws.data.kind !== 'node_terminal') return;
+          if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
           const prev = ws.data.msgQueue ?? Promise.resolve();
           ws.data.msgQueue = prev
             .then(() => this.handleTerminalWsMessage(ws, message))
@@ -4402,7 +4897,10 @@ export class MuhoDaemon {
             this.missionEventSockets.get(ws.data.missionId)?.delete(ws);
             return;
           }
-          const key = `${ws.data.missionId}:${ws.data.nodeId}`;
+          const key =
+            ws.data.kind === 'operator_terminal'
+              ? `operator:${ws.data.operatorId}`
+              : `${ws.data.missionId}:${ws.data.nodeId}`;
           this.terminalSocketsByNode.get(key)?.delete(ws);
           if (this.terminalControllers.get(key) === ws) {
             this.terminalControllers.delete(key);
@@ -4447,19 +4945,36 @@ export class MuhoDaemon {
     return this.runtimeInfo;
   }
 
+  private resolveTerminalWsTarget(
+    data: Extract<WsData, { kind: 'node_terminal' | 'operator_terminal' }>,
+  ): { key: string; address: string | null; label: string } {
+    if (data.kind === 'operator_terminal') {
+      const op = this.store.getOperatorSession(data.operatorId);
+      return {
+        key: `operator:${data.operatorId}`,
+        address: op?.hcAddress ?? null,
+        label: `Operator "${data.operatorId}"`,
+      };
+    }
+    const nodeRow = this.store.getNodeRow(data.missionId, data.nodeId);
+    return {
+      key: `${data.missionId}:${data.nodeId}`,
+      address: nodeRow?.hcAddress ?? null,
+      label: `Node "${data.nodeId}"`,
+    };
+  }
+
   private async openTerminalWs(ws: ServerWebSocket<WsData>): Promise<void> {
-    if (ws.data.kind !== 'node_terminal') return;
-    const { missionId, nodeId, cols, rows, observe, history } = ws.data;
-    const nodeRow = this.store.getNodeRow(missionId, nodeId);
-    if (!nodeRow?.hcAddress) {
-      ws.send(
-        JSON.stringify({ type: 'error', message: `Node "${nodeId}" has no live hc terminal` }),
-      );
+    if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
+    const { cols, rows, observe, history } = ws.data;
+    const target = this.resolveTerminalWsTarget(ws.data);
+    if (!target.address) {
+      ws.send(JSON.stringify({ type: 'error', message: `${target.label} has no live hc terminal` }));
       ws.close();
       return;
     }
 
-    const key = `${missionId}:${nodeId}`;
+    const key = target.key;
     const peers = this.terminalSocketsByNode.get(key) ?? new Set();
     peers.add(ws);
     this.terminalSocketsByNode.set(key, peers);
@@ -4473,7 +4988,7 @@ export class MuhoDaemon {
 
     try {
       const stream = await this.hc.terminalAttach({
-        terminal: nodeRow.hcAddress,
+        terminal: target.address,
         cols,
         rows,
         history,
@@ -4487,7 +5002,7 @@ export class MuhoDaemon {
       ws.send(
         JSON.stringify({
           type: 'attached',
-          terminal: nodeRow.hcAddress,
+          terminal: target.address,
           observe: effectiveObserve,
           cols,
           rows,
@@ -4509,7 +5024,12 @@ export class MuhoDaemon {
         }
       });
       stream.onClose((ev) => {
-        if (ws.data.kind !== 'node_terminal' || ws.data.attachStream !== stream) return;
+        if (
+          (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') ||
+          ws.data.attachStream !== stream
+        ) {
+          return;
+        }
         try {
           ws.send(JSON.stringify({ type: 'closed', reason: ev.reason ?? 'closed' }));
           ws.close();
@@ -4532,8 +5052,11 @@ export class MuhoDaemon {
     ws: ServerWebSocket<WsData>,
     message: string | Buffer,
   ): Promise<void> {
-    if (ws.data.kind !== 'node_terminal') return;
-    const key = `${ws.data.missionId}:${ws.data.nodeId}`;
+    if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
+    const key =
+      ws.data.kind === 'operator_terminal'
+        ? `operator:${ws.data.operatorId}`
+        : `${ws.data.missionId}:${ws.data.nodeId}`;
 
     if (typeof message === 'string') {
       try {
@@ -4564,7 +5087,11 @@ export class MuhoDaemon {
             return;
           }
           const prev = this.terminalControllers.get(key);
-          if (prev && prev !== ws && prev.data.kind === 'node_terminal') {
+          if (
+            prev &&
+            prev !== ws &&
+            (prev.data.kind === 'node_terminal' || prev.data.kind === 'operator_terminal')
+          ) {
             prev.data.observe = true;
             const prevOld = prev.data.attachStream;
             prev.data.attachStream = undefined;

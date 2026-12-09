@@ -21,6 +21,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）与安全删除（含 `kill_terminals/archive_sessions/purge_files`） |
 | `GET / POST / PUT / DELETE /api/ui/models`, `GET / PUT /api/ui/dispatch/defaults` & `GET /api/agent/models` | 全局 `$MUHO_HOME/models.yaml` 模型目录与 Dispatcher 默认配置（默认 Harness / `model` / `effort`） |
 | `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、全局 Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |
+| `GET / POST /api/ui/operators`, `PATCH / DELETE /api/ui/operators/:id`, `POST /api/ui/operators/:id/{restart,send}` | 全局总控台（Operator）多会话生命周期管理：在所有 Mission 之上托管运行任意 Harness / Shell，不注入 `MUHO_NODE_TOKEN`，原生具备全量 Operator CLI 权限 |
 | `GET /api/ui/missions/:id/nodes/:nid/worktree-status`, `POST /api/ui/missions/:id/nodes/:nid/archive`, `GET / DELETE /api/ui/archives/:archiveId`, `POST /api/ui/archives/:archiveId/restore` | ADR-0008 worktree 脏状态预检、会话级归档、跨 Mission 全局归档搜索与多 Harness 原生 Resume / 降级恢复 |
 | `GET /api/ui/missions/:id/scheduler/status`, `POST .../scheduler/tick`, `POST .../recovery/trigger` | Mission 自动调度状态查询、手动触发巡检与断网/休眠恢复触发 |
 | `POST /api/ui/missions/:id/reconcile?dry_run=true\|false` | Reconcile 干跑预览与一键对齐 |
@@ -33,6 +34,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,terminal/read,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
 | `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管） |
+| `WS /ws/operators/:id/terminal?cols=<c>&rows=<r>&history=500&observe=false` | 双向桥接全局总控台（Operator）`hc` PTY 字节流，支持全屏与右侧分屏抽屉零断开无缝切换 |
 
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

@@ -5,12 +5,14 @@ import {
   AuditEvent,
   ConsoleTab,
   DiffComment,
+  HarnessClient,
   InboxItem,
   KanbanCard,
   KanbanField,
   Mission,
   MuhoNode,
   NodeStatus,
+  OperatorSession,
   QueuedMessage,
   ReconcileState,
   ThemeId,
@@ -43,6 +45,11 @@ import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMis
 import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
 import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
 import {
+  CreateOperatorPayload,
+  OperatorWorkbench,
+  UpdateOperatorPayload,
+} from './components/OperatorWorkbench';
+import {
   AdoptTerminalInput,
   buildWebSocketUrl,
   daemonApi,
@@ -51,8 +58,9 @@ import {
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
-  const [activeView, setActiveView] = useState<'overview' | 'console' | 'settings'>('console');
-  const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console'>('console');
+  const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'settings'>('console');
+  const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console' | 'operator'>('console');
+  const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console'>('console');
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
@@ -62,6 +70,16 @@ export const App: React.FC = () => {
   const [diffNodeId, setDiffNodeId] = useState<string>('writer');
   const [theme, setTheme] = useState<ThemeId>('porcelain');
   const [railCollapsed, setRailCollapsed] = useState(false);
+
+  // Global Operator Console & Split Drawer (above all Missions)
+  const [operators, setOperators] = useState<OperatorSession[]>([]);
+  const [activeOperatorId, setActiveOperatorId] = useState<string | null>(null);
+  const [operatorMuhoHome, setOperatorMuhoHome] = useState<string>('~/.muho');
+  const [operatorDefaultClient, setOperatorDefaultClient] = useState<HarnessClient>('codex');
+  const [operatorDrawerOpen, setOperatorDrawerOpen] = useState(false);
+  const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(520);
+  const [creatingOperator, setCreatingOperator] = useState(false);
+  const operatorDrawerDraggingRef = useRef(false);
 
   // Modals & Drawers
   const [showWizard, setShowWizard] = useState(false);
@@ -443,6 +461,20 @@ export const App: React.FC = () => {
       }
 
       if (
+        e.key.toLowerCase() === 'j' &&
+        (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
+      ) {
+        e.preventDefault();
+        if (activeView === 'operator') {
+          setActiveView(prevNonOperatorView);
+          setOperatorDrawerOpen(true);
+        } else {
+          setOperatorDrawerOpen((v) => !v);
+        }
+        return;
+      }
+
+      if (
         e.key.toLowerCase() === 'n' &&
         (e.metaKey || e.ctrlKey) &&
         !inXterm
@@ -498,6 +530,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeView,
+    prevNonOperatorView,
     closeAllOverlays,
     showWizard,
     showAgentGuide,
@@ -2272,6 +2305,246 @@ export const App: React.FC = () => {
     [activeView, closeAllOverlays],
   );
 
+  // ---- Global Operator Console & Split Drawer logic ----
+
+  const refreshOperators = useCallback(async () => {
+    if (!daemonConnected) return;
+    try {
+      const res = await daemonApi.listOperators();
+      setOperators(res.operators);
+      if (res.muhoHome) setOperatorMuhoHome(res.muhoHome);
+      setActiveOperatorId((prev) =>
+        prev && res.operators.some((o) => o.id === prev)
+          ? prev
+          : res.operators[0]?.id ?? null,
+      );
+    } catch {
+      // Ignore transient daemon polling errors
+    }
+  }, [daemonConnected]);
+
+  useEffect(() => {
+    if (!daemonConnected) return;
+    void refreshOperators();
+    void daemonApi
+      .getDispatcherDefaults()
+      .then((res) => {
+        if (res.defaults?.client) setOperatorDefaultClient(res.defaults.client);
+      })
+      .catch(() => {});
+  }, [daemonConnected, refreshOperators]);
+
+  const operatorVisible = activeView === 'operator' || operatorDrawerOpen;
+
+  useEffect(() => {
+    if (!daemonConnected || !operatorVisible) return;
+    void refreshOperators();
+    const timer = window.setInterval(() => {
+      void refreshOperators();
+      void daemonApi
+        .listMissions(missionsRef.current)
+        .then((liveMissions) => {
+          setMissions(liveMissions);
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [daemonConnected, operatorVisible, refreshOperators]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!operatorDrawerDraggingRef.current) return;
+      const next = Math.min(860, Math.max(360, window.innerWidth - e.clientX));
+      setOperatorDrawerWidth(next);
+    };
+    const onUp = () => {
+      if (operatorDrawerDraggingRef.current) {
+        operatorDrawerDraggingRef.current = false;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  const startOperatorDrawerResize = () => {
+    operatorDrawerDraggingRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const handleCreateOperator = useCallback(
+    async (payload: CreateOperatorPayload) => {
+      setCreatingOperator(true);
+      try {
+        if (daemonConnected) {
+          const res = await daemonApi.createOperator(payload);
+          setOperators((prev) => [...prev, res.operator]);
+          setActiveOperatorId(res.operator.id);
+          if (res.warning) {
+            pushToast({
+              tone: 'warning',
+              title: `已创建总控会话 ${res.operator.title}，但启动终端有告警`,
+              description: res.warning,
+            });
+          } else {
+            pushToast({
+              tone: 'success',
+              title: `已启动总控会话 ${res.operator.title}`,
+              description: `工作目录：${res.operator.cwd}`,
+            });
+          }
+          return;
+        }
+        // Demo fallback
+        const id = `op-demo-${Date.now().toString(36).slice(-4)}`;
+        const demoOp: OperatorSession = {
+          id,
+          title: payload.title?.trim() || `${payload.client.toUpperCase()} 总控`,
+          client: payload.client,
+          model: payload.model ?? null,
+          effort: payload.effort ?? null,
+          cwd: payload.cwd?.trim() || '~/.muho',
+          hcSpace: '_muho-operator',
+          hcTag: id,
+          hcAddress: null,
+          hcStatus: 'idle',
+          sessionId: null,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        setOperators((prev) => [...prev, demoOp]);
+        setActiveOperatorId(demoOp.id);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '启动总控会话失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setCreatingOperator(false);
+      }
+    },
+    [daemonConnected, pushToast],
+  );
+
+  const handleUpdateOperator = useCallback(
+    async (id: string, patch: UpdateOperatorPayload) => {
+      if (daemonConnected) {
+        try {
+          const res = await daemonApi.updateOperator(id, patch);
+          setOperators((prev) => prev.map((o) => (o.id === id ? res.operator : o)));
+          pushToast({
+            tone: 'success',
+            title: res.restarted ? `已切换并重启 ${res.operator.title}` : `已更新 ${res.operator.title}`,
+          });
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '更新总控会话失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      setOperators((prev) =>
+        prev.map((o) =>
+          o.id === id
+            ? {
+                ...o,
+                title: patch.title ?? o.title,
+                client: patch.client ?? o.client,
+                model: patch.model !== undefined ? patch.model : o.model,
+                effort: patch.effort !== undefined ? patch.effort : o.effort,
+                cwd: patch.cwd ?? o.cwd,
+                updatedAt: Date.now(),
+              }
+            : o,
+        ),
+      );
+    },
+    [daemonConnected, pushToast],
+  );
+
+  const handleRestartOperator = useCallback(
+    async (id: string) => {
+      if (!daemonConnected) return;
+      try {
+        const res = await daemonApi.restartOperator(id, { missionId: activeMission?.id });
+        setOperators((prev) => prev.map((o) => (o.id === id ? res.operator : o)));
+        pushToast({
+          tone: 'success',
+          title: `已重启总控会话 ${res.operator.title}`,
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '重启总控会话失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [daemonConnected, activeMission?.id, pushToast],
+  );
+
+  const handleDeleteOperator = useCallback(
+    async (id: string) => {
+      if (daemonConnected) {
+        try {
+          await daemonApi.deleteOperator(id, true);
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '关闭总控会话失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+      setOperators((prev) => {
+        const next = prev.filter((o) => o.id !== id);
+        setActiveOperatorId((curr) => (curr === id ? next[0]?.id ?? null : curr));
+        return next;
+      });
+    },
+    [daemonConnected, pushToast],
+  );
+
+  const handleOpenOperatorFull = useCallback(() => {
+    closeAllOverlays();
+    if (activeView === 'overview' || activeView === 'console') {
+      setPrevNonOperatorView(activeView);
+    }
+    setActiveView('operator');
+    setOperatorDrawerOpen(false);
+  }, [activeView, closeAllOverlays]);
+
+  const handleOpenOperatorDrawerAndEnsureSession = useCallback(() => {
+    if (activeView === 'operator') {
+      setActiveView(prevNonOperatorView);
+    }
+    setOperatorDrawerOpen(true);
+    if (operators.length === 0 && !creatingOperator) {
+      void handleCreateOperator({
+        client: operatorDefaultClient,
+        missionId: activeMission?.id,
+      });
+    }
+  }, [
+    activeView,
+    prevNonOperatorView,
+    operators.length,
+    creatingOperator,
+    operatorDefaultClient,
+    activeMission?.id,
+    handleCreateOperator,
+  ]);
+
   const handleSaveMissionEdit = async (missionId: string, payload: EditMissionPayload) => {
     const existing = missions.find((m) => m.id === missionId);
     if (daemonConnected) {
@@ -2439,7 +2712,13 @@ export const App: React.FC = () => {
   };
 
   const effectiveView =
-    activeView === 'settings' ? 'settings' : !activeMission ? 'overview' : activeView;
+    activeView === 'settings'
+      ? 'settings'
+      : activeView === 'operator'
+        ? 'operator'
+        : !activeMission
+          ? 'overview'
+          : activeView;
   const editMissionTarget = editMissionId
     ? missions.find((m) => m.id === editMissionId) ?? null
     : null;
@@ -2465,6 +2744,7 @@ export const App: React.FC = () => {
           activeTab={activeTab}
           activeMissionId={activeMission?.id ?? ''}
           activePane={activePane}
+          operatorCount={operators.length}
           theme={theme}
           collapsed={railCollapsed}
           onToggleCollapse={() => setRailCollapsed((v) => !v)}
@@ -2472,6 +2752,7 @@ export const App: React.FC = () => {
             closeAllOverlays();
             setActiveView('overview');
           }}
+          onSelectOperator={handleOpenOperatorFull}
           onSelectMission={handleSelectMission}
           onSelectNode={handleJumpToNode}
           onEditMission={(mid) => setEditMissionId(mid)}
@@ -2493,8 +2774,14 @@ export const App: React.FC = () => {
           onChangeTheme={setTheme}
         />
 
-        {/* Main Content Area */}
-        <main className="flex flex-1 min-w-0 flex-col overflow-hidden">
+        {/* Main Content Area (hidden while Global Operator is in full-page mode) */}
+        <main
+          className={
+            effectiveView === 'operator'
+              ? 'hidden'
+              : 'flex flex-1 min-w-0 flex-col overflow-hidden'
+          }
+        >
           {effectiveView === 'settings' ? (
             <SettingsView
               daemonConnected={daemonConnected}
@@ -2531,6 +2818,8 @@ export const App: React.FC = () => {
                 onEditMission={() => setEditMissionId(activeMission.id)}
                 onOpenArchives={() => openSettings('archives')}
                 onOpenMissionTree={() => setShowMissionTree(true)}
+                operatorDrawerOpen={operatorDrawerOpen}
+                onToggleOperatorDrawer={() => setOperatorDrawerOpen((v) => !v)}
                 onChangeTab={setActiveTab}
                 onSimulateDrift={handleSimulateDrift}
                 onOpenReconcileModal={() => setShowReconcileModal(true)}
@@ -2555,6 +2844,7 @@ export const App: React.FC = () => {
                   onTerminalQuickCommand={handleTerminalQuickCommand}
                   onAppendTerminalLine={handleAppendTerminalLine}
                   onOpenSpawnModal={(pid) => setSpawnParentId(pid)}
+                  onOpenOperatorDrawer={handleOpenOperatorDrawerAndEnsureSession}
                   onEditNode={(nid) => setEditTargetNodeId(nid)}
                   onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
@@ -2600,6 +2890,57 @@ export const App: React.FC = () => {
             </>
           )}
         </main>
+
+        {/* Resize Handle when Global Operator is docked as right-side split drawer */}
+        {effectiveView !== 'operator' && operatorDrawerOpen && (
+          <div
+            onMouseDown={startOperatorDrawerResize}
+            title="拖拽调整总控台宽度"
+            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/40 transition-colors"
+          />
+        )}
+
+        {/* Persistent Global Operator Workbench (0ms switch between Full <-> Split Drawer <-> Hidden) */}
+        {(effectiveView === 'operator' || operatorDrawerOpen || operators.length > 0) && (
+          <section
+            style={
+              effectiveView !== 'operator' && operatorDrawerOpen
+                ? { width: operatorDrawerWidth }
+                : undefined
+            }
+            className={
+              effectiveView === 'operator'
+                ? 'flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden'
+                : operatorDrawerOpen
+                  ? 'flex shrink-0 min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
+                  : 'hidden'
+            }
+          >
+            <OperatorWorkbench
+              mode={effectiveView === 'operator' ? 'full' : 'drawer'}
+              visible={effectiveView === 'operator' || operatorDrawerOpen}
+              liveMode={daemonConnected}
+              theme={theme}
+              muhoHome={operatorMuhoHome}
+              operators={operators}
+              activeOperatorId={activeOperatorId}
+              activeMission={activeMission}
+              defaultClient={operatorDefaultClient}
+              creating={creatingOperator}
+              onSelectOperator={setActiveOperatorId}
+              onCreateOperator={handleCreateOperator}
+              onUpdateOperator={handleUpdateOperator}
+              onRestartOperator={handleRestartOperator}
+              onDeleteOperator={handleDeleteOperator}
+              onExpandToFull={handleOpenOperatorFull}
+              onSwitchToDrawer={() => {
+                setActiveView(prevNonOperatorView);
+                setOperatorDrawerOpen(true);
+              }}
+              onCloseDrawer={() => setOperatorDrawerOpen(false)}
+            />
+          </section>
+        )}
       </div>
 
       {/* Orca-style 26px Desktop Status Bar */}

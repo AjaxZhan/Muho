@@ -169,6 +169,22 @@ CREATE TABLE IF NOT EXISTS archived_sessions (
 );
 CREATE INDEX IF NOT EXISTS archived_sessions_mission_idx ON archived_sessions (mission_id, archived_at);
 CREATE INDEX IF NOT EXISTS archived_sessions_client_idx ON archived_sessions (client, archived_at);
+
+CREATE TABLE IF NOT EXISTS operator_sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  client TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  cwd TEXT NOT NULL,
+  hc_space TEXT NOT NULL DEFAULT '_muho-operator',
+  hc_tag TEXT NOT NULL,
+  hc_address TEXT,
+  hc_status TEXT NOT NULL DEFAULT 'stopped',
+  session_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
