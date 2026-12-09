@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   FileDiff,
-  Sparkles,
   PlusCircle,
   Trash2,
   Pencil,
@@ -23,6 +22,7 @@ import {
   GitBranch,
   User,
   ExternalLink,
+  Bot,
 } from 'lucide-react';
 import { AuditEvent, InboxItem, Mission, MuhoNode, NodeStatus } from '../types/muho';
 import { StatusDot } from './StatusBadge';
@@ -72,6 +72,7 @@ interface FocusTimelineItem {
   time: string;
   actor: string;
   actorDisplay: string;
+  actorIsMono?: boolean;
   isHumanActor?: boolean;
   target?: string;
   actorStatus?: NodeStatus;
@@ -93,8 +94,10 @@ interface TraceTimelineItem {
   sortTime: string;
   time: string;
   actor: string;
+  actorDisplay: string;
+  actorKind: 'human' | 'system' | 'node';
   target?: string;
-  headline: string;
+  actionText: string;
   detailText?: string;
   details?: DetailRow[];
 }
@@ -106,6 +109,7 @@ interface TraceGroupBlock {
   id: string;
   items: TraceTimelineItem[];
   latestTime: string;
+  actorsLabel: string;
   summaryText: string;
   primaryIcon: TraceIconKind;
 }
@@ -128,11 +132,11 @@ const SYSTEM_ACTORS = new Set([
 const STATUS_CHIP: Partial<Record<NodeStatus, { label: string; cls: string }>> = {
   working: {
     label: '运行中',
-    cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/10',
+    cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/12',
   },
   done: {
     label: '已完成',
-    cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10',
+    cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
   },
   blocked: {
     label: '阻塞',
@@ -144,7 +148,7 @@ const STATUS_CHIP: Partial<Record<NodeStatus, { label: string; cls: string }>> =
   },
   disconnected: {
     label: '已断开',
-    cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/10',
+    cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12',
   },
 };
 
@@ -182,17 +186,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatActor(raw: string): string {
-  if (raw === 'human (Web 工作台)' || raw === 'operator:web' || raw === 'user:web') return '你';
-  if (raw === 'operator:cli' || raw === 'user:cli') return 'CLI';
-  if (raw === 'system:scheduler') return '调度器';
-  if (raw === 'system:rules') return '规则同步';
-  if (raw === 'system:delivery') return '消息投递';
-  if (raw === 'system:recovery') return '自愈恢复';
-  if (raw === 'muho-control' || raw === 'muho-reconciler' || raw === 'system') return '系统';
-  return raw;
-}
-
 function isHumanActor(raw: string): boolean {
   return (
     raw === 'human (Web 工作台)' ||
@@ -201,6 +194,19 @@ function isHumanActor(raw: string): boolean {
     raw === 'operator:cli' ||
     raw === 'user:cli'
   );
+}
+
+function formatActor(raw: string): { label: string; kind: 'human' | 'system' | 'node' } {
+  if (raw === 'human (Web 工作台)' || raw === 'operator:web' || raw === 'user:web') {
+    return { label: '你', kind: 'human' };
+  }
+  if (raw === 'operator:cli' || raw === 'user:cli') {
+    return { label: 'CLI', kind: 'human' };
+  }
+  if (SYSTEM_ACTORS.has(raw) || raw.startsWith('system:')) {
+    return { label: 'System', kind: 'system' };
+  }
+  return { label: raw, kind: 'node' };
 }
 
 function extractEventMessageIds(ev: AuditEvent): string[] {
@@ -244,13 +250,15 @@ function buildTracePresentation(
 ): {
   iconKind: TraceIconKind;
   groupTag: string;
-  headline: string;
+  actorDisplay: string;
+  actorKind: 'human' | 'system' | 'node';
+  actionText: string;
   detailText?: string;
   details: DetailRow[];
 } {
   const action = ev.hcTrace?.action ?? '';
   const p = ev.payload ?? {};
-  const actorName = formatActor(ev.from);
+  const actor = formatActor(ev.from);
   const target = ev.to && ev.to !== ev.from ? ev.to : '';
   const fullBody =
     typeof p.fullBody === 'string' && p.fullBody.trim().length > 0
@@ -264,7 +272,9 @@ function buildTracePresentation(
     return {
       iconKind: 'terminal',
       groupTag: '读取终端',
-      headline: `${actorName} 读取 ${target || '终端'}`,
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `读取 ${target || '终端'}`,
       details: [
         ...(target ? [{ label: '目标节点', value: target }] : []),
         { label: '读取范围', value: `最近 ${lines} 行输出` },
@@ -283,11 +293,10 @@ function buildTracePresentation(
     if (typeof p.machine === 'string') details.push({ label: '目标机器', value: p.machine });
     return {
       iconKind: 'shared',
-      groupTag: action === 'shared.stage' ? '分发文件' : '写入共享文件',
-      headline:
-        action === 'shared.stage'
-          ? `${actorName} 分发 ${fileName}`
-          : `${actorName} 写入 ${fileName}`,
+      groupTag: action === 'shared.stage' ? '分发文件' : '写共享文件',
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: action === 'shared.stage' ? `分发 ${fileName}` : `写入 ${fileName}`,
       details,
     };
   }
@@ -299,17 +308,19 @@ function buildTracePresentation(
     action === 'scheduler.node_handover'
   ) {
     const readyIds = Array.isArray(p.readyCardIds) ? p.readyCardIds.map(String) : [];
-    const details: DetailRow[] = [];
+    const details: DetailRow[] = [{ label: '执行角色', value: 'System (自动调度器)' }];
     if (target) details.push({ label: '目标节点', value: target });
     if (readyIds.length > 0) details.push({ label: '待派发卡片', value: readyIds.join(', ') });
     if (typeof p.reason === 'string') details.push({ label: '触发原因', value: p.reason });
     return {
       iconKind: 'scheduler',
       groupTag: '自动调度',
-      headline:
+      actorDisplay: 'System',
+      actorKind: 'system',
+      actionText:
         action === 'scheduler.node_handover'
-          ? `自动交接至 ${target || '下游节点'}`
-          : `自动调度唤醒 ${target || 'dispatcher'}${readyIds.length > 0 ? ` (${readyIds[0]})` : ''}`,
+          ? `自动交接 → ${target || '下游节点'}`
+          : `唤醒 ${target || 'dispatcher'}${readyIds.length > 0 ? ` (${readyIds[0]})` : ''}`,
       detailText: fullBody,
       details,
     };
@@ -319,9 +330,14 @@ function buildTracePresentation(
     return {
       iconKind: 'rules',
       groupTag: '规则同步',
-      headline: `通知 ${target || '节点'} 刷新上下文`,
+      actorDisplay: 'System',
+      actorKind: 'system',
+      actionText: `通知 ${target || '节点'} 刷新上下文`,
       detailText: fullBody,
-      details: target ? [{ label: '目标节点', value: target }] : [],
+      details: [
+        { label: '执行角色', value: 'System (规则同步)' },
+        ...(target ? [{ label: '目标节点', value: target }] : []),
+      ],
     };
   }
 
@@ -329,9 +345,14 @@ function buildTracePresentation(
     return {
       iconKind: 'node_resume',
       groupTag: '自愈恢复',
-      headline: target ? `自愈恢复通知 ${target}` : '触发断网/休眠自愈恢复',
+      actorDisplay: 'System',
+      actorKind: 'system',
+      actionText: target ? `自愈恢复 ${target}` : '触发断网/休眠自愈恢复',
       detailText: fullBody,
-      details: typeof p.trigger === 'string' ? [{ label: '触发源', value: p.trigger }] : [],
+      details: [
+        { label: '执行角色', value: 'System (自愈监控)' },
+        ...(typeof p.trigger === 'string' ? [{ label: '触发源', value: p.trigger }] : []),
+      ],
     };
   }
 
@@ -344,11 +365,13 @@ function buildTracePresentation(
     return {
       iconKind: 'mission',
       groupTag: '更新配置',
-      headline: '更新 Mission 配置',
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: '更新 Mission 配置',
       details:
         parts.length > 0
           ? [{ label: '变更项', value: parts.join('、') }]
-          : [{ label: '操作者', value: actorName }],
+          : [{ label: '操作者', value: actor.label }],
     };
   }
 
@@ -356,8 +379,10 @@ function buildTracePresentation(
     return {
       iconKind: 'mission',
       groupTag: action === 'mission.created' ? '创建 Mission' : '更新规则',
-      headline: ev.summary,
-      details: [{ label: '操作者', value: actorName }],
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: action === 'mission.created' ? '创建了 Mission' : '更新了 AGENTS.md',
+      details: [{ label: '操作者', value: actor.label }],
     };
   }
 
@@ -371,7 +396,9 @@ function buildTracePresentation(
     return {
       iconKind: 'node_add',
       groupTag: action === 'node.adopted' ? '接入终端' : '新增节点',
-      headline: `${action === 'node.adopted' ? '接入终端' : '添加节点'} ${target}`,
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `${action === 'node.adopted' ? '接入终端' : '添加节点'} ${target}`,
       details,
     };
   }
@@ -380,10 +407,12 @@ function buildTracePresentation(
     return {
       iconKind: 'node_remove',
       groupTag: '删除节点',
-      headline: `删除节点 ${target}`,
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `删除节点 ${target}`,
       details: [
         { label: '终端处理', value: p.killTerminal ? '已同时终止终端' : '保留终端进程' },
-        { label: '操作者', value: actorName },
+        { label: '操作者', value: actor.label },
       ],
     };
   }
@@ -392,8 +421,10 @@ function buildTracePresentation(
     return {
       iconKind: 'node_update',
       groupTag: '更新节点',
-      headline: `更新节点 ${target}`,
-      details: [{ label: '操作者', value: actorName }],
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `更新节点 ${target}`,
+      details: [{ label: '操作者', value: actor.label }],
     };
   }
 
@@ -402,7 +433,9 @@ function buildTracePresentation(
     return {
       iconKind: 'node_resume',
       groupTag: '恢复节点',
-      headline: `${p.action === 'spawn' ? '重启节点' : '恢复节点'} ${target}`,
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `${p.action === 'spawn' ? '重启节点' : '恢复节点'} ${target}`,
       details: [
         ...(addr ? [{ label: '终端地址', value: addr }] : []),
         ...(typeof p.action === 'string' ? [{ label: '方式', value: p.action }] : []),
@@ -414,7 +447,9 @@ function buildTracePresentation(
     return {
       iconKind: 'node_archive',
       groupTag: '归档节点',
-      headline: `归档节点 ${target}`,
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: `归档节点 ${target}`,
       details: typeof p.title === 'string' ? [{ label: '归档标题', value: p.title }] : [],
     };
   }
@@ -424,13 +459,15 @@ function buildTracePresentation(
     return {
       iconKind: 'system',
       groupTag: '清理 Inbox',
-      headline:
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText:
         action === 'inbox.cleared'
           ? `清空 Inbox${count > 0 ? ` (${count} 条)` : ''}`
           : action === 'inbox.resolved_all'
             ? `批量已读 Inbox${count > 0 ? ` (${count} 条)` : ''}`
             : '删除 Inbox 记录',
-      details: [{ label: '操作者', value: actorName }],
+      details: [{ label: '操作者', value: actor.label }],
     };
   }
 
@@ -439,7 +476,9 @@ function buildTracePresentation(
     return {
       iconKind: 'rules',
       groupTag: '拓扑对齐',
-      headline: count > 0 ? `对齐拓扑（更新 ${count} 节点）` : '拓扑已对齐',
+      actorDisplay: actor.label,
+      actorKind: actor.kind,
+      actionText: count > 0 ? `对齐拓扑（更新 ${count} 节点）` : '拓扑已对齐',
       details: [],
     };
   }
@@ -447,23 +486,38 @@ function buildTracePresentation(
   return {
     iconKind: 'system',
     groupTag: '系统操作',
-    headline: cleanMessageSummary(ev.summary) || action || '系统事件',
+    actorDisplay: actor.label,
+    actorKind: actor.kind,
+    actionText: cleanMessageSummary(ev.summary) || action || '系统事件',
     detailText: fullBody,
     details: [],
   };
 }
 
-function summarizeTraceGroup(items: TraceTimelineItem[]): string {
-  const counts = new Map<string, number>();
+function summarizeTraceGroup(items: TraceTimelineItem[]): {
+  actorsLabel: string;
+  summaryText: string;
+} {
+  const actorOrder: string[] = [];
+  const tagCounts = new Map<string, number>();
+
   for (const item of items) {
-    counts.set(item.groupTag, (counts.get(item.groupTag) ?? 0) + 1);
+    if (!actorOrder.includes(item.actorDisplay)) {
+      actorOrder.push(item.actorDisplay);
+    }
+    tagCounts.set(item.groupTag, (tagCounts.get(item.groupTag) ?? 0) + 1);
   }
-  const entries = Array.from(counts.entries());
+
+  const actorsLabel =
+    actorOrder.length <= 2
+      ? actorOrder.join(' / ')
+      : `${actorOrder.slice(0, 2).join(' / ')} 等`;
+
+  const entries = Array.from(tagCounts.entries());
   const top = entries.slice(0, 2).map(([tag, n]) => (n > 1 ? `${tag} ×${n}` : tag));
-  if (entries.length > 2) {
-    return `${top.join('、')} 等`;
-  }
-  return top.join('、');
+  const summaryText = entries.length > 2 ? `${top.join('、')} 等` : top.join('、');
+
+  return { actorsLabel, summaryText };
 }
 
 function renderTraceIcon(kind: TraceIconKind, sizeClass = 'h-3.5 w-3.5') {
@@ -471,7 +525,7 @@ function renderTraceIcon(kind: TraceIconKind, sizeClass = 'h-3.5 w-3.5') {
     case 'terminal':
       return <Terminal className={`${sizeClass} text-slate-500 dark:text-slate-400 shrink-0`} />;
     case 'shared':
-      return <FileText className={`${sizeClass} text-indigo-500/85 dark:text-indigo-400 shrink-0`} />;
+      return <FileText className={`${sizeClass} text-indigo-500 dark:text-indigo-400 shrink-0`} />;
     case 'scheduler':
       return <Zap className={`${sizeClass} text-cyan-600 dark:text-cyan-400 shrink-0`} />;
     case 'rules':
@@ -606,6 +660,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         time: formatEventTime(latestLineTime, latestEpoch ?? undefined),
         actor: node.id,
         actorDisplay: node.id,
+        actorIsMono: true,
         actorStatus: node.status,
         badge: STATUS_CHIP[node.status],
         headline: `修改了 ${files.length} 个文件`,
@@ -659,6 +714,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       const wasSchedulerWakeup = msgIds.some((id) => schedulerWakeupMessageIds.has(id));
       const isSystemSender = SYSTEM_ACTORS.has(ev.from) || wasSchedulerWakeup;
       const fromNode = nodeMap.get(ev.from);
+      const actorInfo = formatActor(ev.from);
       const showTarget =
         Boolean(ev.to) &&
         ev.to !== 'shared/kanban/' &&
@@ -694,7 +750,8 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           sortTime,
           time,
           actor: ev.from,
-          actorDisplay: formatActor(ev.from),
+          actorDisplay: actorInfo.label,
+          actorIsMono: actorInfo.kind === 'node',
           actorStatus: fromNode?.status,
           badge: isOpen
             ? { label: '待拍板', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
@@ -720,7 +777,8 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           sortTime,
           time,
           actor: ev.from,
-          actorDisplay: formatActor(ev.from),
+          actorDisplay: actorInfo.label,
+          actorIsMono: actorInfo.kind === 'node',
           target: showTarget ? ev.to : undefined,
           badge: { label: '投递失败', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12' },
           headline: cleanMessageSummary(ev.summary),
@@ -791,7 +849,8 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           sortTime,
           time,
           actor: ev.from,
-          actorDisplay: formatActor(ev.from),
+          actorDisplay: actorInfo.label,
+          actorIsMono: actorInfo.kind === 'node',
           isHumanActor: isHumanActor(ev.from),
           target: showTarget ? ev.to : undefined,
           actorStatus: fromNode?.status,
@@ -814,8 +873,10 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         sortTime,
         time,
         actor: ev.from,
+        actorDisplay: trace.actorDisplay,
+        actorKind: trace.actorKind,
         target: showTarget ? ev.to : undefined,
-        headline: trace.headline,
+        actionText: trace.actionText,
         detailText: trace.detailText,
         details: trace.details.length > 0 ? trace.details : undefined,
       });
@@ -856,12 +917,14 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
     const flushTraces = () => {
       if (pendingTraces.length === 0) return;
+      const { actorsLabel, summaryText } = summarizeTraceGroup(pendingTraces);
       result.push({
         blockType: 'trace_group',
         id: `grp-${pendingTraces[0].id}`,
         items: pendingTraces,
         latestTime: pendingTraces[0].time,
-        summaryText: summarizeTraceGroup(pendingTraces),
+        actorsLabel,
+        summaryText,
         primaryIcon: pendingTraces[0].iconKind,
       });
       pendingTraces = [];
@@ -879,6 +942,29 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
     return result;
   }, [rawItems, filter]);
+
+  const renderTraceActorTag = (trace: TraceTimelineItem) => {
+    if (trace.actorKind === 'system') {
+      return (
+        <span className="inline-flex items-center gap-0.5 shrink-0 rounded bg-elevated px-1 py-0.5 text-[10px] leading-none font-medium text-secondary">
+          <Bot className="h-2.5 w-2.5 text-muted" />
+          <span>{trace.actorDisplay}</span>
+        </span>
+      );
+    }
+    if (trace.actorKind === 'human') {
+      return (
+        <span className="shrink-0 text-[11.5px] font-medium text-primary">
+          {trace.actorDisplay}
+        </span>
+      );
+    }
+    return (
+      <span className="shrink-0 font-mono-code text-[11px] font-medium text-primary">
+        {trace.actorDisplay}
+      </span>
+    );
+  };
 
   const renderTraceRow = (trace: TraceTimelineItem, nested: boolean) => {
     const isExpanded = Boolean(expandedItems[trace.id]);
@@ -901,25 +987,24 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               onSelectNode(jumpNode);
             }
           }}
-          className={`group flex w-full items-center justify-between gap-2 rounded-md text-left transition-colors ${
-            nested ? 'px-2 py-1' : 'px-2.5 py-1.5 bg-elevated/35 hover:bg-elevated/65'
-          } ${
-            hasDetails || jumpNode
-              ? 'hover:bg-elevated/65 cursor-pointer'
-              : 'cursor-default'
-          }`}
+          className={`group flex w-full items-center justify-between gap-2 rounded-lg text-left transition-colors ${
+            nested
+              ? 'px-2 py-1.5 hover:bg-rail'
+              : 'px-2.5 py-1.5 bg-rail hover:bg-elevated'
+          } ${hasDetails || jumpNode ? 'cursor-pointer' : 'cursor-default'}`}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {renderTraceIcon(trace.iconKind, 'h-3 w-3')}
+            {renderTraceActorTag(trace)}
             <span className="truncate text-[11.5px] text-secondary group-hover:text-primary transition-colors">
-              {trace.headline}
+              {trace.actionText}
             </span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <span className="font-mono-code text-[10px] text-muted/75">{trace.time}</span>
+            <span className="font-mono-code text-[10px] text-muted">{trace.time}</span>
             {hasDetails && (
-              <span className="text-muted/60 group-hover:text-secondary">
+              <span className="text-muted group-hover:text-secondary">
                 {isExpanded ? (
                   <ChevronDown className="h-3 w-3" />
                 ) : (
@@ -930,9 +1015,9 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           </div>
         </button>
 
-        {/* Level 3: On-demand inline detail drawer */}
+        {/* Level 3: On-demand inline detail drawer (soft tonal surface, no black border) */}
         {isExpanded && hasDetails && (
-          <div className="mt-1 mb-1.5 ml-5 rounded-lg border border-hairline bg-canvas/75 px-2.5 py-2 space-y-1.5">
+          <div className="mt-1 mb-1.5 ml-4 rounded-lg bg-rail border border-hairline px-2.5 py-2 space-y-1.5">
             {trace.details && trace.details.length > 0 && (
               <div className="space-y-1">
                 {trace.details.map((row) => (
@@ -950,7 +1035,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
             )}
 
             {trace.detailText && (
-              <p className="text-[11px] leading-relaxed text-secondary whitespace-pre-wrap break-words border-t border-hairline/70 pt-1.5 first:border-t-0 first:pt-0">
+              <p className="text-[11px] leading-relaxed text-secondary whitespace-pre-wrap break-words border-t border-hairline pt-1.5 first:border-t-0 first:pt-0">
                 {trace.detailText}
               </p>
             )}
@@ -1024,7 +1109,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2">
         {blocks.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
-            <Layers className="h-5 w-5 text-muted/40 mb-2" />
+            <Layers className="h-5 w-5 text-muted opacity-50 mb-2" />
             <span className="text-[12px] text-muted">
               {filter === 'comm'
                 ? '暂无对话或待拍板记录'
@@ -1035,7 +1120,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           </div>
         ) : (
           blocks.map((block) => {
-            // Level 2: Folded background trace group (or clean 1-line single trace)
+            // Level 2: Folded background trace group (soft tonal pill, zero black borders)
             if (block.blockType === 'trace_group') {
               if (block.items.length === 1) {
                 return renderTraceRow(block.items[0], false);
@@ -1049,12 +1134,12 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                     onClick={() => toggleGroup(block.id)}
                     className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
                       isOpen
-                        ? 'bg-elevated/75 text-primary'
-                        : 'bg-elevated/40 hover:bg-elevated/70 text-secondary'
+                        ? 'bg-elevated text-primary'
+                        : 'bg-rail hover:bg-elevated text-secondary'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span className="text-muted/75 group-hover:text-secondary shrink-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="text-muted group-hover:text-secondary shrink-0">
                         {isOpen ? (
                           <ChevronDown className="h-3 w-3" />
                         ) : (
@@ -1063,19 +1148,20 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                       </span>
                       {renderTraceIcon(block.primaryIcon, 'h-3 w-3')}
                       <span className="truncate text-[11.5px]">
-                        <span className="font-medium text-primary/85">
-                          {block.items.length} 项过程
-                        </span>
-                        <span className="mx-1 text-muted/60">·</span>
-                        <span className="text-muted group-hover:text-secondary">
-                          {block.summaryText}
-                        </span>
+                        <span className="font-medium text-primary">{block.actorsLabel}</span>
+                        <span className="mx-1 text-muted">·</span>
+                        <span className="text-secondary">{block.summaryText}</span>
                       </span>
                     </div>
 
-                    <span className="font-mono-code text-[10px] text-muted/75 shrink-0">
-                      {block.latestTime}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono-code text-[9.5px] leading-none text-muted">
+                        {block.items.length}
+                      </span>
+                      <span className="font-mono-code text-[10px] text-muted">
+                        {block.latestTime}
+                      </span>
+                    </div>
                   </button>
 
                   {isOpen && (
@@ -1087,7 +1173,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               );
             }
 
-            // Level 1: High-Signal Focus Card
+            // Level 1: High-Signal Focus Card (soft borderless/tonal surface, zero harsh black box)
             const { item } = block;
             const actorClickable = nodeMap.has(item.actor);
             const targetClickable = Boolean(item.target && nodeMap.has(item.target));
@@ -1099,12 +1185,12 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
             const cardClass =
               item.kind === 'inbox_open'
-                ? 'border-amber-500/35 border-l-2 border-l-amber-500 bg-amber-500/[0.04]'
+                ? 'bg-amber-500/[0.07] border border-amber-500/25'
                 : item.kind === 'error'
-                  ? 'border-rose-500/35 border-l-2 border-l-rose-500 bg-rose-500/[0.04]'
+                  ? 'bg-rose-500/[0.06] border border-rose-500/25'
                   : item.kind === 'inbox_closed'
-                    ? 'border-hairline/80 bg-canvas/30 opacity-85 hover:opacity-100'
-                    : 'border-hairline bg-canvas/55 hover:bg-canvas/85';
+                    ? 'bg-rail hover:bg-elevated'
+                    : 'bg-rail hover:bg-elevated';
 
             return (
               <div
@@ -1112,7 +1198,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                 onClick={() => {
                   if (hasMore) toggleItem(item.id);
                 }}
-                className={`rounded-xl border px-3 py-2.5 transition-colors ${cardClass} ${
+                className={`rounded-xl px-3 py-2.5 transition-colors ${cardClass} ${
                   hasMore ? 'cursor-pointer' : ''
                 }`}
               >
@@ -1128,21 +1214,25 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                           e.stopPropagation();
                           onSelectNode(item.actor);
                         }}
-                        className={`truncate font-mono-code text-[12px] font-semibold hover:text-accent transition-colors cursor-pointer ${
-                          isActiveContext ? 'text-primary' : 'text-primary/90'
-                        }`}
+                        className={`truncate text-[12px] font-semibold hover:text-accent transition-colors cursor-pointer ${
+                          item.actorIsMono ? 'font-mono-code' : ''
+                        } ${isActiveContext ? 'text-primary' : 'text-primary'}`}
                       >
                         {item.actorDisplay}
                       </button>
                     ) : (
-                      <span className="truncate text-[12px] font-semibold text-primary">
+                      <span
+                        className={`truncate text-[12px] font-semibold text-primary ${
+                          item.actorIsMono ? 'font-mono-code' : ''
+                        }`}
+                      >
                         {item.actorDisplay}
                       </span>
                     )}
 
                     {item.target && (
                       <>
-                        <ArrowRight className="h-3 w-3 text-muted/70 shrink-0" />
+                        <ArrowRight className="h-3 w-3 text-muted shrink-0" />
                         {targetClickable ? (
                           <button
                             type="button"
@@ -1172,9 +1262,9 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    <span className="font-mono-code text-[10.5px] text-muted/80">{item.time}</span>
+                    <span className="font-mono-code text-[10.5px] text-muted">{item.time}</span>
                     {hasMore && (
-                      <span className="text-muted/60">
+                      <span className="text-muted">
                         {isExpanded ? (
                           <ChevronDown className="h-3 w-3" />
                         ) : (
@@ -1190,7 +1280,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                   <div className="flex items-baseline justify-between gap-2">
                     <p
                       className={`text-[12.5px] leading-relaxed break-words ${
-                        item.kind === 'inbox_closed' ? 'text-secondary' : 'text-primary/90'
+                        item.kind === 'inbox_closed' ? 'text-secondary' : 'text-primary'
                       } ${isExpanded ? '' : 'line-clamp-2'}`}
                     >
                       {item.headline}
@@ -1210,7 +1300,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
                   {/* Level 3: Expanded message body / metadata */}
                   {isExpanded && hasMore && (
-                    <div className="mt-2 space-y-1.5 border-t border-hairline/70 pt-2">
+                    <div className="mt-2 space-y-1.5 rounded-lg bg-surface border border-hairline px-2.5 py-2">
                       {item.fullBody && (
                         <p className="text-[12px] leading-relaxed text-secondary whitespace-pre-wrap break-words">
                           {item.fullBody}
@@ -1246,9 +1336,9 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                             onJumpToDiff(item.diffNodeId!);
                           }}
                           title={`查看 ${f.name} 改动 (+${f.additions} -${f.deletions})`}
-                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 py-0.5 font-mono-code text-[11px] text-secondary hover:border-accent hover:text-primary transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-md bg-surface border border-hairline px-1.5 py-0.5 font-mono-code text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer"
                         >
-                          <Sparkles className="h-2.5 w-2.5 text-muted" />
+                          <FileDiff className="h-2.5 w-2.5 text-muted" />
                           <span className="truncate max-w-[140px]">{f.name}</span>
                         </button>
                       ))}
