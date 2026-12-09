@@ -8,6 +8,7 @@ import {
   FileJson,
   GitBranch,
   Check,
+  Copy,
   FileDiff,
   Eye,
   Keyboard,
@@ -24,6 +25,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { HarnessClient, MuhoNode, ThemeId } from '../types/muho';
+import { daemonApi } from '../api/daemonClient';
 import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
 import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
 
@@ -107,6 +109,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [input, setInput] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
   const [copiedCoord, setCopiedCoord] = useState(false);
+  const [copiedSessionState, setCopiedSessionState] = useState<'idle' | 'probing' | 'copied' | 'missing'>('idle');
+  const [discoveredSessionId, setDiscoveredSessionId] = useState<string | null>(null);
   const [observeOnly, setObserveOnly] = useState(!liveMode);
   const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
   const [liveTail, setLiveTail] = useState(false);
@@ -117,9 +121,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const xtermRef = useRef<XtermCanvasHandle>(null);
 
   const isTerminal = node.agent === null;
-  const hasRealSession = Boolean(
-    node.agent?.sessionId && node.agent.sessionId !== 'pending',
-  );
+  const effectiveSessionId =
+    node.agent?.sessionId && node.agent.sessionId !== 'pending'
+      ? node.agent.sessionId
+      : discoveredSessionId;
+  const hasRealSession = Boolean(effectiveSessionId);
   const isDisconnected =
     node.status === 'disconnected' || node.reconcileState === 'stopped' || node.reconcileState === 'missing';
   const isOffline = node.reconcileState === 'machine_offline';
@@ -136,11 +142,68 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setInput('');
     setDeliveryMode('aware');
     setCopiedCoord(false);
+    setCopiedSessionState('idle');
+    setDiscoveredSessionId(null);
     setObserveOnly(!liveMode);
     setLiveTail(false);
     setShowMeta(false);
     setShowMoreMenu(false);
   }, [node.id, liveMode]);
+
+  useEffect(() => {
+    if (node.agent?.sessionId && node.agent.sessionId !== 'pending') {
+      setDiscoveredSessionId(null);
+    }
+  }, [node.agent?.sessionId]);
+
+  const writeClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below for restricted WebView clipboard contexts
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopySessionId = async () => {
+    if (!node.agent) return;
+    let sid = effectiveSessionId;
+    if (!sid && liveMode) {
+      setCopiedSessionState('probing');
+      try {
+        sid = await daemonApi.getNodeSessionId(missionId, node.id);
+        if (sid) setDiscoveredSessionId(sid);
+      } catch {
+        sid = null;
+      }
+    }
+    if (!sid) {
+      setCopiedSessionState('missing');
+      window.setTimeout(() => setCopiedSessionState('idle'), 1800);
+      return;
+    }
+    const ok = await writeClipboard(sid);
+    setCopiedSessionState(ok ? 'copied' : 'missing');
+    window.setTimeout(() => {
+      setCopiedSessionState('idle');
+      setShowMoreMenu(false);
+    }, 900);
+  };
 
   useEffect(() => {
     if (!showMoreMenu) return;
@@ -393,16 +456,47 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     派生子节点
                   </button>
                   {node.agent && (
-                    <button
-                      onClick={() => {
-                        setShowMoreMenu(false);
-                        onOpenSessionMirror();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
-                    >
-                      <FileJson className="h-3.5 w-3.5 text-violet-500" />
-                      sessions/*.jsonl 镜像
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={copiedSessionState === 'probing'}
+                        onClick={() => void handleCopySessionId()}
+                        title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制 Session ID'}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-60 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          {copiedSessionState === 'copied' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {copiedSessionState === 'probing'
+                              ? '正在探测 Session ID…'
+                              : copiedSessionState === 'copied'
+                                ? '已复制 Session ID'
+                                : copiedSessionState === 'missing'
+                                  ? '暂未生成 Session ID'
+                                  : '复制 Session ID'}
+                          </span>
+                        </span>
+                        {effectiveSessionId && copiedSessionState === 'idle' && (
+                          <span className="font-mono-code text-[10px] text-muted truncate max-w-[74px]">
+                            {effectiveSessionId}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          onOpenSessionMirror();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                      >
+                        <FileJson className="h-3.5 w-3.5 text-violet-500" />
+                        sessions/*.jsonl 镜像
+                      </button>
+                    </>
                   )}
                   {!liveMode && !isTerminal && node.status === 'working' && !isOffline && (
                     <button
@@ -524,9 +618,29 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               {node.agent && (
                 <>
                   <span className="text-muted">session</span>
-                  <span className="text-secondary">
-                    {node.agent.client} · {node.agent.sessionId}
-                    {node.agent.config?.model ? ` · ${node.agent.config.model}` : ''}
+                  <span className="inline-flex items-center gap-1.5 text-secondary min-w-0">
+                    <span className="truncate">
+                      {node.agent.client} · {effectiveSessionId ?? node.agent.sessionId}
+                      {node.agent.config?.model ? ` · ${node.agent.config.model}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySessionId()}
+                      title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制 Session ID'}
+                      className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer shrink-0"
+                    >
+                      {copiedSessionState === 'copied' ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-500" />
+                          <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>复制</span>
+                        </>
+                      )}
+                    </button>
                   </span>
                 </>
               )}

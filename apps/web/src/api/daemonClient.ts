@@ -380,7 +380,16 @@ function formatAuditSummary(
     case 'inbox.created':
       return title ? `待拍板：${title}` : '新增待确认事项';
     case 'inbox.resolved':
+      if (payload.silent) {
+        return '已将 Inbox 事项标为已读';
+      }
       return payload.reply ? `已拍板：${String(payload.reply)}` : '已处理待确认事项';
+    case 'inbox.resolved_all':
+      return `已一键标为已读（${Number(payload.updatedCount ?? 0)} 条）`;
+    case 'inbox.deleted':
+      return title ? `删除了 Inbox 事项：${title}` : '删除了 Inbox 事项';
+    case 'inbox.cleared':
+      return `清空了 ${payload.scope === 'all' ? '全部' : '已处理'} Inbox（${Number(payload.deletedCount ?? 0)} 条）`;
     case 'reconcile.applied': {
       const count = Array.isArray(payload.applied)
         ? payload.applied.length
@@ -534,14 +543,20 @@ export function mapDaemonSnapshotToMission(
   const inboxItems: InboxItem[] = snap.inbox.map((it) => {
     const targetNodeId = it.nodeId ?? snap.nodes[0]?.id ?? 'mission';
     const offlineMachine = it.kind === 'machine_offline' ? nodeMachineById.get(targetNodeId) : undefined;
+    const normalizedKind: InboxItem['kind'] =
+      it.kind === 'machine_offline' ||
+      it.kind === 'drift' ||
+      it.kind === 'blocked_dialog' ||
+      it.kind === 'error'
+        ? it.kind
+        : 'need_human';
     return {
       id: it.id,
       nodeId: targetNodeId,
-      kind:
-        it.kind === 'machine_offline' || it.kind === 'drift' ? it.kind : 'need_human',
+      kind: normalizedKind,
       title: it.title,
       summary: it.summary || it.question,
-      detail: it.question || it.summary,
+      detail: it.question && it.question !== it.summary ? it.question : '',
       severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
       timestamp: fmtClock(it.createdAt),
       resolved: it.status === 'resolved',
@@ -564,14 +579,16 @@ export function mapDaemonSnapshotToMission(
                 primary: idx === 0,
                 replyText: opt,
               }))
-            : [
-                {
-                  id: 'approve',
-                  label: '确认继续',
-                  primary: true,
-                  replyText: '已确认，请继续执行。',
-                },
-              ],
+            : it.kind === 'error'
+              ? []
+              : [
+                  {
+                    id: 'approve',
+                    label: '确认继续',
+                    primary: true,
+                    replyText: '已确认，请继续执行。',
+                  },
+                ],
     };
   });
 
@@ -906,6 +923,14 @@ export const daemonApi = {
     }));
   },
 
+  async getNodeSessionId(missionId: string, nodeId: string): Promise<string | null> {
+    const resp = await daemonFetch<{ sessionId?: string | null }>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/session?tail=1`,
+    );
+    const sid = resp.sessionId?.trim();
+    return sid && sid !== 'pending' ? sid : null;
+  },
+
   upsertKanbanCard(
     missionId: string,
     card: {
@@ -1233,6 +1258,41 @@ export const daemonApi = {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/inbox/${encodeURIComponent(itemId)}/resolve`,
       { method: 'POST', body: JSON.stringify({ reply }) },
+    );
+  },
+
+  dismissInboxItem(
+    missionId: string,
+    itemId: string,
+    note = '已读',
+  ): Promise<{ item: unknown }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/inbox/${encodeURIComponent(itemId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ dismiss: true, resolution: note }) },
+    );
+  },
+
+  markAllInboxRead(missionId: string): Promise<{ ok: boolean; updatedCount: number }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/inbox/read-all`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  deleteInboxItem(missionId: string, itemId: string): Promise<{ ok: boolean; itemId: string }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/inbox/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  clearInbox(
+    missionId: string,
+    scope: 'resolved' | 'all' = 'resolved',
+  ): Promise<{ ok: boolean; scope: 'resolved' | 'all'; deletedCount: number }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/inbox?scope=${encodeURIComponent(scope)}`,
+      { method: 'DELETE' },
     );
   },
 
