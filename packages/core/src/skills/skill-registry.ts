@@ -862,6 +862,12 @@ export class SkillRegistry {
       content = `${header}${content}`;
     }
 
+    if (Buffer.byteLength(content, 'utf8') > MAX_SKILL_BYTES) {
+      throw new Error(
+        `Skill content exceeds maximum size limit (${Math.round(MAX_SKILL_BYTES / 1024 / 1024)} MB)`,
+      );
+    }
+
     const targetDir = this.skillDir(id);
     mkdirSync(targetDir, { recursive: true });
     writeAtomicFile(join(targetDir, 'SKILL.md'), content);

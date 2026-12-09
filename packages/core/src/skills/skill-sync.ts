@@ -119,6 +119,7 @@ function createSkillTarGz(skillDir: string): Uint8Array {
         tarPath,
         '--exclude=.git',
         '--exclude=.DS_Store',
+        '--exclude=._*',
         '--exclude=.muho-meta.json',
         '-C',
         skillDir,
@@ -127,6 +128,10 @@ function createSkillTarGz(skillDir: string): Uint8Array {
       {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 60_000,
+        env: {
+          ...process.env,
+          COPYFILE_DISABLE: '1',
+        },
       },
     );
     return new Uint8Array(readFileSync(tarPath));
@@ -227,10 +232,18 @@ function buildRemoteExtractScript(): string {
     'try:',
     '  with tarfile.open(tar_path, "r:gz") as tf:',
     '    for m in tf.getmembers():',
-    '      name = m.name.lstrip("./")',
+    '      raw_name = m.name',
+    '      if os.path.isabs(raw_name):',
+    '        raise RuntimeError(f"Unsafe tar path: {raw_name}")',
+    '      name = raw_name',
+    '      while name.startswith("./"):',
+    '        name = name[2:]',
     '      if not name or name == ".": continue',
-    '      if os.path.isabs(m.name) or ".." in m.name.split("/"):',
-    '        raise RuntimeError(f"Unsafe tar path: {m.name}")',
+    '      parts = [p for p in name.split("/") if p]',
+    '      if ".." in parts:',
+    '        raise RuntimeError(f"Unsafe tar path: {raw_name}")',
+    '      if any(p.startswith("._") or p == ".DS_Store" for p in parts):',
+    '        continue',
     '      target_path = os.path.realpath(os.path.join(staging_real, name))',
     '      if target_path != staging_real and not target_path.startswith(staging_real + os.sep):',
     '        raise RuntimeError(f"Tar path escapes root: {m.name}")',
@@ -939,7 +952,7 @@ export class SkillSyncService {
       const remoteHash = enabled
         ? transferredSkills.includes(skill.id)
           ? skill.tree_hash
-          : (prev?.remote_tree_hash ?? skill.tree_hash)
+          : (prev?.remote_tree_hash ?? null)
         : null;
       const harnesses = skillLinks[skill.id] ?? prev?.harnesses ?? [];
       return summarizeHarnessStates(
@@ -947,7 +960,7 @@ export class SkillSyncService {
         machine,
         remoteHash,
         harnesses,
-        wasSkipped ? (prev?.synced_at ?? now) : now,
+        wasSkipped ? (prev?.synced_at ?? null) : now,
       );
     });
 

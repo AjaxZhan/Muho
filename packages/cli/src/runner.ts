@@ -528,14 +528,14 @@ Run \`muho kanban upsert --help\` for all scheduling & acceptance flags.
   muho models rm <id>
 `;
   }
-  if (cmd === 'machine') {
+  if (cmd === 'machine' && !isNodeMode) {
     return `Usage:
   muho machine ls [--refresh] [--json]
 
 Lists all hc machines (hub + remotes), online state, detected Harnesses, active Muho nodes, and global Skill sync health (Operator-only).
 `;
   }
-  if (cmd === 'skill') {
+  if (cmd === 'skill' && !isNodeMode) {
     return `Usage:
   muho skill ls [--refresh] [--json]
   muho skill add <git-url-or-local-path> [--subpath <dir>] [--ref <branch>] [--name <id>] [--overwrite] [--no-sync]

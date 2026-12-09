@@ -69,12 +69,12 @@ muho models add <id> --client codex|claude|agy|pi --model <model_name> --effort 
 muho models rm <id>
 
 # 顶层设备管理与全局 Skill 精选同步（ADR-0009）
-muho machine ls                                  # 查看所有 hc 设备在线态、已安装 Harness 与 Skill 同步摘要
-muho skill ls                                    # 列出托管全局 Skill 与各设备同步状态
-muho skill add <git-url-or-local-path> [--subpath <dir>] [--name <id>] [--no-sync]
+muho machine ls [--refresh]                      # 查看所有 hc 设备在线态、已安装 Harness 与 Skill 同步摘要
+muho skill ls [--refresh]                        # 列出托管全局 Skill 与各设备同步状态
+muho skill add <git-url-or-local-path> [--subpath <dir>] [--ref <branch>] [--name <id>] [--overwrite] [--no-sync]
 muho skill update [skill_id] [--no-sync]         # 从上游 Git 拉取更新并增量重推
 muho skill sync [--machine <m>] [--skill <id>] [--force]
-muho skill rm <skill_id>                         # 移除托管 Skill 并安全清理各设备缓存与软链接
+muho skill rm <skill_id> [--no-sync]             # 移除托管 Skill 并安全清理各设备缓存与软链接
 
 # 会话级归档与多 Harness 恢复（ADR-0008）
 muho node archive <node_id> [-m <id>] [--title <title>] [--summary <text>] [--tag <t>]... [--drop-worktree]

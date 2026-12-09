@@ -60,6 +60,10 @@ function createFakeGitSkillRepo(): string {
     '# Style guide\n',
   );
   writeFileSync(join(repoDir, 'skills', 'diagram-design', 'scripts', 'render.py'), 'print("ok")\n');
+  // Include real dotfiles & dotdirs to verify Stage 1 tar extraction preserves leading dots cleanly
+  mkdirSync(join(repoDir, 'skills', 'diagram-design', '.sub'), { recursive: true });
+  writeFileSync(join(repoDir, 'skills', 'diagram-design', '.gitignore'), '*.tmp\n');
+  writeFileSync(join(repoDir, 'skills', 'diagram-design', '.sub', 'cfg.txt'), 'ok=1\n');
 
   const gitEnv = {
     ...process.env,
@@ -158,7 +162,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
     expect(inspected.skills).toHaveLength(1);
     expect(inspected.skills[0].id).toBe('diagram-design');
     expect(inspected.skills[0].subpath).toBe('skills/diagram-design');
-    expect(inspected.skills[0].file_count).toBe(4);
+    expect(inspected.skills[0].file_count).toBe(6);
     expect(inspected.skills[0].already_managed).toBe(false);
 
     // Import extracts ONLY skills/diagram-design (no ci/, no root README.md, no .git)
@@ -166,7 +170,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
     expect(imported.id).toBe('diagram-design');
     expect(imported.source.type).toBe('git');
     expect(imported.source.subpath).toBe('skills/diagram-design');
-    expect(imported.file_count).toBe(4);
+    expect(imported.file_count).toBe(6);
     expect(existsSync(join(muhoHome, 'skills', 'diagram-design', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(muhoHome, 'skills', 'diagram-design', 'assets', 'example.html'))).toBe(
       true,
@@ -316,10 +320,16 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
     expect(first.transferred_skills.sort()).toEqual(['diagram-design', 'muho']);
     expect(remoteSpy.getFileWriteCount()).toBe(2);
 
-    // Remote cache and harness symlinks exist
-    expect(
-      existsSync(join(remoteHome, '.muho', 'skills', 'diagram-design', 'assets', 'example.html')),
-    ).toBe(true);
+    // Remote cache preserves dotfiles AND matches Hub tree_hash byte-for-byte (no macOS ._* pollution)
+    const remoteSkillDir = join(remoteHome, '.muho', 'skills', 'diagram-design');
+    expect(existsSync(join(remoteSkillDir, 'assets', 'example.html'))).toBe(true);
+    expect(existsSync(join(remoteSkillDir, '.gitignore'))).toBe(true);
+    expect(existsSync(join(remoteSkillDir, '.sub', 'cfg.txt'))).toBe(true);
+    expect(existsSync(join(remoteSkillDir, 'gitignore'))).toBe(false);
+    const hubStats = computeSkillDirStats(registry.skillDir('diagram-design'));
+    const remoteStats = computeSkillDirStats(remoteSkillDir);
+    expect(remoteStats.fileCount).toBe(hubStats.fileCount);
+    expect(remoteStats.treeHash).toBe(hubStats.treeHash);
     expect(
       lstatSync(join(remoteHome, '.agents', 'skills', 'diagram-design')).isSymbolicLink(),
     ).toBe(true);
@@ -400,7 +410,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
       };
       expect(inspectJson.skills[0].id).toBe('diagram-design');
 
-      // 2. Import & auto-sync across online machines
+      // 2. Import & auto-sync only `diagram-design` across online machines
       const importRes = await fetch(`${info.url}/api/ui/skills/import`, {
         method: 'POST',
         headers: authHeaders,
@@ -412,7 +422,39 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
       });
       expect(importRes.status).toBe(201);
 
-      // 2b. Sync all enabled skills onto gpu1.tailnet (including builtin `muho`)
+      // Partial sync must NOT fabricate remote_tree_hash for unsynced `muho` in cache!
+      const cachedMachinesRes = await fetch(`${info.url}/api/ui/machines`, {
+        headers: authHeaders,
+      });
+      expect(cachedMachinesRes.status).toBe(200);
+      const cachedJson = (await cachedMachinesRes.json()) as {
+        machines: Array<{
+          name: string;
+          skill_states: Array<{
+            skill_id: string;
+            status: string;
+            remote_tree_hash: string | null;
+          }>;
+        }>;
+      };
+      const gpu1CachedMuho = cachedJson.machines
+        .find((m) => m.name === 'gpu1.tailnet')
+        ?.skill_states.find((s) => s.skill_id === 'muho');
+      expect(gpu1CachedMuho?.remote_tree_hash).toBeNull();
+      expect(gpu1CachedMuho?.status).toBe('missing');
+
+      // 2b. Editing built-in global skill via Settings syncs online remotes too
+      const putGlobalSkill = await fetch(`${info.url}/api/ui/global/skill`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          content: '---\nname: muho\ndescription: Updated built-in\n---\n# Muho v2\n',
+        }),
+      });
+      expect(putGlobalSkill.status).toBe(200);
+      expect(existsSync(join(remoteHome, '.muho', 'skills', 'muho', 'SKILL.md'))).toBe(true);
+
+      // 2c. Sync all enabled skills onto gpu1.tailnet
       const syncGpu1Res = await fetch(`${info.url}/api/ui/machines/gpu1.tailnet/sync-skills`, {
         method: 'POST',
         headers: authHeaders,

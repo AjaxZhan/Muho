@@ -38,7 +38,7 @@ export interface HarnessAdapter {
    - 按 `node.agent.config` 注入 `-c model=...`、`-c model_reasoning_effort=...`。
 3. **无损规则与 Skill 同步（不污染业务仓库）**：
    - 将 `.muho/AGENTS.md` + `missions/<id>/AGENTS.md` + 极简节点身份头拼接，经 `-c developer_instructions=<toml_str>` 注入（跨上下文压缩留存）。
-   - 利用 `hc file.write` 按 SHA-256 差量同步：全局 `muho` Skill 至 `~/.agents/skills/muho/`，Mission 专属 Skill 至目标工作区 `.agents/skills/` 并登记 `.git/info/exclude`。
+   - 统一通过 `SkillSyncService`（ADR-0009，见下文 §5）按 `tree_hash` 两段式差量同步全局精选 Skill（含内置 `muho`）至远端 `~/.muho/skills/<id>/` 并软链至 `~/.agents/skills/<id>` 与各已安装 Harness 目录（兼容降级为单文件 `SKILL.md` 同步）。
 4. **门控 Hooks 与确定性 `session_id` 捕获**：
    - 非破坏式合并至 `~/.codex/hooks.json`（保留用户已有第三方 Hook），全量以 `[ -n "${MUHO_NODE_TOKEN-}" ]` 门控，受管启动带 `--dangerously-bypass-hook-trust`。
    - **`SessionStart` Hook** 读取 stdin JSON 的 `session_id` + `transcript_path` 通过薄客户端回传 Daemon，实现 100% 确定性 1:1 绑定；降级兜底查询 `~/.codex/state_5.sqlite` `threads` 表（**绝不用无 `cwd` 的 `session_index.jsonl`**）。

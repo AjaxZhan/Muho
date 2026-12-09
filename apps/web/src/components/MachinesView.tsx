@@ -185,6 +185,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingMachine, setSyncingMachine] = useState<string | null>(null);
   const [updatingSkillId, setUpdatingSkillId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Skill list filters
   const [skillQuery, setSkillQuery] = useState('');
@@ -1035,16 +1036,37 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                           详情
                         </button>
 
-                        {!sk.builtin && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteSkill(sk)}
-                            title="移除托管 Skill（仅清理托管副本与软链接）"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                        {!sk.builtin &&
+                          (confirmDeleteId === sk.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  void handleDeleteSkill(sk);
+                                }}
+                                className="h-7 rounded-md bg-rose-600 px-2 text-[11.5px] font-medium text-white hover:bg-rose-700 cursor-pointer"
+                              >
+                                确认移除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="h-7 rounded-md border border-hairline px-2 text-[11.5px] text-muted hover:text-primary cursor-pointer"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(sk.id)}
+                              title="移除托管 Skill（仅清理托管副本与软链接）"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          ))}
                       </div>
                     </div>
                   );

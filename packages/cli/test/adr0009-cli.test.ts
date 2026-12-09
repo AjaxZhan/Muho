@@ -115,10 +115,15 @@ describe('@muho/cli ADR-0009 commands: machine ls & skill ls/add/sync/rm', () =>
       const nodeSkill = createTestIo({ cwd: muhoHome, env: nodeEnv });
       expect(await runCli(['skill', 'ls'], nodeSkill.io)).toBe(4);
 
-      // 7. Subcommand --help works cleanly
+      // 7. Subcommand --help works in Operator mode and hides Operator usage in Managed Node mode
       const helpSkill = createTestIo({ cwd: muhoHome, env: opEnv, isTty: true });
       expect(await runCli(['skill', '--help'], helpSkill.io)).toBe(0);
       expect(helpSkill.getStdout()).toContain('muho skill add');
+
+      const nodeHelpSkill = createTestIo({ cwd: muhoHome, env: nodeEnv, isTty: true });
+      expect(await runCli(['skill', '--help'], nodeHelpSkill.io)).toBe(0);
+      expect(nodeHelpSkill.getStdout()).not.toContain('muho skill add');
+      expect(nodeHelpSkill.getStdout()).toContain('Managed Node CLI');
     } finally {
       await daemon.stop();
     }

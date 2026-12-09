@@ -169,6 +169,7 @@ export class MuhoDaemon {
   private readonly webDistDir?: string;
   private readonly enableBackgroundLoops: boolean;
   private readonly syncHerdrApp: boolean;
+  private readonly localHomeDir?: string;
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
@@ -200,6 +201,7 @@ export class MuhoDaemon {
     this.maxTreeDepth = options.maxTreeDepth ?? 4;
     this.enableBackgroundLoops = options.enableBackgroundLoops ?? true;
     this.syncHerdrApp = options.syncHerdrApp ?? false;
+    this.localHomeDir = options.localHomeDir;
 
     const initialPort = options.port ?? 3721;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
@@ -1863,7 +1865,7 @@ export class MuhoDaemon {
         const body = (await c.req.json()) as { content?: string };
         const hash = this.store.writeGlobalSkillMd(body.content ?? '');
         this.skillRegistry.ensureBuiltinSkill();
-        await this.skillSync.syncMachine('local');
+        await this.skillSync.syncAllOnlineMachines({ skillIds: ['muho'] });
         return c.json({ ok: true, sha256: hash });
       });
 
@@ -1927,6 +1929,7 @@ export class MuhoDaemon {
       app.get(`${prefix}/skills/local-candidates`, (c) => {
         const extraDir = c.req.query('dir');
         const candidates = this.skillRegistry.scanLocalCandidates({
+          ...(this.localHomeDir ? { homeDir: this.localHomeDir } : {}),
           ...(extraDir ? { extraDirs: [extraDir] } : {}),
         });
         return c.json({ candidates });
