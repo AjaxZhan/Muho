@@ -4,20 +4,20 @@ import {
   Search,
   X,
   Cpu,
-  Bot,
   SlidersHorizontal,
   Palette,
-  Server,
-  FolderCog,
   Archive,
   FileCode2,
   Plus,
   Pencil,
   Trash2,
   RefreshCw,
-  CheckCircle2,
   Save,
   RotateCcw,
+  Check,
+  Copy,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -26,84 +26,63 @@ import {
   Mission,
   ThemeId,
 } from '../types/muho';
-import { daemonApi, DaemonMachineInfo } from '../api/daemonClient';
-import { ThemePicker } from './ThemePicker';
+import { daemonApi } from '../api/daemonClient';
+import { THEMES } from './ThemePicker';
 
 export type SettingsSectionId =
   | 'models'
-  | 'harnesses'
   | 'scheduler'
-  | 'appearance'
-  | 'machines'
-  | 'storage'
+  | 'skills'
   | 'archives'
-  | 'skills';
+  | 'appearance';
+
+type SettingsGroup = 'Dispatch' | 'Agent' | '通用';
 
 interface SettingsNavItem {
   id: SettingsSectionId;
-  group: 'AI 能力' | '通用设置' | '工作流程';
+  group: SettingsGroup;
   label: string;
   keywords: string;
   icon: React.ReactNode;
-  badge?: string;
 }
+
+const GROUPS: SettingsGroup[] = ['Dispatch', 'Agent', '通用'];
 
 const NAV_ITEMS: SettingsNavItem[] = [
   {
     id: 'models',
-    group: 'AI 能力',
-    label: '模型目录',
-    keywords: 'model effort provider codex claude agy pi opencode kimi 模型 描述',
+    group: 'Dispatch',
+    label: '模型管理',
+    keywords: 'dispatch model effort provider codex claude agy pi opencode kimi 模型 档位',
     icon: <Cpu className="h-4 w-4" />,
   },
   {
-    id: 'harnesses',
-    group: 'AI 能力',
-    label: '代理与 Harness',
-    keywords: 'codex claude agy pi opencode kimi cli resume hooks 代理',
-    icon: <Bot className="h-4 w-4" />,
-  },
-  {
     id: 'scheduler',
-    group: 'AI 能力',
-    label: '调度与自愈',
-    keywords: 'scheduler dispatcher recovery auto resume 断网 休眠 并发',
+    group: 'Dispatch',
+    label: '调度策略',
+    keywords: 'dispatch scheduler recovery auto resume 调度 自愈 断网 休眠 并发 返工',
     icon: <SlidersHorizontal className="h-4 w-4" />,
   },
   {
-    id: 'appearance',
-    group: '通用设置',
-    label: '外观与主题',
-    keywords: 'theme dark light appearance 主题 外观',
-    icon: <Palette className="h-4 w-4" />,
-  },
-  {
-    id: 'machines',
-    group: '通用设置',
-    label: '机器与跨机隧道',
-    keywords: 'hc machine ssh tunnel tailnet 机器 隧道',
-    icon: <Server className="h-4 w-4" />,
-  },
-  {
-    id: 'storage',
-    group: '通用设置',
-    label: '工作区与清理',
-    keywords: 'muho home trash worktree ephemeral 存储 清理',
-    icon: <FolderCog className="h-4 w-4" />,
+    id: 'skills',
+    group: 'Agent',
+    label: '规则与 Skill',
+    keywords: 'agent skill agents.md kanban spec 规则 准则 规范',
+    icon: <FileCode2 className="h-4 w-4" />,
   },
   {
     id: 'archives',
-    group: '工作流程',
-    label: '会话归档搜索',
-    keywords: 'archive session restore resume 归档 会话 搜索',
+    group: 'Agent',
+    label: '会话归档',
+    keywords: 'agent archive session restore resume 归档 会话 恢复 搜索',
     icon: <Archive className="h-4 w-4" />,
   },
   {
-    id: 'skills',
-    group: '工作流程',
-    label: '全局 Skill 与规则',
-    keywords: 'skill agents.md kanban spec 规则 规范',
-    icon: <FileCode2 className="h-4 w-4" />,
+    id: 'appearance',
+    group: '通用',
+    label: '外观',
+    keywords: 'theme dark light appearance 主题 外观 明暗',
+    icon: <Palette className="h-4 w-4" />,
   },
 ];
 
@@ -158,27 +137,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [navSearch, setNavSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // Global Model Catalog state
+  // Dispatch Model Catalog state
   const [models, setModels] = useState<GlobalModelProfile[]>(DEFAULT_DEMO_MODELS);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [showAddModel, setShowAddModel] = useState(false);
-  const [newModelId, setNewModelId] = useState('');
-  const [newModelClient, setNewModelClient] = useState<HarnessClient>('codex');
-  const [newModelName, setNewModelName] = useState('');
-  const [newModelEffort, setNewModelEffort] = useState<'low' | 'medium' | 'high'>('medium');
-  const [newModelDesc, setNewModelDesc] = useState('');
+  const [showModelForm, setShowModelForm] = useState(false);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [modelIdDraft, setModelIdDraft] = useState('');
+  const [modelClientDraft, setModelClientDraft] = useState<HarnessClient>('codex');
+  const [modelNameDraft, setModelNameDraft] = useState('');
+  const [modelEffortDraft, setModelEffortDraft] = useState<'low' | 'medium' | 'high'>('medium');
+  const [modelDescDraft, setModelDescDraft] = useState('');
 
-  // Harnesses & Machines state
-  const [harnesses, setHarnesses] = useState<
-    Array<{
-      client: HarnessClient;
-      resumeSyntax: string;
-      capabilities: Record<string, boolean>;
-      providerMode: string;
-    }>
-  >([]);
-  const [machines, setMachines] = useState<DaemonMachineInfo[]>([]);
+  // Control-plane path shown quietly in sidebar footer
   const [muhoHome, setMuhoHome] = useState('~/.muho');
+  const [copiedHome, setCopiedHome] = useState(false);
 
   // Global AGENTS.md & SKILL.md
   const [globalAgentsMd, setGlobalAgentsMd] = useState('');
@@ -224,9 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.getGlobalSkill(),
       ]);
       setModels(mRes.models);
-      setHarnesses(hRes.harnesses);
-      setMachines(hRes.machines);
-      setMuhoHome(hRes.muhoHome);
+      if (hRes.muhoHome) setMuhoHome(hRes.muhoHome);
       setGlobalAgentsMd(agRes.content);
       setGlobalSkillMd(skRes.content);
     } catch {
@@ -273,24 +243,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   }, [navSearch]);
 
-  const groups: Array<'AI 能力' | '通用设置' | '工作流程'> = ['AI 能力', '通用设置', '工作流程'];
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
-  const handleAddModel = async (e: React.FormEvent) => {
+  const resetModelForm = () => {
+    setEditingModelId(null);
+    setModelIdDraft('');
+    setModelClientDraft('codex');
+    setModelNameDraft('');
+    setModelEffortDraft('medium');
+    setModelDescDraft('');
+    setShowModelForm(false);
+  };
+
+  const openCreateModelForm = () => {
+    setEditingModelId(null);
+    setModelIdDraft('');
+    setModelClientDraft('codex');
+    setModelNameDraft('');
+    setModelEffortDraft('medium');
+    setModelDescDraft('');
+    setShowModelForm(true);
+  };
+
+  const openEditModelForm = (m: GlobalModelProfile) => {
+    setEditingModelId(m.id);
+    setModelIdDraft(m.id);
+    setModelClientDraft(m.client);
+    setModelNameDraft(m.model_name);
+    setModelEffortDraft(m.effort);
+    setModelDescDraft(m.description);
+    setShowModelForm(true);
+  };
+
+  const handleSaveModel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newModelId.trim() || !newModelName.trim()) return;
+    if (!modelIdDraft.trim() || !modelNameDraft.trim()) return;
     const profile: GlobalModelProfile = {
-      id: newModelId.trim(),
-      client: newModelClient,
-      model_name: newModelName.trim(),
-      effort: newModelEffort,
-      description: newModelDesc.trim(),
+      id: modelIdDraft.trim(),
+      client: modelClientDraft,
+      model_name: modelNameDraft.trim(),
+      effort: modelEffortDraft,
+      description: modelDescDraft.trim(),
     };
     if (daemonConnected) {
       try {
         const res = await daemonApi.upsertModel(profile);
         setModels(res.models);
-        onNotify?.('已保存模型配置', `${profile.client}/${profile.model_name} [${profile.effort}]`, 'success');
+        onNotify?.(
+          editingModelId ? '已更新模型配置' : '已保存模型配置',
+          `${profile.client}/${profile.model_name} [${profile.effort}]`,
+          'success',
+        );
       } catch (err) {
         onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
         return;
@@ -298,10 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } else {
       setModels((prev) => [...prev.filter((m) => m.id !== profile.id), profile]);
     }
-    setNewModelId('');
-    setNewModelName('');
-    setNewModelDesc('');
-    setShowAddModel(false);
+    resetModelForm();
   };
 
   const handleDeleteModel = async (id: string) => {
@@ -316,6 +316,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } else {
       setModels((prev) => prev.filter((m) => m.id !== id));
     }
+    if (editingModelId === id) {
+      resetModelForm();
+    }
   };
 
   const handleSaveGlobalDocs = async () => {
@@ -329,7 +332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.saveGlobalAgentsMd(globalAgentsMd),
         daemonApi.saveGlobalSkill(globalSkillMd),
       ]);
-      onNotify?.('已保存全局规则与 Skill', '后续 Reconcile / Sync 将自动差量同步至节点', 'success');
+      onNotify?.('已保存规则与 Skill', '后续 Reconcile / Sync 将自动同步至节点', 'success');
     } catch (err) {
       onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
     } finally {
@@ -337,10 +340,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleCopyHome = () => {
+    navigator.clipboard?.writeText(muhoHome);
+    setCopiedHome(true);
+    window.setTimeout(() => setCopiedHome(false), 1400);
+  };
+
   return (
     <div className="flex h-full w-full bg-canvas text-primary select-none">
-      {/* Left Secondary Settings Sidebar (Orca-style) */}
-      <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-rail">
+      {/* Left Settings Navigation */}
+      <aside className="flex h-full w-[232px] shrink-0 flex-col border-r border-hairline bg-rail">
         <div className="flex h-12 items-center px-3">
           <button
             type="button"
@@ -353,7 +362,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="px-3 pb-3">
-          <div className="flex h-9 items-center gap-2 rounded-lg border border-hairline bg-surface px-2.5 focus-within:border-strong">
+          <div className="flex h-8.5 items-center gap-2 rounded-lg border border-hairline bg-surface px-2.5 focus-within:border-strong">
             <Search className="h-3.5 w-3.5 text-muted shrink-0" />
             <input
               ref={searchRef}
@@ -363,17 +372,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               placeholder="搜索设置"
               className="w-full bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
             />
-            <span className="font-mono-code text-[11px] text-muted shrink-0">⌘F</span>
+            {navSearch ? (
+              <button
+                type="button"
+                onClick={() => setNavSearch('')}
+                className="text-muted hover:text-primary cursor-pointer shrink-0"
+                title="清空搜索"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <span className="font-mono-code text-[11px] text-muted shrink-0">⌘F</span>
+            )}
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-4">
-          {groups.map((grp) => {
+        <nav className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-5">
+          {GROUPS.map((grp) => {
             const items = filteredNav.filter((i) => i.group === grp);
             if (items.length === 0) return null;
             return (
               <div key={grp} className="space-y-0.5">
-                <div className="px-2.5 pb-1 text-[11.5px] font-medium text-muted">{grp}</div>
+                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-muted">
+                  {grp}
+                </div>
                 {items.map((item) => {
                   const active = section === item.id;
                   return (
@@ -381,36 +403,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => setSection(item.id)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors cursor-pointer ${
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors cursor-pointer ${
                         active
                           ? 'bg-elevated text-primary font-medium'
                           : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span className={active ? 'text-primary' : 'text-muted'}>{item.icon}</span>
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {item.badge && (
-                        <span className="rounded bg-subtle px-1.5 py-0.5 text-[10.5px] text-muted">
-                          {item.badge}
-                        </span>
-                      )}
+                      <span className={active ? 'text-primary' : 'text-muted'}>{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
                     </button>
                   );
                 })}
               </div>
             );
           })}
+
+          {filteredNav.length === 0 && (
+            <div className="px-3 py-6 text-center text-[12.5px] text-muted">
+              未找到匹配设置
+            </div>
+          )}
         </nav>
+
+        {/* Subtle MUHO_HOME footer */}
+        <div className="border-t border-hairline px-3 py-2.5">
+          <button
+            type="button"
+            onClick={handleCopyHome}
+            title={`复制数据目录：${muhoHome}`}
+            className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] text-muted hover:bg-elevated hover:text-secondary transition-colors cursor-pointer"
+          >
+            <span className="truncate font-mono-code">{muhoHome}</span>
+            {copiedHome ? (
+              <Check className="h-3 w-3 text-emerald-500 shrink-0" />
+            ) : (
+              <Copy className="h-3 w-3 shrink-0 opacity-70" />
+            )}
+          </button>
+        </div>
       </aside>
 
       {/* Right Settings Detail Canvas */}
       <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-surface">
         {/* Top Breadcrumb Header */}
         <header className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6">
-          <div className="flex items-center gap-2 text-[13.5px] text-muted">
+          <div className="flex items-center gap-2 text-[13px] text-muted">
             <span>设置</span>
+            <span>/</span>
+            <span>{activeNav.group}</span>
             <span>/</span>
             <span className="font-medium text-primary">{activeNav.label}</span>
           </div>
@@ -427,14 +467,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-8 py-7 select-text">
           <div className="mx-auto max-w-3xl space-y-6">
-            {/* MODELS SECTION */}
+            {/* DISPATCH -> MODELS */}
             {section === 'models' && (
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[22px] font-semibold text-primary">模型目录</h1>
-                    <p className="mt-1 text-[13.5px] text-secondary">
-                      全局维护可供 Dispatcher 选型的模型清单（默认继承各 Coding Agent 原生 Provider 与鉴权，仅标注 model_name、effort 与一句自然语言描述）。
+                    <h1 className="text-[20px] font-semibold text-primary">模型管理</h1>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      维护供 Dispatcher 派发选型的模型档位，自动继承各 Harness 原生 Provider 与鉴权。
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -448,7 +488,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowAddModel((v) => !v)}
+                      onClick={() => (showModelForm && !editingModelId ? resetModelForm() : openCreateModelForm())}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -457,28 +497,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                {showAddModel && (
+                {showModelForm && (
                   <form
-                    onSubmit={handleAddModel}
+                    onSubmit={handleSaveModel}
                     className="rounded-xl border border-strong bg-canvas/50 p-4 space-y-3"
                   >
+                    <div className="text-[13px] font-semibold text-primary">
+                      {editingModelId ? `编辑档位：${editingModelId}` : '新增模型档位'}
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                       <div>
                         <label className="block text-[12px] text-muted mb-1">档位 ID</label>
                         <input
                           required
-                          value={newModelId}
-                          onChange={(e) => setNewModelId(e.target.value)}
+                          value={modelIdDraft}
+                          onChange={(e) => setModelIdDraft(e.target.value)}
                           placeholder="如 agy-deep"
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary"
+                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] text-muted mb-1">客户端</label>
+                        <label className="block text-[12px] text-muted mb-1">Harness</label>
                         <select
-                          value={newModelClient}
-                          onChange={(e) => setNewModelClient(e.target.value as HarnessClient)}
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary"
+                          value={modelClientDraft}
+                          onChange={(e) => setModelClientDraft(e.target.value as HarnessClient)}
+                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                         >
                           <option value="codex">codex</option>
                           <option value="claude">claude</option>
@@ -489,23 +532,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[12px] text-muted mb-1">model_name</label>
+                        <label className="block text-[12px] text-muted mb-1">模型名</label>
                         <input
                           required
-                          value={newModelName}
-                          onChange={(e) => setNewModelName(e.target.value)}
-                          placeholder="如 gemini-4-neon"
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary"
+                          value={modelNameDraft}
+                          onChange={(e) => setModelNameDraft(e.target.value)}
+                          placeholder="如 gpt-5-codex"
+                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] text-muted mb-1">effort</label>
+                        <label className="block text-[12px] text-muted mb-1">Effort</label>
                         <select
-                          value={newModelEffort}
+                          value={modelEffortDraft}
                           onChange={(e) =>
-                            setNewModelEffort(e.target.value as 'low' | 'medium' | 'high')
+                            setModelEffortDraft(e.target.value as 'low' | 'medium' | 'high')
                           }
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary"
+                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                         >
                           <option value="low">low</option>
                           <option value="medium">medium</option>
@@ -514,20 +557,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <label className="block text-[12px] text-muted mb-1">
-                        适用场景描述（供 Dispatcher 判断任务强度选型）
-                      </label>
+                      <label className="block text-[12px] text-muted mb-1">适用场景</label>
                       <input
-                        value={newModelDesc}
-                        onChange={(e) => setNewModelDesc(e.target.value)}
-                        placeholder="一句话描述适合哪类任务，例如：适合大型新功能开发与跨模块架构改动"
-                        className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary"
+                        value={modelDescDraft}
+                        onChange={(e) => setModelDescDraft(e.target.value)}
+                        placeholder="一句话描述适合的任务类型，供 Dispatcher 选型参考"
+                        className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                       />
                     </div>
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowAddModel(false)}
+                        onClick={resetModelForm}
                         className="h-8 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
                       >
                         取消
@@ -536,7 +577,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="submit"
                         className="h-8 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                       >
-                        保存至 models.yaml
+                        {editingModelId ? '更新' : '保存'}
                       </button>
                     </div>
                   </form>
@@ -555,28 +596,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             {m.client} / {m.model_name}
                           </span>
                           <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                            effort: {m.effort}
-                          </span>
-                          <span className="rounded-full bg-subtle px-2 py-0.5 text-[11px] text-muted">
-                            原生 Provider 继承
+                            {m.effort}
                           </span>
                         </div>
                         <p className="text-[13px] text-secondary">
-                          {m.description || '未填写描述'}
+                          {m.description || '未填写适用场景'}
                         </p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            setNewModelId(m.id);
-                            setNewModelClient(m.client);
-                            setNewModelName(m.model_name);
-                            setNewModelEffort(m.effort);
-                            setNewModelDesc(m.description);
-                            setShowAddModel(true);
-                          }}
-                          title="编辑模型档位"
+                          onClick={() => openEditModelForm(m)}
+                          title="编辑"
                           className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -584,7 +615,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleDeleteModel(m.id)}
-                          title="删除模型档位"
+                          title="删除"
                           className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -601,93 +632,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {/* HARNESSES SECTION */}
-            {section === 'harnesses' && (
-              <>
-                <div>
-                  <h1 className="text-[22px] font-semibold text-primary">代理与 Harness</h1>
-                  <p className="mt-1 text-[13.5px] text-secondary">
-                    Muho 零侵入复用本地与远端原生 CLI Coding Harness，并通过统一 HarnessAdapter 隔离不同客户端的 Resume 语法。
-                  </p>
-                </div>
-                <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
-                  {(harnesses.length > 0
-                    ? harnesses
-                    : [
-                        {
-                          client: 'codex' as HarnessClient,
-                          resumeSyntax: 'codex --no-daemon ... resume <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: true },
-                          providerMode: 'native_inherited',
-                        },
-                        {
-                          client: 'claude' as HarnessClient,
-                          resumeSyntax: 'claude --resume <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: true },
-                          providerMode: 'native_inherited',
-                        },
-                        {
-                          client: 'agy' as HarnessClient,
-                          resumeSyntax: 'agy --conversation <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: true },
-                          providerMode: 'native_inherited',
-                        },
-                        {
-                          client: 'pi' as HarnessClient,
-                          resumeSyntax: 'pi --session <session_id_or_path>',
-                          capabilities: { supportsResume: true, supportsHooks: false },
-                          providerMode: 'native_inherited',
-                        },
-                        {
-                          client: 'opencode' as HarnessClient,
-                          resumeSyntax: 'opencode --session <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: false },
-                          providerMode: 'native_inherited',
-                        },
-                        {
-                          client: 'kimi' as HarnessClient,
-                          resumeSyntax: 'kimi --session <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: true },
-                          providerMode: 'native_inherited',
-                        },
-                      ]
-                  ).map((h) => (
-                    <div key={h.client} className="flex items-center justify-between gap-4 px-5 py-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[14.5px] font-semibold text-primary uppercase">
-                            {h.client}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 className="h-3 w-3" />
-                            原生 Provider 继承
-                          </span>
-                        </div>
-                        <p className="font-mono-code text-[12px] text-muted">{h.resumeSyntax}</p>
-                      </div>
-                      <span className="rounded-md bg-elevated px-2.5 py-1 text-[12px] text-secondary">
-                        {h.capabilities.supportsResume ? '支持原生 Resume' : '镜像降级恢复'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-
-            {/* SCHEDULER & RECOVERY OVERVIEW SECTION */}
+            {/* DISPATCH -> SCHEDULER */}
             {section === 'scheduler' && (
               <>
                 <div>
-                  <h1 className="text-[22px] font-semibold text-primary">调度与断网自愈</h1>
-                  <p className="mt-1 text-[13.5px] text-secondary">
-                    看板自动调度（scheduler）与断网/休眠恢复自动续跑（recovery）均按 Mission 独立配置，互不耦合；并发上限自动排除 dispatcher_node、纯终端节点及独立 Review Agent。
+                  <h1 className="text-[20px] font-semibold text-primary">调度策略</h1>
+                  <p className="mt-1 text-[13px] text-secondary">
+                    按 Mission 独立配置自动调度与断网自愈，点击右侧按钮可进入对应 Mission 调整。
                   </p>
                 </div>
                 <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
                   {missions.map((m) => (
                     <div key={m.id} className="flex items-center justify-between gap-4 px-5 py-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[14px] font-semibold text-primary">{m.id}</span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -709,8 +667,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </span>
                         </div>
                         <p className="text-[12.5px] text-muted">
-                          并发上限 {m.scheduler?.max_concurrent_nodes ?? 3} · 最大返工{' '}
-                          {m.scheduler?.max_rework_rounds ?? 2} 次 · 续跑上限{' '}
+                          并发 {m.scheduler?.max_concurrent_nodes ?? 3} · 返工{' '}
+                          {m.scheduler?.max_rework_rounds ?? 2} 次 · 续跑{' '}
                           {m.recovery?.max_attempts ?? 3} 次
                         </p>
                       </div>
@@ -721,9 +679,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             onClose();
                             onEditMission(m.id);
                           }}
-                          className="h-8 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                          className="h-8 shrink-0 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                         >
-                          配置 Mission
+                          配置
                         </button>
                       )}
                     </div>
@@ -737,119 +695,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {/* APPEARANCE SECTION */}
-            {section === 'appearance' && (
-              <>
-                <div>
-                  <h1 className="text-[22px] font-semibold text-primary">外观与主题</h1>
-                  <p className="mt-1 text-[13.5px] text-secondary">
-                    切换工作台内置的 5 套明暗主题，立即生效。
-                  </p>
-                </div>
-                <div className="rounded-xl border border-hairline bg-surface p-5 flex items-center justify-between">
-                  <div>
-                    <div className="text-[14px] font-medium text-primary">当前主题</div>
-                    <div className="text-[12.5px] text-muted mt-0.5">
-                      支持 Obsidian / Espresso / Nordic / Porcelain / Paper
-                    </div>
-                  </div>
-                  <ThemePicker theme={theme} onChange={onChangeTheme} align="right" direction="down" />
-                </div>
-              </>
-            )}
-
-            {/* MACHINES SECTION */}
-            {section === 'machines' && (
+            {/* AGENT -> SKILLS & RULES */}
+            {section === 'skills' && (
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[22px] font-semibold text-primary">机器与跨机隧道</h1>
-                    <p className="mt-1 text-[13.5px] text-secondary">
-                      基于 hc-core 统一代理本机与远端算力机，自动选用 Direct / SSH -R / hc-relay 回连控制面。
+                    <h1 className="text-[20px] font-semibold text-primary">规则与 Skill</h1>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      维护全局行为准则与内置 Muho Skill，自动同步至各 Agent 节点。
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadSettingsData()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
+                    disabled={savingGlobalDocs}
+                    onClick={() => void handleSaveGlobalDocs()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    <span>重新检查</span>
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{savingGlobalDocs ? '保存中…' : '保存'}</span>
                   </button>
                 </div>
-                <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
-                  <div className="flex items-center justify-between px-5 py-4">
-                    <div>
-                      <div className="text-[14px] font-semibold text-primary">local</div>
-                      <div className="text-[12.5px] text-muted">中心控制面所在本机</div>
-                    </div>
-                    <span className="rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
-                      就绪
-                    </span>
-                  </div>
-                  {machines
-                    .filter((m) => m.name !== 'local')
-                    .map((m) => (
-                      <div key={m.name} className="flex items-center justify-between px-5 py-4">
-                        <div>
-                          <div className="text-[14px] font-semibold text-primary">{m.name}</div>
-                          <div className="text-[12.5px] text-muted">
-                            {m.target || m.why || 'hc remote machine'}
-                          </div>
-                        </div>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
-                            m.state === 'connected'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          {m.state}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </>
-            )}
 
-            {/* STORAGE SECTION */}
-            {section === 'storage' && (
-              <>
-                <div>
-                  <h1 className="text-[22px] font-semibold text-primary">工作区与清理</h1>
-                  <p className="mt-1 text-[13.5px] text-secondary">
-                    极简控制树位置与安全删除红线（Muho 永不删除用户业务源码目录）。
-                  </p>
-                </div>
-                <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
-                  <div className="px-5 py-4">
-                    <div className="text-[13.5px] font-medium text-primary">MUHO_HOME 控制树</div>
-                    <div className="mt-1 font-mono-code text-[12.5px] text-muted">{muhoHome}</div>
-                  </div>
-                  <div className="px-5 py-4">
-                    <div className="text-[13.5px] font-medium text-primary">Mission 安全软删</div>
-                    <div className="mt-1 text-[12.5px] text-muted">
-                      默认将已删 Mission 控制目录移入 <code className="font-mono-code">.trash/</code>，并提前将活跃会话归档至全局归档库。
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13.5px] font-semibold text-primary">行为准则</span>
+                      <span className="font-mono-code text-[11.5px] text-muted">.muho/AGENTS.md</span>
                     </div>
+                    <textarea
+                      rows={6}
+                      value={globalAgentsMd}
+                      onChange={(e) => setGlobalAgentsMd(e.target.value)}
+                      className="w-full rounded-lg border border-hairline bg-canvas/50 p-3 font-mono-code text-[12px] text-primary focus:border-strong focus:outline-none"
+                    />
+                  </div>
+                  <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13.5px] font-semibold text-primary">Muho Skill</span>
+                      <span className="font-mono-code text-[11.5px] text-muted">
+                        .muho/skills/muho/SKILL.md
+                      </span>
+                    </div>
+                    <textarea
+                      rows={14}
+                      value={globalSkillMd}
+                      onChange={(e) => setGlobalSkillMd(e.target.value)}
+                      className="w-full rounded-lg border border-hairline bg-canvas/50 p-3 font-mono-code text-[12px] text-primary focus:border-strong focus:outline-none"
+                    />
                   </div>
                 </div>
               </>
             )}
 
-            {/* ARCHIVED SESSIONS SEARCH SECTION (ADR-0008) */}
+            {/* AGENT -> ARCHIVED SESSIONS */}
             {section === 'archives' && (
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[22px] font-semibold text-primary">会话归档搜索</h1>
-                    <p className="mt-1 text-[13.5px] text-secondary">
-                      只归档会话、不占活跃节点；跨 Mission 检索临时任务与已清理 ephemeral 会话，一键重建新节点并按原 Harness CLI 恢复。
+                    <h1 className="text-[20px] font-semibold text-primary">会话归档</h1>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      跨 Mission 检索已归档会话，支持查看轨迹与一键恢复为节点。
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => void loadArchives()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loadingArchives ? 'animate-spin' : ''}`} />
                     <span>刷新</span>
@@ -857,19 +768,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-hairline bg-canvas/50 px-3">
+                  <div className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-hairline bg-canvas/50 px-3 focus-within:border-strong">
                     <Search className="h-3.5 w-3.5 text-muted" />
                     <input
                       value={archiveQuery}
                       onChange={(e) => setArchiveQuery(e.target.value)}
-                      placeholder="按标题、摘要、标签、节点或工作区搜索归档会话…"
+                      placeholder="搜索标题、摘要、标签或工作区…"
                       className="w-full bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
                     />
                   </div>
                   <select
                     value={archiveClientFilter}
                     onChange={(e) => setArchiveClientFilter(e.target.value)}
-                    className="h-9 rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary"
+                    className="h-9 rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                   >
                     <option value="ALL">全部 Harness</option>
                     <option value="codex">codex</option>
@@ -945,7 +856,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
-                                <span>恢复为节点</span>
+                                <span>恢复</span>
                               </button>
                             )}
                             <button
@@ -957,7 +868,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   onNotify?.('已清除归档记录', arc.archive_id, 'info');
                                 }
                               }}
-                              title="永久删除归档"
+                              title="永久删除"
                               className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -991,50 +902,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {/* GLOBAL SKILLS & AGENTS.MD SECTION */}
-            {section === 'skills' && (
+            {/* GENERAL -> APPEARANCE */}
+            {section === 'appearance' && (
               <>
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h1 className="text-[22px] font-semibold text-primary">全局 Skill 与规则</h1>
-                    <p className="mt-1 text-[13.5px] text-secondary">
-                      管理全局 AGENTS.md 与内置 Muho Skill（含任务卡片编写规范），自动同步至各节点。
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={savingGlobalDocs}
-                    onClick={() => void handleSaveGlobalDocs()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>{savingGlobalDocs ? '保存中…' : '保存更改'}</span>
-                  </button>
+                <div>
+                  <h1 className="text-[20px] font-semibold text-primary">外观</h1>
+                  <p className="mt-1 text-[13px] text-secondary">
+                    选择工作台主题，切换后立即生效。
+                  </p>
                 </div>
 
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2">
-                    <div className="text-[13px] font-semibold text-primary">
-                      全局行为准则 (.muho/AGENTS.md)
-                    </div>
-                    <textarea
-                      rows={6}
-                      value={globalAgentsMd}
-                      onChange={(e) => setGlobalAgentsMd(e.target.value)}
-                      className="w-full rounded-lg border border-hairline bg-canvas/50 p-3 font-mono-code text-[12px] text-primary focus:border-strong focus:outline-none"
-                    />
-                  </div>
-                  <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2">
-                    <div className="text-[13px] font-semibold text-primary">
-                      全局 Muho Skill (.muho/skills/muho/SKILL.md — 含任务卡片编写规范)
-                    </div>
-                    <textarea
-                      rows={14}
-                      value={globalSkillMd}
-                      onChange={(e) => setGlobalSkillMd(e.target.value)}
-                      className="w-full rounded-lg border border-hairline bg-canvas/50 p-3 font-mono-code text-[12px] text-primary focus:border-strong focus:outline-none"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {THEMES.map((item) => {
+                    const active = item.id === theme;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onChangeTheme(item.id)}
+                        className={`group flex flex-col rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                          active
+                            ? 'border-[var(--accent)] bg-elevated/70 ring-1 ring-[var(--accent)]'
+                            : 'border-hairline bg-surface hover:border-strong hover:bg-elevated/40'
+                        }`}
+                      >
+                        {/* Mini theme preview */}
+                        <div
+                          style={{ backgroundColor: item.swatches[0] }}
+                          className="mb-3 h-16 w-full rounded-lg border border-black/10 dark:border-white/10 p-2 flex flex-col justify-between overflow-hidden"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span
+                              style={{ backgroundColor: item.swatches[1] }}
+                              className="h-2.5 w-14 rounded-sm opacity-90"
+                            />
+                            <span
+                              style={{ backgroundColor: item.swatches[2] }}
+                              className="h-2.5 w-6 rounded-full"
+                            />
+                          </div>
+                          <div
+                            style={{ backgroundColor: item.swatches[1] }}
+                            className="h-6 w-full rounded-md border border-black/5 dark:border-white/5"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-primary">
+                              <span>{item.name}</span>
+                              {item.isDark ? (
+                                <Moon className="h-3 w-3 text-muted" />
+                              ) : (
+                                <Sun className="h-3 w-3 text-muted" />
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] text-muted truncate">
+                              {item.tag}
+                            </div>
+                          </div>
+                          {active && (
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent">
+                              <Check className="h-3 w-3" />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </>
             )}

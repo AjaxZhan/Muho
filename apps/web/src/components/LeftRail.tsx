@@ -143,7 +143,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="全局设置"
+            title="设置"
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'
@@ -415,7 +415,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="全局设置（模型目录 / Harness / 会话归档）"
+            title="设置"
             className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'

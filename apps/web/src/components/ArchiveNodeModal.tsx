@@ -107,7 +107,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-[13px]">
           <div className="rounded-lg border border-hairline bg-canvas/50 p-3 text-[12.5px] text-secondary space-y-1">
             <div>
-              只归档会话记忆（不保留活跃节点）：释放 PTY 并从 <code className="font-mono-code">{missionId}/mission.yaml</code> 移除，随时可在「设置 → 会话归档搜索」一键恢复。
+              只归档会话记忆（不保留活跃节点）：释放 PTY 并从 <code className="font-mono-code">{missionId}/mission.yaml</code> 移除，随时可在「设置 → 会话归档」一键恢复。
             </div>
             <div className="font-mono-code text-[11.5px] text-muted">
               {node.agent?.client ?? 'agent'} · {node.hc.machine} · {node.workspace.path}

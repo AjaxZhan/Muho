@@ -247,7 +247,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenArchives}
-            title="会话归档搜索与恢复"
+            title="会话归档"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <Archive className="h-4 w-4" />
