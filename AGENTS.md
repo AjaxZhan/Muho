@@ -22,3 +22,4 @@ Before editing a subsystem, read its corresponding `v1.0` architecture document:
 
 - **Respect ADRs**: Never re-introduce ACP, FUSE mounts, `CODEX_HOME` overrides, single-file `tasks.yaml`, or a v1.0 built-in MCP server without writing a superseding ADR in `docs/adr/`.
 - **Keep Living Docs Synced**: When changing schemas, RPC contracts, or `muho` CLI/REST endpoints, update the matching file in `docs/architecture/` in the same change.
+- **Commit Every Completed Task**: After finishing and verifying (typecheck/build/tests) any feature, refactor, or bug fix, immediately create a clean, atomic git commit using Conventional Commits (`feat(...)`, `fix(...)`, `refactor(...)`, `docs(...)`). Never leave completed work uncommitted across tasks.
