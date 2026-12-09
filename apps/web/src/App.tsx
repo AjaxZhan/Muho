@@ -108,6 +108,9 @@ export const App: React.FC = () => {
     setShowReconcileModal(false);
     setShowCommandPalette(false);
     setSpawnParentId(undefined);
+    setEditTargetNodeId(null);
+    setEditMissionId(null);
+    setDeleteMissionId(null);
     setMirrorNodeId(null);
   }, []);
 

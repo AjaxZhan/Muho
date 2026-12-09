@@ -336,8 +336,8 @@ export class MissionStore {
             client: node.agent?.client ?? null,
             configJson: node.agent ? JSON.stringify(node.agent) : null,
             sessionId,
-            nodeRole: node.node_role ?? 'normal',
-            lifecycle: node.lifecycle ?? 'normal',
+            nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
+            lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
           },
         })
         .run();
@@ -578,6 +578,9 @@ export class MissionStore {
     const existingRow = this.getMissionRow(missionId);
     if (!existingRow) {
       throw new Error(`Mission "${missionId}" not found`);
+    }
+    if (patch.status !== undefined && patch.status !== 'active' && patch.status !== 'paused') {
+      throw new Error(`Invalid mission status "${patch.status}"; expected "active" or "paused"`);
     }
     const yamlPath = this.missionYamlPath(missionId);
     const current = readFileSync(yamlPath, 'utf8');

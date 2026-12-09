@@ -109,7 +109,13 @@ export function patchMissionMetaInYaml(
       max_rework_rounds: parsedBefore.scheduler?.max_rework_rounds ?? 2,
       ...patch.scheduler,
     };
-    doc.set('scheduler', doc.createNode(mergedScheduler));
+    if (doc.has('scheduler')) {
+      for (const [k, v] of Object.entries(mergedScheduler)) {
+        doc.setIn(['scheduler', k], v);
+      }
+    } else {
+      doc.set('scheduler', doc.createNode(mergedScheduler));
+    }
   }
   if (patch.recovery !== undefined) {
     const mergedRecovery: MissionRecoveryConfig = {
@@ -117,7 +123,13 @@ export function patchMissionMetaInYaml(
       max_attempts: parsedBefore.recovery?.max_attempts ?? 3,
       ...patch.recovery,
     };
-    doc.set('recovery', doc.createNode(mergedRecovery));
+    if (doc.has('recovery')) {
+      for (const [k, v] of Object.entries(mergedRecovery)) {
+        doc.setIn(['recovery', k], v);
+      }
+    } else {
+      doc.set('recovery', doc.createNode(mergedRecovery));
+    }
   }
 
   const out = doc.toString();

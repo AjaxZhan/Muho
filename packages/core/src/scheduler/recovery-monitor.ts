@@ -243,7 +243,7 @@ export class RecoveryMonitorService {
       (n) =>
         n.client &&
         n.interruptReason === 'network_or_sleep' &&
-        n.id !== dispatcherNodeId &&
+        (!hasDispatcher || n.id !== dispatcherNodeId) &&
         n.reconcileState !== 'machine_offline',
     );
 
@@ -328,13 +328,16 @@ export class RecoveryMonitorService {
       });
     }
 
+    const routedVia: 'none' | 'dispatcher' | 'direct' =
+      resumedNodes.length > 0 ? (hasDispatcher ? 'dispatcher' : 'direct') : 'none';
+
     this.store.appendEvent({
       missionId,
       actorNode: 'system:recovery',
       kind: 'recovery.auto_resume_triggered',
       payload: {
         trigger,
-        routedVia: hasDispatcher ? 'dispatcher' : resumedNodes.length > 0 ? 'direct' : 'none',
+        routedVia,
         resumedNodes,
         escalatedNodes,
       },
@@ -346,7 +349,7 @@ export class RecoveryMonitorService {
       autoResumeEnabled: true,
       resumedNodes,
       escalatedNodes,
-      routedVia: hasDispatcher ? 'dispatcher' : resumedNodes.length > 0 ? 'direct' : 'none',
+      routedVia,
     };
   }
 }

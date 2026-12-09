@@ -378,8 +378,9 @@ export class DeliveryEngine {
       const hasSteer = pendingRows.some((r) => r.deliveryMode === 'steer');
       const liveState = liveTerm.status?.state ?? null;
 
-      // Normal queued messages wait while working or blocked; deliver when idle, done, or plain terminal (status === null)
-      const isReadyForNormal = liveState === 'idle' || liveState === 'done' || liveState === null;
+      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or plain terminal (status === null)
+      const isReadyForNormal =
+        liveState === 'idle' || liveState === 'done' || liveState === 'error' || liveState === null;
       if (!hasSteer && !isReadyForNormal) {
         return { delivered: 0, status: 'deferred' };
       }
@@ -419,13 +420,13 @@ export class DeliveryEngine {
             text: formattedText,
             if: 'idle',
           });
-        } else if (liveState === 'done') {
+        } else if (liveState === 'done' || liveState === 'error') {
           // Double-check state under per-target lock before sending WITHOUT `if: 'idle'`
           const rechecked = await this.hc.terminalGet(liveTerm.address);
           const recheckedState = rechecked.status?.state ?? null;
           if (
             rechecked.state !== 'live' ||
-            (recheckedState !== 'done' && recheckedState !== 'idle')
+            (recheckedState !== 'done' && recheckedState !== 'idle' && recheckedState !== 'error')
           ) {
             return { delivered: 0, status: 'deferred' };
           }

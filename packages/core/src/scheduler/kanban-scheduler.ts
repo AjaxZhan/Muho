@@ -53,6 +53,8 @@ export class KanbanSchedulerService {
   private readonly models: ModelCatalogService;
   private readonly wakeupCooldownMs: number;
   private readonly lastWakeupByMission = new Map<string, number>();
+  private readonly missionLocks = new Map<string, Promise<void>>();
+  private readonly reservedSpawnsByMission = new Map<string, Set<string>>();
   private onEphemeralArchive?: EphemeralArchiveHandler;
 
   constructor(options: {
@@ -112,6 +114,7 @@ export class KanbanSchedulerService {
     );
 
     const activeExecutionNodes: string[] = [];
+    const activeSet = new Set<string>();
     let dispatcherExists = false;
     let dispatcherStatus: string | null = null;
 
@@ -136,6 +139,18 @@ export class KanbanSchedulerService {
 
       if (isActiveStatus || isRunningCardAssignee) {
         activeExecutionNodes.push(n.id);
+        activeSet.add(n.id);
+      }
+    }
+
+    // Include in-flight reserved execution nodes to eliminate concurrent delegate over-allocation races
+    const reserved = this.reservedSpawnsByMission.get(missionId);
+    if (reserved) {
+      for (const id of reserved) {
+        if (!activeSet.has(id)) {
+          activeExecutionNodes.push(id);
+          activeSet.add(id);
+        }
       }
     }
 
@@ -157,6 +172,54 @@ export class KanbanSchedulerService {
       readyTodoCards,
       blockedByDepsCards,
     };
+  }
+
+  /**
+   * Serializes per-mission concurrency check + spawn reservation to eliminate concurrent
+   * `/api/agent/delegate` over-allocation races (ADR-0007 D3).
+   */
+  async withExecutionSlotReservation<T>(
+    missionId: string,
+    nodeId: string,
+    nodeRole: NodeRole,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.missionLocks.get(missionId) ?? Promise.resolve();
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.missionLocks.set(missionId, tail);
+    await prev;
+
+    let reserved = false;
+    try {
+      this.assertCanSpawnExecutionNode(missionId, nodeRole);
+      if (nodeRole === 'normal') {
+        const set = this.reservedSpawnsByMission.get(missionId) ?? new Set<string>();
+        set.add(nodeId);
+        this.reservedSpawnsByMission.set(missionId, set);
+        reserved = true;
+      }
+    } finally {
+      releaseLock();
+      if (this.missionLocks.get(missionId) === tail) {
+        this.missionLocks.delete(missionId);
+      }
+    }
+
+    try {
+      return await fn();
+    } finally {
+      if (reserved) {
+        const set = this.reservedSpawnsByMission.get(missionId);
+        set?.delete(nodeId);
+        if (set && set.size === 0) {
+          this.reservedSpawnsByMission.delete(missionId);
+        }
+      }
+    }
   }
 
   /**

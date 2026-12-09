@@ -74,7 +74,7 @@ export interface KanbanUpsertInput {
   t_workspace?: string | null;
   depends_on?: string[];
   acceptance_type?: CardAcceptanceType;
-  acceptance_criteria?: string | null;
+  acceptance_criteria?: string | string[] | null;
   lifecycle?: NodeLifecycle;
   rework_count?: number;
   fields?: Record<string, unknown>;

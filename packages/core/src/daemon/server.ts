@@ -126,6 +126,9 @@ export class MuhoDaemon {
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
   private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
+  private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
+  private lastMachineStates = new Map<string, string>();
+  private kanbanWatchers = new Map<string, () => void>();
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
@@ -812,18 +815,60 @@ export class MuhoDaemon {
         const killTerminals = c.req.query('kill_terminals') !== 'false';
         const purgeFiles = c.req.query('purge_files') === 'true';
 
+        const liveTerms = await this.hc
+          .terminalList({ all: true, labels: { 'muho.mission': id } })
+          .catch(() => []);
         const killedTerminals: string[] = [];
-        if (killTerminals) {
-          const liveTerms = await this.hc
-            .terminalList({ all: true, labels: { 'muho.mission': id } })
-            .catch(() => []);
-          for (const t of liveTerms) {
-            if (t.state === 'live') {
-              await this.hc.terminalKill(t.address).catch(() => {});
-              killedTerminals.push(t.address);
-              this.terminalAddrToNode.delete(t.address);
+        const detachedTerminals: string[] = [];
+
+        for (const t of liveTerms) {
+          this.terminalAddrToNode.delete(t.address);
+          if (t.state !== 'live') continue;
+          if (killTerminals) {
+            await this.hc.terminalKill(t.address).catch(() => {});
+            killedTerminals.push(t.address);
+          } else {
+            // Strip Muho managed labels so surviving terminals are cleanly unmanaged (ADR-0007 D8)
+            await this.hc
+              .terminalLabel(t.address, {
+                'muho.managed': '',
+                'muho.mission': '',
+                'muho.node': '',
+                'muho.parent': '',
+                'muho.space': '',
+                'muho.tag': '',
+              })
+              .catch(() => {});
+            detachedTerminals.push(t.address);
+          }
+        }
+
+        // If purging, clean up only Muho-managed `.muho-worktrees/<missionId>` (NEVER main repos)
+        if (purgeFiles) {
+          const worktreeTargets = new Set<string>();
+          for (const n of this.store.listNodeRows(id)) {
+            if (n.isolation === 'git-worktree' && n.workspacePath) {
+              worktreeTargets.add(`${n.hcMachine}::${n.workspacePath}`);
             }
           }
+          for (const key of worktreeTargets) {
+            const [machine, repoPath] = key.split('::');
+            const on = machine && machine !== 'local' ? machine : undefined;
+            const wtMissionDir = join(repoPath, '.muho-worktrees', id);
+            await this.hc
+              .machineExec({
+                on,
+                cwd: repoPath,
+                argv: ['rm', '-rf', wtMissionDir],
+              })
+              .catch(() => {});
+          }
+        }
+
+        const watcherCleanup = this.kanbanWatchers.get(id);
+        if (watcherCleanup) {
+          watcherCleanup();
+          this.kanbanWatchers.delete(id);
         }
 
         const result = this.store.deleteMission(id, { purgeFiles });
@@ -832,6 +877,7 @@ export class MuhoDaemon {
           ok: result.deleted,
           deleted: id,
           killedTerminals,
+          detachedTerminals,
           trashPath: result.trashPath,
           purged: purgeFiles,
         });
@@ -1065,6 +1111,23 @@ export class MuhoDaemon {
         });
 
         if (!dryRun) {
+          const prevReconcileByNode = new Map(
+            this.store
+              .listNodeRows(id)
+              .map((r) => [r.id, { state: r.reconcileState, machine: r.hcMachine }]),
+          );
+          const reconnectedMachines = new Set<string>();
+          for (const entry of result.after) {
+            if (entry.state === 'orphaned') continue;
+            const prev = prevReconcileByNode.get(entry.nodeId);
+            if (prev?.state === 'machine_offline' && entry.state === 'synced') {
+              reconnectedMachines.add(prev.machine);
+            }
+          }
+          for (const mName of reconnectedMachines) {
+            this.recovery.markMachineReconnected(id, mName);
+          }
+
           for (const entry of result.after) {
             if (entry.state === 'orphaned') continue;
             const updatedNode = result.updatedNodes.find((n) => n.id === entry.nodeId);
@@ -1073,6 +1136,10 @@ export class MuhoDaemon {
               effectiveWorkspacePath: result.effectiveWorkspaces[entry.nodeId],
               reconcileState: entry.state,
             });
+          }
+
+          if (reconnectedMachines.size > 0) {
+            this.recovery.triggerRecovery(id, 'machine.reconnected');
           }
 
           // Capture base turn-diff snapshots for newly spawned nodes
@@ -1676,7 +1743,9 @@ export class MuhoDaemon {
         acceptance_criteria:
           body.acceptance_criteria === null || typeof body.acceptance_criteria === 'string'
             ? (body.acceptance_criteria as string | null)
-            : undefined,
+            : Array.isArray(body.acceptance_criteria)
+              ? (body.acceptance_criteria.filter((x) => typeof x === 'string') as string[])
+              : undefined,
         lifecycle:
           body.lifecycle === 'ephemeral' || body.lifecycle === 'normal'
             ? (body.lifecycle as NodeLifecycle)
@@ -2120,125 +2189,133 @@ export class MuhoDaemon {
       };
 
       try {
-        const nodeRole: NodeRole = body.node_role ?? 'normal';
-        this.scheduler.assertCanSpawnExecutionNode(missionId, nodeRole);
-
-        const current = this.store.readMissionYaml(missionId);
-        if (current.nodes.length >= this.maxNodesPerMission) {
+        const requestedRole: NodeRole = body.node_role ?? 'normal';
+        if (requestedRole === 'dispatcher') {
           return c.json(
             {
               error: {
-                kind: 'rate_limited',
-                message: `max_nodes_per_mission (${this.maxNodesPerMission}) reached`,
+                kind: 'forbidden',
+                message: 'Delegated child nodes cannot claim node_role="dispatcher"',
               },
             },
-            429,
-          );
-        }
-        if (computeTreeDepth(current.nodes, nodeId) > this.maxTreeDepth) {
-          return c.json(
-            {
-              error: {
-                kind: 'invalid_params',
-                message: `max_tree_depth (${this.maxTreeDepth}) exceeded`,
-              },
-            },
-            400,
+            403,
           );
         }
 
-        const childNode = NodeConfigSchema.parse({
-          id: body.node_id,
-          description: body.role,
-          parent: nodeId,
-          node_role: nodeRole,
-          lifecycle: body.lifecycle ?? 'ephemeral',
-          hc: {
-            machine: body.machine,
-            space: body.space ?? missionId,
-            tag: body.tag ?? body.node_id,
-            address: null,
-          },
-          workspace: {
-            path: body.workspace,
-            isolation: body.worktree ? 'git-worktree' : 'none',
-          },
-          agent: {
-            client: body.client ?? 'codex',
-            session_id: null,
-            role: body.role,
-            config:
-              body.model || body.effort ? { model: body.model, effort: body.effort } : undefined,
-          },
-        });
-
-        this.store.addNodeToMission(missionId, childNode);
-        this.subs.registerSubscription({
+        const delegated = await this.scheduler.withExecutionSlotReservation(
           missionId,
-          parentNode: nodeId,
-          childNode: childNode.id,
-        });
+          body.node_id,
+          requestedRole,
+          async () => {
+            const current = this.store.readMissionYaml(missionId);
+            if (current.nodes.length >= this.maxNodesPerMission) {
+              throw Object.assign(
+                new Error(`max_nodes_per_mission (${this.maxNodesPerMission}) reached`),
+                { httpStatus: 429, errKind: 'rate_limited' },
+              );
+            }
+            if (computeTreeDepth(current.nodes, nodeId) > this.maxTreeDepth) {
+              throw Object.assign(new Error(`max_tree_depth (${this.maxTreeDepth}) exceeded`), {
+                httpStatus: 400,
+                errKind: 'invalid_params',
+              });
+            }
 
-        let effectivePath = childNode.workspace.path;
-        if (childNode.workspace.isolation === 'git-worktree') {
-          effectivePath = await ensureNodeWorktree({
-            hc: this.hc,
-            machine: childNode.hc.machine,
-            repoPath: childNode.workspace.path,
-            missionId,
-            nodeId: childNode.id,
-          }).catch(() => childNode.workspace.path);
-        }
+            const childNode = NodeConfigSchema.parse({
+              id: body.node_id,
+              description: body.role,
+              parent: nodeId,
+              node_role: requestedRole,
+              lifecycle: body.lifecycle ?? 'ephemeral',
+              hc: {
+                machine: body.machine,
+                space: body.space ?? missionId,
+                tag: body.tag ?? body.node_id,
+                address: null,
+              },
+              workspace: {
+                path: body.workspace,
+                isolation: body.worktree ? 'git-worktree' : 'none',
+              },
+              agent: {
+                client: body.client ?? 'codex',
+                session_id: null,
+                role: body.role,
+                config:
+                  body.model || body.effort
+                    ? { model: body.model, effort: body.effort }
+                    : undefined,
+              },
+            });
 
-        const herdrSpaceByName = await this.getHerdrSpaceMap();
-        const rec = await reconcileMission({
-          missionId,
-          desiredNodes: this.store.readMissionYaml(missionId).nodes,
-          hc: this.hc,
-          effectiveWorkspaces: {
-            [childNode.id]:
-              childNode.hc.machine === 'local'
-                ? this.resolveLocalWorkspacePath(effectivePath)
-                : effectivePath,
+            this.store.addNodeToMission(missionId, childNode);
+            this.subs.registerSubscription({
+              missionId,
+              parentNode: nodeId,
+              childNode: childNode.id,
+            });
+
+            let effectivePath = childNode.workspace.path;
+            if (childNode.workspace.isolation === 'git-worktree') {
+              effectivePath = await ensureNodeWorktree({
+                hc: this.hc,
+                machine: childNode.hc.machine,
+                repoPath: childNode.workspace.path,
+                missionId,
+                nodeId: childNode.id,
+              }).catch(() => childNode.workspace.path);
+            }
+
+            const herdrSpaceByName = await this.getHerdrSpaceMap();
+            const rec = await reconcileMission({
+              missionId,
+              desiredNodes: this.store.readMissionYaml(missionId).nodes,
+              hc: this.hc,
+              effectiveWorkspaces: {
+                [childNode.id]:
+                  childNode.hc.machine === 'local'
+                    ? this.resolveLocalWorkspacePath(effectivePath)
+                    : effectivePath,
+              },
+              herdrSpaceByName,
+              resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+            });
+            const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
+            if (spawnedAction) {
+              this.store.patchNodeRuntime(missionId, childNode.id, {
+                address: spawnedAction.hcAddress,
+                effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
+                reconcileState: 'synced',
+                hcStatus: requestedRole === 'normal' ? 'working' : 'idle',
+              });
+            }
+
+            let taskReceipt: SendMessageReceipt | undefined;
+            if (body.task?.trim()) {
+              taskReceipt = this.delivery.enqueueMessage({
+                missionId,
+                fromNode: nodeId,
+                toNode: childNode.id,
+                relation: 'parent',
+                kind: 'task',
+                expectsReply: true,
+                content: body.task,
+              });
+            }
+
+            this.broadcastMissionEvent(missionId, {
+              type: 'node.delegated',
+              nodeId: childNode.id,
+              parent: nodeId,
+            });
+            return {
+              node: this.store.getNodeRow(missionId, childNode.id),
+              task: taskReceipt,
+              _state: this.buildNodeStateFooter(missionId, nodeId),
+            };
           },
-          herdrSpaceByName,
-          resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
-        });
-        const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
-        if (spawnedAction) {
-          this.store.patchNodeRuntime(missionId, childNode.id, {
-            address: spawnedAction.hcAddress,
-            effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
-            reconcileState: 'synced',
-          });
-        }
-
-        let taskReceipt: SendMessageReceipt | undefined;
-        if (body.task?.trim()) {
-          taskReceipt = this.delivery.enqueueMessage({
-            missionId,
-            fromNode: nodeId,
-            toNode: childNode.id,
-            relation: 'parent',
-            kind: 'task',
-            expectsReply: true,
-            content: body.task,
-          });
-        }
-
-        this.broadcastMissionEvent(missionId, {
-          type: 'node.delegated',
-          nodeId: childNode.id,
-          parent: nodeId,
-        });
-        return c.json(
-          {
-            node: this.store.getNodeRow(missionId, childNode.id),
-            task: taskReceipt,
-            _state: this.buildNodeStateFooter(missionId, nodeId),
-          },
-          201,
         );
+        return c.json(delegated, 201);
       } catch (err) {
         if (err instanceof SchedulerQuotaError) {
           return c.json(
@@ -2253,14 +2330,15 @@ export class MuhoDaemon {
             429,
           );
         }
+        const typedErr = err as { httpStatus?: number; errKind?: string };
         return c.json(
           {
             error: {
-              kind: 'invalid_params',
+              kind: typedErr.errKind ?? 'invalid_params',
               message: err instanceof Error ? err.message : String(err),
             },
           },
-          400,
+          (typedErr.httpStatus as 400 | 429 | undefined) ?? 400,
         );
       }
     });
@@ -2445,7 +2523,9 @@ export class MuhoDaemon {
           acceptance_criteria:
             body.acceptance_criteria === null || typeof body.acceptance_criteria === 'string'
               ? (body.acceptance_criteria as string | null)
-              : undefined,
+              : Array.isArray(body.acceptance_criteria)
+                ? (body.acceptance_criteria.filter((x) => typeof x === 'string') as string[])
+                : undefined,
           lifecycle:
             body.lifecycle === 'ephemeral' || body.lifecycle === 'normal'
               ? (body.lifecycle as NodeLifecycle)
@@ -2818,12 +2898,23 @@ export class MuhoDaemon {
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
             this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`);
           }
-          this.recovery.observeNodeTransition({
+          let errorScreenTail: string | null = null;
+          if (
+            nextHcStatus === 'error' &&
+            !RecoveryMonitorService.isTransientNetworkError(statusObj?.msg)
+          ) {
+            errorScreenTail = await this.hc.terminalRead(addr, 20).catch(() => null);
+          }
+          const obs = this.recovery.observeNodeTransition({
             missionId: cached.missionId,
             nodeId: cached.nodeId,
             previousStatus: prevNode.hcStatus,
             status: statusObj,
+            screenTail: errorScreenTail,
           });
+          if (obs.tagged && this.recovery.isWithinWakeWindow()) {
+            this.recovery.triggerRecovery(cached.missionId, 'system.wake');
+          }
           void this.subs
             .handleNodeTransition({
               missionId: cached.missionId,
@@ -2876,13 +2967,23 @@ export class MuhoDaemon {
       void this.delivery.flushTarget(missionId, nodeId);
       this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`);
     }
-    this.recovery.observeNodeTransition({
+    let screenTail: string | null = term.screen ?? null;
+    if (
+      nextHcStatus === 'error' &&
+      !RecoveryMonitorService.isTransientNetworkError(term.status?.msg, screenTail)
+    ) {
+      screenTail = await this.hc.terminalRead(term.address, 20).catch(() => screenTail);
+    }
+    const obs = this.recovery.observeNodeTransition({
       missionId,
       nodeId,
       previousStatus: prevNode.hcStatus,
       status: term.status,
-      screenTail: term.screen,
+      screenTail,
     });
+    if (obs.tagged && this.recovery.isWithinWakeWindow()) {
+      this.recovery.triggerRecovery(missionId, 'system.wake');
+    }
 
     // Trigger turn diff snapshot + session mirror on turn increment
     if (term.turn > prevTurn) {
@@ -3023,13 +3124,9 @@ export class MuhoDaemon {
     if (this.enableBackgroundLoops) {
       this.delivery.start();
       await this.startHcEventBridge();
+      this.startKanbanWatchers();
       this.sleepMonitorTimer = setInterval(() => {
-        const wake = this.recovery.checkClockJump();
-        if (wake.woke) {
-          for (const m of this.store.listMissions()) {
-            this.recovery.triggerRecovery(m.id, 'system.wake');
-          }
-        }
+        void this.pollConnectivityAndSleep();
       }, 5_000);
       if (typeof this.sleepMonitorTimer.unref === 'function') {
         this.sleepMonitorTimer.unref();
@@ -3226,11 +3323,70 @@ export class MuhoDaemon {
     }
   }
 
+  private startKanbanWatchers(): void {
+    for (const m of this.store.listMissions()) {
+      if (this.kanbanWatchers.has(m.id)) continue;
+      try {
+        const stop = this.kanban.watchCards(m.id, (syncedIds) => {
+          this.broadcastMissionEvent(m.id, { type: 'kanban.synced', cardIds: syncedIds });
+          this.scheduler.evaluateAndWakeDispatcher(m.id, 'kanban_disk_sync');
+        });
+        this.kanbanWatchers.set(m.id, stop);
+      } catch {
+        // Ignore watch errors on ephemeral/unwritable paths
+      }
+    }
+  }
+
+  private async pollConnectivityAndSleep(): Promise<void> {
+    // 1) Detect OS sleep/wake clock jump + schedule delayed follow-up sweep for late error events
+    const wake = this.recovery.checkClockJump();
+    if (wake.woke) {
+      for (const m of this.store.listMissions()) {
+        this.recovery.triggerRecovery(m.id, 'system.wake');
+      }
+      const followUp = setTimeout(() => {
+        this.wakeFollowupTimers.delete(followUp);
+        for (const m of this.store.listMissions()) {
+          this.recovery.triggerRecovery(m.id, 'system.wake');
+        }
+      }, 8_000);
+      if (typeof followUp.unref === 'function') followUp.unref();
+      this.wakeFollowupTimers.add(followUp);
+    }
+
+    // 2) Detect remote machine transitions: unreachable/needs_login -> connected
+    const machines = await this.hc.machineList().catch(() => []);
+    for (const machine of machines) {
+      const prev = this.lastMachineStates.get(machine.name);
+      this.lastMachineStates.set(machine.name, machine.state);
+      if ((prev === 'unreachable' || prev === 'needs_login') && machine.state === 'connected') {
+        for (const m of this.store.listMissions()) {
+          const marked = this.recovery.markMachineReconnected(m.id, machine.name);
+          for (const nid of marked) {
+            this.store.patchNodeRuntime(m.id, nid, { reconcileState: 'synced' });
+          }
+          if (marked.length > 0) {
+            this.recovery.triggerRecovery(m.id, 'machine.reconnected');
+          }
+        }
+      }
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.sleepMonitorTimer) {
       clearInterval(this.sleepMonitorTimer);
       this.sleepMonitorTimer = null;
     }
+    for (const t of this.wakeFollowupTimers) {
+      clearTimeout(t);
+    }
+    this.wakeFollowupTimers.clear();
+    for (const stopWatch of this.kanbanWatchers.values()) {
+      stopWatch();
+    }
+    this.kanbanWatchers.clear();
     this.delivery.stop();
     this.hcEventSub?.close();
     this.hcEventSub = null;

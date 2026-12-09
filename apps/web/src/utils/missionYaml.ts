@@ -32,7 +32,12 @@ description: Muho 跨机多智能体控制面协作协议。当你在 Muho 管�
 ## 3. 派生节点与独立验证
 - 需要并行或上下文隔离的子任务，执行 \`muho delegate\` 创建受管子节点（按需 \`--worktree\`）。
 - 需要后台常驻跑训练或看日志的纯终端，执行 \`muho spawn-terminal\`（默认继承你的 \`effective_workspace_path\`）。
-- 关键实验完成后，管理者可派发独立验证节点核查代码改动、日志与指标（结合 \`muho session read <node>\` 按 \`session_id\` 查证）。`;
+- 关键实验完成后，管理者可派发独立验证节点核查代码改动、日志与指标（结合 \`muho session read <node>\` 按 \`session_id\` 查证）。
+
+## 4. 任务卡片编写规范（Kanban Card Authoring Spec）
+- 草稿卡片先写入 \`backlog\`（不触发自动调度），确认可执行后移入 \`todo\`。
+- 评估 \`complexity\`（\`low | medium | high\`）：依据改动规模与是否涉及大型新功能增加，并对照 \`muho models ls\` 匹配模型档位。
+- 明确 \`t_machine\` / \`t_workspace\`、串联上下文前置 \`depends_on\`（同节点复用）、设定 \`acceptance_type\`（\`dispatcher_quick | review_agent | ask_human\`）、\`acceptance_criteria\` 与 \`lifecycle\`（\`ephemeral | normal\`）。`;
 
 export function generateMissionYaml(mission: Mission): string {
   const lines: string[] = [];

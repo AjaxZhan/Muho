@@ -9,6 +9,7 @@ import {
 
 export interface EditMissionPayload {
   name: string;
+  status: 'active' | 'paused';
   background: string;
   knowledge: KnowledgeLink[];
   scheduler: MissionSchedulerConfig;
@@ -29,6 +30,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'basic' | 'automation'>('basic');
   const [name, setName] = useState(mission.name);
+  const [status, setStatus] = useState<'active' | 'paused'>('active');
   const [background, setBackground] = useState(mission.background);
   const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(mission.knowledge ?? []);
   const [notifyNodes, setNotifyNodes] = useState(false);
@@ -58,6 +60,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
     try {
       await onSave({
         name: name.trim(),
+        status,
         background,
         knowledge: knowledge.filter((k) => k.name.trim() && k.location.trim()),
         scheduler: {
@@ -136,16 +139,31 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {tab === 'basic' ? (
               <>
-                <div>
-                  <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
-                    Mission 名称
-                  </label>
-                  <input
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 text-[13.5px] text-primary focus:border-strong focus:outline-none"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
+                      Mission 名称
+                    </label>
+                    <input
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 text-[13.5px] text-primary focus:border-strong focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
+                      运行状态
+                    </label>
+                    <select
+                      value={status}
+                      onChange={(e) => setStatus(e.target.value as 'active' | 'paused')}
+                      className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[13px] text-primary"
+                    >
+                      <option value="active">active (运行中)</option>
+                      <option value="paused">paused (已暂停)</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div>

@@ -198,7 +198,10 @@ export const KanbanCardSchema = z.object({
   t_workspace: z.string().nullable().default(null),
   depends_on: z.array(z.string().min(1)).default([]),
   acceptance_type: CardAcceptanceTypeSchema.default('dispatcher_quick'),
-  acceptance_criteria: z.string().nullable().default(null),
+  acceptance_criteria: z
+    .union([z.string(), z.array(z.string()).transform((items) => items.join('\n'))])
+    .nullable()
+    .default(null),
   lifecycle: NodeLifecycleSchema.default('ephemeral'),
   rework_count: z.number().int().nonnegative().default(0),
   fields: z.record(z.string(), z.unknown()).default({}),

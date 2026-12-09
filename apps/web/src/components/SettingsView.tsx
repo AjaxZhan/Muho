@@ -12,6 +12,7 @@ import {
   Archive,
   FileCode2,
   Plus,
+  Pencil,
   Trash2,
   RefreshCw,
   CheckCircle2,
@@ -558,14 +559,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {m.description || '未填写描述'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteModel(m.id)}
-                        title="删除模型档位"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewModelId(m.id);
+                            setNewModelClient(m.client);
+                            setNewModelName(m.model_name);
+                            setNewModelEffort(m.effort);
+                            setNewModelDesc(m.description);
+                            setShowAddModel(true);
+                          }}
+                          title="编辑模型档位"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteModel(m.id)}
+                          title="删除模型档位"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                   {models.length === 0 && (

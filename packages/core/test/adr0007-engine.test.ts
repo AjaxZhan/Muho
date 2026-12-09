@@ -377,4 +377,149 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(existsSync(delData.trashPath)).toBe(true);
     expect(existsSync(join(userWorkDir, 'keep-me.txt'))).toBe(true);
   });
+
+  test('QA Gate 1 regressions: error-terminal recovery delivery, concurrent delegate lock, keep_terminals label strip, array acceptance_criteria & status enum validation', async () => {
+    const home = makeTmpDir();
+    const userWorkDir = makeTmpDir('qa-work-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'qa-m', name: 'QA Mission', background: '' },
+        scheduler: {
+          enabled: true,
+          dispatcher_node: 'dispatcher',
+          max_concurrent_nodes: 1,
+          max_rework_rounds: 2,
+        },
+        recovery: { auto_resume: true, max_attempts: 2 },
+        nodes: [
+          {
+            id: 'dispatcher',
+            description: 'Dispatcher',
+            parent: null,
+            node_role: 'dispatcher',
+            hc: { machine: 'local', space: 'qa-m', tag: 'disp', address: null },
+            workspace: { path: userWorkDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dispatcher' },
+          },
+        ],
+      }),
+    );
+
+    // 1) Concurrent /api/agent/delegate race: with max_concurrent_nodes=1, only ONE can succeed (201), the other MUST get 429!
+    const dispToken = daemon.auth.issueNodeToken('qa-m', 'dispatcher');
+    const [rA, rB] = await Promise.all([
+      fetch(`${info.url}/api/agent/delegate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          node_id: 'race_a',
+          machine: 'local',
+          workspace: userWorkDir,
+          role: 'worker a',
+        }),
+      }),
+      fetch(`${info.url}/api/agent/delegate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          node_id: 'race_b',
+          machine: 'local',
+          workspace: userWorkDir,
+          role: 'worker b',
+        }),
+      }),
+    ]);
+    const statuses = [rA.status, rB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 429]);
+
+    // Spoofing node_role="dispatcher" must be rejected with 403
+    const spoofRes = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        node_id: 'evil_disp',
+        machine: 'local',
+        workspace: userWorkDir,
+        role: 'spoof',
+        node_role: 'dispatcher',
+      }),
+    });
+    expect(spoofRes.status).toBe(403);
+
+    // 2) Direct recovery delivery to terminal in hc_status === 'error' MUST deliver (not defer!)
+    const winnerId = rA.status === 201 ? 'race_a' : 'race_b';
+    const winnerAddr = daemon.store.getNodeRow('qa-m', winnerId)?.hcAddress as string;
+    const winnerTerm = await hc.terminalGet(winnerAddr);
+    winnerTerm.status = { state: 'error', msg: 'ECONNRESET: stream disconnected' };
+    // Disable scheduler to test direct system:recovery path
+    await fetch(`${info.url}/api/ui/missions/qa-m`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ scheduler: { enabled: false } }),
+    });
+    daemon.recovery.observeNodeTransition({
+      missionId: 'qa-m',
+      nodeId: winnerId,
+      previousStatus: 'working',
+      status: { state: 'error', msg: 'ECONNRESET: stream disconnected' },
+    });
+    const recRes = daemon.recovery.triggerRecovery('qa-m', 'network.restored');
+    expect(recRes.routedVia).toBe('direct');
+    await daemon.delivery.flushTarget('qa-m', winnerId);
+    expect(
+      hc.sentMessages.some(
+        (m) => m.terminal === winnerAddr && m.text.includes('from="system:recovery"'),
+      ),
+    ).toBe(true);
+    const recoveryMsgs = daemon.delivery
+      .listMessages('qa-m')
+      .filter((m) => m.fromNode === 'system:recovery' && m.toNode === winnerId);
+    expect(recoveryMsgs.length).toBeGreaterThanOrEqual(1);
+    expect(recoveryMsgs[0].status).toBe('delivered');
+
+    // 3) Invalid mission status enum rejected with 400
+    const badStatus = await fetch(`${info.url}/api/ui/missions/qa-m`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ status: 'totally_invalid' }),
+    });
+    expect(badStatus.status).toBe(400);
+
+    // 4) acceptance_criteria accepts string[]
+    const arrCardRes = await fetch(`${info.url}/api/ui/missions/qa-m/kanban/cards`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: 'KB-99',
+        title: 'Array criteria',
+        status: 'todo',
+        acceptance_criteria: ['bun test passes', 'no lint errors'],
+      }),
+    });
+    expect(arrCardRes.status).toBe(200);
+    const arrCard = (await arrCardRes.json()) as { card: { acceptance_criteria: string } };
+    expect(arrCard.card.acceptance_criteria).toBe('bun test passes\nno lint errors');
+
+    // 5) DELETE with kill_terminals=false strips Muho managed labels from surviving hc terminals
+    const delKeepRes = await fetch(`${info.url}/api/ui/missions/qa-m?kill_terminals=false`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    expect(delKeepRes.status).toBe(200);
+    const survivingTerm = await hc.terminalGet(winnerAddr);
+    expect(survivingTerm.state).toBe('live');
+    expect(survivingTerm.labels['muho.managed']).toBeUndefined();
+    expect(survivingTerm.labels['muho.mission']).toBeUndefined();
+    expect(survivingTerm.labels['muho.node']).toBeUndefined();
+  });
 });

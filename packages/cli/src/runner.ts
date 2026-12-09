@@ -510,8 +510,19 @@ Group B (Operator & Managed Node):
         const recAuto = strFlag(parsed.flags, 'recovery-auto-resume');
         const maxResume = strFlag(parsed.flags, 'max-resume-attempts');
 
+        const parseStrictBool = (raw: string, flagName: string): boolean => {
+          if (raw === 'true') return true;
+          if (raw === 'false') return false;
+          throw Object.assign(
+            new Error(`Invalid value "${raw}" for --${flagName}; expected "true" or "false"`),
+            { kind: 'invalid_args' },
+          );
+        };
+
         const schedulerPatch: Record<string, unknown> = {};
-        if (schedEnabled !== undefined) schedulerPatch.enabled = schedEnabled === 'true';
+        if (schedEnabled !== undefined) {
+          schedulerPatch.enabled = parseStrictBool(schedEnabled, 'scheduler-enabled');
+        }
         if (maxConcurrent !== undefined)
           schedulerPatch.max_concurrent_nodes = Number.parseInt(maxConcurrent, 10);
         if (maxRework !== undefined)
@@ -519,7 +530,9 @@ Group B (Operator & Managed Node):
         if (dispatcherNode !== undefined) schedulerPatch.dispatcher_node = dispatcherNode;
 
         const recoveryPatch: Record<string, unknown> = {};
-        if (recAuto !== undefined) recoveryPatch.auto_resume = recAuto === 'true';
+        if (recAuto !== undefined) {
+          recoveryPatch.auto_resume = parseStrictBool(recAuto, 'recovery-auto-resume');
+        }
         if (maxResume !== undefined) recoveryPatch.max_attempts = Number.parseInt(maxResume, 10);
 
         const body: Record<string, unknown> = {
