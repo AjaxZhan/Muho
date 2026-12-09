@@ -10,7 +10,12 @@ export interface NodeUpdatePayload {
   parent: string | null;
   hc: { machine: string; space: string; tag: string };
   workspace: { path: string; isolation: 'none' | 'git-worktree' };
-  agent?: { client: HarnessClient; role: string };
+  agent?: {
+    client: HarnessClient;
+    role: string;
+    config?: { model?: string; effort?: string };
+  };
+  restart?: boolean;
 }
 
 interface EditNodeModalProps {
@@ -69,7 +74,12 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
     node.workspace.isolation ?? 'none'
   );
   const [client, setClient] = useState<HarnessClient>(node.agent?.client ?? 'codex');
+  const [model, setModel] = useState(node.agent?.config?.model ?? '');
+  const [effort, setEffort] = useState<'' | 'low' | 'medium' | 'high'>(
+    (node.agent?.config?.effort as '' | 'low' | 'medium' | 'high' | undefined) ?? '',
+  );
   const [role, setRole] = useState(node.agent?.role ?? '');
+  const [restartOnSave, setRestartOnSave] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const blockedParents = useMemo(
@@ -120,21 +130,22 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
 
   const spaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
+    const missionHasLiveHerdrSpace = herdrSpaces.some((sp) => sp.name === missionId);
+    map.set(missionId, {
+      value: missionId,
+      label: missionId,
+      dotClass: missionHasLiveHerdrSpace ? 'bg-emerald-500' : 'bg-zinc-400',
+      meta: missionHasLiveHerdrSpace ? 'Herdr App' : 'Mission',
+    });
     for (const sp of herdrSpaces) {
-      map.set(sp.name, {
-        value: sp.name,
-        label: sp.name,
-        dotClass: 'bg-emerald-500',
-        meta: 'Herdr App',
-      });
-    }
-    if (!map.has(missionId)) {
-      map.set(missionId, {
-        value: missionId,
-        label: missionId,
-        dotClass: 'bg-zinc-400',
-        meta: 'Mission',
-      });
+      if (!map.has(sp.name)) {
+        map.set(sp.name, {
+          value: sp.name,
+          label: sp.name,
+          dotClass: 'bg-emerald-500',
+          meta: 'Herdr App',
+        });
+      }
     }
     if (space.trim() && !map.has(space.trim())) {
       map.set(space.trim(), {
@@ -148,6 +159,10 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   }, [herdrSpaces, missionId, space]);
 
   const machineChanged = machine.trim() !== node.hc.machine;
+  const clientChanged = !isTerminal && client !== (node.agent?.client ?? 'codex');
+  const modelChanged = !isTerminal && model.trim() !== (node.agent?.config?.model ?? '');
+  const effortChanged = !isTerminal && effort !== (node.agent?.config?.effort ?? '');
+  const agentRuntimeChanged = clientChanged || modelChanged || effortChanged;
   const isRoleMissing = !isTerminal && !role.trim();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -167,7 +182,19 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           path: workspacePath.trim() || node.workspace.path,
           isolation: isTerminal ? 'none' : isolation,
         },
-        ...(isTerminal ? {} : { agent: { client, role: role.trim() } }),
+        ...(isTerminal
+          ? {}
+          : {
+              agent: {
+                client,
+                role: role.trim(),
+                config: {
+                  model: model.trim(),
+                  effort,
+                },
+              },
+              restart: liveMode && agentRuntimeChanged && restartOnSave,
+            }),
       });
     } finally {
       setSaving(false);
@@ -263,7 +290,13 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                   size="md"
                   value={client}
                   options={HARNESS_OPTIONS}
-                  onChange={(v) => setClient(v as HarnessClient)}
+                  onChange={(v) => {
+                    const next = v as HarnessClient;
+                    if (next !== client) {
+                      setClient(next);
+                      setModel('');
+                    }
+                  }}
                   className="w-full"
                 />
               </div>
@@ -309,6 +342,52 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
 
           {!isTerminal && (
             <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">模型（留空继承默认）</label>
+                  <input
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="原生默认模型"
+                    className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-[12.5px] text-primary focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-muted mb-1">Effort</label>
+                  <select
+                    value={effort}
+                    onChange={(e) => setEffort(e.target.value as '' | 'low' | 'medium' | 'high')}
+                    className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-accent focus:outline-none"
+                  >
+                    <option value="">默认</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                  </select>
+                </div>
+              </div>
+
+              {agentRuntimeChanged && (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[12px] text-amber-900 dark:text-amber-200 space-y-2">
+                  <div>
+                    {clientChanged
+                      ? '切换 Harness 将自动清空原会话 ID 并以新 Harness 重新启动（不影响看板与通信账本）。'
+                      : '变更模型或 Effort 需要重启当前节点终端后生效。'}
+                  </div>
+                  {liveMode && (
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-[12px] font-medium">
+                      <input
+                        type="checkbox"
+                        checked={restartOnSave}
+                        onChange={(e) => setRestartOnSave(e.target.checked)}
+                        className="h-3.5 w-3.5 cursor-pointer"
+                      />
+                      <span>保存后立即重启节点生效</span>
+                    </label>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-[11px] text-muted mb-1">角色说明</label>
                 <input

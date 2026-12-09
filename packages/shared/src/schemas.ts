@@ -67,8 +67,16 @@ export const GlobalModelProfileSchema = z.object({
 });
 export type GlobalModelProfile = z.infer<typeof GlobalModelProfileSchema>;
 
+export const DispatcherDefaultsSchema = z.object({
+  client: HarnessClientSchema.default('codex'),
+  model: z.string().trim().min(1).optional(),
+  effort: EffortLevelSchema.optional(),
+});
+export type DispatcherDefaults = z.infer<typeof DispatcherDefaultsSchema>;
+
 export const GlobalModelsFileSchema = z.object({
   version: z.literal(1).default(1),
+  dispatcher_defaults: DispatcherDefaultsSchema.optional(),
   models: z.array(GlobalModelProfileSchema).default([]),
 });
 export type GlobalModelsFile = z.infer<typeof GlobalModelsFileSchema>;

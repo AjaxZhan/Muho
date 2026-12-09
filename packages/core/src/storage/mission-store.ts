@@ -291,7 +291,13 @@ export class MissionStore {
     for (const node of nodes) {
       const prev = existingRows.get(node.id);
       const hcAddress = node.hc.address ?? prev?.hcAddress ?? null;
-      const sessionId = node.agent?.session_id ?? prev?.sessionId ?? null;
+      const clientChanged = Boolean(
+        prev?.client && node.agent?.client && prev.client !== node.agent.client,
+      );
+      const sessionId = clientChanged
+        ? (node.agent?.session_id ?? null)
+        : (node.agent?.session_id ?? prev?.sessionId ?? null);
+      const rolloutPath = clientChanged ? null : (prev?.rolloutPath ?? null);
       this.db
         .insert(schema.nodes)
         .values({
@@ -310,7 +316,7 @@ export class MissionStore {
           client: node.agent?.client ?? null,
           configJson: node.agent ? JSON.stringify(node.agent) : null,
           sessionId,
-          rolloutPath: prev?.rolloutPath ?? null,
+          rolloutPath,
           reconcileState: prev?.reconcileState ?? 'missing',
           hcStatus: prev?.hcStatus ?? null,
           lastTurn: prev?.lastTurn ?? 0,
@@ -338,6 +344,7 @@ export class MissionStore {
             client: node.agent?.client ?? null,
             configJson: node.agent ? JSON.stringify(node.agent) : null,
             sessionId,
+            rolloutPath,
             nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
             lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
             ownership: node.ownership ?? prev?.ownership ?? 'managed',
@@ -484,6 +491,35 @@ export class MissionStore {
       }
     }
 
+    const clientChanged = Boolean(
+      existing.agent &&
+        patch.agent?.client !== undefined &&
+        patch.agent.client !== existing.agent.client,
+    );
+
+    const mergeAgentConfig = () => {
+      if (!existing.agent) return undefined;
+      if (patch.agent?.config === undefined) {
+        // When switching Harness without providing a new config, clear stale model override from old Harness
+        if (clientChanged && existing.agent.config) {
+          const { model: _oldModel, ...rest } = existing.agent.config;
+          return Object.keys(rest).length > 0 ? rest : undefined;
+        }
+        return existing.agent.config;
+      }
+      const base: Record<string, unknown> = { ...(existing.agent.config ?? {}) };
+      for (const [k, v] of Object.entries(patch.agent.config as Record<string, unknown>)) {
+        if (v === undefined || v === null || v === '') {
+          delete base[k];
+        } else {
+          base[k] = v;
+        }
+      }
+      return Object.keys(base).length > 0 ? base : undefined;
+    };
+
+    const mergedConfig = mergeAgentConfig();
+
     const merged: NodeConfig = {
       ...existing,
       description: patch.description !== undefined ? patch.description : existing.description,
@@ -510,10 +546,14 @@ export class MissionStore {
               ...existing.agent,
               ...(patch.agent.client !== undefined ? { client: patch.agent.client } : {}),
               ...(patch.agent.role !== undefined ? { role: patch.agent.role } : {}),
-              ...(patch.agent.config !== undefined ? { config: patch.agent.config } : {}),
+              ...(clientChanged ? { session_id: null } : {}),
+              ...(mergedConfig ? { config: mergedConfig } : {}),
             }
           : existing.agent,
     };
+    if (merged.agent && !mergedConfig) {
+      delete merged.agent.config;
+    }
 
     const doc = parseDocument(current);
     const nodes = doc.get('nodes') as

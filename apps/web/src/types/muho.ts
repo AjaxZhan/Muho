@@ -169,6 +169,12 @@ export interface GlobalModelProfile {
   description: string;
 }
 
+export interface DispatcherDefaults {
+  client: HarnessClient;
+  model?: string;
+  effort?: 'low' | 'medium' | 'high';
+}
+
 export interface MissionSchedulerConfig {
   enabled: boolean;
   dispatcher_node: string;

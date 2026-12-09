@@ -6,6 +6,7 @@ import {
   DeliveryType,
   DiffFile,
   DiffLine,
+  DispatcherDefaults,
   GlobalModelProfile,
   HarnessClient,
   InboxItem,
@@ -938,6 +939,8 @@ export const daemonApi = {
       recovery?: Partial<MissionRecoveryConfig>;
       notify_nodes?: boolean;
       dispatcher_client?: HarnessClient;
+      dispatcher_model?: string;
+      dispatcher_effort?: 'low' | 'medium' | 'high';
     },
     existing?: Mission,
   ): Promise<Mission> {
@@ -963,8 +966,26 @@ export const daemonApi = {
     );
   },
 
-  listModels(): Promise<{ version: number; models: GlobalModelProfile[] }> {
+  listModels(): Promise<{
+    version: number;
+    dispatcher_defaults?: DispatcherDefaults;
+    models: GlobalModelProfile[];
+  }> {
     return daemonFetch('/api/ui/models');
+  },
+
+  getDispatcherDefaults(): Promise<{ defaults: DispatcherDefaults }> {
+    return daemonFetch('/api/ui/dispatch/defaults');
+  },
+
+  saveDispatcherDefaults(defaults: DispatcherDefaults): Promise<{
+    defaults: DispatcherDefaults;
+    catalog: { version: number; dispatcher_defaults?: DispatcherDefaults; models: GlobalModelProfile[] };
+  }> {
+    return daemonFetch('/api/ui/dispatch/defaults', {
+      method: 'PUT',
+      body: JSON.stringify(defaults),
+    });
   },
 
   upsertModel(profile: GlobalModelProfile): Promise<{ version: number; models: GlobalModelProfile[] }> {
@@ -1135,8 +1156,15 @@ export const daemonApi = {
         role?: string;
         config?: { model?: string; effort?: string };
       };
+      restart?: boolean;
     },
-  ): Promise<{ ok: boolean; node?: unknown }> {
+  ): Promise<{
+    ok: boolean;
+    node?: unknown;
+    restarted?: boolean;
+    clientChanged?: boolean;
+    needsRestart?: boolean;
+  }> {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}`,
       {

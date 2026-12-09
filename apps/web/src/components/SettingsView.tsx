@@ -137,9 +137,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [navSearch, setNavSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // Dispatch Model Catalog state
+  // Dispatch Model Catalog & Default Dispatcher state
   const [models, setModels] = useState<GlobalModelProfile[]>(DEFAULT_DEMO_MODELS);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [defaultDispClient, setDefaultDispClient] = useState<HarnessClient>('codex');
+  const [defaultDispModel, setDefaultDispModel] = useState('');
+  const [defaultDispEffort, setDefaultDispEffort] = useState<'' | 'low' | 'medium' | 'high'>('');
+  const [savingDispDefaults, setSavingDispDefaults] = useState(false);
   const [showModelForm, setShowModelForm] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [modelIdDraft, setModelIdDraft] = useState('');
@@ -196,6 +200,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.getGlobalSkill(),
       ]);
       setModels(mRes.models);
+      if (mRes.dispatcher_defaults) {
+        setDefaultDispClient(mRes.dispatcher_defaults.client);
+        setDefaultDispModel(mRes.dispatcher_defaults.model ?? '');
+        setDefaultDispEffort(mRes.dispatcher_defaults.effort ?? '');
+      }
       if (hRes.muhoHome) setMuhoHome(hRes.muhoHome);
       setGlobalAgentsMd(agRes.content);
       setGlobalSkillMd(skRes.content);
@@ -318,6 +327,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
     if (editingModelId === id) {
       resetModelForm();
+    }
+  };
+
+  const handleSaveDispatcherDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!daemonConnected) {
+      onNotify?.('演示模式', '连接真实 Muho Daemon 后可保存默认 Dispatcher 配置', 'info');
+      return;
+    }
+    setSavingDispDefaults(true);
+    try {
+      const res = await daemonApi.saveDispatcherDefaults({
+        client: defaultDispClient,
+        ...(defaultDispModel.trim() ? { model: defaultDispModel.trim() } : {}),
+        ...(defaultDispEffort ? { effort: defaultDispEffort } : {}),
+      });
+      setDefaultDispClient(res.defaults.client);
+      setDefaultDispModel(res.defaults.model ?? '');
+      setDefaultDispEffort(res.defaults.effort ?? '');
+      onNotify?.(
+        '已保存 Dispatcher 默认配置',
+        `${res.defaults.client}${res.defaults.model ? ` / ${res.defaults.model}` : '（原生默认模型）'}${res.defaults.effort ? ` · ${res.defaults.effort}` : ''}`,
+        'success',
+      );
+    } catch (err) {
+      onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
+    } finally {
+      setSavingDispDefaults(false);
     }
   };
 
@@ -638,9 +675,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="text-[20px] font-semibold text-primary">调度策略</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    按 Mission 独立配置自动调度与断网自愈，点击右侧按钮可进入对应 Mission 调整。
+                    配置自动创建 Dispatcher 时的默认 Harness 与模型，并查看各 Mission 的调度状态。
                   </p>
                 </div>
+
+                {/* Global Dispatcher Defaults Card */}
+                <form
+                  onSubmit={handleSaveDispatcherDefaults}
+                  className="rounded-xl border border-hairline bg-surface p-5 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[14px] font-semibold text-primary">
+                        默认 Dispatcher 配置
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-muted">
+                        开启自动调度且尚未创建 dispatcher 节点时，将按此默认配置自动拉起。
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {models.length > 0 && (
+                        <select
+                          defaultValue=""
+                          onChange={(e) => {
+                            const picked = models.find((m) => m.id === e.target.value);
+                            if (!picked) return;
+                            setDefaultDispClient(picked.client);
+                            setDefaultDispModel(picked.model_name);
+                            setDefaultDispEffort(picked.effort);
+                            e.target.value = '';
+                          }}
+                          className="h-8 rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-secondary"
+                        >
+                          <option value="">套用模型档位…</option>
+                          {models.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.id} ({m.client}/{m.model_name})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingDispDefaults}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{savingDispDefaults ? '保存中…' : '保存'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[12px] text-muted mb-1">默认 Harness</label>
+                      <select
+                        value={defaultDispClient}
+                        onChange={(e) => {
+                          const next = e.target.value as HarnessClient;
+                          if (next !== defaultDispClient) {
+                            setDefaultDispClient(next);
+                            setDefaultDispModel('');
+                          }
+                        }}
+                        className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
+                      >
+                        <option value="codex">Codex</option>
+                        <option value="claude">Claude</option>
+                        <option value="agy">Antigravity</option>
+                        <option value="pi">Pi</option>
+                        <option value="opencode">OpenCode</option>
+                        <option value="kimi">Kimi Code</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-muted mb-1">
+                        默认模型（留空继承原生）
+                      </label>
+                      <input
+                        value={defaultDispModel}
+                        onChange={(e) => setDefaultDispModel(e.target.value)}
+                        placeholder="原生默认模型"
+                        className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-[12.5px] text-primary focus:border-strong focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-muted mb-1">默认 Effort</label>
+                      <select
+                        value={defaultDispEffort}
+                        onChange={(e) =>
+                          setDefaultDispEffort(e.target.value as '' | 'low' | 'medium' | 'high')
+                        }
+                        className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
+                      >
+                        <option value="">默认</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                      </select>
+                    </div>
+                  </div>
+                </form>
+
                 <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
                   {missions.map((m) => (
                     <div key={m.id} className="flex items-center justify-between gap-4 px-5 py-4">

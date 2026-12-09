@@ -487,8 +487,16 @@ export class MuhoDaemon {
     let created = false;
 
     if (!dispatcherCfg) {
+      const globalDefaults = this.modelCatalog.getDispatcherDefaults();
       const existingAgentClient = current.nodes.find((n) => n.agent?.client)?.agent?.client;
-      const client: HarnessClient = opts?.client ?? existingAgentClient ?? 'codex';
+      const client: HarnessClient =
+        opts?.client ?? globalDefaults.client ?? existingAgentClient ?? 'codex';
+      // Only inherit globalDefaults.model/effort when targeting the same Harness client
+      const inheritGlobalModel = !opts?.client || opts.client === globalDefaults.client;
+      const resolvedModel =
+        opts?.model?.trim() || (inheritGlobalModel ? globalDefaults.model : undefined);
+      const resolvedEffort =
+        opts?.effort ?? (inheritGlobalModel ? globalDefaults.effort : undefined);
       const defaultSpace = current.nodes[0]?.hc.space ?? missionId;
 
       dispatcherCfg = NodeConfigSchema.parse({
@@ -512,10 +520,10 @@ export class MuhoDaemon {
           session_id: null,
           role: 'Mission 常驻看板调度员：负责评估看板 todo 卡片、查询全局模型目录选型、按依赖链复用或通过 muho delegate 派生执行节点，并协调验收与返工闭环。',
           config:
-            opts?.model || opts?.effort
+            resolvedModel || resolvedEffort
               ? {
-                  ...(opts.model ? { model: opts.model } : {}),
-                  ...(opts.effort ? { effort: opts.effort } : {}),
+                  ...(resolvedModel ? { model: resolvedModel } : {}),
+                  ...(resolvedEffort ? { effort: resolvedEffort } : {}),
                 }
               : undefined,
         },
@@ -580,6 +588,85 @@ export class MuhoDaemon {
       });
     }
     return { created, spawned, nodeId: dispatcherId };
+  }
+
+  /**
+   * Cleanly restarts or resumes a managed node terminal:
+   * - Terminates the previous live managed PTY (if any) so we never leak duplicate terminals
+   * - Uses fresh `spawn` when `forceFresh` is true (e.g. cross-Harness switch) or `session_id` is null
+   * - Re-runs adapter `buildLaunchForNode` so updated Harness/model/effort and hooks take effect immediately
+   */
+  private async restartOrResumeNode(
+    missionId: string,
+    nodeId: string,
+    options?: { forceFresh?: boolean },
+  ): Promise<{ address: string; action: 'spawn' | 'resume'; sessionId: string | null }> {
+    const nodeRow = this.store.getNodeRow(missionId, nodeId);
+    if (!nodeRow) {
+      throw new Error(`Node "${nodeId}" not found`);
+    }
+    const missionFile = this.store.readMissionYaml(missionId);
+    const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
+    if (!nodeCfg) {
+      throw new Error(`Node "${nodeId}" not in mission.yaml`);
+    }
+
+    // Kill old live managed PTY before launching replacement to prevent duplicate orphans
+    if (nodeRow.hcAddress) {
+      if (nodeCfg.ownership !== 'adopted') {
+        await this.hc.terminalKill(nodeRow.hcAddress).catch(() => {});
+      }
+      this.terminalAddrToNode.delete(nodeRow.hcAddress);
+    }
+
+    const effectiveSessionId = options?.forceFresh
+      ? null
+      : (nodeCfg.agent?.session_id ?? nodeRow.sessionId ?? null);
+    const effectiveNodeCfg: NodeConfig =
+      nodeCfg.agent && effectiveSessionId !== nodeCfg.agent.session_id
+        ? {
+            ...nodeCfg,
+            agent: {
+              ...nodeCfg.agent,
+              session_id: effectiveSessionId,
+            },
+          }
+        : nodeCfg;
+
+    const action: 'spawn' | 'resume' =
+      effectiveNodeCfg.agent && effectiveSessionId ? 'resume' : 'spawn';
+    const launch = await this.buildLaunchForNode({
+      missionId,
+      node: effectiveNodeCfg,
+      action,
+      effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
+    });
+    const parentRow = nodeCfg.parent ? this.store.getNodeRow(missionId, nodeCfg.parent) : null;
+    const herdrSpaceByName = await this.getHerdrSpaceMap();
+    const spawned = await this.hc.terminalRun({
+      on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
+      cwd: launch.cwd,
+      argv: launch.argv,
+      env: launch.env,
+      labels: buildManagedLabels(missionId, nodeCfg, {
+        herdrSpaceId: herdrSpaceByName[nodeCfg.hc.space],
+      }),
+      parent: parentRow?.hcAddress ?? undefined,
+      no_notify: true,
+      outlive_parent: true,
+      keep: true,
+    });
+    this.store.patchNodeRuntime(missionId, nodeId, {
+      address: spawned.address,
+      reconcileState: 'synced',
+      hcStatus: spawned.status?.state ?? 'idle',
+      interruptReason: null,
+      interruptedAt: null,
+      autoResumeAttempts: 0,
+      ...(options?.forceFresh ? { sessionId: null, rolloutPath: null } : {}),
+    });
+    this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
+    return { address: spawned.address, action, sessionId: effectiveSessionId };
   }
 
   private buildDeveloperInstructions(
@@ -1265,6 +1352,36 @@ export class MuhoDaemon {
           );
         }
         return c.json({ ok: true, deleted: modelId, catalog: res.catalog });
+      });
+
+      // Global Settings: Default Dispatcher Harness / Model / Effort
+      app.get(`${prefix}/dispatch/defaults`, (c) => {
+        return c.json({ defaults: this.modelCatalog.getDispatcherDefaults() });
+      });
+
+      app.put(`${prefix}/dispatch/defaults`, async (c) => {
+        const body = (await c.req.json()) as {
+          client?: HarnessClient;
+          model?: string;
+          effort?: EffortLevel;
+        };
+        try {
+          const catalog = this.modelCatalog.setDispatcherDefaults(body);
+          return c.json({
+            defaults: catalog.dispatcher_defaults ?? { client: 'codex' },
+            catalog,
+          });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
       });
 
       // Global Settings: Global AGENTS.md, Global SKILL.md & Harnesses probe (ADR-0007 D7)
@@ -2319,10 +2436,22 @@ export class MuhoDaemon {
               role?: string;
               config?: { model?: string; effort?: 'low' | 'medium' | 'high' };
             };
+            restart?: boolean;
           };
           const updatedMission = this.store.updateNodeInMission(id, nid, body);
           const updatedCfg = updatedMission.nodes.find((n) => n.id === nid);
-          if (updatedCfg && existing.hcAddress) {
+          const clientChanged = Boolean(
+            existing.client && updatedCfg?.agent?.client && existing.client !== updatedCfg.agent.client,
+          );
+          const prevConfigJson = existing.configJson ?? null;
+          const nextConfigJson = updatedCfg?.agent ? JSON.stringify(updatedCfg.agent) : null;
+          const agentRuntimeChanged = clientChanged || prevConfigJson !== nextConfigJson;
+          let restarted = false;
+
+          if (updatedCfg && body.restart) {
+            await this.restartOrResumeNode(id, nid, { forceFresh: clientChanged });
+            restarted = true;
+          } else if (updatedCfg && existing.hcAddress) {
             if (updatedCfg.hc.machine !== existing.hcMachine) {
               this.store.patchNodeRuntime(id, nid, { reconcileState: 'drifted' });
             } else if (
@@ -2347,10 +2476,20 @@ export class MuhoDaemon {
             actorNode: 'operator:web',
             targetNode: nid,
             kind: 'node.updated',
-            payload: body as Record<string, unknown>,
+            payload: {
+              ...(body as Record<string, unknown>),
+              clientChanged,
+              restarted,
+            },
           });
           this.broadcastMissionEvent(id, { type: 'node.updated', nodeId: nid });
-          return c.json({ ok: true, node: this.store.getNodeRow(id, nid) });
+          return c.json({
+            ok: true,
+            node: this.store.getNodeRow(id, nid),
+            restarted,
+            clientChanged,
+            needsRestart: !restarted && agentRuntimeChanged && Boolean(existing.hcAddress),
+          });
         } catch (err) {
           return c.json(
             {
@@ -2413,54 +2552,27 @@ export class MuhoDaemon {
         if (!nodeRow) {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
-        const missionFile = this.store.readMissionYaml(id);
-        const nodeCfg = missionFile.nodes.find((n) => n.id === nid);
-        if (!nodeCfg) {
-          return c.json(
-            { error: { kind: 'not_found', message: `Node "${nid}" not in mission.yaml` } },
-            404,
-          );
-        }
-        const launch = await this.buildLaunchForNode({
-          missionId: id,
-          node: nodeCfg,
-          action: nodeCfg.agent ? 'resume' : 'spawn',
-          effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
-        });
-        const parentRow = nodeCfg.parent ? this.store.getNodeRow(id, nodeCfg.parent) : null;
-        const herdrSpaceByName = await this.getHerdrSpaceMap();
+        const body = (await c.req.json().catch(() => ({}))) as { fresh?: boolean };
         try {
-          const spawned = await this.hc.terminalRun({
-            on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
-            cwd: launch.cwd,
-            argv: launch.argv,
-            env: launch.env,
-            labels: buildManagedLabels(id, nodeCfg, {
-              herdrSpaceId: herdrSpaceByName[nodeCfg.hc.space],
-            }),
-            parent: parentRow?.hcAddress ?? undefined,
-            no_notify: true,
-            outlive_parent: true,
-            keep: true,
-          });
-          this.store.patchNodeRuntime(id, nid, {
-            address: spawned.address,
-            reconcileState: 'synced',
-            hcStatus: spawned.status?.state ?? 'idle',
-          });
+          const res = await this.restartOrResumeNode(id, nid, { forceFresh: Boolean(body.fresh) });
           this.store.appendEvent({
             missionId: id,
             actorNode: 'operator:web',
             targetNode: nid,
             kind: 'node.resumed',
-            payload: { address: spawned.address, sessionId: nodeRow.sessionId },
+            payload: { address: res.address, sessionId: res.sessionId, action: res.action },
           });
           this.broadcastMissionEvent(id, {
             type: 'node.resumed',
             nodeId: nid,
-            address: spawned.address,
+            address: res.address,
           });
-          return c.json({ ok: true, address: spawned.address, session_id: nodeRow.sessionId });
+          return c.json({
+            ok: true,
+            address: res.address,
+            session_id: res.sessionId,
+            action: res.action,
+          });
         } catch (err) {
           if (
             err instanceof HcRpcError &&

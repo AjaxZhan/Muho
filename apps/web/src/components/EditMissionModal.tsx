@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Plus, Trash2, SlidersHorizontal, FileText } from 'lucide-react';
 import {
+  GlobalModelProfile,
   HarnessClient,
   KnowledgeLink,
   Mission,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
 } from '../types/muho';
+import { daemonApi } from '../api/daemonClient';
 
 export interface EditMissionPayload {
   name: string;
@@ -17,16 +19,20 @@ export interface EditMissionPayload {
   recovery: MissionRecoveryConfig;
   notify_nodes: boolean;
   dispatcher_client?: HarnessClient;
+  dispatcher_model?: string;
+  dispatcher_effort?: 'low' | 'medium' | 'high';
 }
 
 interface EditMissionModalProps {
   mission: Mission;
+  liveMode?: boolean;
   onSave: (payload: EditMissionPayload) => Promise<void> | void;
   onClose: () => void;
 }
 
 export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   mission,
+  liveMode = false,
   onSave,
   onClose,
 }) => {
@@ -45,6 +51,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   const [dispatcherClient, setDispatcherClient] = useState<HarnessClient>(
     mission.nodes.find((n) => n.agent?.client)?.agent?.client ?? 'codex',
   );
+  const [dispatcherModel, setDispatcherModel] = useState('');
+  const [dispatcherEffort, setDispatcherEffort] = useState<'' | 'low' | 'medium' | 'high'>('');
+  const [catalogModels, setCatalogModels] = useState<GlobalModelProfile[]>([]);
   const [maxConcurrent, setMaxConcurrent] = useState(
     mission.scheduler?.max_concurrent_nodes ?? 3,
   );
@@ -60,6 +69,26 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 
   const targetDispatcherId = dispatcherNode.trim() || 'dispatcher';
   const existingDispatcher = mission.nodes.find((n) => n.id === targetDispatcherId);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let cancelled = false;
+    daemonApi
+      .listModels()
+      .then((res) => {
+        if (cancelled) return;
+        setCatalogModels(res.models ?? []);
+        if (res.dispatcher_defaults) {
+          setDispatcherClient(res.dispatcher_defaults.client);
+          setDispatcherModel(res.dispatcher_defaults.model ?? '');
+          setDispatcherEffort(res.dispatcher_defaults.effort ?? '');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [liveMode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +111,13 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
           max_attempts: Math.max(1, Number(recoveryMaxAttempts) || 1),
         },
         notify_nodes: notifyNodes,
-        ...(schedulerEnabled && !existingDispatcher ? { dispatcher_client: dispatcherClient } : {}),
+        ...(schedulerEnabled && !existingDispatcher
+          ? {
+              dispatcher_client: dispatcherClient,
+              ...(dispatcherModel.trim() ? { dispatcher_model: dispatcherModel.trim() } : {}),
+              ...(dispatcherEffort ? { dispatcher_effort: dispatcherEffort } : {}),
+            }
+          : {}),
       });
       onClose();
     } finally {
@@ -308,37 +343,105 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                   </div>
 
                   {schedulerEnabled && (
-                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-hairline bg-surface px-3 py-2.5 text-[12px]">
+                    <div className="rounded-lg border border-hairline bg-surface p-3 text-[12px] space-y-2.5">
                       {existingDispatcher ? (
                         <div className="flex items-center gap-2 text-secondary">
                           <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                           <span>
                             调度节点{' '}
                             <code className="font-mono-code text-primary">{targetDispatcherId}</code>{' '}
-                            已存在（{existingDispatcher.agent?.client ?? 'agent'} ·{' '}
+                            已存在（{existingDispatcher.agent?.client ?? 'agent'}
+                            {existingDispatcher.agent?.config?.model
+                              ? ` / ${existingDispatcher.agent.config.model}`
+                              : ''}
+                            {existingDispatcher.agent?.config?.effort
+                              ? ` · ${existingDispatcher.agent.config.effort}`
+                              : ''}
+                            {' · '}
                             {existingDispatcher.status}）
                           </span>
                         </div>
                       ) : (
                         <>
-                          <div className="text-secondary">
-                            保存后将自动创建并启动常驻调度节点{' '}
-                            <code className="font-mono-code text-primary">{targetDispatcherId}</code>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-secondary">
+                              保存后将自动创建并启动常驻调度节点{' '}
+                              <code className="font-mono-code text-primary">
+                                {targetDispatcherId}
+                              </code>
+                            </span>
+                            {catalogModels.length > 0 && (
+                              <select
+                                defaultValue=""
+                                onChange={(e) => {
+                                  const picked = catalogModels.find((m) => m.id === e.target.value);
+                                  if (!picked) return;
+                                  setDispatcherClient(picked.client);
+                                  setDispatcherModel(picked.model_name);
+                                  setDispatcherEffort(picked.effort);
+                                  e.target.value = '';
+                                }}
+                                className="h-7 rounded-md border border-hairline bg-canvas px-2 text-[11.5px] text-secondary"
+                              >
+                                <option value="">快速套用模型档位…</option>
+                                {catalogModels.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.id} ({m.client}/{m.model_name} · {m.effort})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-muted">Harness</span>
-                            <select
-                              value={dispatcherClient}
-                              onChange={(e) => setDispatcherClient(e.target.value as HarnessClient)}
-                              className="h-7 rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
-                            >
-                              <option value="codex">Codex</option>
-                              <option value="claude">Claude</option>
-                              <option value="agy">Antigravity</option>
-                              <option value="pi">Pi</option>
-                              <option value="opencode">OpenCode</option>
-                              <option value="kimi">Kimi Code</option>
-                            </select>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-muted mb-1">Harness</label>
+                              <select
+                                value={dispatcherClient}
+                                onChange={(e) => {
+                                  const next = e.target.value as HarnessClient;
+                                  if (next !== dispatcherClient) {
+                                    setDispatcherClient(next);
+                                    setDispatcherModel('');
+                                  }
+                                }}
+                                className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                              >
+                                <option value="codex">Codex</option>
+                                <option value="claude">Claude</option>
+                                <option value="agy">Antigravity</option>
+                                <option value="pi">Pi</option>
+                                <option value="opencode">OpenCode</option>
+                                <option value="kimi">Kimi Code</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-muted mb-1">
+                                模型（留空继承默认）
+                              </label>
+                              <input
+                                value={dispatcherModel}
+                                onChange={(e) => setDispatcherModel(e.target.value)}
+                                placeholder="原生默认模型"
+                                className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 font-mono-code text-[12px] text-primary"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-muted mb-1">Effort</label>
+                              <select
+                                value={dispatcherEffort}
+                                onChange={(e) =>
+                                  setDispatcherEffort(
+                                    e.target.value as '' | 'low' | 'medium' | 'high',
+                                  )
+                                }
+                                className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
+                              >
+                                <option value="">默认</option>
+                                <option value="low">low</option>
+                                <option value="medium">medium</option>
+                                <option value="high">high</option>
+                              </select>
+                            </div>
                           </div>
                         </>
                       )}

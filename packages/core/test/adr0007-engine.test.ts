@@ -599,4 +599,106 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     });
     expect(termsAfter).toHaveLength(1);
   });
+
+  test('Global dispatcher defaults apply on auto-create, and cross-Harness node switch clears stale session_id and restarts cleanly', async () => {
+    const home = makeTmpDir('muho-disp-defaults-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1) Save global dispatcher defaults (claude / claude-sonnet-4-6 / high)
+    const putDefaults = await fetch(`${info.url}/api/ui/dispatch/defaults`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        client: 'claude',
+        model: 'claude-sonnet-4-6',
+        effort: 'high',
+      }),
+    });
+    expect(putDefaults.status).toBe(200);
+    const defBody = (await putDefaults.json()) as {
+      defaults: { client: string; model?: string; effort?: string };
+    };
+    expect(defBody.defaults).toEqual({
+      client: 'claude',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+    });
+
+    // 2) Create Mission and enable scheduler without explicit overrides -> inherits global defaults!
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'disp-switch', name: 'Switch Test', background: 'Test defaults & switch' },
+        nodes: [],
+      }),
+    );
+    const enableRes = await fetch(`${info.url}/api/ui/missions/disp-switch`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ scheduler: { enabled: true } }),
+    });
+    expect(enableRes.status).toBe(200);
+    const terms1 = await hc.terminalList({ all: true, labels: { 'muho.mission': 'disp-switch' } });
+    expect(terms1).toHaveLength(1);
+    const oldAddr = terms1[0].address;
+    expect(terms1[0].argv?.[0]).toBe('claude');
+    expect(terms1[0].argv).toContain('--model');
+    expect(terms1[0].argv).toContain('claude-sonnet-4-6');
+    expect(terms1[0].argv).toContain('--effort');
+    expect(terms1[0].argv).toContain('high');
+    expect(terms1[0].argv).toContain('--dangerously-skip-permissions');
+
+    // Bind a Claude session_id to simulate active session
+    daemon.store.patchNodeRuntime('disp-switch', 'dispatcher', {
+      sessionId: 'claude-sess-old-999',
+      rolloutPath: '/tmp/claude-old.jsonl',
+    });
+
+    // 3) Switch dispatcher from claude -> agy with restart: true
+    const switchRes = await fetch(`${info.url}/api/ui/missions/disp-switch/nodes/dispatcher`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        agent: {
+          client: 'agy',
+          config: { model: 'gemini-4-neon', effort: 'medium' },
+        },
+        restart: true,
+      }),
+    });
+    expect(switchRes.status).toBe(200);
+    const switchJson = (await switchRes.json()) as {
+      restarted: boolean;
+      clientChanged: boolean;
+      node: { client: string; sessionId: string | null; rolloutPath: string | null; hcAddress: string };
+    };
+    expect(switchJson.restarted).toBe(true);
+    expect(switchJson.clientChanged).toBe(true);
+    expect(switchJson.node.client).toBe('agy');
+    // Stale Claude session_id & rolloutPath MUST be cleared so AGY never gets --conversation claude-sess-old-999
+    expect(switchJson.node.sessionId).toBeNull();
+    expect(switchJson.node.rolloutPath).toBeNull();
+    expect(switchJson.node.hcAddress).not.toBe(oldAddr);
+
+    // Old Claude PTY was cleanly killed and replaced by a single live AGY PTY
+    const oldTerm = await hc.terminalGet(oldAddr);
+    expect(oldTerm.state).toBe('finished');
+    const newTerm = await hc.terminalGet(switchJson.node.hcAddress);
+    expect(newTerm.state).toBe('live');
+    expect(newTerm.argv?.[0]).toBe('agy');
+    expect(newTerm.argv).toContain('--model');
+    expect(newTerm.argv).toContain('gemini-4-neon');
+    expect(newTerm.argv).toContain('--effort');
+    expect(newTerm.argv).toContain('medium');
+    expect(newTerm.argv).toContain('--dangerously-skip-permissions');
+    expect(newTerm.argv).not.toContain('--conversation');
+    expect(newTerm.argv).not.toContain('claude-sess-old-999');
+  });
 });

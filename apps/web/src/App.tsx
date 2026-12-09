@@ -1715,13 +1715,19 @@ export const App: React.FC = () => {
     const missionId = activeMission.id;
     if (daemonConnected) {
       try {
-        await daemonApi.updateNode(missionId, nodeId, patch);
+        const res = await daemonApi.updateNode(missionId, nodeId, patch);
         setEditTargetNodeId(null);
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
-          title: `已更新节点 ${nodeId}`,
-          description: '已同步写入 mission.yaml',
+          title: res.restarted ? `已更新并重启节点 ${nodeId}` : `已更新节点 ${nodeId}`,
+          description: res.restarted
+            ? res.clientChanged
+              ? '已清空原会话并以新 Harness 启动'
+              : '新模型/参数已重启生效'
+            : res.needsRestart
+              ? '已写入 mission.yaml；请重启该节点使新 Harness/模型生效'
+              : '已同步写入 mission.yaml',
         });
       } catch (err) {
         pushToast({
@@ -1745,7 +1751,24 @@ export const App: React.FC = () => {
               workspace: { ...n.workspace, ...patch.workspace },
               agent:
                 n.agent && patch.agent
-                  ? { ...n.agent, client: patch.agent.client, role: patch.agent.role }
+                  ? {
+                      ...n.agent,
+                      client: patch.agent.client,
+                      role: patch.agent.role,
+                      sessionId:
+                        patch.agent.client !== n.agent.client ? '' : n.agent.sessionId,
+                      config:
+                        patch.agent.config?.model || patch.agent.config?.effort
+                          ? {
+                              ...(patch.agent.config.model
+                                ? { model: patch.agent.config.model }
+                                : {}),
+                              ...(patch.agent.config.effort
+                                ? { effort: patch.agent.config.effort }
+                                : {}),
+                            }
+                          : undefined,
+                    }
                   : n.agent,
             }
           : n
@@ -2913,6 +2936,7 @@ export const App: React.FC = () => {
       {editMissionTarget && (
         <EditMissionModal
           mission={editMissionTarget}
+          liveMode={daemonConnected}
           onSave={(payload) => handleSaveMissionEdit(editMissionTarget.id, payload)}
           onClose={() => setEditMissionId(null)}
         />

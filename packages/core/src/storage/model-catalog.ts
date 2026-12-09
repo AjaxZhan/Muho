@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  type DispatcherDefaults,
+  DispatcherDefaultsSchema,
   type GlobalModelProfile,
   GlobalModelProfileSchema,
   type GlobalModelsFile,
@@ -69,8 +71,38 @@ export class ModelCatalogService {
     return this.readCatalog().models;
   }
 
+  getDispatcherDefaults(): DispatcherDefaults {
+    const current = this.readCatalog();
+    return DispatcherDefaultsSchema.parse(current.dispatcher_defaults ?? { client: 'codex' });
+  }
+
+  setDispatcherDefaults(defaults: Partial<DispatcherDefaults>): GlobalModelsFile {
+    const current = this.readCatalog();
+    const cleanedModel =
+      typeof defaults.model === 'string' && defaults.model.trim()
+        ? defaults.model.trim()
+        : undefined;
+    const nextDefaults = DispatcherDefaultsSchema.parse({
+      client: defaults.client ?? current.dispatcher_defaults?.client ?? 'codex',
+      ...(cleanedModel ? { model: cleanedModel } : {}),
+      ...(defaults.effort ? { effort: defaults.effort } : {}),
+    });
+    const validated = GlobalModelsFileSchema.parse({
+      version: 1,
+      dispatcher_defaults: nextDefaults,
+      models: current.models,
+    });
+    writeAtomicFile(this.modelsPath, stringify(validated));
+    return validated;
+  }
+
   replaceModels(models: GlobalModelProfile[]): GlobalModelsFile {
-    const validated = GlobalModelsFileSchema.parse({ version: 1, models });
+    const current = existsSync(this.modelsPath) ? this.readCatalog() : undefined;
+    const validated = GlobalModelsFileSchema.parse({
+      version: 1,
+      ...(current?.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
+      models,
+    });
     const ids = new Set<string>();
     for (const m of validated.models) {
       if (ids.has(m.id)) {
