@@ -29,7 +29,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
-| `GET .../messages`, `GET .../events`, `POST .../inbox/:itemId/resolve` | 通信审计、全局事件流与 Priority Inbox 一键回复 |
+| `GET .../messages`, `GET .../events`, `POST .../inbox/:itemId/resolve`, `POST .../inbox/read-all`, `DELETE .../inbox/:itemId`, `DELETE .../inbox?scope=resolved\|all` | 通信审计、全局事件流与 Priority Inbox 一键回复/静默已读、全部已读、单条删除与批量清空 |
 | `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |
 | `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,terminal/read,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |

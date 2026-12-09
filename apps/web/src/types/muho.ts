@@ -278,7 +278,7 @@ export interface InboxItem {
   id: string;
   nodeId: string;
   escalatedFrom?: string;
-  kind?: 'need_human' | 'machine_offline' | 'drift';
+  kind?: 'need_human' | 'blocked_dialog' | 'error' | 'machine_offline' | 'drift';
   title: string;
   summary: string;
   detail: string;

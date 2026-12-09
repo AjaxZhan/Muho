@@ -466,6 +466,84 @@ describe('@muho/core M2 engine', () => {
     }
   });
 
+  test('Priority Inbox supports silent dismiss, markAllInboxRead, deleteInboxItem, and clearInbox without terminal spam', async () => {
+    const env = createTestEnv();
+    try {
+      env.store.createMission(env.sampleMission);
+      env.store.patchNodeRuntime('icse27', 'exp_manager', {
+        address: 't1',
+        reconcileState: 'synced',
+        hcStatus: 'idle',
+      });
+
+      const a = env.subs.createInboxItem({
+        missionId: 'icse27',
+        nodeId: 'exp_manager',
+        kind: 'error',
+        title: 'Node "exp_manager" error',
+        summary: 'Runtime error 1',
+      });
+      const b = env.subs.createInboxItem({
+        missionId: 'icse27',
+        nodeId: 'exp_manager',
+        kind: 'need_human',
+        title: 'Confirm step 2',
+      });
+      const c = env.subs.createInboxItem({
+        missionId: 'icse27',
+        nodeId: 'exp_manager',
+        kind: 'need_human',
+        title: 'Confirm step 3',
+      });
+
+      // Silent dismiss does NOT deliver to terminal
+      const dismissed = env.subs.resolveInboxItem({
+        missionId: 'icse27',
+        itemId: a.id,
+        resolutionText: '已读',
+        deliver: false,
+      });
+      expect(dismissed.item.status).toBe('resolved');
+      expect(dismissed.deliveryMessageId).toBeUndefined();
+      expect(env.hc.sentMessages).toHaveLength(0);
+
+      // Mark all remaining open items as read silently
+      const readAll = env.subs.markAllInboxRead({ missionId: 'icse27' });
+      expect(readAll.updatedCount).toBe(2);
+      expect(env.subs.listInbox('icse27')).toHaveLength(0);
+      expect(env.subs.listInbox('icse27', { includeResolved: true })).toHaveLength(3);
+      expect(env.hc.sentMessages).toHaveLength(0);
+
+      // Delete a single item
+      const delOne = env.subs.deleteInboxItem({ missionId: 'icse27', itemId: b.id });
+      expect(delOne.deleted).toBe(true);
+      expect(env.subs.deleteInboxItem({ missionId: 'icse27', itemId: 'INB-missing' }).deleted).toBe(
+        false,
+      );
+      expect(env.subs.listInbox('icse27', { includeResolved: true })).toHaveLength(2);
+
+      // Add a fresh open item, then clear only resolved items
+      const d = env.subs.createInboxItem({
+        missionId: 'icse27',
+        nodeId: 'exp_manager',
+        kind: 'error',
+        title: 'Fresh alert',
+      });
+      const clearedResolved = env.subs.clearInbox({ missionId: 'icse27', scope: 'resolved' });
+      expect(clearedResolved.deletedCount).toBe(2);
+      const remaining = env.subs.listInbox('icse27', { includeResolved: true });
+      expect(remaining.map((r) => r.id)).toEqual([d.id]);
+
+      // Clear all items
+      const clearedAll = env.subs.clearInbox({ missionId: 'icse27', scope: 'all' });
+      expect(clearedAll.deletedCount).toBe(1);
+      expect(env.subs.listInbox('icse27', { includeResolved: true })).toHaveLength(0);
+      expect(c.id).toBeTruthy();
+    } finally {
+      env.cleanup();
+    }
+  });
+
   test('Codex gated hooks preserve user hooks, PreToolUse blocks raw mutating hc, and SessionMirror syncs incrementally', async () => {
     const env = createTestEnv();
     try {

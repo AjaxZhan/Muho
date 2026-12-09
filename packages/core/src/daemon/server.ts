@@ -3690,6 +3690,34 @@ export class MuhoDaemon {
         return c.json({ items: this.subs.listInbox(id, { includeResolved }) });
       });
 
+      app.post(`${prefix}/missions/:id/inbox/read-all`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        let note: string | undefined;
+        try {
+          const body = (await c.req.json()) as { resolution?: string };
+          if (typeof body.resolution === 'string' && body.resolution.trim()) {
+            note = body.resolution.trim();
+          }
+        } catch {
+          // Empty body is valid
+        }
+        const res = this.subs.markAllInboxRead({
+          missionId: id,
+          actorNode: 'user:web',
+          resolutionText: note,
+        });
+        if (res.updatedCount > 0) {
+          this.broadcastMissionEvent(id, { type: 'inbox.updated', updatedCount: res.updatedCount });
+        }
+        return c.json({ ok: true, updatedCount: res.updatedCount });
+      });
+
       app.post(`${prefix}/missions/:id/inbox/:itemId/resolve`, async (c) => {
         const id = c.req.param('id');
         const itemId = c.req.param('itemId');
@@ -3697,14 +3725,19 @@ export class MuhoDaemon {
           reply?: string;
           resolution?: string;
           urgent?: boolean;
+          deliver?: boolean;
+          dismiss?: boolean;
         };
+        const deliver = body.dismiss ? false : body.deliver !== false;
+        const resolutionText = body.reply ?? body.resolution ?? (deliver ? '' : '已读');
         try {
           const resolved = this.subs.resolveInboxItem({
             missionId: id,
             itemId,
-            resolutionText: body.reply ?? body.resolution ?? '',
+            resolutionText,
             actorNode: 'user:web',
             urgent: body.urgent,
+            deliver,
           });
           return c.json(resolved);
         } catch (err) {
@@ -3718,6 +3751,54 @@ export class MuhoDaemon {
             404,
           );
         }
+      });
+
+      app.delete(`${prefix}/missions/:id/inbox/:itemId`, (c) => {
+        const id = c.req.param('id');
+        const itemId = c.req.param('itemId');
+        const res = this.subs.deleteInboxItem({
+          missionId: id,
+          itemId,
+          actorNode: 'user:web',
+        });
+        if (!res.deleted) {
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: `Inbox item "${itemId}" not found in mission "${id}"`,
+              },
+            },
+            404,
+          );
+        }
+        this.broadcastMissionEvent(id, { type: 'inbox.deleted', itemId });
+        return c.json({ ok: true, itemId });
+      });
+
+      app.delete(`${prefix}/missions/:id/inbox`, (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
+            404,
+          );
+        }
+        const rawScope = c.req.query('scope');
+        const scope = rawScope === 'all' ? 'all' : 'resolved';
+        const res = this.subs.clearInbox({
+          missionId: id,
+          scope,
+          actorNode: 'user:web',
+        });
+        if (res.deletedCount > 0) {
+          this.broadcastMissionEvent(id, {
+            type: 'inbox.cleared',
+            scope,
+            deletedCount: res.deletedCount,
+          });
+        }
+        return c.json({ ok: true, scope, deletedCount: res.deletedCount });
       });
 
       app.get(`${prefix}/missions/:id/agents-md`, (c) => {

@@ -171,8 +171,9 @@ export class SubscriptionAndInboxService {
   }
 
   /**
-   * Resolves a Priority Inbox item and delivers the human's decision back to the requesting
-   * node via the State-Aware Delivery Engine.
+   * Resolves a Priority Inbox item and optionally delivers the human's decision back to the
+   * requesting node via the State-Aware Delivery Engine. Set `deliver: false` to silently
+   * dismiss / mark as read without injecting a message into the node's terminal.
    */
   resolveInboxItem(options: {
     missionId: string;
@@ -180,6 +181,7 @@ export class SubscriptionAndInboxService {
     resolutionText: string;
     actorNode?: string;
     urgent?: boolean;
+    deliver?: boolean;
   }): { item: InboxItemRecord; deliveryMessageId?: string } {
     const existing = this.store.db
       .select()
@@ -196,6 +198,7 @@ export class SubscriptionAndInboxService {
       throw new Error(`Inbox item "${options.itemId}" not found in mission "${options.missionId}"`);
     }
 
+    const shouldDeliver = options.deliver !== false;
     const now = Date.now();
     this.store.db
       .update(schema.inboxItems)
@@ -215,7 +218,7 @@ export class SubscriptionAndInboxService {
     const record = this.rowToInbox(updatedRow ?? existing);
 
     let deliveryMessageId: string | undefined;
-    if (record.nodeId && this.store.getNodeRow(options.missionId, record.nodeId)) {
+    if (shouldDeliver && record.nodeId && this.store.getNodeRow(options.missionId, record.nodeId)) {
       const receipt = this.delivery.enqueueMessage({
         missionId: options.missionId,
         fromNode: options.actorNode ?? 'user:web',
@@ -237,11 +240,137 @@ export class SubscriptionAndInboxService {
       payload: {
         inboxId: record.id,
         deliveryMessageId,
+        silent: !shouldDeliver,
+        reply: options.resolutionText,
       },
     });
 
     this.onInboxChange?.(options.missionId, record);
     return { item: record, deliveryMessageId };
+  }
+
+  /**
+   * Silently marks all open Priority Inbox items in a mission as resolved (read)
+   * without injecting any messages into agent terminals.
+   */
+  markAllInboxRead(options: { missionId: string; actorNode?: string; resolutionText?: string }): {
+    updatedCount: number;
+  } {
+    const openRows = this.store.db
+      .select()
+      .from(schema.inboxItems)
+      .where(
+        and(
+          eq(schema.inboxItems.missionId, options.missionId),
+          eq(schema.inboxItems.status, 'open'),
+        ),
+      )
+      .all();
+
+    if (openRows.length === 0) {
+      return { updatedCount: 0 };
+    }
+
+    const now = Date.now();
+    const note = options.resolutionText ?? '已一键标为已读';
+    this.store.db
+      .update(schema.inboxItems)
+      .set({
+        status: 'resolved',
+        resolutionText: note,
+        resolvedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.inboxItems.missionId, options.missionId),
+          eq(schema.inboxItems.status, 'open'),
+        ),
+      )
+      .run();
+
+    this.store.appendEvent({
+      missionId: options.missionId,
+      actorNode: options.actorNode ?? 'user:web',
+      kind: 'inbox.resolved_all',
+      payload: { updatedCount: openRows.length },
+    });
+
+    return { updatedCount: openRows.length };
+  }
+
+  /** Permanently deletes a single Priority Inbox item from the mission. */
+  deleteInboxItem(options: { missionId: string; itemId: string; actorNode?: string }): {
+    deleted: boolean;
+  } {
+    const existing = this.store.db
+      .select()
+      .from(schema.inboxItems)
+      .where(
+        and(
+          eq(schema.inboxItems.missionId, options.missionId),
+          eq(schema.inboxItems.id, options.itemId),
+        ),
+      )
+      .get();
+
+    if (!existing) {
+      return { deleted: false };
+    }
+
+    this.store.db
+      .delete(schema.inboxItems)
+      .where(
+        and(
+          eq(schema.inboxItems.missionId, options.missionId),
+          eq(schema.inboxItems.id, options.itemId),
+        ),
+      )
+      .run();
+
+    this.store.appendEvent({
+      missionId: options.missionId,
+      actorNode: options.actorNode ?? 'user:web',
+      targetNode: existing.nodeId,
+      kind: 'inbox.deleted',
+      payload: { inboxId: existing.id, title: existing.title },
+    });
+
+    return { deleted: true };
+  }
+
+  /** Permanently deletes resolved or all Priority Inbox items in a mission. */
+  clearInbox(options: { missionId: string; scope?: 'resolved' | 'all'; actorNode?: string }): {
+    deletedCount: number;
+  } {
+    const scope = options.scope ?? 'resolved';
+    const condition =
+      scope === 'all'
+        ? eq(schema.inboxItems.missionId, options.missionId)
+        : and(
+            eq(schema.inboxItems.missionId, options.missionId),
+            eq(schema.inboxItems.status, 'resolved'),
+          );
+
+    const existing = this.store.db
+      .select({ id: schema.inboxItems.id })
+      .from(schema.inboxItems)
+      .where(condition)
+      .all();
+
+    if (existing.length === 0) {
+      return { deletedCount: 0 };
+    }
+
+    this.store.db.delete(schema.inboxItems).where(condition).run();
+
+    this.store.appendEvent({
+      missionId: options.missionId,
+      actorNode: options.actorNode ?? 'user:web',
+      kind: 'inbox.cleared',
+      payload: { scope, deletedCount: existing.length },
+    });
+
+    return { deletedCount: existing.length };
   }
 
   /** Registers an automatic parent subscription (called by `muho delegate`). */

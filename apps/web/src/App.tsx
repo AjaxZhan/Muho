@@ -2327,6 +2327,132 @@ export const App: React.FC = () => {
     });
   };
 
+  // Silently mark a single Priority Inbox item as read (without injecting text into terminal)
+  const handleDismissInboxItem = async (item: InboxItem) => {
+    const missionId = activeMission.id;
+    if (daemonConnected) {
+      try {
+        await daemonApi.dismissInboxItem(missionId, item.id, '已读');
+        await refreshActiveMissionFromDaemon(missionId);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '标为已读失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      inboxItems: m.inboxItems.map((i) =>
+        i.id === item.id ? { ...i, resolved: true, resolvedNote: '已读' } : i
+      ),
+    }));
+  };
+
+  // One-click mark all open Priority Inbox items as read silently
+  const handleMarkAllInboxRead = async () => {
+    const missionId = activeMission.id;
+    const openCount = activeMission.inboxItems.filter((i) => !i.resolved).length;
+    if (openCount === 0) return;
+    if (daemonConnected) {
+      try {
+        const res = await daemonApi.markAllInboxRead(missionId);
+        await refreshActiveMissionFromDaemon(missionId);
+        pushToast({
+          tone: 'success',
+          title: `已将 ${res.updatedCount} 条事项全部标为已读`,
+          description: '未向任何终端发送额外消息',
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '全部已读失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      inboxItems: m.inboxItems.map((i) =>
+        i.resolved ? i : { ...i, resolved: true, resolvedNote: '已一键标为已读' }
+      ),
+    }));
+    pushToast({
+      tone: 'success',
+      title: `已将 ${openCount} 条事项全部标为已读`,
+      description: '未向任何终端发送额外消息',
+    });
+  };
+
+  // Permanently delete a single Priority Inbox item
+  const handleDeleteInboxItem = async (item: InboxItem) => {
+    const missionId = activeMission.id;
+    if (daemonConnected) {
+      try {
+        await daemonApi.deleteInboxItem(missionId, item.id);
+        await refreshActiveMissionFromDaemon(missionId);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '删除事项失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      inboxItems: m.inboxItems.filter((i) => i.id !== item.id),
+    }));
+  };
+
+  // Clear resolved or all Priority Inbox items
+  const handleClearInbox = async (scope: 'resolved' | 'all') => {
+    const missionId = activeMission.id;
+    if (daemonConnected) {
+      try {
+        const res = await daemonApi.clearInbox(missionId, scope);
+        await refreshActiveMissionFromDaemon(missionId);
+        if (res.deletedCount > 0) {
+          pushToast({
+            tone: 'success',
+            title:
+              scope === 'all'
+                ? `已清空全部 ${res.deletedCount} 条 Inbox 记录`
+                : `已清空 ${res.deletedCount} 条已处理记录`,
+          });
+        }
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '清空 Inbox 失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    const deletedCount =
+      scope === 'all'
+        ? activeMission.inboxItems.length
+        : activeMission.inboxItems.filter((i) => i.resolved).length;
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      inboxItems: scope === 'all' ? [] : m.inboxItems.filter((i) => !i.resolved),
+    }));
+    if (deletedCount > 0) {
+      pushToast({
+        tone: 'success',
+        title:
+          scope === 'all'
+            ? `已清空全部 ${deletedCount} 条 Inbox 记录`
+            : `已清空 ${deletedCount} 条已处理记录`,
+      });
+    }
+  };
+
   const openSettings = useCallback(
     (section: SettingsSectionId = 'models') => {
       closeAllOverlays();
@@ -3074,6 +3200,10 @@ export const App: React.FC = () => {
           mission={activeMission}
           onClose={() => setShowInbox(false)}
           onResolveItem={handleResolveInboxItem}
+          onDismissItem={handleDismissInboxItem}
+          onMarkAllRead={handleMarkAllInboxRead}
+          onDeleteItem={handleDeleteInboxItem}
+          onClearInbox={handleClearInbox}
           onJumpToDiff={handleJumpToDiff}
           onJumpToNode={handleJumpToNode}
         />

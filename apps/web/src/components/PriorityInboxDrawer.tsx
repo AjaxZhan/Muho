@@ -1,17 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Inbox,
-  AlertTriangle,
   CheckCircle2,
   Send,
   FileDiff,
-  ExternalLink,
+  ArrowUpRight,
   BookOpen,
-  WifiOff,
   Terminal,
   Copy,
   Check,
+  CheckCheck,
+  Trash2,
+  MessageSquare,
 } from 'lucide-react';
 import { InboxItem, InboxQuickAction, Mission } from '../types/muho';
 
@@ -24,23 +25,64 @@ interface PriorityInboxDrawerProps {
     appendAgentsMd?: string,
     machineLoginTarget?: string
   ) => void;
+  onDismissItem?: (item: InboxItem) => Promise<void> | void;
+  onMarkAllRead?: () => Promise<void> | void;
+  onDeleteItem?: (item: InboxItem) => Promise<void> | void;
+  onClearInbox?: (scope: 'resolved' | 'all') => Promise<void> | void;
   onJumpToDiff: (nodeId: string) => void;
   onJumpToNode: (nodeId: string) => void;
+}
+
+const GENERIC_WATCHDOG_DETAIL =
+  'Please inspect the terminal or provide guidance to unblock this node.';
+
+function getKindMeta(item: InboxItem): { dotClass: string; label: string } {
+  if (item.kind === 'machine_offline') {
+    return { dotClass: 'bg-rose-500', label: '机器离线' };
+  }
+  if (item.kind === 'blocked_dialog') {
+    return { dotClass: 'bg-amber-500', label: '等待确认' };
+  }
+  if (item.kind === 'drift') {
+    return { dotClass: 'bg-amber-500', label: '状态漂移' };
+  }
+  if (item.kind === 'error') {
+    if (/\bfinished\b/i.test(item.title)) {
+      return { dotClass: 'bg-zinc-400', label: '已结束' };
+    }
+    return { dotClass: 'bg-rose-500', label: '异常告警' };
+  }
+  return item.severity === 'urgent'
+    ? { dotClass: 'bg-amber-500', label: '需决策' }
+    : { dotClass: 'bg-sky-500', label: '请示' };
 }
 
 export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
   mission,
   onClose,
   onResolveItem,
+  onDismissItem,
+  onMarkAllRead,
+  onDeleteItem,
+  onClearInbox,
   onJumpToDiff,
   onJumpToNode,
 }) => {
+  const [activeTab, setActiveTab] = useState<'pending' | 'resolved'>('pending');
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [openCustomId, setOpenCustomId] = useState<string | null>(null);
   const [copiedLoginCmd, setCopiedLoginCmd] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const pendingItems = mission.inboxItems.filter((i) => !i.resolved);
   const resolvedItems = mission.inboxItems.filter((i) => i.resolved);
+
+  useEffect(() => {
+    if (!confirmClearAll) return;
+    const timer = window.setTimeout(() => setConfirmClearAll(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClearAll]);
 
   const handleAction = (item: InboxItem, action: InboxQuickAction) => {
     if (action.openDiffNodeId) {
@@ -59,143 +101,320 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
     setOpenCustomId(null);
   };
 
+  const runBusy = async (key: string, fn?: () => Promise<void> | void) => {
+    if (!fn || busyAction) return;
+    setBusyAction(key);
+    try {
+      await fn();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
     >
-      <div className="flex h-full w-full max-w-xl flex-col border-l border-strong bg-surface shadow-2xl">
+      <div className="flex h-full w-full max-w-[520px] flex-col border-l border-strong bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
-              <Inbox className="h-4 w-4" />
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5 bg-surface">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-rail text-primary">
+              <Inbox className="h-3.5 w-3.5" />
             </div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[14.5px] font-semibold text-primary">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-[14.5px] font-semibold text-primary truncate">
                 Priority Inbox
               </h2>
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
-                {pendingItems.length} 待处理
-              </span>
+              {pendingItems.length > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-mono-code text-[10.5px] font-semibold">
+                  {pendingItems.length}
+                </span>
+              )}
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            title="关闭"
+            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-canvas">
-          {pendingItems.length === 0 ? (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-6 text-center space-y-1.5">
-              <CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400 mx-auto" />
-              <div className="text-[13.5px] font-semibold text-primary">
-                暂无待处理事项
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                待您决策 ({pendingItems.length})
-              </div>
+        {/* Filter & Batch Action Bar */}
+        <div className="flex items-center justify-between gap-2 border-b border-hairline bg-rail px-5 py-2">
+          <div
+            role="tablist"
+            aria-label="Inbox 筛选"
+            className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'pending'}
+              onClick={() => {
+                setActiveTab('pending');
+                setConfirmClearAll(false);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-all cursor-pointer ${
+                activeTab === 'pending'
+                  ? 'border-hairline bg-surface text-primary shadow-2xs'
+                  : 'border-transparent text-secondary hover:text-primary'
+              }`}
+            >
+              <span>待处理</span>
+              <span className="font-mono-code text-[10.5px] text-muted">
+                {pendingItems.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'resolved'}
+              onClick={() => {
+                setActiveTab('resolved');
+                setConfirmClearAll(false);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-all cursor-pointer ${
+                activeTab === 'resolved'
+                  ? 'border-hairline bg-surface text-primary shadow-2xs'
+                  : 'border-transparent text-secondary hover:text-primary'
+              }`}
+            >
+              <span>已处理</span>
+              <span className="font-mono-code text-[10.5px] text-muted">
+                {resolvedItems.length}
+              </span>
+            </button>
+          </div>
 
-              {pendingItems.map((item) => {
+          <div className="flex items-center gap-1.5">
+            {activeTab === 'pending' && pendingItems.length > 0 && (
+              <>
+                {onMarkAllRead && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void runBusy('read-all', onMarkAllRead)}
+                    title="将全部待处理事项静默标为已读（不向终端发送消息）"
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors disabled:opacity-45 cursor-pointer"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" />
+                    <span>全部已读</span>
+                  </button>
+                )}
+                {onClearInbox && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      if (!confirmClearAll) {
+                        setConfirmClearAll(true);
+                        return;
+                      }
+                      setConfirmClearAll(false);
+                      void runBusy('clear-all', () => onClearInbox('all'));
+                    }}
+                    title="清空当前 Mission 的全部 Inbox 消息"
+                    className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors disabled:opacity-45 cursor-pointer ${
+                      confirmClearAll
+                        ? 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                        : 'border-hairline bg-surface text-muted hover:border-rose-500/30 hover:text-rose-600 dark:hover:text-rose-400'
+                    }`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{confirmClearAll ? '确认清空?' : '清空'}</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {activeTab === 'resolved' && resolvedItems.length > 0 && onClearInbox && (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void runBusy('clear-resolved', () => onClearInbox('resolved'))}
+                title="删除全部已处理记录"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-secondary hover:border-rose-500/30 hover:text-rose-600 dark:hover:text-rose-400 transition-colors disabled:opacity-45 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>清空记录</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-canvas">
+          {activeTab === 'pending' ? (
+            pendingItems.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-rail px-6 py-12 text-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full border border-hairline bg-surface text-emerald-600 dark:text-emerald-400 mb-3">
+                  <CheckCircle2 className="h-5 w-5" />
+                </div>
+                <div className="text-[13.5px] font-medium text-primary">暂无待处理事项</div>
+                <p className="mt-1 text-[12px] text-muted">
+                  节点需要人工确认或出现异常时会在此汇总
+                </p>
+                {resolvedItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('resolved')}
+                    className="mt-3 text-[12px] text-secondary hover:text-primary underline underline-offset-4 cursor-pointer"
+                  >
+                    查看 {resolvedItems.length} 条已处理记录
+                  </button>
+                )}
+              </div>
+            ) : (
+              pendingItems.map((item) => {
                 const isMachineOffline = item.kind === 'machine_offline';
+                const kindMeta = getKindMeta(item);
+                const hasNode = mission.nodes.some((n) => n.id === item.nodeId);
+                const cleanedDetail =
+                  item.detail &&
+                  item.detail.trim() !== item.summary.trim() &&
+                  item.detail.trim() !== GENERIC_WATCHDOG_DETAIL
+                    ? item.detail.trim()
+                    : '';
+                const isSummaryRedundant =
+                  !item.summary.trim() || item.summary.trim() === item.title.trim();
+
                 return (
                   <div
                     key={item.id}
-                    className={`rounded-xl border bg-surface p-4 shadow-sm space-y-3 ${
-                      isMachineOffline ? 'border-rose-500/40' : 'border-amber-500/35'
-                    }`}
+                    className="group rounded-xl border border-hairline bg-surface p-3.5 transition-colors hover:border-strong space-y-2.5"
                   >
-                    {/* Top row */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Meta row */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono-code text-[10.5px] font-semibold ${
-                            isMachineOffline
-                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {isMachineOffline ? (
-                            <WifiOff className="h-3 w-3" />
-                          ) : (
-                            <AlertTriangle className="h-3 w-3" />
-                          )}
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${kindMeta.dotClass}`}
+                        />
+                        <span className="rounded-md bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] font-medium text-primary">
                           {item.nodeId}
                         </span>
+                        <span className="text-[11px] text-muted">{kindMeta.label}</span>
                         {item.escalatedFrom && (
-                          <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-secondary">
-                            升级自 {item.escalatedFrom}
+                          <span className="rounded bg-rail border border-hairline px-1.5 py-0.5 font-mono-code text-[10px] text-secondary">
+                            ↑ {item.escalatedFrom}
                           </span>
                         )}
                         <span className="font-mono-code text-[10.5px] text-muted">
-                          {item.timestamp}
+                          · {item.timestamp}
                         </span>
                       </div>
 
-                      {mission.nodes.some((n) => n.id === item.nodeId) && (
-                        <button
-                          onClick={() => {
-                            onJumpToNode(item.nodeId);
-                            onClose();
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] text-sky-700 dark:text-sky-400 hover:underline cursor-pointer shrink-0"
-                        >
-                          查看窗口
-                          <ExternalLink className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div>
-                      <h3 className="text-[13.5px] font-semibold text-primary leading-snug">
-                        {item.title}
-                      </h3>
-                      <p className="mt-1.5 text-[12px] leading-relaxed text-secondary">
-                        {item.summary}
-                      </p>
-                      <div className="mt-2 rounded-lg border border-hairline bg-elevated/50 p-2.5 text-[11.5px] leading-relaxed text-primary">
-                        {item.detail}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {hasNode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onJumpToNode(item.nodeId);
+                              onClose();
+                            }}
+                            title="查看终端窗口"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                          >
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {onDismissItem && (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void runBusy(`dismiss-${item.id}`, () => onDismissItem(item))
+                            }
+                            title="标为已读（不向终端发送消息）"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors disabled:opacity-45 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {onDeleteItem && (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void runBusy(`delete-${item.id}`, () => onDeleteItem(item))
+                            }
+                            title="删除该条消息"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors disabled:opacity-45 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {/* Quick action buttons */}
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {/* Content */}
+                    <div className="space-y-1">
+                      <h3 className="text-[13px] font-semibold text-primary leading-snug break-words">
+                        {item.title}
+                      </h3>
+                      {!isSummaryRedundant && (
+                        <p className="text-[12px] leading-relaxed text-secondary break-words">
+                          {item.summary}
+                        </p>
+                      )}
+                      {cleanedDetail && (
+                        <div className="mt-1.5 border-l-2 border-strong pl-2.5 py-0.5 text-[12px] leading-relaxed text-secondary break-words">
+                          {cleanedDetail}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       {item.quickActions.map((act) => (
                         <button
                           key={act.id}
+                          type="button"
                           onClick={() => handleAction(item, act)}
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                          className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
                             act.primary
-                              ? isMachineOffline
-                                ? 'bg-rose-600 text-white hover:bg-rose-500 font-semibold shadow-2xs'
-                                : 'bg-amber-500 text-zinc-950 hover:bg-amber-400 font-semibold shadow-2xs'
-                              : 'border border-hairline bg-elevated text-primary hover:bg-subtle'
+                              ? 'bg-accent hover:opacity-90'
+                              : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
                           }`}
                         >
                           {act.openDiffNodeId ? (
-                            <FileDiff className="h-3.5 w-3.5" />
+                            <FileDiff className="h-3 w-3" />
                           ) : act.machineLoginTarget ? (
-                            <Terminal className="h-3.5 w-3.5" />
+                            <Terminal className="h-3 w-3" />
                           ) : act.appendAgentsMd ? (
-                            <BookOpen className="h-3.5 w-3.5" />
+                            <BookOpen className="h-3 w-3" />
                           ) : null}
                           {act.label}
                         </button>
                       ))}
 
-                      {isMachineOffline && item.quickActions.some((a) => a.machineLoginTarget) && (
+                      {item.quickActions.length === 0 && hasNode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onJumpToNode(item.nodeId);
+                            onClose();
+                          }}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+                        >
+                          <Terminal className="h-3 w-3 text-muted" />
+                          查看终端
+                        </button>
+                      )}
+
+                      {isMachineOffline &&
+                        item.quickActions.some((a) => a.machineLoginTarget) &&
                         (() => {
-                          const targetMachine = item.quickActions.find((a) => a.machineLoginTarget)?.machineLoginTarget;
+                          const targetMachine = item.quickActions.find(
+                            (a) => a.machineLoginTarget
+                          )?.machineLoginTarget;
                           if (!targetMachine) return null;
                           const loginCmd = `hc machine login ${targetMachine}`;
                           return (
@@ -206,32 +425,51 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                                 setCopiedLoginCmd(loginCmd);
                                 window.setTimeout(() => setCopiedLoginCmd(null), 1500);
                               }}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 font-mono-code text-[11.5px] text-primary hover:bg-elevated cursor-pointer"
+                              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-rail px-2.5 font-mono-code text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                             >
                               {copiedLoginCmd === loginCmd ? (
                                 <>
-                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                  已复制命令
+                                  <Check className="h-3 w-3 text-emerald-500" />
+                                  已复制
                                 </>
                               ) : (
                                 <>
-                                  <Copy className="h-3.5 w-3.5 text-muted" />
+                                  <Copy className="h-3 w-3 text-muted" />
                                   {loginCmd}
                                 </>
                               )}
                             </button>
                           );
-                        })()
-                      )}
+                        })()}
 
                       {!isMachineOffline && (
                         <button
+                          type="button"
                           onClick={() =>
                             setOpenCustomId((prev) => (prev === item.id ? null : item.id))
                           }
-                          className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary hover:text-primary hover:bg-elevated transition-colors cursor-pointer"
+                          className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                            openCustomId === item.id
+                              ? 'border-strong bg-elevated text-primary'
+                              : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                          }`}
                         >
-                          {item.severity === 'urgent' ? '自定义回复' : '提出修改建议'}
+                          <MessageSquare className="h-3 w-3" />
+                          <span>回复</span>
+                        </button>
+                      )}
+
+                      {onDismissItem && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            void runBusy(`dismiss-btn-${item.id}`, () => onDismissItem(item))
+                          }
+                          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-muted hover:bg-elevated hover:text-primary transition-colors disabled:opacity-45 cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>已读</span>
                         </button>
                       )}
                     </div>
@@ -243,7 +481,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           e.preventDefault();
                           submitCustom(item);
                         }}
-                        className="flex gap-2 pt-2 border-t border-hairline"
+                        className="flex gap-1.5 pt-2 border-t border-hairline"
                       >
                         <input
                           autoFocus
@@ -260,52 +498,70 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                               submitCustom(item);
                             }
                           }}
-                          placeholder={`直接经 hc-core 回注给 ${item.nodeId}（Cmd+Enter 发送）...`}
-                          className="flex-1 rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-[12px] text-primary focus:border-sky-500 focus:outline-none"
+                          placeholder={`回注指令给 ${item.nodeId}（Cmd+Enter 发送）…`}
+                          className="h-8 flex-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                         />
                         <button
                           type="submit"
                           disabled={!(customReplies[item.id] ?? '').trim()}
-                          className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
                         >
-                          <Send className="h-3.5 w-3.5" />
+                          <Send className="h-3 w-3" />
                           发送
                         </button>
                       </form>
                     )}
                   </div>
                 );
-              })}
+              })
+            )
+          ) : resolvedItems.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-rail px-6 py-12 text-center">
+              <div className="text-[13px] font-medium text-secondary">暂无已处理记录</div>
+              <p className="mt-1 text-[12px] text-muted">
+                已回复或已读忽略的事项会保留在这里，可随时清空
+              </p>
             </div>
-          )}
-
-          {/* Resolved history */}
-          {resolvedItems.length > 0 && (
-            <div className="space-y-2.5 pt-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                已处理记录 ({resolvedItems.length})
-              </div>
-              {resolvedItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-hairline bg-surface/65 p-3.5 space-y-1.5 opacity-80"
-                >
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="inline-flex items-center gap-1.5 font-mono-code text-emerald-700 dark:text-emerald-400 font-medium">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      已处理 · {item.nodeId}
+          ) : (
+            resolvedItems.map((item) => (
+              <div
+                key={item.id}
+                className="group rounded-xl border border-hairline bg-surface px-3.5 py-2.5 space-y-1 transition-colors hover:border-strong"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[10.5px] font-medium text-secondary">
+                      {item.nodeId}
                     </span>
-                    <span className="font-mono-code text-muted">{item.timestamp}</span>
+                    <span className="font-mono-code text-[10.5px] text-muted">
+                      {item.timestamp}
+                    </span>
                   </div>
-                  <div className="text-[12.5px] font-medium text-primary">{item.title}</div>
-                  {item.resolvedNote && (
-                    <div className="rounded bg-elevated/60 px-2.5 py-1.5 text-[11.5px] text-secondary">
-                      回复：{item.resolvedNote}
-                    </div>
+                  {onDeleteItem && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void runBusy(`del-res-${item.id}`, () => onDeleteItem(item))}
+                      title="删除该条记录"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted opacity-70 group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-all disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   )}
                 </div>
-              ))}
-            </div>
+                <div className="text-[12.5px] font-medium text-primary break-words">
+                  {item.title}
+                </div>
+                {item.resolvedNote && (
+                  <div className="text-[11.5px] text-muted break-words">
+                    {item.resolvedNote === '已读' || item.resolvedNote === '已一键标为已读'
+                      ? item.resolvedNote
+                      : `回复：${item.resolvedNote}`}
+                  </div>
+                )}
+              </div>
+            ))
           )}
         </div>
       </div>
