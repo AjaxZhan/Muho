@@ -12,6 +12,7 @@ import {
   Inbox,
   FileCode2,
   SlidersHorizontal,
+  Archive,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -24,6 +25,7 @@ interface ConsoleHeaderProps {
   liveMode?: boolean;
   onOpenInbox?: () => void;
   onEditMission?: () => void;
+  onOpenArchives?: () => void;
   onOpenMissionTree: () => void;
   onChangeTab: (tab: ConsoleTab) => void;
   onSimulateDrift: (scenario: DriftScenario) => void;
@@ -36,6 +38,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   liveMode = false,
   onOpenInbox,
   onEditMission,
+  onOpenArchives,
   onOpenMissionTree,
   onChangeTab,
   onSimulateDrift,
@@ -237,6 +240,18 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 {openInboxCount}
               </span>
             )}
+          </button>
+        )}
+
+        {onOpenArchives && (
+          <button
+            type="button"
+            onClick={onOpenArchives}
+            title="会话归档搜索与恢复"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <Archive className="h-4 w-4" />
+            <span>归档</span>
           </button>
         )}
 

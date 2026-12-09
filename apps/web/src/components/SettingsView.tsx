@@ -190,6 +190,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [archiveQuery, setArchiveQuery] = useState('');
   const [archiveClientFilter, setArchiveClientFilter] = useState<string>('ALL');
   const [loadingArchives, setLoadingArchives] = useState(false);
+  const [previewArchiveId, setPreviewArchiveId] = useState<string | null>(null);
+  const [previewTurns, setPreviewTurns] = useState<
+    Array<{ index: number; role: string; text: string }>
+  >([]);
 
   useEffect(() => {
     setSection(initialSection);
@@ -862,35 +866,106 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)]">
-                  {archives.map((arc) => (
-                    <div key={arc.archive_id} className="flex items-start justify-between gap-4 px-5 py-4">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[14px] font-semibold text-primary">{arc.title}</span>
-                          <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-secondary">
-                            {arc.client}
-                          </span>
-                          <span className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
-                            {arc.mission_id}
-                          </span>
-                          <span className="text-[11.5px] text-muted">
-                            {arc.machine} · {arc.workspace_path}
-                          </span>
+                  {archives.map((arc) => {
+                    const isPreviewOpen = previewArchiveId === arc.archive_id;
+                    return (
+                      <div key={arc.archive_id} className="px-5 py-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[14px] font-semibold text-primary">
+                                {arc.title}
+                              </span>
+                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-secondary">
+                                {arc.client}
+                              </span>
+                              <span className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
+                                {arc.mission_id}
+                                {arc.origin_mission_deleted ? ' (已删)' : ''}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                                  arc.resume_mode === 'native'
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                                }`}
+                              >
+                                {arc.resume_mode === 'native' ? '原生 Resume' : '摘要降级'}
+                              </span>
+                            </div>
+                            <div className="font-mono-code text-[11.5px] text-muted">
+                              {arc.machine} · {arc.workspace_path}
+                              {arc.tags.length > 0 ? ` · #${arc.tags.join(' #')}` : ''}
+                            </div>
+                            {arc.summary && (
+                              <p className="text-[13px] text-secondary">{arc.summary}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (isPreviewOpen) {
+                                  setPreviewArchiveId(null);
+                                  setPreviewTurns([]);
+                                  return;
+                                }
+                                setPreviewArchiveId(arc.archive_id);
+                                if (daemonConnected) {
+                                  const detail = await daemonApi
+                                    .getArchiveDetail(arc.archive_id, 12)
+                                    .catch(() => null);
+                                  setPreviewTurns(detail?.turns ?? []);
+                                }
+                              }}
+                              className="h-8 rounded-lg border border-hairline px-2.5 text-[12px] text-secondary hover:bg-elevated cursor-pointer"
+                            >
+                              {isPreviewOpen ? '收起轨迹' : '查看轨迹'}
+                            </button>
+                            {onRestoreArchive && (
+                              <button
+                                type="button"
+                                onClick={() => onRestoreArchive(arc)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>恢复为节点</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (daemonConnected) {
+                                  await daemonApi.deleteArchive(arc.archive_id).catch(() => {});
+                                  await loadArchives();
+                                  onNotify?.('已清除归档记录', arc.archive_id, 'info');
+                                }
+                              }}
+                              title="永久删除归档"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        {arc.summary && <p className="text-[13px] text-secondary">{arc.summary}</p>}
+
+                        {isPreviewOpen && (
+                          <div className="rounded-lg border border-hairline bg-canvas/60 p-3 font-mono-code text-[11.5px] space-y-1.5 max-h-56 overflow-y-auto">
+                            {previewTurns.length === 0 ? (
+                              <div className="text-muted">暂无可读镜像轨迹</div>
+                            ) : (
+                              previewTurns.map((t) => (
+                                <div key={t.index} className="text-secondary whitespace-pre-wrap">
+                                  <span className="text-primary font-semibold">[{t.role}] </span>
+                                  {t.text}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
-                      {onRestoreArchive && (
-                        <button
-                          type="button"
-                          onClick={() => onRestoreArchive(arc)}
-                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          <span>恢复为节点</span>
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                   {archives.length === 0 && (
                     <div className="px-5 py-8 text-center text-[13px] text-muted">
                       {loadingArchives ? '加载中…' : '暂无已归档会话。在节点菜单点击「归档」后将显示在此处。'}

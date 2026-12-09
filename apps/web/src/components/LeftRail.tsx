@@ -10,6 +10,7 @@ import {
   Pencil,
   Trash2,
   Settings,
+  Archive,
 } from 'lucide-react';
 import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -31,6 +32,7 @@ interface LeftRailProps {
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
   onEditNode?: (nodeId: string) => void;
+  onArchiveNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
   onOpenSettings: () => void;
   onOpenWizard: () => void;
@@ -80,6 +82,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onEditMission,
   onDeleteMission,
   onEditNode,
+  onArchiveNode,
   onDeleteNode,
   onOpenSettings,
   onOpenWizard,
@@ -334,7 +337,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
                               {shortHost(node.hc.machine)}
                             </span>
-                            {onEditNode || onDeleteNode ? (
+                            {onEditNode || onArchiveNode || onDeleteNode ? (
                               <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
                                 {onEditNode && (
                                   <button
@@ -347,6 +350,19 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                   >
                                     <Pencil className="h-3 w-3" />
+                                  </button>
+                                )}
+                                {onArchiveNode && node.agent !== null && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onArchiveNode(node.id);
+                                    }}
+                                    title={`归档会话 ${node.id}`}
+                                    className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                  >
+                                    <Archive className="h-3 w-3" />
                                   </button>
                                 )}
                                 {onDeleteNode && (

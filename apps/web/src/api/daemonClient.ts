@@ -977,6 +977,65 @@ export const daemonApi = {
     return daemonFetch(`/api/ui/archives${suffix}`);
   },
 
+  archiveNode(
+    missionId: string,
+    nodeId: string,
+    payload: {
+      title?: string;
+      summary?: string;
+      tags?: string[];
+      drop_worktree?: boolean;
+    },
+  ): Promise<{ ok: boolean; archive: ArchivedSessionItem }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/archive`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+
+  getArchiveDetail(
+    archiveId: string,
+    tail = 20,
+  ): Promise<{
+    archive: ArchivedSessionItem;
+    turns: Array<{ index: number; role: string; text: string; timestamp?: string }>;
+  }> {
+    return daemonFetch(`/api/ui/archives/${encodeURIComponent(archiveId)}?tail=${tail}`);
+  },
+
+  restoreArchive(
+    archiveId: string,
+    payload: {
+      mission_id?: string;
+      node_id?: string;
+      parent?: string | null;
+      machine?: string;
+      workspace_path?: string;
+      client?: HarnessClient;
+      model?: string;
+      effort?: 'low' | 'medium' | 'high';
+      fallback_bootstrap?: boolean;
+    },
+  ): Promise<{
+    ok: boolean;
+    node: { id: string; missionId: string };
+    archive: ArchivedSessionItem;
+    restoreMode: 'native' | 'context_bootstrap';
+    fallbackReason: string | null;
+    launchedArgv: string[];
+  }> {
+    return daemonFetch(`/api/ui/archives/${encodeURIComponent(archiveId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteArchive(archiveId: string): Promise<{ ok: boolean; deleted: string }> {
+    return daemonFetch(`/api/ui/archives/${encodeURIComponent(archiveId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   deleteKanbanCard(missionId: string, cardId: string): Promise<{ ok: boolean }> {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards/${encodeURIComponent(cardId)}`,

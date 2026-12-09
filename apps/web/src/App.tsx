@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
 import {
+  ArchivedSessionItem,
   AuditEvent,
   ConsoleTab,
   DiffComment,
@@ -38,6 +39,8 @@ import { AgentGuideModal } from './components/AgentGuideModal';
 import { SettingsView, SettingsSectionId } from './components/SettingsView';
 import { EditMissionModal, EditMissionPayload } from './components/EditMissionModal';
 import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
+import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
+import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
 import { buildDefaultMetaLines } from './components/MetaAgentPane';
 import { buildWebSocketUrl, daemonApi, DaemonHealthResult } from './api/daemonClient';
 
@@ -67,6 +70,10 @@ export const App: React.FC = () => {
   const [editTargetNodeId, setEditTargetNodeId] = useState<string | null>(null);
   const [editMissionId, setEditMissionId] = useState<string | null>(null);
   const [deleteMissionId, setDeleteMissionId] = useState<string | null>(null);
+  const [archiveTargetNodeId, setArchiveTargetNodeId] = useState<string | null>(null);
+  const [restoreTargetArchive, setRestoreTargetArchive] = useState<ArchivedSessionItem | null>(
+    null,
+  );
   const [deleteTargetNodeId, setDeleteTargetNodeId] = useState<string | null>(null);
   const [deleteKillTerminal, setDeleteKillTerminal] = useState(true);
   const [deletingNode, setDeletingNode] = useState(false);
@@ -111,6 +118,8 @@ export const App: React.FC = () => {
     setEditTargetNodeId(null);
     setEditMissionId(null);
     setDeleteMissionId(null);
+    setArchiveTargetNodeId(null);
+    setRestoreTargetArchive(null);
     setMirrorNodeId(null);
   }, []);
 
@@ -2595,6 +2604,72 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleConfirmArchiveNode = async (
+    missionId: string,
+    nodeId: string,
+    payload: ArchiveNodePayload,
+  ) => {
+    if (daemonConnected) {
+      try {
+        const res = await daemonApi.archiveNode(missionId, nodeId, payload);
+        setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
+        if (activePane === nodeId) setActivePane('topology');
+        await refreshActiveMissionFromDaemon(missionId);
+        pushToast({
+          tone: 'success',
+          title: `已归档会话「${res.archive.title}」`,
+          description: `归档号 ${res.archive.archive_id}（已释放活跃节点，可在设置中一键恢复）`,
+          actionLabel: '查看归档',
+          onAction: () => openSettings('archives'),
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `归档节点 ${nodeId} 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+    updateMissionById(missionId, (m) => ({
+      ...m,
+      nodes: m.nodes.filter((n) => n.id !== nodeId),
+    }));
+    pushToast({ tone: 'success', title: `已归档会话 ${nodeId}` });
+  };
+
+  const handleConfirmRestoreArchive = async (
+    archiveId: string,
+    payload: RestoreArchivePayload,
+  ) => {
+    if (!daemonConnected) {
+      pushToast({ tone: 'info', title: '演示模式', description: '连接 Daemon 后可真实重建并 Resume 节点' });
+      return;
+    }
+    try {
+      const res = await daemonApi.restoreArchive(archiveId, payload);
+      await refreshActiveMissionFromDaemon(payload.mission_id);
+      setActiveMissionId(payload.mission_id);
+      setActiveView('console');
+      setActiveTab('topology');
+      handleJumpToNode(res.node.id);
+      pushToast({
+        tone: 'success',
+        title: `已恢复节点 ${res.node.id}`,
+        description:
+          res.restoreMode === 'native'
+            ? `已按 ${payload.client} 原生 CLI 语法恢复同一会话`
+            : `已采用 Context-Bootstrap 降级恢复（${res.fallbackReason ?? 'fallback'}）`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '恢复归档会话失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const effectiveView =
     activeView === 'settings' ? 'settings' : !activeMission ? 'overview' : activeView;
   const editMissionTarget = editMissionId
@@ -2603,6 +2678,10 @@ export const App: React.FC = () => {
   const deleteMissionTarget = deleteMissionId
     ? missions.find((m) => m.id === deleteMissionId) ?? null
     : null;
+  const archiveTargetNode =
+    archiveTargetNodeId && activeMission
+      ? activeMission.nodes.find((n) => n.id === archiveTargetNodeId) ?? null
+      : null;
   const mirrorNode =
     mirrorNodeId && activeMission
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
@@ -2631,6 +2710,7 @@ export const App: React.FC = () => {
           onEditMission={(mid) => setEditMissionId(mid)}
           onDeleteMission={(mid) => setDeleteMissionId(mid)}
           onEditNode={(nid) => setEditTargetNodeId(nid)}
+          onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
           onOpenSettings={() => openSettings('models')}
           onOpenWizard={() => {
@@ -2657,6 +2737,7 @@ export const App: React.FC = () => {
               onChangeTheme={setTheme}
               onClose={() => setActiveView(prevNonSettingsView)}
               onEditMission={(mid) => setEditMissionId(mid)}
+              onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }
@@ -2681,6 +2762,7 @@ export const App: React.FC = () => {
                 liveMode={daemonConnected}
                 onOpenInbox={() => setShowInbox(true)}
                 onEditMission={() => setEditMissionId(activeMission.id)}
+                onOpenArchives={() => openSettings('archives')}
                 onOpenMissionTree={() => setShowMissionTree(true)}
                 onChangeTab={setActiveTab}
                 onSimulateDrift={handleSimulateDrift}
@@ -2782,6 +2864,28 @@ export const App: React.FC = () => {
           mission={deleteMissionTarget}
           onConfirm={(options) => handleConfirmDeleteMission(deleteMissionTarget.id, options)}
           onClose={() => setDeleteMissionId(null)}
+        />
+      )}
+
+      {archiveTargetNode && activeMission && (
+        <ArchiveNodeModal
+          missionId={activeMission.id}
+          node={archiveTargetNode}
+          onConfirm={(payload) =>
+            handleConfirmArchiveNode(activeMission.id, archiveTargetNode.id, payload)
+          }
+          onClose={() => setArchiveTargetNodeId(null)}
+        />
+      )}
+
+      {restoreTargetArchive && (
+        <RestoreArchiveModal
+          archive={restoreTargetArchive}
+          missions={missions}
+          onConfirm={(payload) =>
+            handleConfirmRestoreArchive(restoreTargetArchive.archive_id, payload)
+          }
+          onClose={() => setRestoreTargetArchive(null)}
         />
       )}
 

@@ -1,0 +1,260 @@
+import React, { useMemo, useState } from 'react';
+import { RotateCcw, X, Info, Sparkles } from 'lucide-react';
+import { ArchivedSessionItem, HarnessClient, Mission } from '../types/muho';
+
+export interface RestoreArchivePayload {
+  mission_id: string;
+  node_id: string;
+  parent: string | null;
+  machine: string;
+  workspace_path: string;
+  client: HarnessClient;
+  model?: string;
+  effort?: 'low' | 'medium' | 'high';
+  fallback_bootstrap: boolean;
+}
+
+interface RestoreArchiveModalProps {
+  archive: ArchivedSessionItem;
+  missions: Mission[];
+  onConfirm: (payload: RestoreArchivePayload) => Promise<void> | void;
+  onClose: () => void;
+}
+
+const RESUME_HINT: Record<HarnessClient, string> = {
+  codex: 'codex --no-daemon ... resume <id>',
+  claude: 'claude --resume <id>',
+  agy: 'agy --conversation <id>',
+  pi: 'pi --session <id>',
+};
+
+export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
+  archive,
+  missions,
+  onConfirm,
+  onClose,
+}) => {
+  const defaultMissionId =
+    missions.find((m) => m.id === archive.mission_id)?.id ?? missions[0]?.id ?? '';
+  const [missionId, setMissionId] = useState(defaultMissionId);
+  const [nodeId, setNodeId] = useState(`${archive.origin_node_id}_r1`);
+  const [parent, setParent] = useState<string>('');
+  const [machine, setMachine] = useState(archive.machine);
+  const [workspacePath, setWorkspacePath] = useState(archive.workspace_path);
+  const [client, setClient] = useState<HarnessClient>(archive.client);
+  const [fallbackBootstrap, setFallbackBootstrap] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+
+  const selectedMission = missions.find((m) => m.id === missionId);
+
+  const fallbackReason = useMemo(() => {
+    if (fallbackBootstrap) return '已勾选强制镜像摘要降级恢复';
+    if (archive.resume_mode !== 'native' || !archive.session_id) return '归档时未捕获原生 session_id';
+    if (machine.trim() !== archive.machine) return `目标机器已变更为 ${machine}`;
+    if (client !== archive.client) return `客户端已切换（${archive.client} → ${client}）`;
+    if (workspacePath.trim() !== archive.workspace_path) return '目标工作区已变更';
+    if (archive.isolation === 'git-worktree' && !archive.worktree_preserved) {
+      return '原 git-worktree 已在归档时清理';
+    }
+    return null;
+  }, [archive, client, fallbackBootstrap, machine, workspacePath]);
+
+  const isNative = fallbackReason === null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!missionId || !nodeId.trim()) return;
+    setRestoring(true);
+    try {
+      await onConfirm({
+        mission_id: missionId,
+        node_id: nodeId.trim(),
+        parent: parent || null,
+        machine: machine.trim() || archive.machine,
+        workspace_path: workspacePath.trim() || archive.workspace_path,
+        client,
+        model: archive.model ?? undefined,
+        effort: archive.effort ?? undefined,
+        fallback_bootstrap: fallbackBootstrap,
+      });
+      onClose();
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-xl rounded-xl border border-strong bg-surface shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+          <div className="flex items-center gap-2 text-primary">
+            <RotateCcw className="h-4 w-4 text-accent" />
+            <h2 className="text-[15px] font-semibold">恢复归档会话为新节点</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 text-[13px]">
+          <div className="rounded-lg border border-hairline bg-canvas/50 p-3 space-y-1.5">
+            <div className="font-semibold text-primary">{archive.title}</div>
+            {archive.summary && <div className="text-[12.5px] text-secondary">{archive.summary}</div>}
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-mono-code text-muted">
+              <span>{archive.archive_id}</span>
+              <span>·</span>
+              <span>origin: {archive.client}@{archive.machine}</span>
+              {archive.session_id && (
+                <>
+                  <span>·</span>
+                  <span>sid: {archive.session_id}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Live Restore Mode Banner */}
+          <div
+            className={`flex items-start gap-2.5 rounded-lg border p-3 text-[12.5px] ${
+              isNative
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                : 'border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-300'
+            }`}
+          >
+            {isNative ? (
+              <Sparkles className="h-4 w-4 mt-0.5 shrink-0" />
+            ) : (
+              <Info className="h-4 w-4 mt-0.5 shrink-0" />
+            )}
+            <div>
+              <div className="font-semibold">
+                {isNative ? '原生 CLI 1:1 Resume' : 'Context-Bootstrap 降级恢复'}
+              </div>
+              <div className="mt-0.5 text-[12px] opacity-90">
+                {isNative
+                  ? `将在原机器与目录执行 ${RESUME_HINT[client]}`
+                  : `${fallbackReason}：将新建会话并自动注入历史镜像摘要与原路径继续执行。`}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-secondary mb-1">
+                挂入目标 Mission
+              </label>
+              <select
+                required
+                value={missionId}
+                onChange={(e) => {
+                  setMissionId(e.target.value);
+                  setParent('');
+                }}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[13px] text-primary"
+              >
+                {missions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id} ({m.name})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-secondary mb-1">新节点 ID</label>
+              <input
+                required
+                value={nodeId}
+                onChange={(e) => setNodeId(e.target.value)}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-secondary mb-1">父节点 (可选)</label>
+              <select
+                value={parent}
+                onChange={(e) => setParent(e.target.value)}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[12.5px] text-primary"
+              >
+                <option value="">根节点 (parent: null)</option>
+                {(selectedMission?.nodes ?? []).map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-secondary mb-1">Harness 客户端</label>
+              <select
+                value={client}
+                onChange={(e) => setClient(e.target.value as HarnessClient)}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[12.5px] text-primary"
+              >
+                <option value="codex">codex</option>
+                <option value="claude">claude</option>
+                <option value="agy">agy</option>
+                <option value="pi">pi</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-secondary mb-1">运行机器</label>
+              <input
+                value={machine}
+                onChange={(e) => setMachine(e.target.value)}
+                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 font-mono-code text-[12.5px] text-primary"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-secondary mb-1">工作区路径</label>
+            <input
+              value={workspacePath}
+              onChange={(e) => setWorkspacePath(e.target.value)}
+              className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-[12px] text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={fallbackBootstrap}
+              onChange={(e) => setFallbackBootstrap(e.target.checked)}
+            />
+            <span>强制使用 Context-Bootstrap 降级恢复（新建干净会话并注入历史摘要）</span>
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-hairline">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 rounded-lg border border-hairline px-4 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={restoring || !missionId}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{restoring ? '恢复中…' : '重建并恢复节点'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
