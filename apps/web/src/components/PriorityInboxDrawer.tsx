@@ -13,6 +13,7 @@ import {
   CheckCheck,
   Trash2,
   MessageSquare,
+  ChevronRight,
 } from 'lucide-react';
 import { InboxItem, InboxQuickAction, Mission } from '../types/muho';
 
@@ -285,6 +286,9 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                     : '';
                 const isSummaryRedundant =
                   !item.summary.trim() || item.summary.trim() === item.title.trim();
+                const hasStackedOptions =
+                  item.quickActions.length > 1 ||
+                  item.quickActions.some((a) => a.label.length > 20);
 
                 return (
                   <div
@@ -371,29 +375,56 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                       )}
                     </div>
 
+                    {/* Decision options (stacked full-width rows when multi-choice or long labels) */}
+                    {hasStackedOptions && item.quickActions.length > 0 && (
+                      <div className="space-y-1.5 pt-0.5">
+                        {item.quickActions.map((act) => (
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => handleAction(item, act)}
+                            className="group/opt flex w-full items-start justify-between gap-2.5 rounded-lg border border-hairline bg-rail px-3 py-2 text-left text-[12px] leading-relaxed text-primary hover:border-strong hover:bg-elevated transition-colors cursor-pointer"
+                          >
+                            <span className="flex items-start gap-2 min-w-0 flex-1 whitespace-normal break-words">
+                              {act.openDiffNodeId ? (
+                                <FileDiff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+                              ) : act.machineLoginTarget ? (
+                                <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+                              ) : act.appendAgentsMd ? (
+                                <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+                              ) : null}
+                              <span className="min-w-0 break-words">{act.label}</span>
+                            </span>
+                            <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted group-hover/opt:text-primary group-hover/opt:translate-x-0.5 transition-all" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Actions */}
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {item.quickActions.map((act) => (
-                        <button
-                          key={act.id}
-                          type="button"
-                          onClick={() => handleAction(item, act)}
-                          className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                            act.primary
-                              ? 'bg-accent hover:opacity-90'
-                              : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
-                          }`}
-                        >
-                          {act.openDiffNodeId ? (
-                            <FileDiff className="h-3 w-3" />
-                          ) : act.machineLoginTarget ? (
-                            <Terminal className="h-3 w-3" />
-                          ) : act.appendAgentsMd ? (
-                            <BookOpen className="h-3 w-3" />
-                          ) : null}
-                          {act.label}
-                        </button>
-                      ))}
+                      {!hasStackedOptions &&
+                        item.quickActions.map((act) => (
+                          <button
+                            key={act.id}
+                            type="button"
+                            onClick={() => handleAction(item, act)}
+                            className={`inline-flex min-h-7 items-center gap-1.5 rounded-md px-2.5 py-1 text-left text-[11.5px] leading-snug font-medium whitespace-normal break-words transition-colors cursor-pointer ${
+                              act.primary
+                                ? 'bg-accent hover:opacity-90'
+                                : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                            }`}
+                          >
+                            {act.openDiffNodeId ? (
+                              <FileDiff className="h-3 w-3 shrink-0" />
+                            ) : act.machineLoginTarget ? (
+                              <Terminal className="h-3 w-3 shrink-0" />
+                            ) : act.appendAgentsMd ? (
+                              <BookOpen className="h-3 w-3 shrink-0" />
+                            ) : null}
+                            <span>{act.label}</span>
+                          </button>
+                        ))}
 
                       {item.quickActions.length === 0 && hasNode && (
                         <button
@@ -425,17 +456,17 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                                 setCopiedLoginCmd(loginCmd);
                                 window.setTimeout(() => setCopiedLoginCmd(null), 1500);
                               }}
-                              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-rail px-2.5 font-mono-code text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                              className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md border border-hairline bg-rail px-2.5 py-1 font-mono-code text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                             >
                               {copiedLoginCmd === loginCmd ? (
                                 <>
-                                  <Check className="h-3 w-3 text-emerald-500" />
-                                  已复制
+                                  <Check className="h-3 w-3 shrink-0 text-emerald-500" />
+                                  <span>已复制</span>
                                 </>
                               ) : (
                                 <>
-                                  <Copy className="h-3 w-3 text-muted" />
-                                  {loginCmd}
+                                  <Copy className="h-3 w-3 shrink-0 text-muted" />
+                                  <span className="truncate">{loginCmd}</span>
                                 </>
                               )}
                             </button>
