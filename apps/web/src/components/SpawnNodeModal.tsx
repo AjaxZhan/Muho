@@ -14,6 +14,7 @@ import {
   Loader2,
   FolderOpen,
   Lock,
+  ChevronDown,
 } from 'lucide-react';
 import { HarnessClient, MuhoNode, TerminalLine } from '../types/muho';
 import {
@@ -26,6 +27,7 @@ import {
 import { nowTimeStr } from '../utils/missionYaml';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
+import { ModelEffortFields } from './ModelEffortPicker';
 
 interface SpawnNodeModalProps {
   missionId: string;
@@ -131,6 +133,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     liveMode ? 'none' : 'git-worktree'
   );
   const [client, setClient] = useState<HarnessClient>('codex');
+  const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [role, setRole] = useState('执行父节点委托的子任务并按需汇报结果');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -396,6 +400,16 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       },
     ];
 
+    const trimmedModel = model.trim();
+    const trimmedEffort = effort.trim();
+    const explicitConfig =
+      trimmedModel || trimmedEffort
+        ? {
+            ...(trimmedModel ? { model: trimmedModel } : {}),
+            ...(trimmedEffort ? { effort: trimmedEffort } : {}),
+          }
+        : undefined;
+
     const newNode: MuhoNode = {
       id: cleanId,
       description: description.trim() || (isTerminal ? '受管纯终端' : '派生智能体子节点'),
@@ -420,11 +434,14 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             sessionId,
             role: role.trim(),
             ...(liveMode
-              ? {}
+              ? explicitConfig
+                ? { config: explicitConfig }
+                : {}
               : {
                   config: {
                     model:
-                      client === 'claude'
+                      trimmedModel ||
+                      (client === 'claude'
                         ? 'claude-4.5-sonnet'
                         : client === 'kimi'
                           ? 'kimi-code/k3'
@@ -434,8 +451,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                               ? 'anthropic/claude-sonnet-4-5'
                               : client === 'pi'
                                 ? 'anthropic/claude-sonnet-4'
-                                : 'gpt-5-codex',
-                    effort: 'medium',
+                                : 'gpt-5-codex'),
+                    effort: trimmedEffort || 'medium',
                   },
                 }),
           },
@@ -466,14 +483,20 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           <div className="flex items-center gap-3">
             <h3 className="text-[16px] font-semibold text-primary">添加节点</h3>
             {onAdopt && (
-              <div className="inline-flex items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[12px]">
+              <div
+                role="tablist"
+                aria-label="添加节点方式"
+                className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-1 text-[12px]"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={modalMode === 'create'}
                   onClick={() => setModalMode('create')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-all cursor-pointer ${
                     modalMode === 'create'
-                      ? 'bg-surface text-primary shadow-2xs'
-                      : 'text-secondary hover:text-primary'
+                      ? 'border-hairline bg-surface text-primary shadow-xs'
+                      : 'border-transparent text-secondary hover:bg-subtle hover:text-primary'
                   }`}
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -481,11 +504,13 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={modalMode === 'adopt'}
                   onClick={() => setModalMode('adopt')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-all cursor-pointer ${
                     modalMode === 'adopt'
-                      ? 'bg-surface text-primary shadow-2xs'
-                      : 'text-secondary hover:text-primary'
+                      ? 'border-hairline bg-surface text-primary shadow-xs'
+                      : 'border-transparent text-secondary hover:bg-subtle hover:text-primary'
                   }`}
                 >
                   <Link2 className="h-3.5 w-3.5" />
@@ -602,8 +627,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                             isLocked
                               ? 'opacity-55 cursor-not-allowed'
                               : isSelected
-                                ? 'bg-accent-soft/60 cursor-pointer'
-                                : 'hover:bg-elevated/60 cursor-pointer'
+                                ? 'bg-accent-soft cursor-pointer'
+                                : 'hover:bg-elevated cursor-pointer'
                           }`}
                         >
                           <div
@@ -655,7 +680,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 </div>
 
                 {selectedAddrs.length > 0 && (
-                  <div className="rounded-xl border border-hairline bg-elevated/35 p-3 space-y-2">
+                  <div className="rounded-xl border border-hairline bg-rail p-3 space-y-2">
                     <div className="flex items-center justify-between text-[11.5px] font-medium text-secondary">
                       <span>已选终端（将无损接入，不中断进程，保留原 Herdr 分组）</span>
                       <span className="font-mono-code text-primary">{selectedAddrs.length} 个</span>
@@ -720,7 +745,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               className={`flex items-center justify-center gap-2 rounded-xl border p-2.5 font-medium transition-colors cursor-pointer ${
                 !isTerminal
                   ? 'border-accent bg-accent-soft text-primary'
-                  : 'border-hairline bg-elevated/40 text-secondary hover:text-primary'
+                  : 'border-hairline bg-surface text-secondary hover:bg-rail hover:text-primary'
               }`}
             >
               <Bot className="h-4 w-4 text-accent" />
@@ -732,7 +757,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               className={`flex items-center justify-center gap-2 rounded-xl border p-2.5 font-medium transition-colors cursor-pointer ${
                 isTerminal
                   ? 'border-violet-500/50 bg-violet-500/12 text-primary'
-                  : 'border-hairline bg-elevated/40 text-secondary hover:text-primary'
+                  : 'border-hairline bg-surface text-secondary hover:bg-rail hover:text-primary'
               }`}
             >
               <Terminal className="h-4 w-4 text-violet-600 dark:text-violet-400" />
@@ -793,7 +818,14 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   size="md"
                   value={client}
                   options={HARNESS_OPTIONS}
-                  onChange={(v) => setClient(v as HarnessClient)}
+                  onChange={(v) => {
+                    const next = v as HarnessClient;
+                    if (next !== client) {
+                      setClient(next);
+                      setModel('');
+                      setEffort('');
+                    }
+                  }}
                   className="w-full"
                 />
               </div>
@@ -825,6 +857,23 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           )}
 
           {!isTerminal && (
+            <div className="grid grid-cols-2 gap-3">
+              <ModelEffortFields
+                client={client}
+                model={model}
+                effort={effort}
+                liveMode={liveMode}
+                allowEmptyModel
+                modelLabel="模型"
+                effortLabel="Effort"
+                size="sm"
+                onChangeModel={setModel}
+                onChangeEffort={setEffort}
+              />
+            </div>
+          )}
+
+          {!isTerminal && (
             <div>
               <label className="block text-[11px] text-muted mb-1">角色说明</label>
               <input
@@ -836,20 +885,34 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           )}
 
           {/* Collapsible Advanced Options */}
-          <div className="rounded-xl border border-hairline bg-elevated/30 overflow-hidden">
+          <div className="rounded-xl border border-hairline bg-rail overflow-hidden">
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="flex w-full items-center justify-between px-3 py-2 text-[11.5px] font-medium text-secondary hover:text-primary cursor-pointer"
+              aria-expanded={showAdvanced}
+              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
             >
-              <span className="inline-flex items-center gap-1.5">
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                更多选项（父节点 / 隔离 / Herdr 分组）
+              <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <span>更多选项</span>
               </span>
-              <span className="font-mono-code text-[10.5px] text-muted">
-                {parent ? `parent:${parent}` : 'root'}
-                {space.trim() ? ` · ${space.trim()}` : ''}
-                {!isTerminal && isolation === 'git-worktree' ? ' · worktree' : ''}
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                {!showAdvanced && (
+                  <span className="truncate font-mono-code text-[11px] font-normal text-muted">
+                    {[
+                      parent || 'root',
+                      space.trim(),
+                      !isTerminal && isolation === 'git-worktree' ? 'worktree' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-muted transition-transform ${
+                    showAdvanced ? 'rotate-180' : ''
+                  }`}
+                />
               </span>
             </button>
 
@@ -870,12 +933,14 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   {!isTerminal ? (
                     <div>
                       <label className="block text-[10.5px] text-muted mb-1">工作区隔离</label>
-                      <div className="inline-flex h-7 w-full rounded-lg border border-hairline bg-surface p-0.5 text-[11px]">
+                      <div className="inline-flex h-7 w-full items-center gap-0.5 rounded-lg border border-hairline bg-surface p-0.5 text-[11px]">
                         <button
                           type="button"
                           onClick={() => setIsolation('none')}
-                          className={`flex-1 rounded-md font-medium cursor-pointer ${
-                            isolation === 'none' ? 'bg-elevated text-primary' : 'text-secondary'
+                          className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                            isolation === 'none'
+                              ? 'bg-elevated text-primary'
+                              : 'text-secondary hover:text-primary'
                           }`}
                         >
                           共享目录
@@ -883,10 +948,10 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setIsolation('git-worktree')}
-                          className={`flex-1 rounded-md font-medium cursor-pointer ${
+                          className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
                             isolation === 'git-worktree'
                               ? 'bg-accent-soft text-accent'
-                              : 'text-secondary'
+                              : 'text-secondary hover:text-primary'
                           }`}
                         >
                           git-worktree
@@ -919,7 +984,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                       value={tag}
                       onChange={(e) => setTag(e.target.value)}
                       placeholder={cleanId || '默认同节点 ID'}
-                      className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                   </div>
                 </div>
@@ -930,7 +995,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="用于拓扑卡片展示"
-                    className="h-7 w-full rounded-lg border border-hairline bg-surface px-2.5 text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    className="h-7 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                   />
                 </div>
 
@@ -944,12 +1009,12 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-hairline bg-rail px-5 py-3">
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="rounded-lg border border-hairline bg-surface px-3.5 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
+            className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
           >
             取消
           </button>

@@ -222,7 +222,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
         {effortEmbedded ? (
           <div
             title="该模型名已包含推理档位后缀，无需重复传递 --effort"
-            className={`${selectHeight} flex w-full items-center rounded-lg border border-hairline bg-elevated/50 px-2.5 text-[12px] text-muted truncate`}
+            className={`${selectHeight} flex w-full items-center rounded-lg border border-hairline bg-rail px-2.5 text-[12px] text-muted truncate`}
           >
             已内置在模型名中
           </div>
