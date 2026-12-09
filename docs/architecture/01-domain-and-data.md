@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-04]
-related_adrs: [0002, 0003]
+related_adrs: [0002, 0003, 0009]
 diagram: ../diagrams/02-domain-class-er.html
 ---
 
@@ -27,7 +27,10 @@ $MUHO_HOME/
 ├── .trash/                         # Mission 安全软删暂存区
 ├── bin/muho                        # 自动下发至远端节点的单文件薄客户端
 ├── AGENTS.md                       # 全局 Muho 行为准则（< 18 行）
-├── skills/muho/SKILL.md            # 内置全局 Muho Skill（v1.0 核心打磨件）
+├── skills/                         # 全局精选 Skill 权威库（ADR-0009，单向同步至各设备与 Harness）
+│   ├── registry.yaml               # 托管清单与元数据（source / enabled / tree_hash / target_machines）
+│   ├── muho/SKILL.md               # 内置全局 Muho Skill（不可删除，可编辑）
+│   └── <skill-id>/                 # 用户从 Git / 本机纯复制 / 手工新建导入的 Skill 完整目录包
 └── missions/<mission-id>/
     ├── mission.yaml                # 期望拓扑声明（AST 保留注释写回）
     ├── AGENTS.md                   # 本 Mission 业务规则与沉淀经验

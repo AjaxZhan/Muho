@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-04, FR-06]
-related_adrs: [0001, 0004, 0006]
+related_adrs: [0001, 0004, 0006, 0009]
 diagram: ../diagrams/05-harness-adapter-class.html
 ---
 
@@ -67,3 +67,20 @@ export interface HarnessAdapter {
 - 当跨机/换客户端恢复或缺少原生 `session_id` 时，统一降级为 **Context-Bootstrap Fallback**（新建会话并注入 `sessions/<session_id>.jsonl` 结构化摘要与原路径）。
 - **登录 Shell 环境重载（`.zshrc` / `.bashrc`）**：所有受管 Agent 节点与全局总控终端在 `hc terminal.run` 启动/重启时统一经 `wrapArgvWithShellProfile` 包装为登录 Shell，先 `source ~/.zshrc`（或 `~/.bashrc`）刷新代理（`http_proxy`/`https_proxy`）、API Key 与 `PATH`，再把 `MUHO_BIN_DIR` 重新置前并以 `exec "$@"` 原地替换为目标 Harness 进程（不残留多余父 Shell 进程，不干扰 `hc-core` 状态识别）。
 - 全局 `skills/muho/SKILL.md` 内置《任务卡片编写规范》（ADR-0007），规范任意 Agent 帮用户新建看板卡片时的 `complexity / t_machine / t_workspace / depends_on / acceptance_type / acceptance_criteria / lifecycle` 填写标准。
+
+## 5. 顶层设备管理与全局 Skill 两段式跨机同步（ADR-0009）
+
+全局 Skill 同步脱离单个 Mission，归属顶层 **设备（Machines）** 基础设施域，采用**主节点精选权威库 → 设备级缓存 → 设备内 Harness 目录软链**的两段式单向同步架构：
+
+1. **权威源与精选纳管（`$MUHO_HOME/skills/` + `registry.yaml`）**：
+   - 仅托管系统内置 `muho` 与用户显式添加的精选 Skill（绝不自动全量同步本机存量 Skill）；
+   - **Git 仓库导入**：主节点浅克隆至临时目录并自动扫描仓库内全部 `SKILL.md`（支持 `skills/<name>/SKILL.md` 等子目录结构，如 `cathrynlavery/diagram-design`），仅提取所选 Skill 子目录（剔除 `.git`）；远端设备无需 GitHub 鉴权或代理；
+   - **本机精选导入**：用户手动勾选本机候选项后**整目录纯复制到 `$MUHO_HOME/skills/<id>/`**，绝不替换或改动用户原始目录；
+   - **统一收口**：内置 `muho` Skill 与用户导入 Skill 走同一套 `SkillSyncService`，不再在 `HarnessAdapter` 中硬编码常量同步。
+2. **Stage 1（跨机差量分发 → `<machine>:~/.muho/skills/<id>/`）**：
+   - `local` 设备直接复用 `$MUHO_HOME/skills/<id>/`（零拷贝）；
+   - 远端设备通过单次 `hc machine.exec` 批量校验 `.muho-meta.json` 中的 `tree_hash`：未变更则 0 字节跳过；有变更时主节点打包 `tar.gz` 经 `hc file.write` 推送并在远端原子解压替换（防 tar-slip 校验 + 默认 50 MB 单包保护）。
+3. **Stage 2（设备内 Harness 软链映射与零侵入护栏）**：
+   - 对目标设备上 `~/.agents/skills` 及已安装的 Harness 专属目录（`~/.claude/skills`、`~/.gemini/config/skills`、`~/.pi/agent/skills`、`~/.config/opencode/skills`、`~/.kimi-code/skills`）先执行 `realpath` 去重，再建立 `<harness-skills>/<id> -> ~/.muho/skills/<id>` 软链接；
+   - 若目标位置已存在用户原有的非托管真实目录，默认保留不覆盖并标注 `local_unmanaged`（仅在用户显式覆盖时接管）；停用/删除托管 Skill 时仅清理 `~/.muho/skills/<id>` 及指向它的软链接，绝不误删用户自有 Skill。
+4. **同步时机**：导入/更新/启停/删除后自动后台同步在线设备；节点 Spawn/Resume/Reconcile 时按 `tree_hash` 自动补齐离线追平；支持在 Web 工作台「设备」视图与 `muho skill sync` 手动即时触发。

@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-05]
-related_adrs: [0001, 0005]
+related_adrs: [0001, 0005, 0009]
 ---
 
 # 06 · Web 工作台前后端契约、CLI 与安全鉴权（v1.0）
@@ -20,7 +20,9 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET /api/ui/health`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Herdr Space 发现、现有活跃 `hc` 终端列表与本机/远端工作目录层级浏览 |
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）与安全删除（含 `kill_terminals/archive_sessions/purge_files`） |
 | `GET / POST / PUT / DELETE /api/ui/models`, `GET / PUT /api/ui/dispatch/defaults` & `GET /api/agent/models` | 全局 `$MUHO_HOME/models.yaml` 模型目录与 Dispatcher 默认配置（默认 Harness / `model` / `effort`） |
-| `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、全局 Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |
+| `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、内置 Muho Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |
+| `GET /api/ui/machines`, `POST /api/ui/machines/:name/sync-skills` | ADR-0009 顶层「设备」管理域：设备聚合列表（在线状态、主节点标识、已探测 Harness、活跃节点数、Skill 同步摘要）与单设备一键同步（预留后续文件同步与硬件遥测扩展位） |
+| `GET /api/ui/skills`, `GET /api/ui/skills/local-candidates`, `POST /api/ui/skills/{inspect-git,import,sync}`, `GET / PATCH / DELETE /api/ui/skills/:id`, `POST /api/ui/skills/:id/update` | ADR-0009 全局精选 Skill 同步库：Git 仓库扫描/导入/拉取更新、本机候选纯复制导入、启停与内容编辑、安全删除与跨设备两段式差量同步 |
 | `GET / POST /api/ui/operators`, `GET / PUT /api/ui/operators/defaults`, `PATCH / DELETE /api/ui/operators/:id`, `POST /api/ui/operators/:id/{restart,send}` | 全局总控台（Operator）默认配置与多会话生命周期管理：在所有 Mission 之上托管运行任意 Harness / Shell，不注入 `MUHO_NODE_TOKEN`，原生具备全量 Operator CLI 权限 |
 | `GET /api/ui/missions/:id/nodes/:nid/worktree-status`, `POST /api/ui/missions/:id/nodes/:nid/archive`, `GET / DELETE /api/ui/archives/:archiveId`, `POST /api/ui/archives/:archiveId/restore` | ADR-0008 worktree 脏状态预检、会话级归档、跨 Mission 全局归档搜索与多 Harness 原生 Resume / 降级恢复 |
 | `GET /api/ui/missions/:id/scheduler/status`, `POST .../scheduler/tick`, `POST .../recovery/trigger` | Mission 自动调度状态查询、手动触发巡检与断网/休眠恢复触发 |

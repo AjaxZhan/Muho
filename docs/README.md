@@ -17,13 +17,13 @@
 | 编号 | 模块文档 | 覆盖 PRD | 关联图表（`docs/diagrams/`） |
 | :--- | :--- | :--- | :--- |
 | `00` | [architecture/00-system-overview.md](./architecture/00-system-overview.md) | 全局 / NFR | `01-system-architecture.html`（系统分层架构图） |
-| `01` | [architecture/01-domain-and-data.md](./architecture/01-domain-and-data.md) | FR-01 / FR-04 | `02-domain-class-er.html`（领域类图 & 数据库 Schema） |
+| `01` | [architecture/01-domain-and-data.md](./architecture/01-domain-and-data.md) | FR-01 / FR-04 / ADR-0009 | `02-domain-class-er.html`（领域类图 & 数据库 Schema） |
 | `02` | [architecture/02-hc-bridge-and-reconcile.md](./architecture/02-hc-bridge-and-reconcile.md) | FR-01 / FR-05 | `03-reconcile-state-machine.html`（Reconcile & 节点状态机图） |
 | `03` | [architecture/03-comm-mcp-and-tunnel.md](./architecture/03-comm-mcp-and-tunnel.md) | FR-03 / FR-04 | `04-delivery-and-tunnel-sequence.html`（统一 CLI 投递与跨机隧道时序图） |
-| `04` | [architecture/04-harness-and-muho-skill.md](./architecture/04-harness-and-muho-skill.md) | FR-06 | `05-harness-adapter-class.html`（HarnessAdapter 类图 & 防绕过防线） |
+| `04` | [architecture/04-harness-and-muho-skill.md](./architecture/04-harness-and-muho-skill.md) | FR-06 / ADR-0009 | `05-harness-adapter-class.html`（HarnessAdapter 类图 & 防绕过防线） |
 | `05` | [architecture/05-shared-and-kanban.md](./architecture/05-shared-and-kanban.md) | FR-02 / ADR-0007 | `07-kanban-dispatcher-architecture.html`（1-Card-1-File 并发与看板自动调度） |
-| `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 / ADR-0007 / ADR-0008 | `08-session-archive-and-settings.html`（REST/WS、Orca 风格设置界面与会话归档） |
-| `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
+| `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 / ADR-0007 / ADR-0008 / ADR-0009 | `08-session-archive-and-settings.html`（REST/WS、Orca 风格设置界面与会话归档） |
+| `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 / ADR-0009 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
 
 ## 4. 用例与端到端业务流
 - [flows/uc01-paper-rebuttal.md](./flows/uc01-paper-rebuttal.md) — **UC-01：ICSE 2027 论文 Rebuttal 端到端协作流**（关联图表：`06-uc01-rebuttal-swimlane.html`）
@@ -39,3 +39,4 @@
 | [0006](./adr/0006-unified-cli-over-mcp-in-v1.md) | v1.0 统一使用 `muho` CLI（自动下发薄客户端 → 中心 Daemon），不内置 MCP Server | `accepted` |
 | [0007](./adr/0007-mission-kanban-dispatcher-and-recovery.md) | Mission 级看板自动调度、常驻 `dispatcher_node`、全局模型目录、断网恢复与全局设置/Mission 生命周期 | `accepted` |
 | [0008](./adr/0008-session-centric-archiving-and-harness-resume.md) | 会话级归档（只归档会话、不归档节点）与多 Harness 原生 Resume 适配 | `accepted` |
+| [0009](./adr/0009-device-management-and-global-skill-sync.md) | 顶层设备管理域（Machines）与跨机全局 Skill 精选同步机制 | `accepted` |
