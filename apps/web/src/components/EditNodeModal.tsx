@@ -4,6 +4,7 @@ import { HarnessClient, MuhoNode } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
+import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface NodeUpdatePayload {
   description: string;
@@ -75,9 +76,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   );
   const [client, setClient] = useState<HarnessClient>(node.agent?.client ?? 'codex');
   const [model, setModel] = useState(node.agent?.config?.model ?? '');
-  const [effort, setEffort] = useState<'' | 'low' | 'medium' | 'high'>(
-    (node.agent?.config?.effort as '' | 'low' | 'medium' | 'high' | undefined) ?? '',
-  );
+  const [effort, setEffort] = useState(node.agent?.config?.effort ?? '');
   const [role, setRole] = useState(node.agent?.role ?? '');
   const [restartOnSave, setRestartOnSave] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -295,6 +294,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                     if (next !== client) {
                       setClient(next);
                       setModel('');
+                      setEffort('');
                     }
                   }}
                   className="w-full"
@@ -343,28 +343,18 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           {!isTerminal && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">模型（留空继承默认）</label>
-                  <input
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="原生默认模型"
-                    className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-[12.5px] text-primary focus:border-accent focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">Effort</label>
-                  <select
-                    value={effort}
-                    onChange={(e) => setEffort(e.target.value as '' | 'low' | 'medium' | 'high')}
-                    className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-accent focus:outline-none"
-                  >
-                    <option value="">默认</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                  </select>
-                </div>
+                <ModelEffortFields
+                  client={client}
+                  model={model}
+                  effort={effort}
+                  liveMode={liveMode}
+                  allowEmptyModel
+                  modelLabel="模型"
+                  effortLabel="Effort"
+                  size="md"
+                  onChangeModel={setModel}
+                  onChangeEffort={setEffort}
+                />
               </div>
 
               {agentRuntimeChanged && (

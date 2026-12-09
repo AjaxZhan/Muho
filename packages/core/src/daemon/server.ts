@@ -14,6 +14,7 @@ import {
   type EffortLevel,
   type GlobalModelProfile,
   type HarnessClient,
+  HarnessClientSchema,
   type KnowledgeRef,
   type MissionFile,
   MissionFileSchema,
@@ -33,6 +34,7 @@ import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
 import { getHarnessAdapter, listHarnessMetadata } from '../harnesses/index.ts';
+import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { buildManagedLabels, reconcileMission, stripMuhoLabels } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
@@ -1420,6 +1422,27 @@ export class MuhoDaemon {
         });
       });
 
+      app.get(`${prefix}/harnesses/models`, async (c) => {
+        const rawClient = c.req.query('client');
+        const refresh = c.req.query('refresh') === 'true';
+        if (rawClient) {
+          const parsed = HarnessClientSchema.safeParse(rawClient);
+          if (!parsed.success) {
+            return c.json(
+              { error: { kind: 'invalid_params', message: `Unsupported harness "${rawClient}"` } },
+              400,
+            );
+          }
+          const discovery = await discoverHarnessModels(parsed.data, { refresh });
+          return c.json(discovery);
+        }
+        const allClients: HarnessClient[] = ['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi'];
+        const results = await Promise.all(
+          allClients.map((client) => discoverHarnessModels(client, { refresh })),
+        );
+        return c.json({ harnesses: results });
+      });
+
       // ADR-0008: Pre-check git uncommitted changes for git-worktree nodes before archiving
       app.get(`${prefix}/missions/:id/nodes/:nid/worktree-status`, async (c) => {
         const id = c.req.param('id');
@@ -2434,7 +2457,7 @@ export class MuhoDaemon {
             agent?: {
               client?: HarnessClient;
               role?: string;
-              config?: { model?: string; effort?: 'low' | 'medium' | 'high' };
+              config?: { model?: string; effort?: EffortLevel };
             };
             restart?: boolean;
           };
@@ -3214,7 +3237,7 @@ export class MuhoDaemon {
         space?: string;
         worktree?: boolean;
         model?: string;
-        effort?: 'low' | 'medium' | 'high';
+        effort?: EffortLevel;
         node_role?: NodeRole;
         lifecycle?: NodeLifecycle;
       };

@@ -165,14 +165,32 @@ export interface GlobalModelProfile {
   id: string;
   client: HarnessClient;
   model_name: string;
-  effort: 'low' | 'medium' | 'high';
+  effort?: string;
   description: string;
 }
 
 export interface DispatcherDefaults {
   client: HarnessClient;
   model?: string;
-  effort?: 'low' | 'medium' | 'high';
+  effort?: string;
+}
+
+export interface DiscoveredModelEntry {
+  id: string;
+  label?: string;
+  supportedEfforts: string[];
+  defaultEffort?: string;
+  effortEmbedded?: boolean;
+}
+
+export interface HarnessModelDiscoveryResult {
+  client: HarnessClient;
+  available: boolean;
+  source: string;
+  defaultModel?: string;
+  defaultEfforts: string[];
+  models: DiscoveredModelEntry[];
+  probedAt: number;
 }
 
 export interface MissionSchedulerConfig {
@@ -216,7 +234,7 @@ export interface ArchivedSessionItem {
   isolation: 'none' | 'git-worktree';
   worktree_preserved: boolean;
   model: string | null;
-  effort: 'low' | 'medium' | 'high' | null;
+  effort: string | null;
   resume_mode: 'native' | 'snapshot_only';
   archived_at: string;
 }

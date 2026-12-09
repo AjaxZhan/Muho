@@ -10,7 +10,7 @@ export interface RestoreArchivePayload {
   workspace_path: string;
   client: HarnessClient;
   model?: string;
-  effort?: 'low' | 'medium' | 'high';
+  effort?: string;
   fallback_bootstrap: boolean;
 }
 

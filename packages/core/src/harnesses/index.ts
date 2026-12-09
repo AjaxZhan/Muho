@@ -411,7 +411,9 @@ export class ClaudeAdapter implements HarnessAdapter {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
-    if (cfg?.effort) flags.push('--effort', cfg.effort);
+    if (cfg?.effort && !(cfg.model && AGY_EMBEDDED_EFFORT_RE.test(cfg.model))) {
+      flags.push('--effort', cfg.effort);
+    }
     const permMode =
       typeof cfg?.permission_mode === 'string'
         ? cfg.permission_mode
@@ -506,6 +508,7 @@ export class ClaudeAdapter implements HarnessAdapter {
 }
 
 const AGY_EXECUTION_MODES = new Set(['accept-edits', 'auto', 'plan']);
+const AGY_EMBEDDED_EFFORT_RE = /-(none|low|medium|high|xhigh|max)$/i;
 
 /**
  * Antigravity CLI (`agy`, verified `1.5.27`) adapter:
@@ -552,7 +555,9 @@ export class AgyAdapter implements HarnessAdapter {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
-    if (cfg?.effort) flags.push('--effort', cfg.effort);
+    if (cfg?.effort && !(cfg.model && AGY_EMBEDDED_EFFORT_RE.test(cfg.model))) {
+      flags.push('--effort', cfg.effort);
+    }
     const mode = typeof cfg?.mode === 'string' ? cfg.mode : undefined;
     const approvalPolicy =
       typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
@@ -813,6 +818,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.effort) flags.push('--variant', cfg.effort);
     if (typeof cfg?.agent === 'string' && cfg.agent.trim()) {
       flags.push('--agent', cfg.agent.trim());
     }
@@ -965,17 +971,26 @@ export class KimiAdapter implements HarnessAdapter {
     return flags;
   }
 
+  private buildEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
+    const env = buildMuhoEnv(ctx, assets);
+    const effort = ctx.node.agent?.config?.effort;
+    if (effort) {
+      env.KIMI_MODEL_THINKING_EFFORT = effort;
+    }
+    return env;
+  }
+
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
     return {
       argv: ['kimi', ...this.buildBaseFlags(ctx)],
-      env: buildMuhoEnv(ctx, assets),
+      env: this.buildEnv(ctx, assets),
     };
   }
 
   buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
     return {
       argv: ['kimi', '--session', sessionId, ...this.buildBaseFlags(ctx)],
-      env: buildMuhoEnv(ctx, assets),
+      env: this.buildEnv(ctx, assets),
     };
   }
 

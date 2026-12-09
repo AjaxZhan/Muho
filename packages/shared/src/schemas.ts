@@ -18,7 +18,11 @@ export type ReconcileState = z.infer<typeof ReconcileStateSchema>;
 export const HarnessClientSchema = z.enum(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi']);
 export type HarnessClient = z.infer<typeof HarnessClientSchema>;
 
-export const EffortLevelSchema = z.enum(['low', 'medium', 'high']);
+export const EffortLevelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^[a-zA-Z0-9_-]+$/, 'Effort level must be slug-safe');
 export type EffortLevel = z.infer<typeof EffortLevelSchema>;
 
 export const WorkspaceIsolationSchema = z.enum(['none', 'git-worktree']);
@@ -62,7 +66,7 @@ export const GlobalModelProfileSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/, 'Model profile ID must be slug-safe'),
   client: HarnessClientSchema,
   model_name: z.string().min(1),
-  effort: EffortLevelSchema.default('medium'),
+  effort: EffortLevelSchema.optional(),
   description: z.string().default(''),
 });
 export type GlobalModelProfile = z.infer<typeof GlobalModelProfileSchema>;

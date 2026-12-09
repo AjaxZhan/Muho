@@ -7,6 +7,7 @@ export * as dbSchema from './db/schema.ts';
 export * from './git/turn-diff.ts';
 export * from './harnesses/codex-assets.ts';
 export * from './harnesses/index.ts';
+export * from './harnesses/model-discovery.ts';
 export * from './harnesses/session-mirror.ts';
 export * from './reconciler.ts';
 export * from './scheduler/kanban-scheduler.ts';

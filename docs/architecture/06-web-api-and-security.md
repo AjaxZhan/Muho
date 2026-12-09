@@ -20,7 +20,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET /api/ui/health`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Herdr Space 发现、现有活跃 `hc` 终端列表与本机/远端工作目录层级浏览 |
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）与安全删除（含 `kill_terminals/archive_sessions/purge_files`） |
 | `GET / POST / PUT / DELETE /api/ui/models`, `GET / PUT /api/ui/dispatch/defaults` & `GET /api/agent/models` | 全局 `$MUHO_HOME/models.yaml` 模型目录与 Dispatcher 默认配置（默认 Harness / `model` / `effort`） |
-| `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses` | Orca 风格全局设置界面的全局规则、全局 Skill 编辑与多 Harness 能力探测 |
+| `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、全局 Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |
 | `GET /api/ui/missions/:id/nodes/:nid/worktree-status`, `POST /api/ui/missions/:id/nodes/:nid/archive`, `GET / DELETE /api/ui/archives/:archiveId`, `POST /api/ui/archives/:archiveId/restore` | ADR-0008 worktree 脏状态预检、会话级归档、跨 Mission 全局归档搜索与多 Harness 原生 Resume / 降级恢复 |
 | `GET /api/ui/missions/:id/scheduler/status`, `POST .../scheduler/tick`, `POST .../recovery/trigger` | Mission 自动调度状态查询、手动触发巡检与断网/休眠恢复触发 |
 | `POST /api/ui/missions/:id/reconcile?dry_run=true\|false` | Reconcile 干跑预览与一键对齐 |

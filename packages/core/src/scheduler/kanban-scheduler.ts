@@ -281,7 +281,10 @@ export class KanbanSchedulerService {
       .join('\n');
 
     const modelSummary = models
-      .map((m) => `- ${m.id}: ${m.client}/${m.model_name} (effort=${m.effort}) — ${m.description}`)
+      .map(
+        (m) =>
+          `- ${m.id}: ${m.client}/${m.model_name}${m.effort ? ` (effort=${m.effort})` : ''} — ${m.description}`,
+      )
       .join('\n');
 
     const content = [

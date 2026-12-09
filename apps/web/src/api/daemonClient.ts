@@ -9,6 +9,7 @@ import {
   DispatcherDefaults,
   GlobalModelProfile,
   HarnessClient,
+  HarnessModelDiscoveryResult,
   InboxItem,
   KanbanCard,
   KanbanField,
@@ -940,7 +941,7 @@ export const daemonApi = {
       notify_nodes?: boolean;
       dispatcher_client?: HarnessClient;
       dispatcher_model?: string;
-      dispatcher_effort?: 'low' | 'medium' | 'high';
+      dispatcher_effort?: string;
     },
     existing?: Mission,
   ): Promise<Mission> {
@@ -1032,6 +1033,15 @@ export const daemonApi = {
     return daemonFetch('/api/ui/harnesses');
   },
 
+  discoverHarnessModels(
+    client: HarnessClient,
+    refresh = false,
+  ): Promise<HarnessModelDiscoveryResult> {
+    const qs = new URLSearchParams({ client });
+    if (refresh) qs.set('refresh', 'true');
+    return daemonFetch(`/api/ui/harnesses/models?${qs.toString()}`);
+  },
+
   tickScheduler(
     missionId: string,
   ): Promise<{ woke: boolean; skippedReason?: string; dispatcherProvisioned?: boolean }> {
@@ -1098,7 +1108,7 @@ export const daemonApi = {
       workspace_path?: string;
       client?: HarnessClient;
       model?: string;
-      effort?: 'low' | 'medium' | 'high';
+      effort?: string;
       fallback_bootstrap?: boolean;
     },
   ): Promise<{

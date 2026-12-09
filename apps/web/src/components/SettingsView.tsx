@@ -28,6 +28,7 @@ import {
 } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
+import { ModelEffortFields } from './ModelEffortPicker';
 
 export type SettingsSectionId =
   | 'models'
@@ -142,14 +143,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [loadingModels, setLoadingModels] = useState(false);
   const [defaultDispClient, setDefaultDispClient] = useState<HarnessClient>('codex');
   const [defaultDispModel, setDefaultDispModel] = useState('');
-  const [defaultDispEffort, setDefaultDispEffort] = useState<'' | 'low' | 'medium' | 'high'>('');
+  const [defaultDispEffort, setDefaultDispEffort] = useState('');
   const [savingDispDefaults, setSavingDispDefaults] = useState(false);
   const [showModelForm, setShowModelForm] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [modelIdDraft, setModelIdDraft] = useState('');
   const [modelClientDraft, setModelClientDraft] = useState<HarnessClient>('codex');
   const [modelNameDraft, setModelNameDraft] = useState('');
-  const [modelEffortDraft, setModelEffortDraft] = useState<'low' | 'medium' | 'high'>('medium');
+  const [modelEffortDraft, setModelEffortDraft] = useState('');
   const [modelDescDraft, setModelDescDraft] = useState('');
 
   // Control-plane path shown quietly in sidebar footer
@@ -259,7 +260,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setModelIdDraft('');
     setModelClientDraft('codex');
     setModelNameDraft('');
-    setModelEffortDraft('medium');
+    setModelEffortDraft('');
     setModelDescDraft('');
     setShowModelForm(false);
   };
@@ -269,7 +270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setModelIdDraft('');
     setModelClientDraft('codex');
     setModelNameDraft('');
-    setModelEffortDraft('medium');
+    setModelEffortDraft('');
     setModelDescDraft('');
     setShowModelForm(true);
   };
@@ -279,7 +280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setModelIdDraft(m.id);
     setModelClientDraft(m.client);
     setModelNameDraft(m.model_name);
-    setModelEffortDraft(m.effort);
+    setModelEffortDraft(m.effort ?? '');
     setModelDescDraft(m.description);
     setShowModelForm(true);
   };
@@ -291,7 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       id: modelIdDraft.trim(),
       client: modelClientDraft,
       model_name: modelNameDraft.trim(),
-      effort: modelEffortDraft,
+      ...(modelEffortDraft.trim() ? { effort: modelEffortDraft.trim() } : {}),
       description: modelDescDraft.trim(),
     };
     if (daemonConnected) {
@@ -300,7 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setModels(res.models);
         onNotify?.(
           editingModelId ? '已更新模型配置' : '已保存模型配置',
-          `${profile.client}/${profile.model_name} [${profile.effort}]`,
+          `${profile.client}/${profile.model_name}${profile.effort ? ` [${profile.effort}]` : ''}`,
           'success',
         );
       } catch (err) {
@@ -557,7 +558,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <label className="block text-[12px] text-muted mb-1">Harness</label>
                         <select
                           value={modelClientDraft}
-                          onChange={(e) => setModelClientDraft(e.target.value as HarnessClient)}
+                          onChange={(e) => {
+                            const next = e.target.value as HarnessClient;
+                            if (next !== modelClientDraft) {
+                              setModelClientDraft(next);
+                              setModelNameDraft('');
+                              setModelEffortDraft('');
+                            }
+                          }}
                           className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                         >
                           <option value="codex">codex</option>
@@ -568,30 +576,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <option value="kimi">kimi</option>
                         </select>
                       </div>
-                      <div>
-                        <label className="block text-[12px] text-muted mb-1">模型名</label>
-                        <input
-                          required
-                          value={modelNameDraft}
-                          onChange={(e) => setModelNameDraft(e.target.value)}
-                          placeholder="如 gpt-5-codex"
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[12px] text-muted mb-1">Effort</label>
-                        <select
-                          value={modelEffortDraft}
-                          onChange={(e) =>
-                            setModelEffortDraft(e.target.value as 'low' | 'medium' | 'high')
-                          }
-                          className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
-                        >
-                          <option value="low">low</option>
-                          <option value="medium">medium</option>
-                          <option value="high">high</option>
-                        </select>
-                      </div>
+                      <ModelEffortFields
+                        client={modelClientDraft}
+                        model={modelNameDraft}
+                        effort={modelEffortDraft}
+                        liveMode={daemonConnected}
+                        allowEmptyModel={false}
+                        modelLabel="模型名"
+                        effortLabel="Effort"
+                        size="md"
+                        onChangeModel={setModelNameDraft}
+                        onChangeEffort={setModelEffortDraft}
+                      />
                     </div>
                     <div>
                       <label className="block text-[12px] text-muted mb-1">适用场景</label>
@@ -632,9 +628,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="rounded-md bg-elevated px-2 py-0.5 font-mono-code text-[11.5px] text-secondary">
                             {m.client} / {m.model_name}
                           </span>
-                          <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                            {m.effort}
-                          </span>
+                          {m.effort && (
+                            <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                              {m.effort}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[13px] text-secondary">
                           {m.description || '未填写适用场景'}
@@ -702,7 +700,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             if (!picked) return;
                             setDefaultDispClient(picked.client);
                             setDefaultDispModel(picked.model_name);
-                            setDefaultDispEffort(picked.effort);
+                            setDefaultDispEffort(picked.effort ?? '');
                             e.target.value = '';
                           }}
                           className="h-8 rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-secondary"
@@ -736,6 +734,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           if (next !== defaultDispClient) {
                             setDefaultDispClient(next);
                             setDefaultDispModel('');
+                            setDefaultDispEffort('');
                           }
                         }}
                         className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
@@ -748,32 +747,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <option value="kimi">Kimi Code</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-[12px] text-muted mb-1">
-                        默认模型（留空继承原生）
-                      </label>
-                      <input
-                        value={defaultDispModel}
-                        onChange={(e) => setDefaultDispModel(e.target.value)}
-                        placeholder="原生默认模型"
-                        className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 font-mono-code text-[12.5px] text-primary focus:border-strong focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[12px] text-muted mb-1">默认 Effort</label>
-                      <select
-                        value={defaultDispEffort}
-                        onChange={(e) =>
-                          setDefaultDispEffort(e.target.value as '' | 'low' | 'medium' | 'high')
-                        }
-                        className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
-                      >
-                        <option value="">默认</option>
-                        <option value="low">low</option>
-                        <option value="medium">medium</option>
-                        <option value="high">high</option>
-                      </select>
-                    </div>
+                    <ModelEffortFields
+                      client={defaultDispClient}
+                      model={defaultDispModel}
+                      effort={defaultDispEffort}
+                      liveMode={daemonConnected}
+                      allowEmptyModel
+                      modelLabel="默认模型"
+                      effortLabel="默认 Effort"
+                      size="md"
+                      onChangeModel={setDefaultDispModel}
+                      onChangeEffort={setDefaultDispEffort}
+                    />
                   </div>
                 </form>
 

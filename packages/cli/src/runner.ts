@@ -1278,12 +1278,15 @@ Group B (Operator & Managed Node):
             id: string;
             client: string;
             model_name: string;
-            effort: string;
+            effort?: string;
             description: string;
           }>;
           if (list.length === 0) return 'No model profiles configured.';
           return list
-            .map((m) => `${m.id}\t${m.client}/${m.model_name} [${m.effort}]\t${m.description}`)
+            .map(
+              (m) =>
+                `${m.id}\t${m.client}/${m.model_name}${m.effort ? ` [${m.effort}]` : ''}\t${m.description}`,
+            )
             .join('\n');
         });
         return CLI_EXIT_CODES.OK;
@@ -1308,7 +1311,7 @@ Group B (Operator & Managed Node):
           id,
           client,
           model_name: modelName,
-          effort: strFlag(parsed.flags, 'effort') ?? 'medium',
+          ...(strFlag(parsed.flags, 'effort') ? { effort: strFlag(parsed.flags, 'effort') } : {}),
           description: strFlag(parsed.flags, 'desc') ?? '',
         });
         emitOutput(

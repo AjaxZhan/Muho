@@ -17,6 +17,13 @@ import {
   mergeGatedKimiHooks,
   type NodeLaunchContext,
   OpenCodeAdapter,
+  parseAgyHelpEfforts,
+  parseAgyModelsOutput,
+  parseClaudeLocalConfig,
+  parseCodexLocalCatalog,
+  parseKimiConfigToml,
+  parseOpenCodeModelsOutput,
+  parsePiModelsOutput,
   PiAdapter,
 } from '../src/index.ts';
 
@@ -33,7 +40,7 @@ function makeLaunchCtx(
   client: HarnessClient,
   overrides?: Partial<NodeLaunchContext> & {
     model?: string;
-    effort?: 'low' | 'medium' | 'high';
+    effort?: string;
     extraConfig?: Record<string, unknown>;
   },
 ): NodeLaunchContext {
@@ -221,6 +228,7 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     ]);
     expect(kimiLaunch.argv).not.toContain('--effort');
     expect(kimiLaunch.argv).not.toContain('--skills-dir');
+    expect(kimiLaunch.env.KIMI_MODEL_THINKING_EFFORT).toBe('high');
     expect(kimiLaunch.env.PATH).toContain('/home/u/.kimi-code/bin');
 
     const kimiResume = new KimiAdapter().buildResumeArgv(
@@ -738,5 +746,137 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     };
     expect(restoreData.restoreMode).toBe('native');
     expect(restoreData.launchedArgv.slice(0, 3)).toEqual(['kimi', '--session', 'session_kimi_999']);
+  });
+
+  test('Dynamic model & effort discovery parsers and flexible effort forwarding work for all 6 harnesses', () => {
+    // 1) AGY models output (tab-delimited and space-aligned) + embedded effort detection
+    const agyModels = parseAgyModelsOutput(
+      [
+        '\r⠋ Fetching available models...',
+        'gemini-4-neon-high\tGemini 4 Neon (High)',
+        'gemini-4-neon-xhigh   Gemini 4 Neon (XHigh)',
+        'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+      ].join('\n'),
+    );
+    expect(agyModels).toEqual([
+      {
+        id: 'gemini-4-neon-high',
+        label: 'Gemini 4 Neon (High)',
+        supportedEfforts: [],
+        effortEmbedded: true,
+      },
+      {
+        id: 'gemini-4-neon-xhigh',
+        label: 'Gemini 4 Neon (XHigh)',
+        supportedEfforts: [],
+        effortEmbedded: true,
+      },
+      {
+        id: 'gemini-pro-orchestrator-neon',
+        label: 'Orchestrator (Neon)',
+        supportedEfforts: [],
+        effortEmbedded: undefined,
+      },
+    ]);
+    expect(
+      parseAgyHelpEfforts('  --effort  Reasoning effort (none|low|medium|high|xhigh|max)'),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+    // AGY adapter skips redundant --effort when model already has embedded suffix, but passes xhigh for base model
+    const assets = { remoteBinDir: '/home/u/.muho/bin' };
+    const agyEmbeddedLaunch = new AgyAdapter().buildLaunchArgv(
+      makeLaunchCtx('agy', { model: 'gemini-4-neon-high', effort: 'high' }),
+      assets,
+    );
+    expect(agyEmbeddedLaunch.argv).toContain('gemini-4-neon-high');
+    expect(agyEmbeddedLaunch.argv).not.toContain('--effort');
+
+    const agyBaseLaunch = new AgyAdapter().buildLaunchArgv(
+      makeLaunchCtx('agy', { model: 'gemini-4-neon', effort: 'xhigh' }),
+      assets,
+    );
+    expect(agyBaseLaunch.argv).toContain('--effort');
+    expect(agyBaseLaunch.argv).toContain('xhigh');
+
+    // 2) Codex config.toml + model_catalog_json per-model supported_reasoning_levels
+    const codexParsed = parseCodexLocalCatalog(
+      [
+        'model = "suanli/z-ai/glm-5.4"',
+        'model_reasoning_effort = "high"',
+        'model_catalog_json = "/tmp/magpie-models.json"',
+        '[desktop]',
+        'enabled-reasoning-efforts = ["low", "high", "max", "ultra"]',
+      ].join('\n'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'suanli/z-ai/glm-5.4',
+            display_name: 'GLM-5.4',
+            default_reasoning_level: 'high',
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'ultra' }],
+          },
+        ],
+      }),
+    );
+    expect(codexParsed.defaultModel).toBe('suanli/z-ai/glm-5.4');
+    expect(codexParsed.models[0]).toEqual({
+      id: 'suanli/z-ai/glm-5.4',
+      label: 'GLM-5.4',
+      supportedEfforts: ['low', 'high', 'ultra'],
+      defaultEffort: 'high',
+    });
+
+    // 3) Kimi config.toml per-model support_efforts + KIMI_MODEL_THINKING_EFFORT env injection
+    const kimiParsed = parseKimiConfigToml(
+      [
+        'default_model = "kimi-code/k3.1-pro"',
+        '[models."kimi-code/k3.1-pro"]',
+        'display_name = "K3.1 Pro"',
+        'support_efforts = [ "low", "high", "max" ]',
+        'default_effort = "high"',
+        '[models."kimi-code/k2-fast"]',
+        'display_name = "K2 Fast"',
+        '[thinking]',
+        'effort = "max"',
+      ].join('\n'),
+    );
+    expect(kimiParsed.defaultModel).toBe('kimi-code/k3.1-pro');
+    expect(kimiParsed.models[0]).toEqual({
+      id: 'kimi-code/k3.1-pro',
+      label: 'K3.1 Pro',
+      supportedEfforts: ['low', 'high', 'max'],
+      defaultEffort: 'high',
+    });
+    expect(kimiParsed.models[1]?.supportedEfforts).toEqual([]);
+    const kimiMax = new KimiAdapter().buildLaunchArgv(
+      makeLaunchCtx('kimi', { model: 'kimi-code/k3.1-pro', effort: 'max' }),
+      assets,
+    );
+    expect(kimiMax.env.KIMI_MODEL_THINKING_EFFORT).toBe('max');
+    expect(kimiMax.argv).not.toContain('--effort');
+
+    // 4) Claude settings.json + help effort choices
+    const claudeParsed = parseClaudeLocalConfig(
+      JSON.stringify({ model: 'claude-opus-4-6', effortLevel: 'xhigh' }),
+      '  --effort <level> Effort level for the current session\n  (low, medium, high, xhigh, max)',
+    );
+    expect(claudeParsed.defaultEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(claudeParsed.models[0]?.id).toBe('claude-opus-4-6');
+
+    // 5) Pi & OpenCode model output parsers + OpenCode --variant forwarding
+    expect(parsePiModelsOutput('anthropic/claude-sonnet-4\nopenai/gpt-5-codex').map((m) => m.id)).toEqual([
+      'anthropic/claude-sonnet-4',
+      'openai/gpt-5-codex',
+    ]);
+    expect(parseOpenCodeModelsOutput('openai/gpt-5\nanthropic/claude-opus-4-6').map((m) => m.id)).toEqual([
+      'openai/gpt-5',
+      'anthropic/claude-opus-4-6',
+    ]);
+    const ocVariant = new OpenCodeAdapter().buildLaunchArgv(
+      makeLaunchCtx('opencode', { model: 'openai/gpt-5', effort: 'xhigh' }),
+      assets,
+    );
+    expect(ocVariant.argv).toContain('--variant');
+    expect(ocVariant.argv).toContain('xhigh');
   });
 });

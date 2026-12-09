@@ -1,6 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Plus } from 'lucide-react';
+import { Check, ChevronDown, Plus, Search } from 'lucide-react';
 
 export interface SelectOption {
   value: string;
@@ -22,6 +22,8 @@ interface SelectProps {
   className?: string;
   allowCustom?: boolean;
   customPlaceholder?: string;
+  searchable?: boolean;
+  minMenuWidth?: number;
 }
 
 export const Select: React.FC<SelectProps> = ({
@@ -37,8 +39,11 @@ export const Select: React.FC<SelectProps> = ({
   className = '',
   allowCustom = false,
   customPlaceholder = '输入自定义值…',
+  searchable,
+  minMenuWidth,
 }) => {
   const [open, setOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
   const [pos, setPos] = useState<{ top: number; left: number; width: number; openUp: boolean }>({
     top: 0,
@@ -49,6 +54,18 @@ export const Select: React.FC<SelectProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const showSearch = searchable ?? options.length >= 8;
+  const filteredOptions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) ||
+        o.value.toLowerCase().includes(q) ||
+        (o.meta?.toLowerCase().includes(q) ?? false),
+    );
+  }, [options, searchQuery]);
+
   const selected = options.find((o) => o.value === value);
   const displayLabel = selected?.label ?? (value ? value : placeholder);
 
@@ -56,8 +73,11 @@ export const Select: React.FC<SelectProps> = ({
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const menuWidth = Math.max(rect.width, size === 'xs' ? 144 : 168);
-    const estHeight = Math.min(280, options.length * 32 + (allowCustom ? 52 : 16));
+    const menuWidth = Math.max(rect.width, minMenuWidth ?? (size === 'xs' ? 144 : 168));
+    const estHeight = Math.min(
+      320,
+      options.length * 32 + (showSearch ? 42 : 0) + (allowCustom ? 52 : 16),
+    );
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < estHeight && rect.top > estHeight;
     let left = align === 'right' ? rect.right - menuWidth : rect.left;
@@ -79,7 +99,10 @@ export const Select: React.FC<SelectProps> = ({
   }, [open, options.length]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSearchQuery('');
+      return;
+    }
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
@@ -170,8 +193,19 @@ export const Select: React.FC<SelectProps> = ({
             }}
             className="z-[90] overflow-hidden rounded-xl border border-strong bg-surface shadow-xl"
           >
+            {showSearch && (
+              <div className="border-b border-hairline bg-elevated/35 p-1.5 flex items-center gap-1.5">
+                <Search className="h-3 w-3 text-muted shrink-0 ml-1" />
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索…"
+                  className="flex-1 min-w-0 bg-transparent text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
+                />
+              </div>
+            )}
             <div className="max-h-56 overflow-y-auto p-1 space-y-0.5">
-              {options.map((opt) => {
+              {filteredOptions.map((opt) => {
                 const active = opt.value === value;
                 return (
                   <button
@@ -193,15 +227,20 @@ export const Select: React.FC<SelectProps> = ({
                       )}
                       <span className="truncate">{opt.label}</span>
                     </span>
-                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="inline-flex items-center gap-1.5 shrink-0 max-w-[45%]">
                       {opt.meta && (
-                        <span className="font-mono-code text-[10px] text-muted">{opt.meta}</span>
+                        <span className="truncate font-mono-code text-[10px] text-muted">
+                          {opt.meta}
+                        </span>
                       )}
                       {active && <Check className="h-3.5 w-3.5 text-accent shrink-0" />}
                     </span>
                   </button>
                 );
               })}
+              {filteredOptions.length === 0 && (
+                <div className="px-2.5 py-3 text-center text-[11.5px] text-muted">无匹配项</div>
+              )}
             </div>
 
             {allowCustom && (
@@ -223,7 +262,7 @@ export const Select: React.FC<SelectProps> = ({
                   disabled={!customDraft.trim()}
                   onClick={commitCustom}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
-                  title="使用该机器"
+                  title="使用自定义值"
                 >
                   <Plus className="h-3 w-3" />
                 </button>

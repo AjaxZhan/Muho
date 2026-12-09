@@ -9,6 +9,7 @@ import {
   MissionSchedulerConfig,
 } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
+import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface EditMissionPayload {
   name: string;
@@ -20,7 +21,7 @@ export interface EditMissionPayload {
   notify_nodes: boolean;
   dispatcher_client?: HarnessClient;
   dispatcher_model?: string;
-  dispatcher_effort?: 'low' | 'medium' | 'high';
+  dispatcher_effort?: string;
 }
 
 interface EditMissionModalProps {
@@ -52,7 +53,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
     mission.nodes.find((n) => n.agent?.client)?.agent?.client ?? 'codex',
   );
   const [dispatcherModel, setDispatcherModel] = useState('');
-  const [dispatcherEffort, setDispatcherEffort] = useState<'' | 'low' | 'medium' | 'high'>('');
+  const [dispatcherEffort, setDispatcherEffort] = useState('');
   const [catalogModels, setCatalogModels] = useState<GlobalModelProfile[]>([]);
   const [maxConcurrent, setMaxConcurrent] = useState(
     mission.scheduler?.max_concurrent_nodes ?? 3,
@@ -378,7 +379,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                   if (!picked) return;
                                   setDispatcherClient(picked.client);
                                   setDispatcherModel(picked.model_name);
-                                  setDispatcherEffort(picked.effort);
+                                  setDispatcherEffort(picked.effort ?? '');
                                   e.target.value = '';
                                 }}
                                 className="h-7 rounded-md border border-hairline bg-canvas px-2 text-[11.5px] text-secondary"
@@ -386,7 +387,8 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                 <option value="">快速套用模型档位…</option>
                                 {catalogModels.map((m) => (
                                   <option key={m.id} value={m.id}>
-                                    {m.id} ({m.client}/{m.model_name} · {m.effort})
+                                    {m.id} ({m.client}/{m.model_name}
+                                    {m.effort ? ` · ${m.effort}` : ''})
                                   </option>
                                 ))}
                               </select>
@@ -402,6 +404,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                   if (next !== dispatcherClient) {
                                     setDispatcherClient(next);
                                     setDispatcherModel('');
+                                    setDispatcherEffort('');
                                   }
                                 }}
                                 className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
@@ -414,34 +417,18 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                 <option value="kimi">Kimi Code</option>
                               </select>
                             </div>
-                            <div>
-                              <label className="block text-[11px] text-muted mb-1">
-                                模型（留空继承默认）
-                              </label>
-                              <input
-                                value={dispatcherModel}
-                                onChange={(e) => setDispatcherModel(e.target.value)}
-                                placeholder="原生默认模型"
-                                className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 font-mono-code text-[12px] text-primary"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] text-muted mb-1">Effort</label>
-                              <select
-                                value={dispatcherEffort}
-                                onChange={(e) =>
-                                  setDispatcherEffort(
-                                    e.target.value as '' | 'low' | 'medium' | 'high',
-                                  )
-                                }
-                                className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
-                              >
-                                <option value="">默认</option>
-                                <option value="low">low</option>
-                                <option value="medium">medium</option>
-                                <option value="high">high</option>
-                              </select>
-                            </div>
+                            <ModelEffortFields
+                              client={dispatcherClient}
+                              model={dispatcherModel}
+                              effort={dispatcherEffort}
+                              liveMode={liveMode}
+                              allowEmptyModel
+                              modelLabel="模型"
+                              effortLabel="Effort"
+                              size="sm"
+                              onChangeModel={setDispatcherModel}
+                              onChangeEffort={setDispatcherEffort}
+                            />
                           </div>
                         </>
                       )}
