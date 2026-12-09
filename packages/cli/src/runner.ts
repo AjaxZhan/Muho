@@ -84,6 +84,9 @@ const VALUE_FLAGS = new Set([
   'tags',
   'lines',
   'web-dist',
+  'subpath',
+  'ref',
+  'skill',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
@@ -304,6 +307,8 @@ async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise
 const GROUP_A_COMMANDS = new Set([
   'serve',
   'mission',
+  'machine',
+  'skill',
   'node',
   'hc',
   'archive',
@@ -337,7 +342,7 @@ Collaboration & Execution Commands:
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
-Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls, inbox) are unavailable; use \`muho context\` instead.
+Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls, inbox, machine, skill) are unavailable; use \`muho context\` instead.
 `;
   }
 
@@ -348,6 +353,9 @@ Group A (Operator Mode):
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
   muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
+  muho machine ls [--refresh]
+  muho skill ls [--refresh] | add <git-url|local-path> [--subpath <dir>] [--name <id>] [--no-sync]
+  muho skill update [skill_id] [--no-sync] | sync [--machine <m>] [--skill <id>] [--force] | rm <id>
   muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
   muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--desc <text>]
   muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe] | archive <id> ...
@@ -518,6 +526,24 @@ Run \`muho kanban upsert --help\` for all scheduling & acceptance flags.
   muho models ls [--json]
   muho models add <id> --client codex|claude|agy|pi|opencode|kimi --model <name> [--effort <lvl>] --desc <text>
   muho models rm <id>
+`;
+  }
+  if (cmd === 'machine') {
+    return `Usage:
+  muho machine ls [--refresh] [--json]
+
+Lists all hc machines (hub + remotes), online state, detected Harnesses, active Muho nodes, and global Skill sync health (Operator-only).
+`;
+  }
+  if (cmd === 'skill') {
+    return `Usage:
+  muho skill ls [--refresh] [--json]
+  muho skill add <git-url-or-local-path> [--subpath <dir>] [--ref <branch>] [--name <id>] [--overwrite] [--no-sync]
+  muho skill update [skill_id] [--no-sync]
+  muho skill sync [--machine <m>] [--skill <id>] [--force]
+  muho skill rm <skill_id> [--no-sync]
+
+Manages curated global Skills on the hub ($MUHO_HOME/skills/) and syncs them across hc machines and Harness skill directories (Operator-only, ADR-0009).
 `;
   }
   if (cmd === 'node') {
@@ -860,6 +886,213 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       }
 
       emitError(io, 'invalid_args', `Unknown mission subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'machine') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const refresh = boolFlag(parsed.flags, 'refresh') ? '?refresh=true' : '';
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/machines${refresh}`);
+        emitOutput(io, jsonMode, data, (d) => {
+          const machines = (d.machines ?? []) as Array<{
+            name: string;
+            is_hub: boolean;
+            state: string;
+            installed_harnesses: string[];
+            active_node_count: number;
+            skills_summary: { enabled: number; synced: number; pending: number; conflict: number };
+          }>;
+          if (machines.length === 0) return '(no machines)';
+          return machines
+            .map((m) => {
+              const hubTag = m.is_hub ? ' [hub]' : '';
+              const harnesses =
+                m.installed_harnesses.length > 0 ? m.installed_harnesses.join(',') : '-';
+              const sk = m.skills_summary;
+              return `${m.name}${hubTag}\t${m.state}\tnodes=${m.active_node_count}\tharnesses=${harnesses}\tskills=${sk.synced}/${sk.enabled}${sk.conflict > 0 ? ` (${sk.conflict} conflict)` : ''}`;
+            })
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(io, 'invalid_args', `Unknown machine subcommand: ${sub ?? '(none)'}`, 'Use `muho machine ls`');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'skill') {
+      const sub = parsed.positionals[1];
+      if (sub === 'ls') {
+        const refresh = boolFlag(parsed.flags, 'refresh') ? '?refresh=true' : '';
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/skills${refresh}`);
+        emitOutput(io, jsonMode, data, (d) => {
+          const skills = (d.skills ?? []) as Array<{
+            id: string;
+            builtin: boolean;
+            enabled: boolean;
+            source: { type: string; repo_url?: string; commit?: string };
+            file_count: number;
+            total_bytes: number;
+          }>;
+          const machines = (d.machines ?? []) as Array<{
+            name: string;
+            state: string;
+            skill_states: Array<{ skill_id: string; status: string }>;
+          }>;
+          if (skills.length === 0) return '(no managed skills)';
+          const onlineMachines = machines.filter((m) => m.state === 'connected');
+          return skills
+            .map((s) => {
+              const syncedCount = onlineMachines.filter(
+                (m) => m.skill_states.find((st) => st.skill_id === s.id)?.status === 'synced',
+              ).length;
+              const srcTag = s.builtin
+                ? 'builtin'
+                : s.source.type === 'git'
+                  ? `git:${(s.source.commit ?? '').slice(0, 7) || 'head'}`
+                  : s.source.type;
+              const kb = Math.max(1, Math.round(s.total_bytes / 1024));
+              return `${s.id}\t${s.enabled ? 'enabled' : 'disabled'}\t${srcTag}\t${s.file_count} files (${kb} KB)\tsynced=${syncedCount}/${onlineMachines.length}`;
+            })
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'add') {
+        const target = parsed.positionals[2];
+        if (!target) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho skill add <git-url-or-local-path> [--subpath <dir>] [--ref <branch>] [--name <id>] [--overwrite] [--no-sync]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const looksLocal =
+          target.startsWith('/') ||
+          target.startsWith('./') ||
+          target.startsWith('../') ||
+          target.startsWith('~') ||
+          existsSync(resolve(io.cwd, target));
+        const sync = !boolFlag(parsed.flags, 'no-sync');
+        const payload: Record<string, unknown> = looksLocal
+          ? {
+              source_type: 'local_copy',
+              source_path: target.startsWith('~') ? target : resolve(io.cwd, target),
+              ...(strFlag(parsed.flags, 'name') ? { id: strFlag(parsed.flags, 'name') } : {}),
+              overwrite: boolFlag(parsed.flags, 'overwrite'),
+              sync,
+            }
+          : {
+              source_type: 'git',
+              repo_url: target,
+              ...(strFlag(parsed.flags, 'subpath')
+                ? { subpath: strFlag(parsed.flags, 'subpath') }
+                : {}),
+              ...(strFlag(parsed.flags, 'ref') ? { ref: strFlag(parsed.flags, 'ref') } : {}),
+              ...(strFlag(parsed.flags, 'name') ? { id: strFlag(parsed.flags, 'name') } : {}),
+              overwrite: boolFlag(parsed.flags, 'overwrite'),
+              sync,
+            };
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/skills/import', payload);
+        emitOutput(io, jsonMode, data, (d) => {
+          const sk = d.skill as { id: string; file_count: number; total_bytes: number };
+          const kb = Math.max(1, Math.round((sk?.total_bytes ?? 0) / 1024));
+          const syncMap = d.sync as Record<string, { transferred_skills?: string[] }> | null;
+          const syncedMachines = syncMap ? Object.keys(syncMap).join(', ') : 'skipped';
+          return `Imported skill "${sk?.id}" (${sk?.file_count ?? 0} files, ${kb} KB) · sync: ${syncedMachines}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'update') {
+        const targetId = parsed.positionals[2];
+        const sync = !boolFlag(parsed.flags, 'no-sync');
+        if (targetId) {
+          const { data } = await apiRequest(
+            ctx,
+            'POST',
+            `/api/ui/skills/${encodeURIComponent(targetId)}/update`,
+            { sync },
+          );
+          emitOutput(io, jsonMode, data, (d) => {
+            const sk = d.skill as { id: string; source?: { commit?: string } };
+            return `Updated skill "${sk.id}" (${(sk.source?.commit ?? '').slice(0, 7) || 'ok'})`;
+          });
+          return CLI_EXIT_CODES.OK;
+        }
+        const { data: lsData } = await apiRequest(ctx, 'GET', '/api/ui/skills');
+        const gitSkills = ((lsData.skills ?? []) as Array<{ id: string; source: { type: string } }>).filter(
+          (s) => s.source.type === 'git',
+        );
+        const updated: unknown[] = [];
+        for (const s of gitSkills) {
+          const res = await apiRequest(
+            ctx,
+            'POST',
+            `/api/ui/skills/${encodeURIComponent(s.id)}/update`,
+            { sync },
+          );
+          updated.push(res.data.skill);
+        }
+        emitOutput(io, jsonMode, { ok: true, updated }, () =>
+          updated.length > 0
+            ? `Updated ${updated.length} Git skill(s)`
+            : 'No Git-sourced skills to update',
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'sync') {
+        const body: Record<string, unknown> = {
+          ...(strFlag(parsed.flags, 'machine') ? { machine: strFlag(parsed.flags, 'machine') } : {}),
+          ...(strFlag(parsed.flags, 'skill') ? { skill_id: strFlag(parsed.flags, 'skill') } : {}),
+          force: boolFlag(parsed.flags, 'force'),
+        };
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/skills/sync', body);
+        emitOutput(io, jsonMode, data, (d) => {
+          const results = (d.results ?? {}) as Record<
+            string,
+            {
+              online: boolean;
+              transferred_skills?: string[];
+              skipped_skills?: string[];
+              removed_skills?: string[];
+            }
+          >;
+          const lines = Object.entries(results).map(([m, r]) => {
+            if (!r.online) return `${m}\toffline`;
+            return `${m}\ttransferred=${r.transferred_skills?.length ?? 0}\tskipped=${r.skipped_skills?.length ?? 0}\tremoved=${r.removed_skills?.length ?? 0}`;
+          });
+          return lines.length > 0 ? lines.join('\n') : 'No online machines to sync';
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const targetId = parsed.positionals[2];
+        if (!targetId) {
+          emitError(io, 'invalid_args', 'Usage: muho skill rm <skill_id> [--no-sync]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const qs = boolFlag(parsed.flags, 'no-sync') ? '?sync=false' : '';
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/skills/${encodeURIComponent(targetId)}${qs}`,
+        );
+        emitOutput(io, jsonMode, data, () => `Removed managed skill "${targetId}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(
+        io,
+        'invalid_args',
+        `Unknown skill subcommand: ${sub ?? '(none)'}`,
+        'Use `muho skill ls|add|update|sync|rm`',
+      );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 

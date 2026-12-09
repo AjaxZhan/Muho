@@ -7,6 +7,7 @@ import {
   DiffFile,
   DiffLine,
   DispatcherDefaults,
+  GitInspectResponse,
   GlobalModelProfile,
   HarnessClient,
   HarnessModelDiscoveryResult,
@@ -14,6 +15,9 @@ import {
   KanbanCard,
   KanbanField,
   KanbanStatus,
+  LocalSkillCandidate,
+  MachineOverview,
+  ManagedSkill,
   Mission,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
@@ -25,6 +29,7 @@ import {
   QueuedMessage,
   ReconcileState,
   SessionMirrorEvent,
+  SkillDetailResponse,
 } from '../types/muho';
 
 export interface DaemonMachineInfo {
@@ -1521,5 +1526,107 @@ export const daemonApi = {
       `/api/ui/operators/${encodeURIComponent(id)}?kill_terminal=${killTerminal ? 'true' : 'false'}`,
       { method: 'DELETE' },
     );
+  },
+
+  // ---- ADR-0009: Top-level Devices (Machines) & Global Skill Sync ----
+
+  listMachines(refresh = false): Promise<{ machines: MachineOverview[] }> {
+    return daemonFetch(`/api/ui/machines${refresh ? '?refresh=true' : ''}`);
+  },
+
+  syncMachineSkills(
+    machineName: string,
+    options?: { force?: boolean; skill_ids?: string[] },
+  ): Promise<{ ok: boolean; result: unknown }> {
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}/sync-skills`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  listSkills(refresh = false): Promise<{ skills: ManagedSkill[]; machines: MachineOverview[] }> {
+    return daemonFetch(`/api/ui/skills${refresh ? '?refresh=true' : ''}`);
+  },
+
+  listLocalSkillCandidates(extraDir?: string): Promise<{ candidates: LocalSkillCandidate[] }> {
+    const qs = extraDir ? `?dir=${encodeURIComponent(extraDir)}` : '';
+    return daemonFetch(`/api/ui/skills/local-candidates${qs}`);
+  },
+
+  inspectGitSkills(repoUrl: string, ref?: string): Promise<GitInspectResponse> {
+    return daemonFetch('/api/ui/skills/inspect-git', {
+      method: 'POST',
+      body: JSON.stringify({ repo_url: repoUrl, ...(ref ? { ref } : {}) }),
+    });
+  },
+
+  importSkill(payload: {
+    source_type: 'git' | 'local_copy' | 'manual';
+    repo_url?: string;
+    subpath?: string;
+    subpaths?: string[];
+    ref?: string;
+    source_path?: string;
+    source_paths?: string[];
+    id?: string;
+    name?: string;
+    description?: string;
+    content?: string;
+    overwrite?: boolean;
+    sync?: boolean;
+  }): Promise<{ ok: boolean; skill: ManagedSkill | null; skills: ManagedSkill[]; sync: unknown }> {
+    return daemonFetch('/api/ui/skills/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getSkillDetail(id: string): Promise<SkillDetailResponse> {
+    return daemonFetch(`/api/ui/skills/${encodeURIComponent(id)}`);
+  },
+
+  updateSkill(
+    id: string,
+    patch: {
+      enabled?: boolean;
+      target_machines?: 'all' | string[];
+      content?: string;
+      name?: string;
+      description?: string;
+      sync?: boolean;
+    },
+  ): Promise<{ ok: boolean; skill: ManagedSkill; sync: unknown }> {
+    return daemonFetch(`/api/ui/skills/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  updateGitSkill(
+    id: string,
+    sync = true,
+  ): Promise<{ ok: boolean; skill: ManagedSkill; sync: unknown }> {
+    return daemonFetch(`/api/ui/skills/${encodeURIComponent(id)}/update`, {
+      method: 'POST',
+      body: JSON.stringify({ sync }),
+    });
+  },
+
+  deleteSkill(id: string, sync = true): Promise<{ ok: boolean; deleted: ManagedSkill }> {
+    return daemonFetch(
+      `/api/ui/skills/${encodeURIComponent(id)}?sync=${sync ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  syncSkills(options?: {
+    machine?: string;
+    skill_id?: string;
+    force?: boolean;
+  }): Promise<{ ok: boolean; results: Record<string, unknown> }> {
+    return daemonFetch('/api/ui/skills/sync', {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
   },
 };

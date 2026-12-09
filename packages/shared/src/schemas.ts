@@ -261,3 +261,140 @@ export const ArchivedSessionSchema = z.object({
   archived_at: z.string(),
 });
 export type ArchivedSession = z.infer<typeof ArchivedSessionSchema>;
+
+/** ADR-0009: Top-level Device/Machine domain & Global Skill Sync schemas. */
+export const SkillIdSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/, 'Skill ID must be alphanumeric/._- (1-64 chars)');
+
+export const SkillSourceSchema = z.object({
+  type: z.enum(['builtin', 'git', 'local_copy', 'manual']),
+  repo_url: z.string().optional(),
+  subpath: z.string().optional(),
+  ref: z.string().optional(),
+  commit: z.string().optional(),
+  local_origin: z.string().optional(),
+});
+export type SkillSource = z.infer<typeof SkillSourceSchema>;
+
+export const ManagedSkillSchema = z.object({
+  id: SkillIdSchema,
+  name: z.string().min(1),
+  description: z.string().default(''),
+  builtin: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+  source: SkillSourceSchema,
+  file_count: z.number().int().nonnegative().default(0),
+  total_bytes: z.number().int().nonnegative().default(0),
+  tree_hash: z.string().default(''),
+  target_machines: z.union([z.literal('all'), z.array(z.string().min(1))]).default('all'),
+  updated_at: z.string(),
+});
+export type ManagedSkill = z.infer<typeof ManagedSkillSchema>;
+
+export const SkillRegistryFileSchema = z.object({
+  version: z.literal(1).default(1),
+  skills: z.array(ManagedSkillSchema).default([]),
+});
+export type SkillRegistryFile = z.infer<typeof SkillRegistryFileSchema>;
+
+export const HarnessTargetSchema = z.enum([
+  'agents',
+  'codex',
+  'claude',
+  'agy',
+  'pi',
+  'opencode',
+  'kimi',
+]);
+export type HarnessTarget = z.infer<typeof HarnessTargetSchema>;
+
+export const HarnessLinkStatusSchema = z.enum([
+  'synced',
+  'local_unmanaged',
+  'outdated',
+  'missing',
+  'removed',
+  'error',
+]);
+export type HarnessLinkStatus = z.infer<typeof HarnessLinkStatusSchema>;
+
+export const HarnessSkillLinkStateSchema = z.object({
+  harness: HarnessTargetSchema,
+  target_path: z.string(),
+  status: HarnessLinkStatusSchema,
+  detail: z.string().optional(),
+});
+export type HarnessSkillLinkState = z.infer<typeof HarnessSkillLinkStateSchema>;
+
+export const MachineSkillStatusSchema = z.enum([
+  'synced',
+  'outdated',
+  'missing',
+  'offline',
+  'disabled',
+  'conflict',
+  'error',
+]);
+export type MachineSkillStatus = z.infer<typeof MachineSkillStatusSchema>;
+
+export const MachineSkillSyncStateSchema = z.object({
+  machine: z.string().min(1),
+  skill_id: z.string().min(1),
+  status: MachineSkillStatusSchema,
+  remote_tree_hash: z.string().nullable().default(null),
+  expected_tree_hash: z.string().default(''),
+  harnesses: z.array(HarnessSkillLinkStateSchema).default([]),
+  synced_at: z.string().nullable().default(null),
+  error: z.string().optional(),
+});
+export type MachineSkillSyncState = z.infer<typeof MachineSkillSyncStateSchema>;
+
+export const MachineSkillsSummarySchema = z.object({
+  enabled: z.number().int().nonnegative().default(0),
+  synced: z.number().int().nonnegative().default(0),
+  pending: z.number().int().nonnegative().default(0),
+  conflict: z.number().int().nonnegative().default(0),
+  error: z.number().int().nonnegative().default(0),
+});
+export type MachineSkillsSummary = z.infer<typeof MachineSkillsSummarySchema>;
+
+export const MachineOverviewSchema = z.object({
+  name: z.string().min(1),
+  is_hub: z.boolean().default(false),
+  state: z.enum(['connected', 'connecting', 'needs_login', 'unreachable']),
+  target: z.string().nullable().optional(),
+  why: z.string().nullable().optional(),
+  platform: z.string().nullable().optional(),
+  home_dir: z.string().nullable().optional(),
+  installed_harnesses: z.array(HarnessClientSchema).default([]),
+  active_node_count: z.number().int().nonnegative().default(0),
+  total_node_count: z.number().int().nonnegative().default(0),
+  skills_summary: MachineSkillsSummarySchema,
+  skill_states: z.array(MachineSkillSyncStateSchema).default([]),
+  last_probed_at: z.string().nullable().default(null),
+});
+export type MachineOverview = z.infer<typeof MachineOverviewSchema>;
+
+export const GitInspectedSkillSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().default(''),
+  subpath: z.string().min(1),
+  file_count: z.number().int().nonnegative(),
+  total_bytes: z.number().int().nonnegative(),
+  already_managed: z.boolean().default(false),
+});
+export type GitInspectedSkill = z.infer<typeof GitInspectedSkillSchema>;
+
+export const LocalSkillCandidateSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().default(''),
+  path: z.string().min(1),
+  source_dir: z.string().min(1),
+  file_count: z.number().int().nonnegative(),
+  total_bytes: z.number().int().nonnegative(),
+  already_managed: z.boolean().default(false),
+});
+export type LocalSkillCandidate = z.infer<typeof LocalSkillCandidateSchema>;

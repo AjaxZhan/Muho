@@ -34,7 +34,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 5. Coordinate horizontally with peers via \`muho send\`, and keep shared truth in \`shared/kanban/\` & \`shared/\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or call Daemon HTTP APIs directly.
+8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`, \`machine\`, \`skill\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -46,7 +46,7 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files.
 
-> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`), do **NOT** read \`$MUHO_HOME/daemon.json\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
+> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`, \`machine\`, \`skill\`), do **NOT** read \`$MUHO_HOME/daemon.json\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
@@ -81,10 +81,12 @@ Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (
 /** Previously shipped built-in hashes that are safe to auto-upgrade when unmodified by the user. */
 const LEGACY_BUILTIN_AGENTS_HASHES = new Set<string>([
   '77f87a85e4f8731e5f4783bc35d05e4d9494c1d9fb71006256bad29102a4660b',
+  '0aa356c2d8469875ff55c6f42197a96c5d090548147f4708ec8fe4639e90b606',
 ]);
 const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   'ec22399c5b4f12e5bfac10a1fd9e0ed9d0b878031323aaf2df1a61d0732a8a5c',
   '446a42f0477743d423221309828727537f200769497d8ea4836d675ebcfe8e48',
+  '20ada34327ce1989649ecc5a3897bf97d06903f6a3c10b2b32369752b496e717',
 ]);
 
 export function sha256Hex(content: string | Uint8Array): string {

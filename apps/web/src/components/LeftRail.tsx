@@ -11,6 +11,7 @@ import {
   Trash2,
   Settings,
   Archive,
+  Server,
 } from 'lucide-react';
 import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -18,16 +19,18 @@ import { ThemePicker } from './ThemePicker';
 
 interface LeftRailProps {
   missions: Mission[];
-  activeView: 'overview' | 'console' | 'operator' | 'settings';
+  activeView: 'overview' | 'console' | 'operator' | 'machines' | 'settings';
   activeTab: ConsoleTab;
   activeMissionId: string;
   activePane: 'topology' | string;
   operatorCount?: number;
+  machineStats?: { online: number; total: number };
   theme: ThemeId;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectOverview: () => void;
   onSelectOperator: () => void;
+  onSelectMachines: () => void;
   onSelectMission: (missionId: string) => void;
   onSelectNode: (nodeId: string) => void;
   onEditMission?: (missionId: string) => void;
@@ -74,11 +77,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeMissionId,
   activePane,
   operatorCount = 0,
+  machineStats,
   theme,
   collapsed,
   onToggleCollapse,
   onSelectOverview,
   onSelectOperator,
+  onSelectMachines,
   onSelectMission,
   onSelectNode,
   onEditMission,
@@ -127,6 +132,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             }`}
           >
             <Layers className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={onSelectMachines}
+            title="设备与全局 Skill 同步"
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'machines'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Server className="h-[18px] w-[18px]" />
           </button>
           <button
             type="button"
@@ -249,6 +266,27 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         >
           <Layers className="h-4 w-4 shrink-0" />
           <span>全部 Missions</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSelectMachines}
+          title="查看跨机设备状态与全局 Skill 同步库"
+          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
+            activeView === 'machines'
+              ? 'bg-elevated text-primary'
+              : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Server className="h-4 w-4 shrink-0" />
+            <span className="truncate">设备</span>
+          </span>
+          {machineStats && machineStats.total > 0 && (
+            <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
+              {machineStats.online}/{machineStats.total}
+            </span>
+          )}
         </button>
 
         <button

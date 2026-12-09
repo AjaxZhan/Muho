@@ -132,6 +132,7 @@ interface SettingsViewProps {
   onEditMission?: (missionId: string) => void;
   onRestoreArchive?: (archive: ArchivedSessionItem) => void;
   onOperatorDefaultsSaved?: (defaults: OperatorDefaults) => void;
+  onOpenMachinesSkills?: () => void;
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -145,6 +146,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onEditMission,
   onRestoreArchive,
   onOperatorDefaultsSaved,
+  onOpenMachinesSkills,
   onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -981,6 +983,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="space-y-4">
+                  {onOpenMachinesSkills && (
+                    <div className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-canvas/60 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-primary">
+                          第三方与精选 Skill 同步已迁至「设备」模块
+                        </div>
+                        <div className="text-[12px] text-muted mt-0.5">
+                          支持从 GitHub 或本机复制导入更多 Skill，并两段式同步到所有在线设备与 Harness。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenMachinesSkills}
+                        className="h-8 shrink-0 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] font-medium text-primary hover:bg-elevated cursor-pointer"
+                      >
+                        前往 Skill 同步
+                      </button>
+                    </div>
+                  )}
                   <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[13.5px] font-semibold text-primary">行为准则</span>

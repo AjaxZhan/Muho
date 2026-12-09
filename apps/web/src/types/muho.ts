@@ -344,3 +344,128 @@ export interface OperatorSession {
   createdAt: number;
   updatedAt: number;
 }
+
+/** ADR-0009: Top-level Device / Machine & Global Skill Sync UI models. */
+export type HarnessTarget = 'agents' | HarnessClient;
+
+export type HarnessLinkStatus =
+  | 'synced'
+  | 'local_unmanaged'
+  | 'outdated'
+  | 'missing'
+  | 'removed'
+  | 'error';
+
+export interface HarnessSkillLinkState {
+  harness: HarnessTarget;
+  target_path: string;
+  status: HarnessLinkStatus;
+  detail?: string;
+}
+
+export type MachineSkillStatus =
+  | 'synced'
+  | 'outdated'
+  | 'missing'
+  | 'offline'
+  | 'disabled'
+  | 'conflict'
+  | 'error';
+
+export interface MachineSkillSyncState {
+  machine: string;
+  skill_id: string;
+  status: MachineSkillStatus;
+  remote_tree_hash: string | null;
+  expected_tree_hash: string;
+  harnesses: HarnessSkillLinkState[];
+  synced_at: string | null;
+  error?: string;
+}
+
+export interface MachineSkillsSummary {
+  enabled: number;
+  synced: number;
+  pending: number;
+  conflict: number;
+  error: number;
+}
+
+export interface MachineOverview {
+  name: string;
+  is_hub: boolean;
+  state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
+  target?: string | null;
+  why?: string | null;
+  platform?: string | null;
+  home_dir?: string | null;
+  installed_harnesses: HarnessClient[];
+  active_node_count: number;
+  total_node_count: number;
+  skills_summary: MachineSkillsSummary;
+  skill_states: MachineSkillSyncState[];
+  last_probed_at: string | null;
+}
+
+export interface SkillSource {
+  type: 'builtin' | 'git' | 'local_copy' | 'manual';
+  repo_url?: string;
+  subpath?: string;
+  ref?: string;
+  commit?: string;
+  local_origin?: string;
+}
+
+export interface ManagedSkill {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  enabled: boolean;
+  source: SkillSource;
+  file_count: number;
+  total_bytes: number;
+  tree_hash: string;
+  target_machines: 'all' | string[];
+  updated_at: string;
+}
+
+export interface GitInspectedSkill {
+  id: string;
+  name: string;
+  description: string;
+  subpath: string;
+  file_count: number;
+  total_bytes: number;
+  already_managed: boolean;
+}
+
+export interface GitInspectResponse {
+  repo_url: string;
+  ref: string;
+  commit: string;
+  skills: GitInspectedSkill[];
+}
+
+export interface LocalSkillCandidate {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  source_dir: string;
+  file_count: number;
+  total_bytes: number;
+  already_managed: boolean;
+}
+
+export interface SkillDetailResponse {
+  skill: ManagedSkill;
+  content: string;
+  files: Array<{ relPath: string; size: number }>;
+  machine_states: Array<{
+    machine: string;
+    is_hub: boolean;
+    machine_state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
+    state: MachineSkillSyncState;
+  }>;
+}

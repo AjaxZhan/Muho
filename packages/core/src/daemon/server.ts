@@ -52,11 +52,14 @@ import {
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
+import { MachineService } from '../machines/machine-service.ts';
 import { buildManagedLabels, reconcileMission, stripMuhoLabels } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
+import { SkillRegistry } from '../skills/skill-registry.ts';
+import { SkillSyncService } from '../skills/skill-sync.ts';
 import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
@@ -80,6 +83,8 @@ export interface MuhoDaemonOptions {
    * Disabled by default so Muho stays decoupled from Herdr App's internal Space/Tab layout.
    */
   syncHerdrApp?: boolean;
+  /** Optional override for local machine `$HOME` in SkillSyncService (primarily for isolated tests). */
+  localHomeDir?: string;
 }
 
 type WsData =
@@ -154,6 +159,9 @@ export class MuhoDaemon {
   readonly recovery: RecoveryMonitorService;
   readonly archives: SessionArchiveService;
   readonly herdrSync: HerdrSpaceSyncService;
+  readonly skillRegistry: SkillRegistry;
+  readonly skillSync: SkillSyncService;
+  readonly machines: MachineService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -248,6 +256,18 @@ export class MuhoDaemon {
       hc: this.hc,
       mirror: this.mirror,
       delivery: this.delivery,
+    });
+    this.skillRegistry = new SkillRegistry({ muhoHome: this.muhoHome });
+    this.skillSync = new SkillSyncService({
+      registry: this.skillRegistry,
+      hc: this.hc,
+      localHomeDir: options.localHomeDir,
+    });
+    this.machines = new MachineService({
+      hc: this.hc,
+      store: this.store,
+      registry: this.skillRegistry,
+      skillSync: this.skillSync,
     });
     // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
     this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
@@ -844,56 +864,23 @@ export class MuhoDaemon {
   }
 
   /**
-   * Mirrors `$MUHO_HOME/skills/muho/SKILL.md` to local `~/.agents/skills/muho/SKILL.md`
-   * (and installed local harness skill dirs) when running against the user's real `$HOME/.muho`.
+   * Mirrors `$MUHO_HOME/skills/*` to local `~/.agents/skills/` and installed local harness skill dirs
+   * via `SkillSyncService` (ADR-0009). Safely skips touching real `~/` when running with an isolated
+   * custom `$MUHO_HOME` unless `localHomeDir` was explicitly supplied.
    */
   private syncLocalMuhoSkill(targetClient?: HarnessClient | 'terminal'): {
     updated: boolean;
     sha256: string;
   } {
-    const content = this.store.readGlobalSkillMd();
-    const desiredHash = sha256Hex(content);
-    const defaultMuhoHome = resolve(join(homedir(), '.muho'));
-    if (this.muhoHome !== defaultMuhoHome) {
-      return { updated: false, sha256: desiredHash };
+    const builtin = this.skillRegistry.ensureBuiltinSkill();
+    const ensureClients =
+      targetClient && targetClient !== 'terminal' ? [targetClient] : undefined;
+    try {
+      void this.skillSync.syncMachine('local', { ensureClients });
+    } catch {
+      // Best-effort local skill sync
     }
-
-    const targets: string[] = [join(homedir(), '.agents', 'skills', 'muho', 'SKILL.md')];
-    const harnessSkillDirs: Array<{ client: HarnessClient; rootDir: string; relPath: string }> = [
-      { client: 'claude', rootDir: '.claude', relPath: '.claude/skills/muho/SKILL.md' },
-      { client: 'agy', rootDir: '.gemini/config', relPath: '.gemini/config/skills/muho/SKILL.md' },
-      { client: 'pi', rootDir: '.pi/agent', relPath: '.pi/agent/skills/muho/SKILL.md' },
-      {
-        client: 'opencode',
-        rootDir: '.config/opencode',
-        relPath: '.config/opencode/skills/muho/SKILL.md',
-      },
-      { client: 'kimi', rootDir: '.kimi-code', relPath: '.kimi-code/skills/muho/SKILL.md' },
-    ];
-    for (const entry of harnessSkillDirs) {
-      if (
-        (targetClient && targetClient === entry.client) ||
-        existsSync(join(homedir(), entry.rootDir))
-      ) {
-        targets.push(join(homedir(), entry.relPath));
-      }
-    }
-
-    let updated = false;
-    for (const filePath of targets) {
-      try {
-        const currentHash = existsSync(filePath)
-          ? sha256Hex(readFileSync(filePath, 'utf8'))
-          : null;
-        if (currentHash !== desiredHash) {
-          writeAtomicFile(filePath, content);
-          updated = true;
-        }
-      } catch {
-        // Best-effort local skill sync
-      }
-    }
-    return { updated, sha256: desiredHash };
+    return { updated: true, sha256: builtin.tree_hash };
   }
 
   private async buildLaunchForNode(ctx: {
@@ -923,6 +910,8 @@ export class MuhoDaemon {
       hubUrl: route.hubUrl,
       hubSock: route.hubSock,
       developerInstructions: devInstructions,
+      skillSync: this.skillSync,
+      muhoSkillContent: this.store.readGlobalSkillMd(),
     };
 
     const client = ctx.node.agent?.client ?? 'terminal';
@@ -1873,8 +1862,367 @@ export class MuhoDaemon {
       app.put(`${prefix}/global/skill`, async (c) => {
         const body = (await c.req.json()) as { content?: string };
         const hash = this.store.writeGlobalSkillMd(body.content ?? '');
-        this.syncLocalMuhoSkill();
+        this.skillRegistry.ensureBuiltinSkill();
+        await this.skillSync.syncMachine('local');
         return c.json({ ok: true, sha256: hash });
+      });
+
+      // ADR-0009: Top-level Device / Machine domain endpoints (Operator-only)
+      app.get(`${prefix}/machines`, async (c) => {
+        const refresh = c.req.query('refresh') === 'true' || c.req.query('refresh') === '1';
+        const machines = await this.machines.listMachines({ refresh });
+        return c.json({ machines });
+      });
+
+      app.post(`${prefix}/machines/:name/sync-skills`, async (c) => {
+        const name = c.req.param('name');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          force?: boolean;
+          skill_ids?: string[];
+        };
+        try {
+          const result = await this.skillSync.syncMachine(name, {
+            force: Boolean(body.force),
+            ...(Array.isArray(body.skill_ids) && body.skill_ids.length > 0
+              ? { skillIds: body.skill_ids }
+              : {}),
+          });
+          if (!result.online) {
+            return c.json(
+              {
+                error: {
+                  kind: 'machine_offline',
+                  message: result.error ?? `Machine "${name}" is offline`,
+                },
+                result,
+              },
+              503,
+            );
+          }
+          return c.json({ ok: true, result });
+        } catch (err) {
+          if (
+            err instanceof HcRpcError &&
+            (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+          ) {
+            return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+          }
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
+        }
+      });
+
+      // ADR-0009: Global curated Skill library & two-stage cross-machine sync (Operator-only)
+      app.get(`${prefix}/skills`, async (c) => {
+        const refresh = c.req.query('refresh') === 'true' || c.req.query('refresh') === '1';
+        const [skills, machines] = await Promise.all([
+          Promise.resolve(this.skillRegistry.listSkills()),
+          this.machines.listMachines({ refresh }),
+        ]);
+        return c.json({ skills, machines });
+      });
+
+      app.get(`${prefix}/skills/local-candidates`, (c) => {
+        const extraDir = c.req.query('dir');
+        const candidates = this.skillRegistry.scanLocalCandidates({
+          ...(extraDir ? { extraDirs: [extraDir] } : {}),
+        });
+        return c.json({ candidates });
+      });
+
+      app.post(`${prefix}/skills/inspect-git`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          repo_url?: string;
+          ref?: string;
+        };
+        if (!body.repo_url?.trim()) {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: 'repo_url is required' } },
+            400,
+          );
+        }
+        try {
+          const result = this.skillRegistry.inspectGitRepo(body.repo_url, body.ref);
+          return c.json(result);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'git_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.post(`${prefix}/skills/import`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          source_type?: 'git' | 'local_copy' | 'manual';
+          repo_url?: string;
+          subpath?: string;
+          subpaths?: string[];
+          ref?: string;
+          source_path?: string;
+          source_paths?: string[];
+          id?: string;
+          name?: string;
+          description?: string;
+          content?: string;
+          overwrite?: boolean;
+          sync?: boolean;
+        };
+
+        try {
+          const imported: Array<ReturnType<SkillRegistry['getSkill']>> = [];
+          if (body.source_type === 'git') {
+            if (!body.repo_url?.trim()) {
+              return c.json(
+                { error: { kind: 'invalid_argument', message: 'repo_url is required' } },
+                400,
+              );
+            }
+            const subpaths =
+              Array.isArray(body.subpaths) && body.subpaths.length > 0
+                ? body.subpaths
+                : [body.subpath];
+            for (const sp of subpaths) {
+              const sk = this.skillRegistry.importFromGit({
+                repoUrl: body.repo_url,
+                subpath: sp,
+                ref: body.ref,
+                id: subpaths.length === 1 ? body.id : undefined,
+                overwrite: Boolean(body.overwrite),
+              });
+              imported.push(sk);
+            }
+          } else if (body.source_type === 'local_copy') {
+            const paths =
+              Array.isArray(body.source_paths) && body.source_paths.length > 0
+                ? body.source_paths
+                : body.source_path
+                  ? [body.source_path]
+                  : [];
+            if (paths.length === 0) {
+              return c.json(
+                { error: { kind: 'invalid_argument', message: 'source_path is required' } },
+                400,
+              );
+            }
+            for (const p of paths) {
+              const sk = this.skillRegistry.importFromLocalCopy({
+                sourcePath: p,
+                id: paths.length === 1 ? body.id : undefined,
+                overwrite: Boolean(body.overwrite),
+              });
+              imported.push(sk);
+            }
+          } else if (body.source_type === 'manual') {
+            if (!body.id?.trim() || typeof body.content !== 'string') {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_argument',
+                    message: 'id and content are required for manual skill',
+                  },
+                },
+                400,
+              );
+            }
+            imported.push(
+              this.skillRegistry.createManualSkill({
+                id: body.id,
+                name: body.name,
+                description: body.description,
+                content: body.content,
+              }),
+            );
+          } else {
+            return c.json(
+              {
+                error: {
+                  kind: 'invalid_argument',
+                  message: 'source_type must be "git", "local_copy", or "manual"',
+                },
+              },
+              400,
+            );
+          }
+
+          const shouldSync = body.sync !== false;
+          const syncResults = shouldSync
+            ? await this.skillSync.syncAllOnlineMachines({
+                skillIds: imported.filter(Boolean).map((s) => s!.id),
+              })
+            : null;
+
+          return c.json(
+            {
+              ok: true,
+              skill: imported[0] ?? null,
+              skills: imported.filter(Boolean),
+              sync: syncResults,
+            },
+            201,
+          );
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.post(`${prefix}/skills/sync`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          machine?: string;
+          skill_id?: string;
+          force?: boolean;
+        };
+        try {
+          if (body.machine?.trim()) {
+            const res = await this.skillSync.syncMachine(body.machine.trim(), {
+              ...(body.skill_id ? { skillIds: [body.skill_id] } : {}),
+              force: Boolean(body.force),
+            });
+            if (!res.online) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'machine_offline',
+                    message: res.error ?? `Machine "${body.machine}" is offline`,
+                  },
+                  results: { [body.machine.trim()]: res },
+                },
+                503,
+              );
+            }
+            return c.json({ ok: true, results: { [body.machine.trim()]: res } });
+          }
+
+          const results = await this.skillSync.syncAllOnlineMachines({
+            ...(body.skill_id ? { skillIds: [body.skill_id] } : {}),
+            force: Boolean(body.force),
+          });
+          return c.json({ ok: true, results });
+        } catch (err) {
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/skills/:id`, async (c) => {
+        const id = c.req.param('id');
+        try {
+          const skill = this.skillRegistry.getSkill(id);
+          if (!skill) {
+            return c.json({ error: { kind: 'not_found', message: `Skill "${id}" not found` } }, 404);
+          }
+          const content = this.skillRegistry.readSkillMd(id);
+          const files = this.skillRegistry.listSkillFiles(id);
+          const machines = await this.machines.listMachines({ refresh: false });
+          const machineStates = machines.map((m) => ({
+            machine: m.name,
+            is_hub: m.is_hub,
+            machine_state: m.state,
+            state:
+              m.skill_states.find((st) => st.skill_id === id) ?? {
+                machine: m.name,
+                skill_id: id,
+                status: m.state === 'connected' ? 'missing' : 'offline',
+                remote_tree_hash: null,
+                expected_tree_hash: skill.tree_hash,
+                harnesses: [],
+                synced_at: null,
+              },
+          }));
+          return c.json({ skill, content, files, machine_states: machineStates });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.patch(`${prefix}/skills/:id`, async (c) => {
+        const id = c.req.param('id');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          enabled?: boolean;
+          target_machines?: 'all' | string[];
+          content?: string;
+          name?: string;
+          description?: string;
+          sync?: boolean;
+        };
+        try {
+          const updated = this.skillRegistry.updateSkill(id, {
+            enabled: body.enabled,
+            target_machines: body.target_machines,
+            content: body.content,
+            name: body.name,
+            description: body.description,
+          });
+          const syncResults =
+            body.sync !== false
+              ? await this.skillSync.syncAllOnlineMachines({
+                  ...(updated.enabled ? { skillIds: [updated.id] } : { removeSkillIds: [updated.id] }),
+                })
+              : null;
+          return c.json({ ok: true, skill: updated, sync: syncResults });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes('not found') ? 404 : 400;
+          return c.json({ error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } }, status);
+        }
+      });
+
+      app.post(`${prefix}/skills/:id/update`, async (c) => {
+        const id = c.req.param('id');
+        const body = (await c.req.json().catch(() => ({}))) as { sync?: boolean };
+        try {
+          const updated = this.skillRegistry.updateGitSkill(id);
+          const syncResults =
+            body.sync !== false
+              ? await this.skillSync.syncAllOnlineMachines({ skillIds: [updated.id] })
+              : null;
+          return c.json({ ok: true, skill: updated, sync: syncResults });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes('not found') ? 404 : 400;
+          return c.json({ error: { kind: status === 404 ? 'not_found' : 'git_error', message: msg } }, status);
+        }
+      });
+
+      app.delete(`${prefix}/skills/:id`, async (c) => {
+        const id = c.req.param('id');
+        const skipSync = c.req.query('sync') === 'false' || c.req.query('sync') === '0';
+        try {
+          const removed = this.skillRegistry.deleteSkill(id);
+          const syncResults = !skipSync
+            ? await this.skillSync.syncAllOnlineMachines({ removeSkillIds: [removed.id] })
+            : null;
+          return c.json({ ok: true, deleted: removed, sync: syncResults });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes('not found') ? 404 : 400;
+          return c.json({ error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } }, status);
+        }
       });
 
       app.get(`${prefix}/harnesses`, async (c) => {
@@ -2709,26 +3057,39 @@ export class MuhoDaemon {
               continue;
             }
             const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
-            await syncRemoteFileIfChanged({
-              hc: this.hc,
-              machine: m,
-              remotePath: '.agents/skills/muho/SKILL.md',
-              content: skillContent,
-            });
-            const clientsOnMachine = new Set(
-              missionFile.nodes
-                .filter((n) => n.hc.machine === m && n.agent?.client)
-                .map((n) => n.agent?.client as HarnessClient),
+            const clientsOnMachine = Array.from(
+              new Set(
+                missionFile.nodes
+                  .filter((n) => n.hc.machine === m && n.agent?.client)
+                  .map((n) => n.agent?.client as HarnessClient),
+              ),
             );
-            for (const cl of clientsOnMachine) {
-              const relSkill = skillPathsByClient[cl];
-              if (relSkill) {
-                await syncRemoteFileIfChanged({
-                  hc: this.hc,
-                  machine: m,
-                  remotePath: relSkill,
-                  content: skillContent,
-                });
+            let syncedSkills = false;
+            try {
+              const skillRes = await this.skillSync.syncMachine(m, {
+                ensureClients: clientsOnMachine,
+              });
+              syncedSkills = skillRes.online && !skillRes.error;
+            } catch {
+              syncedSkills = false;
+            }
+            if (!syncedSkills) {
+              await syncRemoteFileIfChanged({
+                hc: this.hc,
+                machine: m,
+                remotePath: '.agents/skills/muho/SKILL.md',
+                content: skillContent,
+              });
+              for (const cl of clientsOnMachine) {
+                const relSkill = skillPathsByClient[cl];
+                if (relSkill) {
+                  await syncRemoteFileIfChanged({
+                    hc: this.hc,
+                    machine: m,
+                    remotePath: relSkill,
+                    content: skillContent,
+                  });
+                }
               }
             }
             synced.push({ machine: m, updated: res.updated, sha256: res.sha256 });

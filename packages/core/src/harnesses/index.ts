@@ -1,5 +1,6 @@
 import type { HcClient } from '@muho/hc-client';
 import type { ArchivedSession, HarnessClient, NodeConfig } from '@muho/shared';
+import type { SkillSyncService } from '../skills/skill-sync.ts';
 import { GLOBAL_MUHO_SKILL_MD } from '../storage/mission-store.ts';
 import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import {
@@ -30,6 +31,10 @@ export interface NodeLaunchContext {
   /** When true, omits MUHO_NODE_TOKEN / MUHO_MISSION / MUHO_NODE so `muho` CLI runs in full Operator mode. */
   operatorMode?: boolean;
   muhoHome?: string;
+  /** Optional global SkillSyncService (ADR-0009) to push all enabled skills on node launch/resume. */
+  skillSync?: SkillSyncService;
+  /** Optional override for built-in muho SKILL.md content when falling back to single-file sync. */
+  muhoSkillContent?: string;
 }
 
 export interface PreparedAssets {
@@ -188,7 +193,7 @@ async function readRemoteFileOrNull(
   }
 }
 
-/** Shared remote asset push (thin CLI + `~/.agents/skills/muho/SKILL.md` + optional extra skill paths). */
+/** Shared remote asset push (thin CLI + ADR-0009 global SkillSyncService or legacy fallback). */
 async function prepareCommonRemoteAssets(
   ctx: NodeLaunchContext,
   hc: HcClient,
@@ -201,20 +206,37 @@ async function prepareCommonRemoteAssets(
   const primarySkillPath = joinHome('.agents/skills/muho/SKILL.md');
 
   await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
-  await syncRemoteFileIfChanged({
-    hc,
-    machine,
-    remotePath: primarySkillPath,
-    content: GLOBAL_MUHO_SKILL_MD,
-  });
 
-  for (const rel of extraSkillRelPaths) {
+  let syncedViaService = false;
+  if (ctx.skillSync) {
+    try {
+      const targetClient = ctx.node.agent?.client;
+      const res = await ctx.skillSync.syncMachine(machine, {
+        ...(targetClient ? { ensureClients: [targetClient] } : {}),
+      });
+      syncedViaService = res.online && !res.error;
+    } catch {
+      syncedViaService = false;
+    }
+  }
+
+  if (!syncedViaService) {
+    const skillContent = ctx.muhoSkillContent ?? GLOBAL_MUHO_SKILL_MD;
     await syncRemoteFileIfChanged({
       hc,
       machine,
-      remotePath: joinHome(rel),
-      content: GLOBAL_MUHO_SKILL_MD,
+      remotePath: primarySkillPath,
+      content: skillContent,
     });
+
+    for (const rel of extraSkillRelPaths) {
+      await syncRemoteFileIfChanged({
+        hc,
+        machine,
+        remotePath: joinHome(rel),
+        content: skillContent,
+      });
+    }
   }
 
   return {

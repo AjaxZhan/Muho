@@ -49,6 +49,7 @@ import {
   OperatorWorkbench,
   UpdateOperatorPayload,
 } from './components/OperatorWorkbench';
+import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
   AdoptTerminalInput,
   buildWebSocketUrl,
@@ -58,9 +59,11 @@ import {
 
 export const App: React.FC = () => {
   const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
-  const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'settings'>('console');
-  const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console' | 'operator'>('console');
-  const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console'>('console');
+  const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'machines' | 'settings'>('console');
+  const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console' | 'operator' | 'machines'>('console');
+  const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console' | 'machines'>('console');
+  const [machinesTab, setMachinesTab] = useState<MachinesTabId>('overview');
+  const [machineStats, setMachineStats] = useState<{ online: number; total: number } | undefined>(undefined);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
@@ -2722,7 +2725,7 @@ export const App: React.FC = () => {
 
   const handleOpenOperatorFull = useCallback(() => {
     closeAllOverlays();
-    if (activeView === 'overview' || activeView === 'console') {
+    if (activeView === 'overview' || activeView === 'console' || activeView === 'machines') {
       setPrevNonOperatorView(activeView);
     }
     setActiveView('operator');
@@ -2924,9 +2927,11 @@ export const App: React.FC = () => {
       ? 'settings'
       : activeView === 'operator'
         ? 'operator'
-        : !activeMission
-          ? 'overview'
-          : activeView;
+        : activeView === 'machines'
+          ? 'machines'
+          : !activeMission
+            ? 'overview'
+            : activeView;
   const editMissionTarget = editMissionId
     ? missions.find((m) => m.id === editMissionId) ?? null
     : null;
@@ -2953,6 +2958,20 @@ export const App: React.FC = () => {
           activeMissionId={activeMission?.id ?? ''}
           activePane={activePane}
           operatorCount={operators.length}
+          machineStats={
+            machineStats ??
+            (daemonHealth?.machines
+              ? {
+                  online:
+                    1 +
+                    daemonHealth.machines.filter(
+                      (m) => m.name !== 'local' && m.state === 'connected',
+                    ).length,
+                  total:
+                    1 + daemonHealth.machines.filter((m) => m.name !== 'local').length,
+                }
+              : undefined)
+          }
           theme={theme}
           collapsed={railCollapsed}
           onToggleCollapse={() => setRailCollapsed((v) => !v)}
@@ -2961,6 +2980,11 @@ export const App: React.FC = () => {
             setActiveView('overview');
           }}
           onSelectOperator={handleOpenOperatorFull}
+          onSelectMachines={() => {
+            closeAllOverlays();
+            setMachinesTab('overview');
+            setActiveView('machines');
+          }}
           onSelectMission={handleSelectMission}
           onSelectNode={handleJumpToNode}
           onEditMission={(mid) => setEditMissionId(mid)}
@@ -3001,6 +3025,19 @@ export const App: React.FC = () => {
               onEditMission={(mid) => setEditMissionId(mid)}
               onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
               onOperatorDefaultsSaved={setOperatorDefaults}
+              onOpenMachinesSkills={() => {
+                setMachinesTab('skills');
+                setActiveView('machines');
+              }}
+              onNotify={(title, description, tone = 'info') =>
+                pushToast({ title, description, tone })
+              }
+            />
+          ) : effectiveView === 'machines' ? (
+            <MachinesView
+              daemonConnected={daemonConnected}
+              initialTab={machinesTab}
+              onMachinesLoaded={setMachineStats}
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }
