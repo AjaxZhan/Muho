@@ -597,13 +597,99 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         ws.send(JSON.stringify({ type: 'focus', focused: false }));
       }
     };
+
+    // macOS WKWebView (Tauri) + Chinese IME fallback for shifted punctuation (`：`, `！`, `？`, `（`, `）`, `“`, `《`, etc.):
+    // In @xterm/xterm 6.0.0, holding Shift keeps `_keyDownSeen = true`, causing `_inputEvent` to drop
+    // direct-commit `insertText` events (`!e.composed || !this._keyDownSeen`), while CompositionHelper's
+    // `setTimeout(0)` textarea diff can miss WKWebView's commit or never run when keyCode != 229.
+    // Observe `term.onData` and only forward a committed `insertText` / `insertFromComposition` /
+    // `compositionend` payload if xterm.js did not already emit it within 25ms.
+    const xtermEmitted: Array<{ data: string; ts: number; consumed: boolean }> = [];
+    const recordXtermEmitted = (data: string) => {
+      xtermEmitted.push({ data, ts: performance.now(), consumed: false });
+      if (xtermEmitted.length > 32) xtermEmitted.shift();
+    };
+    const consumeXtermEmitted = (text: string, sinceTs: number) => {
+      for (let i = xtermEmitted.length - 1; i >= 0; i -= 1) {
+        const entry = xtermEmitted[i];
+        if (entry.ts < sinceTs) break;
+        if (!entry.consumed && (entry.data === text || entry.data.includes(text))) {
+          entry.consumed = true;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    let imeComposing = false;
+    let lastBeforeInput: { data: string; ts: number } | null = null;
+    let lastScheduled: { text: string; ts: number } | null = null;
+    const pendingImeTimers = new Set<number>();
+
+    const scheduleImeFallback = (text: string) => {
+      if (!text) return;
+      const { disabled: isDis, liveMode } = latestRef.current;
+      if (!liveMode || isDis) return;
+      const triggeredAt = performance.now();
+      // Deduplicate duplicate DOM events (`compositionend` + `input`) from the same keystroke
+      if (lastScheduled && lastScheduled.text === text && triggeredAt - lastScheduled.ts < 8) {
+        return;
+      }
+      if (consumeXtermEmitted(text, triggeredAt - 15)) return;
+      lastScheduled = { text, ts: triggeredAt };
+      const timerId = window.setTimeout(() => {
+        pendingImeTimers.delete(timerId);
+        if (consumeXtermEmitted(text, triggeredAt - 15)) return;
+        sendLiveBytes(text);
+      }, 25);
+      pendingImeTimers.add(timerId);
+    };
+
+    const onTextareaCompStart = () => {
+      imeComposing = true;
+    };
+    const onTextareaCompEnd = (ev: CompositionEvent) => {
+      imeComposing = false;
+      if (ev.data) {
+        scheduleImeFallback(ev.data);
+      }
+    };
+    const isDirectCommitInputType = (inputType: string) =>
+      inputType === 'insertText' || inputType === 'insertFromComposition';
+    const onTextareaBeforeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (isDirectCommitInputType(ie.inputType) && typeof ie.data === 'string' && ie.data.length > 0) {
+        lastBeforeInput = { data: ie.data, ts: performance.now() };
+      }
+    };
+    const onTextareaInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (!isDirectCommitInputType(ie.inputType)) return;
+      if (ie.isComposing || imeComposing) return;
+      const directData = typeof ie.data === 'string' && ie.data.length > 0 ? ie.data : '';
+      const fallbackData =
+        !directData && lastBeforeInput && performance.now() - lastBeforeInput.ts < 30
+          ? lastBeforeInput.data
+          : '';
+      const text = directData || fallbackData;
+      if (text) {
+        lastBeforeInput = null;
+        scheduleImeFallback(text);
+      }
+    };
+
     term.textarea?.addEventListener('focus', onTextareaFocus);
     term.textarea?.addEventListener('blur', onTextareaBlur);
+    term.textarea?.addEventListener('compositionstart', onTextareaCompStart);
+    term.textarea?.addEventListener('compositionend', onTextareaCompEnd);
+    term.textarea?.addEventListener('beforeinput', onTextareaBeforeInput);
+    term.textarea?.addEventListener('input', onTextareaInput);
 
     termRef.current = term;
     fitRef.current = fit;
 
     const dataDisposable = term.onData((data) => {
+      recordXtermEmitted(data);
       const {
         disabled: isDis,
         readOnly: isRo,
@@ -675,9 +761,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     return () => {
       cancelAnimationFrame(rafId);
+      for (const timerId of pendingImeTimers) {
+        window.clearTimeout(timerId);
+      }
+      pendingImeTimers.clear();
       resizeObserver.disconnect();
       term.textarea?.removeEventListener('focus', onTextareaFocus);
       term.textarea?.removeEventListener('blur', onTextareaBlur);
+      term.textarea?.removeEventListener('compositionstart', onTextareaCompStart);
+      term.textarea?.removeEventListener('compositionend', onTextareaCompEnd);
+      term.textarea?.removeEventListener('beforeinput', onTextareaBeforeInput);
+      term.textarea?.removeEventListener('input', onTextareaInput);
       dataDisposable.dispose();
       webgl?.dispose();
       term.dispose();
