@@ -764,6 +764,22 @@ describe('@muho/core M2 engine', () => {
       });
 
       // CodexAdapter.prepareRemoteAssets writes thin client, skill, and gated hooks, and prepends PATH
+      // Isolate remote gpu1 $HOME inside env.tempDir so host ~/.agents/skills never causes a false sha256 cache hit
+      const fakeRemoteHome = join(env.tempDir, 'gpu1-home');
+      mkdirSync(fakeRemoteHome, { recursive: true });
+      env.hc.execHandler = (params) => {
+        const joined = params.argv.join(' ');
+        if (joined.includes('printf') && joined.includes('$HOME')) {
+          return {
+            code: 0,
+            stdout: Buffer.from(`${fakeRemoteHome}\n/usr/local/bin:/usr/bin:/bin\n`, 'utf8').toString(
+              'base64',
+            ),
+            stderr: '',
+          };
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      };
       const adapter = new CodexAdapter();
       const assets = await adapter.prepareRemoteAssets(
         {

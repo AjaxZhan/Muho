@@ -57,7 +57,7 @@ import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
-import { GLOBAL_AGENTS_MD, GLOBAL_MUHO_SKILL_MD, MissionStore } from '../storage/mission-store.ts';
+import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
@@ -817,14 +817,68 @@ export class MuhoDaemon {
     missionId: string,
     node: { id: string; parent?: string | null; role?: string | null },
   ): string {
+    const globalAgents = this.store.readGlobalAgentsMd().trim();
     const missionAgents = this.store.readAgentsMd(missionId);
     return [
-      GLOBAL_AGENTS_MD.trim(),
+      globalAgents,
       missionAgents.trim(),
       `Node Identity: mission=${missionId} node=${node.id} parent=${node.parent ?? 'none'} role=${node.role ?? 'terminal'}`,
     ]
       .filter(Boolean)
       .join('\n\n');
+  }
+
+  /**
+   * Mirrors `$MUHO_HOME/skills/muho/SKILL.md` to local `~/.agents/skills/muho/SKILL.md`
+   * (and installed local harness skill dirs) when running against the user's real `$HOME/.muho`.
+   */
+  private syncLocalMuhoSkill(targetClient?: HarnessClient | 'terminal'): {
+    updated: boolean;
+    sha256: string;
+  } {
+    const content = this.store.readGlobalSkillMd();
+    const desiredHash = sha256Hex(content);
+    const defaultMuhoHome = resolve(join(homedir(), '.muho'));
+    if (this.muhoHome !== defaultMuhoHome) {
+      return { updated: false, sha256: desiredHash };
+    }
+
+    const targets: string[] = [join(homedir(), '.agents', 'skills', 'muho', 'SKILL.md')];
+    const harnessSkillDirs: Array<{ client: HarnessClient; rootDir: string; relPath: string }> = [
+      { client: 'claude', rootDir: '.claude', relPath: '.claude/skills/muho/SKILL.md' },
+      { client: 'agy', rootDir: '.gemini/config', relPath: '.gemini/config/skills/muho/SKILL.md' },
+      { client: 'pi', rootDir: '.pi/agent', relPath: '.pi/agent/skills/muho/SKILL.md' },
+      {
+        client: 'opencode',
+        rootDir: '.config/opencode',
+        relPath: '.config/opencode/skills/muho/SKILL.md',
+      },
+      { client: 'kimi', rootDir: '.kimi-code', relPath: '.kimi-code/skills/muho/SKILL.md' },
+    ];
+    for (const entry of harnessSkillDirs) {
+      if (
+        (targetClient && targetClient === entry.client) ||
+        existsSync(join(homedir(), entry.rootDir))
+      ) {
+        targets.push(join(homedir(), entry.relPath));
+      }
+    }
+
+    let updated = false;
+    for (const filePath of targets) {
+      try {
+        const currentHash = existsSync(filePath)
+          ? sha256Hex(readFileSync(filePath, 'utf8'))
+          : null;
+        if (currentHash !== desiredHash) {
+          writeAtomicFile(filePath, content);
+          updated = true;
+        }
+      } catch {
+        // Best-effort local skill sync
+      }
+    }
+    return { updated, sha256: desiredHash };
   }
 
   private async buildLaunchForNode(ctx: {
@@ -862,6 +916,7 @@ export class MuhoDaemon {
     if (ctx.node.hc.machine !== 'local') {
       assets = await adapter.prepareRemoteAssets(launchCtx, this.hc);
     } else {
+      this.syncLocalMuhoSkill(client);
       assets = {
         remoteBinDir: this.ensureLocalCliBin(),
         ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
@@ -1801,6 +1856,7 @@ export class MuhoDaemon {
       app.put(`${prefix}/global/skill`, async (c) => {
         const body = (await c.req.json()) as { content?: string };
         const hash = this.store.writeGlobalSkillMd(body.content ?? '');
+        this.syncLocalMuhoSkill();
         return c.json({ ok: true, sha256: hash });
       });
 
@@ -2626,14 +2682,19 @@ export class MuhoDaemon {
           kimi: '.kimi-code/skills/muho/SKILL.md',
         };
         try {
+          const skillContent = this.store.readGlobalSkillMd();
           for (const m of machines) {
-            if (m === 'local') continue;
+            if (m === 'local') {
+              const localSkill = this.syncLocalMuhoSkill();
+              synced.push({ machine: 'local', updated: localSkill.updated, sha256: localSkill.sha256 });
+              continue;
+            }
             const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
             await syncRemoteFileIfChanged({
               hc: this.hc,
               machine: m,
               remotePath: '.agents/skills/muho/SKILL.md',
-              content: GLOBAL_MUHO_SKILL_MD,
+              content: skillContent,
             });
             const clientsOnMachine = new Set(
               missionFile.nodes
@@ -2647,7 +2708,7 @@ export class MuhoDaemon {
                   hc: this.hc,
                   machine: m,
                   remotePath: relSkill,
-                  content: GLOBAL_MUHO_SKILL_MD,
+                  content: skillContent,
                 });
               }
             }
@@ -4257,6 +4318,19 @@ export class MuhoDaemon {
           });
         }
 
+        this.store.appendEvent({
+          missionId,
+          actorNode: nodeId,
+          targetNode: pureNode.id,
+          kind: 'node.added',
+          payload: {
+            machine,
+            parent: nodeId,
+            agent: null,
+            cmd: body.cmd ?? null,
+            address: spawnedAction?.hcAddress ?? null,
+          },
+        });
         this.broadcastMissionEvent(missionId, { type: 'node.added', nodeId: pureNode.id });
         return c.json(
           {
@@ -5295,6 +5369,7 @@ export class MuhoDaemon {
     this.auth.writeDaemonJson(this.runtimeInfo);
 
     if (this.enableBackgroundLoops) {
+      this.syncLocalMuhoSkill();
       this.delivery.start();
       await this.startHcEventBridge();
       this.startKanbanWatchers();

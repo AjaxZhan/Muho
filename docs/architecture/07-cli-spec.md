@@ -17,8 +17,10 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 
 | 模式 | 判定条件 | 鉴权与目标端点 | 权限范围 |
 | :--- | :--- | :--- | :--- |
-| **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN` | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B），调用运维管理命令返回退出码 `4 (forbidden)` |
-| **Operator 模式（人类 / Meta Agent）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token → `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:cli"` |
+| **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN` | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B + `muho node archive`）；`muho --help` 自动隐藏 Group A 管理命令，调用运维管理命令返回退出码 `4 (forbidden)` |
+| **Operator 模式（人类 / Meta Agent / 全局总控台）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token → `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:cli"` |
+
+- **子命令级 `--help`**：任意命令均支持 `muho <command> [--help|-h]` 与 `muho <command> <subcommand> --help`（如 `muho delegate --help`、`muho kanban upsert --help`、`muho spawn-terminal --help`），直接输出完整参数与合法枚举值，避免试错调用产生副作用。
 
 ### Mission ID 自动推断顺序（Operator 模式）
 1. 显式参数 `-m, --mission <id>`；

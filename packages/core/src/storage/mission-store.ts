@@ -27,13 +27,14 @@ import { redactSecrets } from './redact.ts';
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
-1. Follow your node role and stay within your assigned workspace.
-2. Report milestones, blockers, and results upward to your \`parent\` via \`muho send\`.
-3. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
-4. Coordinate horizontally with peers via \`muho send\`, and keep shared truth in \`shared/kanban/\` & \`shared/\`.
-5. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
-6. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-7. Never bypass Muho with raw \`hc send\`, \`hc run\`, \`hc keys\`, or \`hc kill\`—always use \`muho\` CLI.
+1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity.
+2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
+3. Report milestones, blockers, and results upward to your \`parent\` via \`muho send\`.
+4. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
+5. Coordinate horizontally with peers via \`muho send\`, and keep shared truth in \`shared/kanban/\` & \`shared/\`.
+6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
+7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
+8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -43,19 +44,22 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 # Muho Coordination Skill
 
-Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files:
+Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files.
 
-- **Context**: \`muho context\` — inspect Mission background, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
-- **Models**: \`muho models ls\` — view global model profiles (\`model_name + effort + description\`) inheriting user's native provider.
+> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc ls\`, \`inbox\`), do **NOT** read \`$MUHO_HOME/daemon.json\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
+
+## Core Commands
+- **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
+- **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
 - **Send Message**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer).
-- **Ask Human**: \`muho ask-human --title "..." --question "..." [--option "..."]\` — escalates decisions straight to Priority Inbox.
-- **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task -\` — spawns a managed child node.
-- **Pure Terminal**: \`muho spawn-terminal <id> --inherit-workspace --cmd "..."\` — runs training/logs inside your workspace.
-- **Kanban**: \`muho kanban ls\` / \`muho kanban upsert <id> --status ... --artifact ...\` — single source of truth for tasks.
-- **Archive**: \`muho node archive <id>\` — archive a temporary session without keeping the node in the active tree.
+- **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Priority Inbox.
+- **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
+- **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."]\` — spawns a managed Pure Terminal child node (\`agent: null\`). Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
+- **Terminal Output**: \`muho terminal read <node_id> [--lines 80]\` — read live stdout/stderr tail of a pure terminal or adopted dev server node (e.g. \`pnpm dev\`, \`uvicorn\`).
+- **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
+- **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
+- **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree.
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
-- **Session Mirror**: \`muho session read <node_or_session> --tail 10\` — inspect peer/child recent turns.
-- **Terminal Output**: \`muho terminal read <node_id> [--lines 80]\` — read live stdout/stderr tail of a pure terminal or adopted dev server node (e.g. \`npm run dev\`, \`uvicorn\`).
 
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
@@ -64,14 +68,24 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - For long outputs (>2 KB), write to \`shared/\` and mention the file path in your message.
 
 ## Kanban Card Authoring Spec (ADR-0007)
-When creating or splitting Kanban cards on behalf of the user, always populate scheduling fields cleanly:
-1. **Safe Staging**: Put draft/unconfirmed tasks in \`--status backlog\` (not auto-dispatched); move to \`--status todo\` once confirmed ready.
-2. **Complexity (\`--complexity low|medium|high\`)**: Judge by scope of code/doc changes and whether large new features are introduced (\`low\`: minor fixes/tests/docs; \`medium\`: normal feature/refactor; \`high\`: large new feature/cross-module architecture/core experiment).
-3. **Target Coordinates (\`--t-machine\`, \`--t-workspace\`)**: Explicitly specify machine and workspace for cross-machine missions.
-4. **Dependencies (\`--depends-on KB-01,KB-02\`)**: Chain context-dependent tasks via \`depends_on\` so the dispatcher can reuse the same node & worktree; never create dependency cycles.
-5. **Acceptance (\`--acceptance-type dispatcher_quick|review_agent|ask_human\`, \`--acceptance-criteria\`)**: Match risk level and provide verifiable criteria (commands, artifact paths, or metrics).
-6. **Lifecycle (\`--lifecycle ephemeral|normal\`)**: Default one-off tasks to \`ephemeral\` (auto-archived after acceptance if no downstream reuse); use \`normal\` for persistent role nodes.
+Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (ad-hoc environment helpers like starting a local dev terminal do not require a card unless tracking work):
+1. **Safe Staging**: Put draft/unconfirmed tasks in \`--status backlog\` (not auto-dispatched); move to \`--status todo\` once confirmed ready. Never call \`muho kanban upsert\` with empty arguments to probe usage—use \`muho kanban upsert --help\`.
+2. **Priority (\`--priority P0|P1|P2\`)**: Only \`P0\`, \`P1\`, \`P2\` are valid.
+3. **Complexity (\`--complexity low|medium|high\`)**: Judge by scope of code/doc changes and whether large new features are introduced (\`low\`: minor fixes/tests/docs; \`medium\`: normal feature/refactor; \`high\`: large new feature/cross-module architecture/core experiment).
+4. **Target Coordinates (\`--t-machine\`, \`--t-workspace\`)**: Explicitly specify machine and workspace for cross-machine missions.
+5. **Dependencies (\`--depends-on KB-01,KB-02\`)**: Chain context-dependent tasks via \`depends_on\` so the dispatcher can reuse the same node & worktree; never create dependency cycles.
+6. **Acceptance (\`--acceptance-type dispatcher_quick|review_agent|ask_human\`, \`--acceptance-criteria\`)**: Match risk level and provide verifiable criteria (commands, artifact paths, or metrics).
+7. **Lifecycle (\`--lifecycle ephemeral|normal\`)**: Default one-off tasks to \`ephemeral\` (auto-archived after acceptance if no downstream reuse); use \`normal\` for persistent role nodes.
 `;
+
+/** Previously shipped built-in hashes that are safe to auto-upgrade when unmodified by the user. */
+const LEGACY_BUILTIN_AGENTS_HASHES = new Set<string>([
+  '77f87a85e4f8731e5f4783bc35d05e4d9494c1d9fb71006256bad29102a4660b',
+]);
+const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
+  'ec22399c5b4f12e5bfac10a1fd9e0ed9d0b878031323aaf2df1a61d0732a8a5c',
+  '446a42f0477743d423221309828727537f200769497d8ea4836d675ebcfe8e48',
+]);
 
 export function sha256Hex(content: string | Uint8Array): string {
   return createHash('sha256').update(content).digest('hex');
@@ -120,13 +134,64 @@ export class MissionStore {
     mkdirSync(join(this.muhoHome, 'bin'), { recursive: true });
     mkdirSync(join(this.muhoHome, 'skills', 'muho'), { recursive: true });
 
+    const syncMetaPath = join(this.muhoHome, '.builtin-sync.json');
+    let prevSync: { agentsSha256?: string; skillSha256?: string } = {};
+    if (existsSync(syncMetaPath)) {
+      try {
+        prevSync = JSON.parse(readFileSync(syncMetaPath, 'utf8')) as {
+          agentsSha256?: string;
+          skillSha256?: string;
+        };
+      } catch {
+        prevSync = {};
+      }
+    }
+
+    const nextSync = { ...prevSync };
+    let metaDirty = false;
+
     const globalAgentsPath = join(this.muhoHome, 'AGENTS.md');
+    const desiredAgentsHash = sha256Hex(GLOBAL_AGENTS_MD);
     if (!existsSync(globalAgentsPath)) {
       writeAtomicFile(globalAgentsPath, GLOBAL_AGENTS_MD);
+      nextSync.agentsSha256 = desiredAgentsHash;
+      metaDirty = true;
+    } else {
+      const currentHash = sha256Hex(readFileSync(globalAgentsPath, 'utf8'));
+      const isUnmodifiedBuiltin =
+        currentHash === prevSync.agentsSha256 || LEGACY_BUILTIN_AGENTS_HASHES.has(currentHash);
+      if (isUnmodifiedBuiltin && currentHash !== desiredAgentsHash) {
+        writeAtomicFile(globalAgentsPath, GLOBAL_AGENTS_MD);
+        nextSync.agentsSha256 = desiredAgentsHash;
+        metaDirty = true;
+      } else if (currentHash === desiredAgentsHash && prevSync.agentsSha256 !== desiredAgentsHash) {
+        nextSync.agentsSha256 = desiredAgentsHash;
+        metaDirty = true;
+      }
     }
+
     const skillPath = join(this.muhoHome, 'skills', 'muho', 'SKILL.md');
+    const desiredSkillHash = sha256Hex(GLOBAL_MUHO_SKILL_MD);
     if (!existsSync(skillPath)) {
       writeAtomicFile(skillPath, GLOBAL_MUHO_SKILL_MD);
+      nextSync.skillSha256 = desiredSkillHash;
+      metaDirty = true;
+    } else {
+      const currentHash = sha256Hex(readFileSync(skillPath, 'utf8'));
+      const isUnmodifiedBuiltin =
+        currentHash === prevSync.skillSha256 || LEGACY_BUILTIN_SKILL_HASHES.has(currentHash);
+      if (isUnmodifiedBuiltin && currentHash !== desiredSkillHash) {
+        writeAtomicFile(skillPath, GLOBAL_MUHO_SKILL_MD);
+        nextSync.skillSha256 = desiredSkillHash;
+        metaDirty = true;
+      } else if (currentHash === desiredSkillHash && prevSync.skillSha256 !== desiredSkillHash) {
+        nextSync.skillSha256 = desiredSkillHash;
+        metaDirty = true;
+      }
+    }
+
+    if (metaDirty) {
+      writeAtomicFile(syncMetaPath, `${JSON.stringify(nextSync, null, 2)}\n`);
     }
   }
 

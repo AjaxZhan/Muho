@@ -82,6 +82,8 @@ const VALUE_FLAGS = new Set([
   'q',
   'node-id',
   'tags',
+  'lines',
+  'web-dist',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
@@ -311,25 +313,45 @@ const GROUP_A_COMMANDS = new Set([
   'inbox',
 ]);
 
-/**
- * Unified `muho` CLI command runner implementing Group A (Operator) and Group B
- * (Operator & Managed Node) per docs/architecture/07-cli-spec.md.
- */
-export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const parsed = parseArgv(argv);
-  const cmd = parsed.positionals[0];
-  const jsonMode = boolFlag(parsed.flags, 'json') || !io.isTty;
+function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?: string }): string {
+  if (ctx.isNodeMode) {
+    const scope =
+      ctx.missionId || ctx.nodeId
+        ? ` (mission=${ctx.missionId ?? '?'}, node=${ctx.nodeId ?? '?'})`
+        : '';
+    return `muho v1.0 — Managed Node CLI${scope}
 
-  if (!cmd || boolFlag(parsed.flags, 'h', 'help')) {
-    io.stdout(`muho v1.0 — Cross-Machine Multi-Agent Mission Control CLI
+Start here:
+  muho context                              Inspect mission background, knowledge paths, live nodes, models, and self identity
+
+Collaboration & Execution Commands:
+  muho models ls                            List global model profiles (client, model, effort, description)
+  muho send <to_node> <msg|-> [options]     Send message (--urgent, --expects-reply, --kind)
+  muho ask-human --title <t> --question <q> Escalate decision to Priority Inbox ([--summary <s>] [--option <opt>]...)
+  muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
+  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>]
+  muho terminal read <node_id> [--lines 80] Read live stdout/stderr tail of a terminal node
+  muho session read <node_or_session> [--tail 10]
+  muho kanban ls | upsert [card_id] ... | schema show | schema add-field ...
+  muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
+  muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
+
+Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
+Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls, inbox) are unavailable; use \`muho context\` instead.
+`;
+  }
+
+  return `muho v1.0 — Cross-Machine Multi-Agent Mission Control CLI
 
 Group A (Operator Mode):
-  muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>]
+  muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
-  muho mission ls | show [-m <id>]
+  muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
+  muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
   muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
   muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--desc <text>]
-  muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe]
+  muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe] | archive <id> ...
+  muho archive ls [-m <id>|--all] | show <id> | restore <id> ... | rm <id>
   muho hc ls [--machine <m>] [--space <space>] [--unmanaged]
   muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
   muho sync [-m <id>] [--push-cli]
@@ -338,15 +360,268 @@ Group A (Operator Mode):
 
 Group B (Operator & Managed Node):
   muho context [-m <id>]
+  muho models ls
   muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
-  muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|->
-  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--cmd <cmd>]
+  muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
+  muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>]
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho session read <node_or_session> [--tail 10]
   muho terminal read <node_id> [--lines 80]
-`);
+
+Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for detailed flags.
+`;
+}
+
+function formatSubcommandHelp(
+  cmd: string,
+  sub: string | undefined,
+  isNodeMode: boolean,
+): string | null {
+  if (cmd === 'context') {
+    return `Usage: muho context [-m <mission_id>] [--json]
+
+Returns mission metadata (background, knowledge[] paths, scheduler/recovery config),
+live node tree (including effective_workspace_path and hc_status), model catalog, and your node identity.
+`;
+  }
+  if (cmd === 'send') {
+    return `Usage: muho send <to_node> <message|-> [-m <id>] [options]
+
+Options:
+  --urgent                               Skip queue and inject immediately (use sparingly for critical steer)
+  --expects-reply                        Mark message as expecting a reply (default: false -> reply="none")
+  --kind task|report|request|review|steer|notice
+                                         Override auto-inferred message kind
+
+Tip: Pass \`-\` as <message> to read multi-line text from stdin.
+`;
+  }
+  if (cmd === 'ask-human') {
+    return `Usage: muho ask-human --title <title> --question <question> [options]
+
+Options:
+  --title <text>                         Short decision title (required)
+  --question <text>                      Clear question for the human (required)
+  --summary <text>                       Supporting context/options summary
+  --option <text>                        Quick-pick option (repeatable)
+  --kind need_human|blocked_dialog|error|machine_offline|drift
+`;
+  }
+  if (cmd === 'delegate') {
+    return `Usage: muho delegate <node_id> --machine <m> --workspace <path> --role <role> --task <prompt|-> [options]
+
+Required:
+  <node_id>                              Unique node ID within the mission
+  --machine <m>                          Target hc machine (e.g. local or remote host)
+  --workspace <path>                     Working directory path on target machine
+  --role <text>                          Concise role description for the child agent
+
+Options:
+  --task <prompt|->                      Initial task prompt (use \`-\` to read from stdin)
+  --client codex|claude|agy|pi|opencode|kimi
+                                         Harness client (defaults to mission/system default)
+  --model <name>                         Model name (check \`muho models ls\`)
+  --effort <level>                       Reasoning effort (e.g. low|medium|high|xhigh)
+  --worktree                             Create an isolated git worktree for this child
+  --node-role normal|review              Node role (use \`review\` for independent verification)
+  --lifecycle ephemeral|normal           Task lifecycle (default: ephemeral for one-off tasks)
+  --tag <t>                              Custom hc tag (default: <node_id>)
+  --space <s>                            Custom hc space (default: mission space)
+`;
+  }
+  if (cmd === 'spawn-terminal') {
+    return `Usage: muho spawn-terminal <node_id> [options]
+
+Spawns a managed Pure Terminal child node (agent: null, keep=true) attached under your node.
+
+Options:
+  --machine <m>                          Target machine (default: parent node's machine)
+  --workspace <path>                     Explicit working directory (use this when launching in a target repo, e.g. ~/delivery/app)
+  --inherit-workspace                    Inherit parent node's effective workspace (do NOT combine with --workspace)
+  --cmd <shell_command>                  Command to execute inside the new terminal (e.g. "pnpm dev")
+  --tag <t>                              Custom hc tag (default: <node_id>)
+
+Tip: Read live output afterwards with \`muho terminal read <node_id> --lines 100\`.
+`;
+  }
+  if (cmd === 'terminal') {
+    return `Usage: muho terminal read <node_id> [-m <id>] [--lines <n>]
+
+Options:
+  --lines <n>                            Number of trailing screen/scrollback lines to return (default: 80)
+`;
+  }
+  if (cmd === 'session') {
+    return `Usage: muho session read <node_or_session_id> [-m <id>] [--tail <n>]
+
+Options:
+  --tail <n>                             Number of recent normalized turns to return (default: 10)
+`;
+  }
+  if (cmd === 'kanban') {
+    if (sub === 'upsert') {
+      return `Usage: muho kanban upsert [<card_id>] --title <text> [options]
+
+Options:
+  --title <text>                         Card title (required when creating a new card)
+  --status backlog|todo|running|review|done
+                                         Card column (use \`backlog\` for drafts; \`todo\` triggers auto-dispatch)
+  --priority P0|P1|P2                    Priority level (only P0, P1, P2 are valid)
+  --assignee <node_id>                   Assigned node ID
+  --complexity low|medium|high           Estimated complexity for model selection
+  --t-machine <m>                        Target execution machine
+  --t-workspace <path>                   Target execution workspace path
+  --depends-on KB-01,KB-02               Comma-separated upstream card IDs (acyclic DAG)
+  --acceptance-type dispatcher_quick|review_agent|ask_human
+                                         Acceptance gate type
+  --acceptance-criteria <text>           Verifiable acceptance criteria (commands/paths/metrics)
+  --lifecycle ephemeral|normal           Node lifecycle after card completion
+  --field k=v                            Custom schema field value (repeatable)
+  --artifact <path>                      Linked artifact path (repeatable)
+  --version <n>                          Expected card version for optimistic locking
+`;
+    }
+    if (sub === 'ls') {
+      return `Usage: muho kanban ls [-m <id>] [--status <s>] [--assignee <node_id>] [--field k=v]...
+`;
+    }
+    if (sub === 'schema') {
+      return `Usage:
+  muho kanban schema show [-m <id>]
+  muho kanban schema add-field <name> --type text|enum [--values a,b,c] [--default <val>] [-m <id>]
+`;
+    }
+    return `Usage:
+  muho kanban ls [-m <id>] [--status <s>] [--assignee <node_id>] [--field k=v]...
+  muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] ...
+  muho kanban schema show [-m <id>]
+  muho kanban schema add-field <name> --type text|enum [--values a,b,c] [-m <id>]
+
+Run \`muho kanban upsert --help\` for all scheduling & acceptance flags.
+`;
+  }
+  if (cmd === 'shared') {
+    return `Usage:
+  muho shared ls [subdir] [-m <id>]
+  muho shared read <rel_path> [-m <id>] [--offset <line>] [--limit <lines>]
+  muho shared write <rel_path> <content|-> [-m <id>] [--mode overwrite|append|create_only] [--sha256 <hex>]
+  muho shared stage <rel_path> --dest <dir> [-m <id>]
+`;
+  }
+  if (cmd === 'models') {
+    return isNodeMode
+      ? `Usage: muho models ls [--json]
+`
+      : `Usage:
+  muho models ls [--json]
+  muho models add <id> --client codex|claude|agy|pi|opencode|kimi --model <name> [--effort <lvl>] --desc <text>
+  muho models rm <id>
+`;
+  }
+  if (cmd === 'node') {
+    if (isNodeMode || sub === 'archive') {
+      return `Usage: muho node archive <node_id> [-m <id>] [--title <t>] [--summary <s>] [--tag <t>]... [--tags a,b] [--drop-worktree]
+
+Archives a finished Agent session (in Node mode, scoped to self, direct children, or dispatcher).
+`;
+    }
+    return `Usage:
+  muho node ls [-m <id>]
+  muho node add <id> --machine <m> --workspace <path> [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
+  muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--space <s>] [--tag <t>] [--desc <d>]
+  muho node rm <id> [-m <id>] [--kill-terminal]
+  muho node resume <id> [-m <id>]
+  muho node attach <id> [-m <id>] [--observe]
+  muho node archive <id> [-m <id>] [--title <t>] [--summary <s>] [--tag <t>]... [--drop-worktree]
+`;
+  }
+  if (cmd === 'mission' && !isNodeMode) {
+    return `Usage:
+  muho mission ls
+  muho mission show [-m <id>]
+  muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
+  muho mission edit [-m <id>] [--name <name>] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--max-rework <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--dispatcher-node <id>] [--notify-nodes]
+  muho mission rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+`;
+  }
+  if (cmd === 'archive' && !isNodeMode) {
+    return `Usage:
+  muho archive ls [-m <id>|--all] [--q <keyword>] [--client <c>] [--tag <t>]
+  muho archive show <archive_id> [--tail 20]
+  muho archive restore <archive_id> [--mission <id>] [--node-id <new_id>] [--parent <p>] [--machine <m>] [--workspace <path>] [--client <c>] [--fallback-bootstrap]
+  muho archive rm <archive_id>
+`;
+  }
+  if (cmd === 'inbox' && !isNodeMode) {
+    return `Usage:
+  muho inbox ls [-m <id>] [--all]
+  muho inbox resolve <item_id> <reply|-> [-m <id>]
+`;
+  }
+  if (cmd === 'hc' && !isNodeMode) {
+    return `Usage: muho hc ls [--machine <m>] [--space <s>] [--unmanaged]
+`;
+  }
+  if (cmd === 'reconcile' && !isNodeMode) {
+    return `Usage: muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
+`;
+  }
+  if (cmd === 'sync' && !isNodeMode) {
+    return `Usage: muho sync [-m <id>] [--push-cli]
+`;
+  }
+  if (cmd === 'status' && !isNodeMode) {
+    return `Usage: muho status [-m <id>]
+`;
+  }
+  if (cmd === 'serve' && !isNodeMode) {
+    return `Usage: muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+`;
+  }
+  return null;
+}
+
+/**
+ * Unified `muho` CLI command runner implementing Group A (Operator) and Group B
+ * (Operator & Managed Node) per docs/architecture/07-cli-spec.md.
+ */
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgv(argv);
+  const cmd = parsed.positionals[0];
+  const jsonMode = boolFlag(parsed.flags, 'json') || !io.isTty;
+  const isNodeMode = Boolean(io.env.MUHO_NODE_TOKEN);
+  const wantsHelp = boolFlag(parsed.flags, 'h', 'help');
+
+  if (!cmd || cmd === 'help') {
+    const targetCmd = cmd === 'help' ? parsed.positionals[1] : undefined;
+    const targetSub = cmd === 'help' ? parsed.positionals[2] : undefined;
+    const subHelp = targetCmd ? formatSubcommandHelp(targetCmd, targetSub, isNodeMode) : null;
+    io.stdout(
+      subHelp ??
+        formatRootHelp({
+          isNodeMode,
+          missionId: io.env.MUHO_MISSION,
+          nodeId: io.env.MUHO_NODE,
+        }),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+
+  if (wantsHelp) {
+    const subHelp = formatSubcommandHelp(cmd, parsed.positionals[1], isNodeMode);
+    if (subHelp) {
+      io.stdout(subHelp);
+      return CLI_EXIT_CODES.OK;
+    }
+    io.stdout(
+      formatRootHelp({
+        isNodeMode,
+        missionId: io.env.MUHO_MISSION,
+        nodeId: io.env.MUHO_NODE,
+      }),
+    );
     return CLI_EXIT_CODES.OK;
   }
 
@@ -373,7 +648,7 @@ Group B (Operator & Managed Node):
       io,
       'forbidden',
       `Command "${cmd}" is restricted to Operator mode and forbidden inside a managed Node`,
-      'Use Group B commands (context, send, ask-human, delegate, spawn-terminal, kanban, shared, session)',
+      'Use Managed Node commands (context, models, send, ask-human, delegate, spawn-terminal, terminal, session, kanban, shared, node archive). Run `muho --help` for details.',
     );
     return CLI_EXIT_CODES.FORBIDDEN;
   }
@@ -1373,11 +1648,7 @@ Group B (Operator & Managed Node):
 
       if (sub === 'upsert') {
         const usage =
-          'Usage: muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] [--assignee <node>] [--complexity low|medium|high] [--t-machine <m>] [--t-workspace <path>] [--depends-on a,b] [--acceptance-type dispatcher_quick|review_node|ask_human] [--acceptance-criteria <text>] [--lifecycle ephemeral|normal] [--version <n>]';
-        if (boolFlag(parsed.flags, 'help') || boolFlag(parsed.flags, 'h')) {
-          io.writeStdout(`${usage}\n`);
-          return CLI_EXIT_CODES.OK;
-        }
+          'Usage: muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] [--assignee <node>] [--complexity low|medium|high] [--t-machine <m>] [--t-workspace <path>] [--depends-on a,b] [--acceptance-type dispatcher_quick|review_agent|ask_human] [--acceptance-criteria <text>] [--lifecycle ephemeral|normal] [--version <n>]';
         const cardId = parsed.positionals[2];
         const titleFlag = strFlag(parsed.flags, 'title');
         if (!cardId && !titleFlag) {

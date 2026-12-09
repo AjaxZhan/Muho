@@ -2,7 +2,24 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inferMissionFromCwd, resolveCliContext } from '../src/index.ts';
+import { inferMissionFromCwd, parseArgv, resolveCliContext, runCli } from '../src/index.ts';
+
+function captureCli(argv: string[], env: Record<string, string | undefined> = {}) {
+  let out = '';
+  let err = '';
+  return runCli(argv, {
+    cwd: '/tmp',
+    env,
+    isTty: true,
+    readStdin: async () => '',
+    stdout: (s) => {
+      out += s;
+    },
+    stderr: (s) => {
+      err += s;
+    },
+  }).then((code) => ({ code, out, err }));
+}
 
 describe('@muho/cli context resolution', () => {
   test('selects node mode when MUHO_NODE_TOKEN is present and prioritizes MUHO_HUB_SOCK', () => {
@@ -46,5 +63,53 @@ describe('@muho/cli context resolution', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('parses --lines and --web-dist as value flags', () => {
+    const parsed = parseArgv(['terminal', 'read', 'dev-stack', '--lines', '120']);
+    expect(parsed.positionals).toEqual(['terminal', 'read', 'dev-stack']);
+    expect(parsed.flags.lines).toBe('120');
+
+    const serveParsed = parseArgv(['serve', '--web-dist', '/tmp/dist']);
+    expect(serveParsed.flags['web-dist']).toBe('/tmp/dist');
+  });
+
+  test('renders mode-aware root help (hiding Group A in Node mode) and dedicated subcommand --help', async () => {
+    const nodeHelp = await captureCli(['--help'], {
+      MUHO_NODE_TOKEN: 'tok',
+      MUHO_MISSION: 'spaceg-dev',
+      MUHO_NODE: 'dispatcher',
+    });
+    expect(nodeHelp.code).toBe(0);
+    expect(nodeHelp.out).toContain('Managed Node CLI (mission=spaceg-dev, node=dispatcher)');
+    expect(nodeHelp.out).toContain('muho context');
+    expect(nodeHelp.out).toContain('muho terminal read');
+    expect(nodeHelp.out).toContain('muho node archive');
+    expect(nodeHelp.out).not.toContain('Group A (Operator Mode)');
+    expect(nodeHelp.out).not.toContain('muho serve');
+
+    const opHelp = await captureCli(['--help'], {});
+    expect(opHelp.code).toBe(0);
+    expect(opHelp.out).toContain('Group A (Operator Mode)');
+    expect(opHelp.out).toContain('Group B (Operator & Managed Node)');
+    expect(opHelp.out).toContain('muho models ls');
+
+    const upsertHelp = await captureCli(['kanban', 'upsert', '--help'], {
+      MUHO_NODE_TOKEN: 'tok',
+    });
+    expect(upsertHelp.code).toBe(0);
+    expect(upsertHelp.out).toContain('--priority P0|P1|P2');
+    expect(upsertHelp.out).toContain('dispatcher_quick|review_agent|ask_human');
+    expect(upsertHelp.out).not.toContain('review_node');
+
+    const spawnHelp = await captureCli(['spawn-terminal', '--help'], { MUHO_NODE_TOKEN: 'tok' });
+    expect(spawnHelp.code).toBe(0);
+    expect(spawnHelp.out).toContain('--workspace <path>');
+    expect(spawnHelp.out).toContain('--inherit-workspace');
+
+    const delegateHelp = await captureCli(['delegate', '--help'], { MUHO_NODE_TOKEN: 'tok' });
+    expect(delegateHelp.code).toBe(0);
+    expect(delegateHelp.out).toContain('--worktree');
+    expect(delegateHelp.out).toContain('--lifecycle');
   });
 });
