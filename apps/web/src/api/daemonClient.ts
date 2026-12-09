@@ -351,7 +351,30 @@ function mapEventKindToDeliveryType(kind: string): DeliveryType {
   if (kind === 'node.delegated') return 'delegate';
   if (kind === 'message.steer') return 'steer';
   if (kind === 'message.queued') return 'queued';
-  return 'delivered';
+  if (
+    kind === 'message.delivered' ||
+    kind === 'message.unconfirmed' ||
+    kind === 'inbox.created' ||
+    kind === 'inbox.resolved' ||
+    kind === 'scheduler.dispatcher_woken' ||
+    kind === 'scheduler.node_handover'
+  ) {
+    return 'delivered';
+  }
+  return 'system';
+}
+
+function makePreviewText(raw: string, maxLen = 140): string {
+  const compact = raw.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatAuditSummary(
@@ -362,20 +385,67 @@ function formatAuditSummary(
   const cardId = payload.cardId ? String(payload.cardId) : '';
   const title = payload.title ? String(payload.title) : '';
   const preview = payload.preview ? String(payload.preview) : '';
+  const finalStatus = payload.finalStatus ? String(payload.finalStatus) : '';
   const target = targetNode || (payload.nodeId ? String(payload.nodeId) : '');
   switch (kind) {
     case 'message.delivered':
-      return preview ? preview : '消息已直达';
+      return preview ? preview : '消息已送达';
+    case 'message.unconfirmed':
+      return preview ? `投递待确认：${preview}` : '消息已发送，待终端确认';
     case 'message.queued':
-      return preview ? preview : '目标忙碌，已排队等待空闲投递';
+      if (preview) return preview;
+      if (finalStatus === 'delivered') return '消息已送达';
+      if (finalStatus === 'cancelled') return '排队消息已取消';
+      return '消息已入队，等待投递';
     case 'message.steer':
       return preview ? preview : '已通过 Steer 立即注入';
+    case 'message.cancelled':
+      return '排队消息已取消';
+    case 'message.delivery_error':
+      return payload.error ? `消息投递失败：${String(payload.error)}` : '消息投递失败';
     case 'mission.created':
       return `创建了 Mission「${payload.name ? String(payload.name) : target || '未命名'}」`;
+    case 'mission.updated': {
+      const parts: string[] = [];
+      if (payload.backgroundUpdated) parts.push('背景');
+      if (payload.knowledgeUpdated) parts.push('知识库');
+      if (payload.schedulerUpdated) parts.push('自动调度');
+      if (payload.recoveryUpdated) parts.push('恢复策略');
+      return parts.length > 0
+        ? `更新了 Mission 配置（${parts.join('、')}）`
+        : '更新了 Mission 基本信息';
+    }
+    case 'shared.write': {
+      const p = payload.path ? String(payload.path) : '';
+      const bytes = typeof payload.bytes === 'number' ? formatByteSize(payload.bytes) : '';
+      return `写入共享文件 ${p}${bytes ? ` (${bytes})` : ''}`.trim();
+    }
+    case 'shared.stage': {
+      const p = payload.path ? String(payload.path) : '';
+      const machine = payload.machine ? String(payload.machine) : '';
+      return `分发共享文件 ${p}${machine ? ` → ${machine}` : ''}`.trim();
+    }
+    case 'scheduler.dispatcher_woken': {
+      const readyIds = Array.isArray(payload.readyCardIds)
+        ? payload.readyCardIds.map((id) => String(id))
+        : [];
+      return readyIds.length > 0
+        ? `自动调度唤醒：待派发 ${readyIds.join(', ')}`
+        : '自动调度唤醒调度器';
+    }
+    case 'scheduler.node_handover': {
+      const completed = payload.completedCardId ? String(payload.completedCardId) : '';
+      const downstream = Array.isArray(payload.downstreamCardIds)
+        ? payload.downstreamCardIds.map((id) => String(id))
+        : [];
+      return `自动交接：${completed}${downstream.length > 0 ? ` → ${downstream.join(', ')}` : ''}`.trim();
+    }
     case 'kanban.upserted':
     case 'kanban.card_created':
     case 'kanban.card_updated':
       return `${kind === 'kanban.card_created' ? '新建' : '更新'}看板卡片 ${cardId}${title ? `「${title}」` : ''}${payload.status ? ` → ${String(payload.status)}` : ''}`;
+    case 'kanban.card_deleted':
+      return `删除看板卡片 ${cardId}${title ? `「${title}」` : ''}`.trim();
     case 'kanban.schema_updated':
       return '更新了看板字段结构';
     case 'inbox.created':
@@ -411,6 +481,10 @@ function formatAuditSummary(
       const space = payload.space ? String(payload.space) : '';
       return `接入已有终端 ${target}${addr ? ` (${addr}${space ? ` · ${space}` : ''})` : ''}`.trim();
     }
+    case 'node.archived':
+      return `归档节点 ${target}${title ? `「${title}」` : ''}`.trim();
+    case 'archive.restored':
+      return `从归档恢复节点 ${target}${title ? `「${title}」` : ''}`.trim();
     case 'terminal.read':
       return `读取终端 ${target} 最近 ${payload.lines ?? 80} 行输出`.trim();
     case 'node.delegated':
@@ -425,6 +499,8 @@ function formatAuditSummary(
       return `检测到节点 ${target} 瞬态中断（已标记待恢复）`.trim();
     case 'recovery.auto_resume_triggered':
       return `断网/休眠恢复已触发（${String(payload.trigger ?? 'recovery')}）`;
+    case 'subscription.created':
+      return `创建了事件订阅${target ? `（${target}）` : ''}`;
     default:
       return `${kind}${cardId ? ` (${cardId})` : ''}${title ? `: ${title}` : ''}`;
   }
@@ -593,6 +669,8 @@ export function mapDaemonSnapshotToMission(
     };
   });
 
+  const messageById = new Map(snap.messages.map((m) => [m.id, m]));
+
   const auditEvents: AuditEvent[] = snap.events.map((ev) => {
     let payload: Record<string, unknown> = {};
     try {
@@ -600,21 +678,80 @@ export function mapDaemonSnapshotToMission(
     } catch {
       payload = { raw: ev.payloadJson };
     }
+
+    const enrichedPayload: Record<string, unknown> = { ...payload };
+    const linkedIds: string[] = [];
+    if (typeof payload.messageId === 'string' && payload.messageId) {
+      linkedIds.push(payload.messageId);
+    }
+    if (Array.isArray(payload.messageIds)) {
+      for (const rawId of payload.messageIds) {
+        if (typeof rawId === 'string' && rawId && !linkedIds.includes(rawId)) {
+          linkedIds.push(rawId);
+        }
+      }
+    }
+
+    const linkedMessages = linkedIds
+      .map((id) => messageById.get(id))
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+    if (linkedMessages.length > 0) {
+      if (!enrichedPayload.preview) {
+        const joinedBody =
+          linkedMessages.length === 1
+            ? linkedMessages[0].body
+            : linkedMessages.map((m) => m.body).join(' · ');
+        enrichedPayload.preview = makePreviewText(joinedBody);
+      }
+      if (linkedMessages.length === 1) {
+        if (!enrichedPayload.fullBody) {
+          enrichedPayload.fullBody = linkedMessages[0].body;
+        }
+        if (!enrichedPayload.finalStatus) {
+          enrichedPayload.finalStatus = linkedMessages[0].status;
+        }
+        if (!enrichedPayload.deliveryMode) {
+          enrichedPayload.deliveryMode = linkedMessages[0].deliveryMode;
+        }
+      } else if (!enrichedPayload.fullBody) {
+        enrichedPayload.fullBody = linkedMessages
+          .map((m) => `[${m.fromNode}] ${m.body}`)
+          .join('\n\n');
+      }
+    }
+
+    // Resolve actual sender for system:delivery events so UI shows "fromNode → toNode"
+    let resolvedFrom = ev.actorNode;
+    if (ev.actorNode === 'system:delivery') {
+      const fromCandidates = Array.isArray(payload.fromNodes)
+        ? payload.fromNodes.map((v) => String(v)).filter(Boolean)
+        : Array.from(new Set(linkedMessages.map((m) => m.fromNode).filter(Boolean)));
+      if (fromCandidates.length === 1) {
+        resolvedFrom = fromCandidates[0];
+        enrichedPayload.deliveredBy = 'system:delivery';
+      } else if (fromCandidates.length > 1) {
+        resolvedFrom = fromCandidates.slice(0, 2).join(', ');
+        enrichedPayload.deliveredBy = 'system:delivery';
+      }
+    }
+
     return {
       id: ev.id,
+      ts: ev.ts,
       timestamp: fmtClock(ev.ts),
-      from: ev.actorNode,
+      from: resolvedFrom,
       to: ev.targetNode ?? snap.mission.id,
       deliveryType: mapEventKindToDeliveryType(ev.kind),
-      summary: formatAuditSummary(ev.kind, payload, ev.targetNode),
-      payload,
+      summary: formatAuditSummary(ev.kind, enrichedPayload, ev.targetNode),
+      payload: enrichedPayload,
       hcTrace: {
         machine: 'hub',
-        pane: ev.targetNode ?? ev.actorNode,
+        pane: ev.targetNode ?? resolvedFrom,
         statusAtSend: ev.kind,
         action: ev.kind,
       },
-      relatedNodeId: ev.targetNode ?? ev.actorNode,
+      relatedNodeId: ev.targetNode ?? resolvedFrom,
     };
   });
 

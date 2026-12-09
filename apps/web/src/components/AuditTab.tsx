@@ -49,6 +49,11 @@ const DELIVERY_META: Record<
     dot: 'bg-cyan-500',
     badge: 'text-cyan-800 dark:text-cyan-300 bg-cyan-500/12 border-cyan-500/25',
   },
+  system: {
+    label: '系统',
+    dot: 'bg-slate-400',
+    badge: 'text-slate-700 dark:text-slate-300 bg-slate-500/12 border-slate-500/25',
+  },
 };
 
 export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => {

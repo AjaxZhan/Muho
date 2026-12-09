@@ -351,6 +351,7 @@ export class DeliveryEngine {
       })
       .run();
 
+    const preview = makeAuditPreview(input.content);
     this.store.appendEvent({
       missionId: input.missionId,
       actorNode: input.fromNode,
@@ -362,6 +363,7 @@ export class DeliveryEngine {
         msgKind: kind,
         expectsReply,
         spilledPath,
+        preview,
       },
     });
 
@@ -460,6 +462,15 @@ export class DeliveryEngine {
           .set({ status: 'cancelled' })
           .where(inArray(schema.messages.id, cancelledIds))
           .run();
+        this.store.appendEvent({
+          missionId,
+          actorNode: 'system:delivery',
+          targetNode: toNode,
+          kind: 'message.cancelled',
+          payload: {
+            messageIds: cancelledIds,
+          },
+        });
       }
       if (batchToDeliver.length === 0) {
         return { delivered: 0, status: 'empty' };
@@ -541,6 +552,12 @@ export class DeliveryEngine {
           }
         }
 
+        const fromNodes = Array.from(new Set(batchToDeliver.map((r) => r.fromNode)));
+        const batchPreview =
+          envelopes.length === 1
+            ? makeAuditPreview(envelopes[0].body)
+            : makeAuditPreview(envelopes.map((e) => e.body).join(' · '));
+
         this.store.appendEvent({
           missionId,
           actorNode: 'system:delivery',
@@ -548,6 +565,8 @@ export class DeliveryEngine {
           kind: finalStatus === 'delivered' ? 'message.delivered' : 'message.unconfirmed',
           payload: {
             messageIds: batchIds,
+            fromNodes,
+            preview: batchPreview,
             targetTurn: sendResult.turn,
             started: sendResult.started ?? null,
             hcStatus: sendResult.status ?? null,
@@ -637,4 +656,10 @@ export class DeliveryEngine {
     }
     return { kind: 'report', relation: 'peer', body: raw, reply: 'none' };
   }
+}
+
+function makeAuditPreview(text: string, maxLen = 140): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) return normalized;
+  return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
 }

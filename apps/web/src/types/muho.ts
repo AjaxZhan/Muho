@@ -245,10 +245,12 @@ export type DeliveryType =
   | 'delivered'
   | 'steer'
   | 'kanban'
-  | 'reconcile';
+  | 'reconcile'
+  | 'system';
 
 export interface AuditEvent {
   id: string;
+  ts?: number;
   timestamp: string;
   from: string;
   to: string;

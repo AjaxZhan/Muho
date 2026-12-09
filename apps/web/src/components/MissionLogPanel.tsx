@@ -10,6 +10,14 @@ import {
   Layers,
   CheckCircle2,
   MessageSquare,
+  FileText,
+  Terminal,
+  AlertCircle,
+  Archive,
+  ChevronDown,
+  ChevronUp,
+  BellRing,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { AuditEvent, Mission, MuhoNode, NodeStatus } from '../types/muho';
 import { StatusDot } from './StatusBadge';
@@ -31,18 +39,23 @@ interface DiffChip {
 
 type TimelineKind =
   | 'comm'
+  | 'inbox'
   | 'diff'
   | 'node_add'
   | 'node_remove'
   | 'node_update'
   | 'node_resume'
+  | 'node_archive'
   | 'mission'
+  | 'shared'
+  | 'terminal'
   | 'system';
 
 interface TimelineItem {
   id: string;
   kind: TimelineKind;
   category: 'comm' | 'diff' | 'status';
+  sortTs: number | null;
   sortTime: string;
   time: string;
   actor: string;
@@ -51,10 +64,12 @@ interface TimelineItem {
   actorStatus?: NodeStatus;
   badge?: { label: string; cls: string };
   message: string;
+  fullMessage?: string;
   diffNodeId?: string;
   diffStats?: { count: number; additions: number; deletions: number };
   diffFiles?: DiffChip[];
   isMeta?: boolean;
+  isUrgent?: boolean;
 }
 
 const STATUS_CHIP: Partial<Record<NodeStatus, { label: string; cls: string }>> = {
@@ -85,7 +100,20 @@ function normalizeTime(ts: string): string {
   return ts;
 }
 
-function shortTime(ts: string): string {
+function formatEventTime(ts: string, epochMs?: number): string {
+  if (typeof epochMs === 'number' && Number.isFinite(epochMs)) {
+    const d = new Date(epochMs);
+    const now = new Date();
+    const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    ) {
+      return hhmm;
+    }
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hhmm}`;
+  }
   return ts.slice(0, 5);
 }
 
@@ -95,28 +123,77 @@ function basename(path: string): string {
 }
 
 function formatActor(raw: string): string {
-  if (raw === 'human (Web 工作台)' || raw === 'operator:web') return '你';
-  if (raw === 'operator:cli') return 'CLI';
-  if (raw === 'muho-control' || raw === 'muho-reconciler') return '系统';
+  if (raw === 'human (Web 工作台)' || raw === 'operator:web' || raw === 'user:web') return '你';
+  if (raw === 'operator:cli' || raw === 'user:cli') return 'CLI';
+  if (raw === 'system:scheduler') return '调度器';
+  if (raw === 'system:rules') return '规则同步';
+  if (raw === 'system:delivery') return '消息投递';
+  if (raw === 'system:recovery') return '自愈恢复';
+  if (raw === 'muho-control' || raw === 'muho-reconciler' || raw === 'system') return '系统';
   return raw;
+}
+
+function extractEventMessageIds(ev: AuditEvent): string[] {
+  const ids: string[] = [];
+  const p = ev.payload ?? {};
+  if (typeof p.messageId === 'string' && p.messageId) {
+    ids.push(p.messageId);
+  }
+  if (Array.isArray(p.messageIds)) {
+    for (const raw of p.messageIds) {
+      if (typeof raw === 'string' && raw && !ids.includes(raw)) {
+        ids.push(raw);
+      }
+    }
+  }
+  return ids;
 }
 
 function classifyEvent(ev: AuditEvent): { kind: TimelineKind; isComm: boolean } {
   const action = ev.hcTrace?.action ?? '';
-  if (action === 'node.added') return { kind: 'node_add', isComm: false };
+  if (action === 'node.added' || action === 'node.adopted') {
+    return { kind: 'node_add', isComm: false };
+  }
   if (action === 'node.removed') return { kind: 'node_remove', isComm: false };
   if (action === 'node.updated') return { kind: 'node_update', isComm: false };
-  if (action === 'node.resumed') return { kind: 'node_resume', isComm: false };
-  if (action === 'mission.created' || action === 'agents_md.updated') {
+  if (action === 'node.resumed' || action === 'archive.restored') {
+    return { kind: 'node_resume', isComm: false };
+  }
+  if (action === 'node.archived') return { kind: 'node_archive', isComm: false };
+  if (
+    action === 'mission.created' ||
+    action === 'mission.updated' ||
+    action === 'agents_md.updated'
+  ) {
     return { kind: 'mission', isComm: false };
   }
-  if (action.startsWith('reconcile') || ev.deliveryType === 'reconcile') {
+  if (action === 'shared.write' || action === 'shared.stage') {
+    return { kind: 'shared', isComm: false };
+  }
+  if (action === 'terminal.read') {
+    return { kind: 'terminal', isComm: false };
+  }
+  if (
+    action === 'inbox.cleared' ||
+    action === 'inbox.deleted' ||
+    action === 'inbox.resolved_all' ||
+    action === 'message.cancelled' ||
+    action === 'recovery.auto_resume_triggered' ||
+    action.startsWith('reconcile') ||
+    ev.deliveryType === 'reconcile' ||
+    ev.deliveryType === 'system'
+  ) {
     return { kind: 'system', isComm: false };
+  }
+  if (action === 'inbox.created') {
+    return { kind: 'inbox', isComm: true };
   }
   if (
     action.startsWith('message.') ||
     action === 'node.delegated' ||
-    action.startsWith('inbox.') ||
+    action === 'inbox.resolved' ||
+    action === 'scheduler.dispatcher_woken' ||
+    action === 'scheduler.node_handover' ||
     ev.deliveryType === 'queued' ||
     ev.deliveryType === 'steer' ||
     ev.deliveryType === 'delegate' ||
@@ -143,29 +220,86 @@ function condenseEventText(ev: AuditEvent): string {
     .replace(/^紧急 Steer 直注[：:]\s*/, '')
     .trim();
 
-  if (text.length > 72) {
-    return `${text.slice(0, 70).trimEnd()}…`;
+  if (text.length > 96) {
+    return `${text.slice(0, 94).trimEnd()}…`;
   }
   return text;
 }
 
-function eventBadge(ev: AuditEvent): { label: string; cls: string } | undefined {
+function eventBadge(
+  ev: AuditEvent,
+  wasSchedulerWakeup: boolean,
+): { label: string; cls: string } | undefined {
+  const action = ev.hcTrace?.action ?? '';
+  const finalStatus = typeof ev.payload?.finalStatus === 'string' ? ev.payload.finalStatus : '';
+
+  if (action === 'inbox.created') {
+    return {
+      label: '待拍板',
+      cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15',
+    };
+  }
+  if (action === 'inbox.resolved') {
+    return {
+      label: '已拍板',
+      cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
+    };
+  }
+  if (action === 'message.unconfirmed') {
+    return {
+      label: '待确认',
+      cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/14',
+    };
+  }
+  if (action === 'message.delivery_error') {
+    return {
+      label: '失败',
+      cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12',
+    };
+  }
+  if (wasSchedulerWakeup || action === 'scheduler.dispatcher_woken' || action === 'scheduler.node_handover') {
+    return {
+      label: '自动调度',
+      cls: 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/12',
+    };
+  }
+
   switch (ev.deliveryType) {
     case 'queued':
+      if (finalStatus === 'delivered') {
+        return {
+          label: '已送达',
+          cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10',
+        };
+      }
+      if (finalStatus === 'cancelled') {
+        return {
+          label: '已取消',
+          cls: 'text-muted bg-elevated',
+        };
+      }
       return {
-        label: '排队',
-        cls: 'text-violet-700 dark:text-violet-300 bg-violet-500/10',
+        label: '排队中',
+        cls: 'text-violet-700 dark:text-violet-300 bg-violet-500/12',
       };
     case 'steer':
       return {
         label: 'Steer',
-        cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
+        cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/14',
       };
     case 'delegate':
       return {
         label: '派发',
-        cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/10',
+        cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/12',
       };
+    case 'delivered':
+      if (action === 'message.delivered') {
+        return {
+          label: '已送达',
+          cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10',
+        };
+      }
+      return undefined;
     default:
       return undefined;
   }
@@ -181,8 +315,14 @@ function renderSystemIcon(kind: TimelineKind) {
       return <Pencil className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />;
     case 'node_resume':
       return <RotateCcw className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />;
+    case 'node_archive':
+      return <Archive className="h-3.5 w-3.5 text-violet-500 shrink-0" />;
     case 'mission':
-      return <Layers className="h-3.5 w-3.5 text-secondary shrink-0" />;
+      return <SlidersHorizontal className="h-3.5 w-3.5 text-muted shrink-0" />;
+    case 'shared':
+      return <FileText className="h-3.5 w-3.5 text-indigo-500/80 dark:text-indigo-400 shrink-0" />;
+    case 'terminal':
+      return <Terminal className="h-3.5 w-3.5 text-muted shrink-0" />;
     default:
       return <CheckCircle2 className="h-3.5 w-3.5 text-muted shrink-0" />;
   }
@@ -195,11 +335,16 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
   onJumpToDiff,
 }) => {
   const [filter, setFilter] = useState<StreamFilter>('all');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const nodeMap = useMemo(
     () => new Map<string, MuhoNode>(mission.nodes.map((n) => [n.id, n])),
-    [mission.nodes]
+    [mission.nodes],
   );
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const items = useMemo<TimelineItem[]>(() => {
     const list: TimelineItem[] = [];
@@ -212,7 +357,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       const additions = files.reduce((s, f) => s + f.additions, 0);
       const deletions = files.reduce((s, f) => s + f.deletions, 0);
       const latestAuditForNode = mission.auditEvents.find(
-        (ev) => ev.relatedNodeId === node.id || ev.from === node.id || ev.to === node.id
+        (ev) => ev.relatedNodeId === node.id || ev.from === node.id || ev.to === node.id,
       );
       const latestLineTime =
         node.terminalLines[node.terminalLines.length - 1]?.time ??
@@ -220,12 +365,16 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         mission.auditEvents[0]?.timestamp ??
         'now';
 
+      const latestEpoch =
+        latestAuditForNode?.ts ?? mission.auditEvents[0]?.ts ?? null;
+
       list.push({
         id: `diff-${node.id}`,
         kind: 'diff',
         category: 'diff',
+        sortTs: latestEpoch !== null ? latestEpoch + 1 : null,
         sortTime: normalizeTime(latestLineTime) + '1',
-        time: shortTime(latestLineTime),
+        time: formatEventTime(latestLineTime, latestEpoch ?? undefined),
         actor: node.id,
         actorDisplay: node.id,
         actorStatus: node.status,
@@ -241,41 +390,114 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       });
     }
 
-    // 2. Activity timeline & communication events
+    // 2. Pre-scan delivery outcomes so we deduplicate queued + woken + delivered triples
+    const resolvedMessageIds = new Set<string>();
+    const schedulerWakeupMessageIds = new Set<string>();
     for (const ev of mission.auditEvents) {
+      const action = ev.hcTrace?.action ?? '';
+      const ids = extractEventMessageIds(ev);
+      if (
+        action === 'message.delivered' ||
+        action === 'message.unconfirmed' ||
+        action === 'message.cancelled' ||
+        action === 'message.delivery_error'
+      ) {
+        for (const id of ids) resolvedMessageIds.add(id);
+      }
+      if (action === 'scheduler.dispatcher_woken') {
+        for (const id of ids) schedulerWakeupMessageIds.add(id);
+      }
+    }
+
+    // 3. Activity timeline & communication events
+    for (const ev of mission.auditEvents) {
+      const action = ev.hcTrace?.action ?? '';
       if (ev.deliveryType === 'kanban') continue;
-      // Internal transient-interrupt tag belongs in full Audit tab, not the live activity bubble stream
-      if (ev.hcTrace?.action === 'node.interrupted') continue;
+      if (action === 'node.interrupted' || action === 'subscription.created') continue;
+
+      const msgIds = extractEventMessageIds(ev);
+
+      // Suppress redundant queued event once its final outcome (delivered/unconfirmed/cancelled) exists
+      if (action === 'message.queued') {
+        if (msgIds.some((id) => resolvedMessageIds.has(id))) {
+          continue;
+        }
+        if (ev.payload?.finalStatus === 'cancelled') {
+          continue;
+        }
+      }
+
+      // Suppress duplicate scheduler wakeup card when the actual delivered message is already shown
+      if (
+        action === 'scheduler.dispatcher_woken' &&
+        msgIds.some((id) => resolvedMessageIds.has(id))
+      ) {
+        continue;
+      }
 
       const { kind, isComm } = classifyEvent(ev);
       const isMeta =
         ev.from === 'meta-codex' || ev.from === 'muho-reconciler' || ev.from === 'muho-control';
       const fromNode = nodeMap.get(ev.from);
       const showTarget =
-        ev.to &&
+        Boolean(ev.to) &&
         ev.to !== 'shared/kanban/' &&
         ev.to !== ev.from &&
         ev.to !== mission.id &&
         !ev.to.includes(',');
 
+      const wasSchedulerWakeup = msgIds.some((id) => schedulerWakeupMessageIds.has(id));
+      const fullBody =
+        typeof ev.payload?.fullBody === 'string' && ev.payload.fullBody.trim().length > 0
+          ? ev.payload.fullBody.trim()
+          : undefined;
+      const summary = condenseEventText(ev);
+
+      // For compact status rows, include concise actor context when a node wrote a shared file or read a terminal
+      let displayMessage = summary;
+      if (!isComm && (action === 'shared.write' || action === 'shared.stage' || action === 'terminal.read')) {
+        const actorName = formatActor(ev.from);
+        if (actorName && !summary.startsWith(actorName)) {
+          displayMessage = `${actorName} ${summary}`;
+        }
+      }
+
       list.push({
         id: `ev-${ev.id}`,
         kind,
         category: isComm ? 'comm' : 'status',
+        sortTs: typeof ev.ts === 'number' ? ev.ts : null,
         sortTime: normalizeTime(ev.timestamp),
-        time: shortTime(ev.timestamp),
+        time: formatEventTime(ev.timestamp, ev.ts),
         actor: ev.from,
         actorDisplay: formatActor(ev.from),
         target: showTarget ? ev.to : undefined,
         actorStatus: fromNode?.status,
-        badge: isComm ? eventBadge(ev) : undefined,
-        message: condenseEventText(ev),
+        badge: isComm ? eventBadge(ev, wasSchedulerWakeup) : undefined,
+        message: displayMessage,
+        fullMessage: fullBody && fullBody !== summary ? fullBody : undefined,
         isMeta,
+        isUrgent: action === 'inbox.created' || action === 'message.delivery_error',
       });
     }
 
-    return list.sort((a, b) => b.sortTime.localeCompare(a.sortTime));
+    return list.sort((a, b) => {
+      if (a.sortTs !== null && b.sortTs !== null && a.sortTs !== b.sortTs) {
+        return b.sortTs - a.sortTs;
+      }
+      return b.sortTime.localeCompare(a.sortTime);
+    });
   }, [mission.id, mission.nodes, mission.auditEvents, nodeMap]);
+
+  const counts = useMemo(() => {
+    let comm = 0;
+    let diff = 0;
+    for (const item of items) {
+      if (item.category === 'comm') comm++;
+      else if (item.category === 'diff') diff++;
+    }
+    return { all: items.length, comm, diff };
+  }, [items]);
 
   const visibleItems = useMemo(() => {
     if (filter === 'all') return items;
@@ -295,30 +517,38 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         <div className="flex items-center gap-0.5 text-[11.5px]">
           {(
             [
-              { id: 'all', label: '全部' },
-              { id: 'comm', label: '通信' },
-              { id: 'diff', label: '改动' },
-            ] as { id: StreamFilter; label: string }[]
+              { id: 'all', label: '全部', count: counts.all },
+              { id: 'comm', label: '通信', count: counts.comm },
+              { id: 'diff', label: '改动', count: counts.diff },
+            ] as { id: StreamFilter; label: string; count: number }[]
           ).map((tab) => (
             <button
               key={tab.id}
               onClick={() => setFilter(tab.id)}
-              className={`rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
                 filter === tab.id
                   ? 'bg-elevated text-primary'
                   : 'text-muted hover:text-secondary'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {tab.id !== 'all' && tab.count > 0 && (
+                <span className="font-mono-code text-[10px] opacity-65">{tab.count}</span>
+              )}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Crisp Timeline & Message Stream */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
+      {/* Layered Activity Stream: lightweight rows for ops, structured cards for messages/inbox/diffs */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-1.5">
         {visibleItems.length === 0 ? (
-          <div className="py-12 text-center text-[12.5px] text-muted">暂无动态</div>
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <Layers className="h-5 w-5 text-muted/40 mb-2" />
+            <span className="text-[12px] text-muted">
+              {filter === 'comm' ? '暂无通信记录' : filter === 'diff' ? '暂无代码改动' : '暂无动态'}
+            </span>
+          </div>
         ) : (
           visibleItems.map((item) => {
             const actorClickable = nodeMap.has(item.actor);
@@ -327,42 +557,59 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               activeNodeId !== null &&
               (item.actor === activeNodeId || item.target === activeNodeId);
 
-            // Compact 1-line timeline item for lifecycle / operational events (add/edit/delete/create)
+            // Tier B: Compact, borderless operational timeline row
             if (item.category === 'status') {
+              const jumpNode = targetClickable
+                ? item.target
+                : actorClickable
+                  ? item.actor
+                  : undefined;
+
               return (
                 <div
                   key={item.id}
                   onClick={() => {
-                    if (targetClickable && item.target) onSelectNode(item.target);
+                    if (jumpNode) onSelectNode(jumpNode);
                   }}
-                  className={`flex items-start justify-between gap-2.5 rounded-lg px-2 py-1.5 transition-colors ${
-                    targetClickable ? 'hover:bg-elevated/70 cursor-pointer' : ''
-                  } ${isRelatedToActive ? 'bg-elevated/55' : ''}`}
+                  className={`group flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors ${
+                    jumpNode ? 'hover:bg-elevated/60 cursor-pointer' : ''
+                  } ${isRelatedToActive ? 'bg-elevated/40' : ''}`}
                 >
                   <div className="flex items-start gap-2 min-w-0">
-                    <span className="mt-0.5">{renderSystemIcon(item.kind)}</span>
-                    <div className="min-w-0 text-[13px] leading-snug text-primary">
-                      <span>{item.message}</span>
-                    </div>
+                    <span className="mt-[2px] opacity-80">{renderSystemIcon(item.kind)}</span>
+                    <span className="min-w-0 text-[12px] leading-snug text-secondary group-hover:text-primary transition-colors break-words">
+                      {item.message}
+                    </span>
                   </div>
-                  <span className="font-mono-code text-[11px] text-muted shrink-0 mt-0.5">
+                  <span className="font-mono-code text-[10.5px] text-muted/80 shrink-0 mt-[1px]">
                     {item.time}
                   </span>
                 </div>
               );
             }
 
-            // Rich card for actual Agent / Human messages and file diffs
+            // Tier A: Structured card for communication, pending decisions, and code diffs
+            const isExpanded = Boolean(expandedIds[item.id]);
+            const canExpand = Boolean(item.fullMessage);
+            const cardTone = item.isUrgent
+              ? 'border-amber-500/35 bg-amber-500/[0.04]'
+              : isRelatedToActive
+                ? 'border-accent/60 bg-canvas/70'
+                : 'border-hairline bg-canvas/45';
+
             return (
               <div
                 key={item.id}
-                className={`rounded-xl border px-3 py-2.5 bg-canvas/50 transition-colors ${
-                  isRelatedToActive ? 'border-accent' : 'border-hairline'
-                }`}
+                className={`rounded-xl border px-3 py-2.5 transition-colors ${cardTone}`}
               >
+                {/* Header row: sender -> receiver + badge + time */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    {item.isMeta ? (
+                    {item.kind === 'inbox' ? (
+                      <BellRing className="h-3 w-3 text-amber-500 shrink-0" />
+                    ) : item.isUrgent ? (
+                      <AlertCircle className="h-3 w-3 text-rose-500 shrink-0" />
+                    ) : item.isMeta ? (
                       <Sparkles className="h-3 w-3 text-accent shrink-0" />
                     ) : item.actorStatus ? (
                       <StatusDot status={item.actorStatus} size="sm" />
@@ -403,24 +650,54 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
                     {item.badge && (
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${item.badge.cls}`}
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium ${item.badge.cls}`}
                       >
                         {item.badge.label}
                       </span>
                     )}
                   </div>
 
-                  <span className="font-mono-code text-[11px] text-muted shrink-0">
+                  <span className="font-mono-code text-[10.5px] text-muted shrink-0">
                     {item.time}
                   </span>
                 </div>
 
-                <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                  <p className="text-[13px] text-primary leading-relaxed break-words">
-                    {item.message}
-                  </p>
+                {/* Body row */}
+                <div className="mt-1.5 flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    {isExpanded && item.fullMessage ? (
+                      <p className="text-[12.5px] text-primary leading-relaxed whitespace-pre-wrap break-words">
+                        {item.fullMessage}
+                      </p>
+                    ) : (
+                      <p className="text-[12.5px] text-primary/90 leading-relaxed break-words line-clamp-2">
+                        {item.message}
+                      </p>
+                    )}
+
+                    {canExpand && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpanded(item.id)}
+                        className="mt-1 inline-flex items-center gap-0.5 text-[11px] text-muted hover:text-primary transition-colors cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <>
+                            <ChevronUp className="h-3 w-3" />
+                            <span>收起</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="h-3 w-3" />
+                            <span>展开全文</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
                   {item.diffStats && (
-                    <span className="shrink-0 font-mono-code text-[11px]">
+                    <span className="shrink-0 font-mono-code text-[11px] mt-0.5">
                       <span className="text-emerald-600 dark:text-emerald-400">
                         +{item.diffStats.additions}
                       </span>{' '}
@@ -431,6 +708,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                   )}
                 </div>
 
+                {/* Diff file chips */}
                 {item.diffFiles && item.diffNodeId && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {item.diffFiles.map((f) => (

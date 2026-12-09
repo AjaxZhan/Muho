@@ -345,6 +345,24 @@ describe('@muho/core M2 engine', () => {
       expect(env.hc.sentMessages[1].text).toContain('<muho_inbox mission="icse27" count="2">');
       expect(env.hc.sentMessages[1].text).toContain('saved to shared/.messages/');
 
+      // Verify delivery audit events carry preview and real fromNodes
+      const events = env.store.listEvents('icse27', 50);
+      const deliveredToExp = events.find(
+        (e) => e.kind === 'message.delivered' && e.targetNode === 'exp_manager',
+      );
+      expect(deliveredToExp).toBeDefined();
+      const expPayload = JSON.parse(deliveredToExp!.payloadJson) as Record<string, unknown>;
+      expect(expPayload.preview).toBe('Start R2 ablation now');
+      expect(expPayload.fromNodes).toEqual(['user:web']);
+
+      const deliveredToWriter = events.find(
+        (e) => e.kind === 'message.delivered' && e.targetNode === 'writer',
+      );
+      expect(deliveredToWriter).toBeDefined();
+      const writerPayload = JSON.parse(deliveredToWriter!.payloadJson) as Record<string, unknown>;
+      expect(writerPayload.fromNodes).toEqual(['exp_manager', 'user:web']);
+      expect(String(writerPayload.preview)).toContain('First update');
+
       // 3) Anti-ping-pong circuit breaker: 4 alternating turns between writer <-> exp_manager blocks 5th
       const altPairs: Array<[string, string]> = [
         ['writer', 'exp_manager'],
