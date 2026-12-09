@@ -53,6 +53,7 @@ export class KanbanSchedulerService {
   private readonly models: ModelCatalogService;
   private readonly wakeupCooldownMs: number;
   private readonly lastWakeupByMission = new Map<string, number>();
+  private readonly lastNotifiedSignatureByMission = new Map<string, string>();
   private readonly missionLocks = new Map<string, Promise<void>>();
   private readonly reservedSpawnsByMission = new Map<string, Set<string>>();
   private onEphemeralArchive?: EphemeralArchiveHandler;
@@ -73,6 +74,35 @@ export class KanbanSchedulerService {
     this.models = options.models;
     this.wakeupCooldownMs = options.wakeupCooldownMs ?? 5_000;
     this.onEphemeralArchive = options.onEphemeralArchive;
+
+    // Re-validate every queued `system:scheduler` wakeup right before PTY delivery
+    this.delivery.setBeforeDeliverGuard((msg) => {
+      if (msg.fromNode !== 'system:scheduler') return true;
+      return this.isSchedulerWakeupStillValid(msg.missionId);
+    });
+  }
+
+  /** Returns true iff a pending `system:scheduler` wakeup is still actionable right now. */
+  isSchedulerWakeupStillValid(missionId: string): boolean {
+    const status = this.getStatus(missionId);
+    return (
+      status.config.enabled &&
+      status.dispatcherExists &&
+      status.availableSlots > 0 &&
+      status.readyTodoCards.length > 0
+    );
+  }
+
+  /** Cancels any undelivered `system:scheduler` wakeups and resets the dedup fingerprint. */
+  cancelPendingWakeups(missionId: string): number {
+    this.lastNotifiedSignatureByMission.delete(missionId);
+    return this.delivery.cancelPendingFrom(missionId, 'system:scheduler');
+  }
+
+  /** Cancels queued `system:scheduler` wakeups if the Mission no longer has actionable ready cards. */
+  reconcilePendingWakeups(missionId: string): number {
+    if (this.isSchedulerWakeupStillValid(missionId)) return 0;
+    return this.cancelPendingWakeups(missionId);
   }
 
   setEphemeralArchiveHandler(handler: EphemeralArchiveHandler): void {
@@ -249,20 +279,47 @@ export class KanbanSchedulerService {
   evaluateAndWakeDispatcher(
     missionId: string,
     reason: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; actorNode?: string },
   ): { woke: boolean; skippedReason?: string; messageId?: string; status: MissionSchedulerStatus } {
     const status = this.getStatus(missionId);
     if (!status.config.enabled) {
+      this.cancelPendingWakeups(missionId);
       return { woke: false, skippedReason: 'scheduler_disabled', status };
     }
     if (!status.dispatcherExists) {
+      this.cancelPendingWakeups(missionId);
       return { woke: false, skippedReason: 'dispatcher_node_missing', status };
     }
     if (status.availableSlots <= 0) {
+      this.delivery.cancelPendingFrom(missionId, 'system:scheduler');
       return { woke: false, skippedReason: 'quota_full', status };
     }
     if (status.readyTodoCards.length === 0) {
+      this.cancelPendingWakeups(missionId);
       return { woke: false, skippedReason: 'no_ready_todo_cards', status };
+    }
+
+    // Never self-wake: if the dispatcher itself just edited a card or transitioned to idle
+    // (including after a manual user interrupt), do not ping-pong wake it again.
+    if (
+      !options?.force &&
+      options?.actorNode &&
+      options.actorNode === status.config.dispatcher_node
+    ) {
+      return { woke: false, skippedReason: 'self_actor', status };
+    }
+
+    // Deduplicate identical ready-card sets so unchanged todo cards never cause an infinite
+    // wakeup loop that burns API tokens while the dispatcher is paused or waiting for human input.
+    const readySignature = status.readyTodoCards
+      .map((c) => `${c.id}:${c.version}`)
+      .sort()
+      .join(',');
+    if (
+      !options?.force &&
+      this.lastNotifiedSignatureByMission.get(missionId) === readySignature
+    ) {
+      return { woke: false, skippedReason: 'already_notified', status };
     }
 
     const now = Date.now();
@@ -270,6 +327,9 @@ export class KanbanSchedulerService {
     if (!options?.force && now - prevWake < this.wakeupCooldownMs) {
       return { woke: false, skippedReason: 'cooldown', status };
     }
+
+    // Keep at most 1 undelivered scheduler wakeup queued per Mission (replace stale ones)
+    this.delivery.cancelPendingFrom(missionId, 'system:scheduler', status.config.dispatcher_node);
 
     const models = this.models.listModels();
     const cardSummary = status.readyTodoCards
@@ -309,6 +369,7 @@ export class KanbanSchedulerService {
     });
 
     this.lastWakeupByMission.set(missionId, now);
+    this.lastNotifiedSignatureByMission.set(missionId, readySignature);
     this.store.appendEvent({
       missionId,
       actorNode: 'system:scheduler',

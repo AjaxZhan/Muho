@@ -1372,14 +1372,25 @@ Group B (Operator & Managed Node):
       }
 
       if (sub === 'upsert') {
+        const usage =
+          'Usage: muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] [--assignee <node>] [--complexity low|medium|high] [--t-machine <m>] [--t-workspace <path>] [--depends-on a,b] [--acceptance-type dispatcher_quick|review_node|ask_human] [--acceptance-criteria <text>] [--lifecycle ephemeral|normal] [--version <n>]';
+        if (boolFlag(parsed.flags, 'help') || boolFlag(parsed.flags, 'h')) {
+          io.writeStdout(`${usage}\n`);
+          return CLI_EXIT_CODES.OK;
+        }
         const cardId = parsed.positionals[2];
+        const titleFlag = strFlag(parsed.flags, 'title');
+        if (!cardId && !titleFlag) {
+          emitError(io, 'invalid_args', usage);
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
         const fields = parseKeyValues(listFlag(parsed.flags, 'field'));
         const artifacts = listFlag(parsed.flags, 'artifact');
         const versionRaw = strFlag(parsed.flags, 'version');
         const depsRaw = strFlag(parsed.flags, 'depends-on');
         const body: Record<string, unknown> = {
           ...(cardId ? { id: cardId } : {}),
-          ...(strFlag(parsed.flags, 'title') ? { title: strFlag(parsed.flags, 'title') } : {}),
+          ...(titleFlag ? { title: titleFlag } : {}),
           ...(strFlag(parsed.flags, 'status') ? { status: strFlag(parsed.flags, 'status') } : {}),
           ...(strFlag(parsed.flags, 'priority')
             ? { priority: strFlag(parsed.flags, 'priority') }

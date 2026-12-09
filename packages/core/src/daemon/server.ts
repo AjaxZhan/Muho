@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
@@ -52,7 +60,7 @@ import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts'
 import { GLOBAL_AGENTS_MD, GLOBAL_MUHO_SKILL_MD, MissionStore } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
-import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
+import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
 
@@ -855,7 +863,7 @@ export class MuhoDaemon {
       assets = await adapter.prepareRemoteAssets(launchCtx, this.hc);
     } else {
       assets = {
-        remoteBinDir: join(homedir(), '.muho', 'bin'),
+        remoteBinDir: this.ensureLocalCliBin(),
         ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
       };
       if (client === 'opencode' && devInstructions.trim()) {
@@ -983,7 +991,7 @@ export class MuhoDaemon {
     };
 
     const assets: import('../harnesses/index.ts').PreparedAssets = {
-      remoteBinDir: join(homedir(), '.muho', 'bin'),
+      remoteBinDir: this.ensureLocalCliBin(),
       ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
     };
     if (client === 'opencode' && devInstructions.trim()) {
@@ -1531,6 +1539,9 @@ export class MuhoDaemon {
               effort: body.dispatcher_effort,
             });
             this.scheduler.evaluateAndWakeDispatcher(id, 'scheduler_enabled');
+          } else if (body.scheduler && body.scheduler.enabled === false) {
+            // Immediately cancel any undelivered `system:scheduler` wakeups when paused/disabled
+            this.scheduler.cancelPendingWakeups(id);
           }
           const liveTerms = await this.hc
             .terminalList({ all: true, labels: { 'muho.mission': id } })
@@ -3458,6 +3469,8 @@ export class MuhoDaemon {
             await this.scheduler.handleCardCompleted(id, card).catch(() => {});
           } else if (card.status === 'todo') {
             this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
+          } else {
+            this.scheduler.reconcilePendingWakeups(id);
           }
           return c.json({ card });
         } catch (err) {
@@ -3509,6 +3522,8 @@ export class MuhoDaemon {
             await this.scheduler.handleCardCompleted(id, card).catch(() => {});
           } else if (card.status === 'todo') {
             this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
+          } else {
+            this.scheduler.reconcilePendingWakeups(id);
           }
           return c.json({ card });
         } catch (err) {
@@ -3569,6 +3584,7 @@ export class MuhoDaemon {
             404,
           );
         }
+        this.scheduler.reconcilePendingWakeups(id);
         this.broadcastMissionEvent(id, { type: 'kanban.deleted', cardId });
         return c.json({ ok: true, deleted: cardId });
       });
@@ -4313,7 +4329,11 @@ export class MuhoDaemon {
         if (card.status === 'done' && prevCard?.status !== 'done') {
           await this.scheduler.handleCardCompleted(missionId, card).catch(() => {});
         } else if (card.status === 'todo') {
-          this.scheduler.evaluateAndWakeDispatcher(missionId, `card_todo:${card.id}`);
+          this.scheduler.evaluateAndWakeDispatcher(missionId, `card_todo:${card.id}`, {
+            actorNode: nodeId,
+          });
+        } else {
+          this.scheduler.reconcilePendingWakeups(missionId);
         }
         return c.json({ card, _state: this.buildNodeStateFooter(missionId, nodeId) });
       } catch (err) {
@@ -4916,7 +4936,9 @@ export class MuhoDaemon {
           });
           if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
-            this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`);
+            this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`, {
+              actorNode: cached.nodeId,
+            });
           }
           let errorScreenTail: string | null = null;
           if (
@@ -5002,7 +5024,9 @@ export class MuhoDaemon {
     // Trigger state-aware delivery flush when target enters idle or done
     if (term.state === 'live' && (nextHcStatus === 'idle' || nextHcStatus === 'done')) {
       void this.delivery.flushTarget(missionId, nodeId);
-      this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`);
+      this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`, {
+        actorNode: nodeId,
+      });
     }
     let screenTail: string | null = term.screen ?? null;
     if (
@@ -5053,8 +5077,34 @@ export class MuhoDaemon {
       .catch(() => {});
   }
 
+  /**
+   * Ensures `$MUHO_HOME/bin/muho` exists and is executable on the local host so
+   * every local managed Agent Node and Global Operator terminal can run `muho` directly
+   * without searching for source paths.
+   */
+  ensureLocalCliBin(): string {
+    const binDir = join(this.muhoHome, 'bin');
+    const binPath = join(binDir, 'muho');
+    try {
+      mkdirSync(binDir, { recursive: true });
+      const cliEntry = resolve(dirname(import.meta.path), '../../../cli/src/bin.ts');
+      const script = existsSync(cliEntry)
+        ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} "$@"\n`
+        : buildThinClientScript();
+      const existing = existsSync(binPath) ? readFileSync(binPath, 'utf8') : null;
+      if (existing !== script) {
+        writeFileSync(binPath, script, 'utf8');
+        chmodSync(binPath, 0o755);
+      }
+    } catch {
+      // Best-effort local CLI shim provisioning
+    }
+    return binDir;
+  }
+
   async start(portOverride?: number): Promise<DaemonRuntimeInfo> {
     const requestedPort = portOverride ?? 3721;
+    this.ensureLocalCliBin();
 
     this.server = Bun.serve<WsData>({
       hostname: this.host,

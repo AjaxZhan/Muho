@@ -14,6 +14,8 @@ import {
   SlidersHorizontal,
   Archive,
   Sparkles,
+  Pause,
+  Play,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -30,6 +32,8 @@ interface ConsoleHeaderProps {
   onOpenMissionTree: () => void;
   operatorDrawerOpen?: boolean;
   onToggleOperatorDrawer?: () => void;
+  onToggleScheduler?: () => void;
+  togglingScheduler?: boolean;
   onChangeTab: (tab: ConsoleTab) => void;
   onSimulateDrift: (scenario: DriftScenario) => void;
   onOpenReconcileModal: () => void;
@@ -45,6 +49,8 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   onOpenMissionTree,
   operatorDrawerOpen = false,
   onToggleOperatorDrawer,
+  onToggleScheduler,
+  togglingScheduler = false,
   onChangeTab,
   onSimulateDrift,
   onOpenReconcileModal,
@@ -164,6 +170,37 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
 
       {/* Right: clean spacious actions */}
       <div className="flex items-center gap-2 shrink-0">
+        {onToggleScheduler &&
+          (mission.scheduler?.enabled || mission.schedulerStatus?.dispatcherExists) && (
+            <button
+              type="button"
+              disabled={togglingScheduler}
+              onClick={onToggleScheduler}
+              title={
+                mission.scheduler?.enabled
+                  ? '自动调度运行中 — 点击立即暂停并取消待投递的调度唤醒消息'
+                  : '自动调度已暂停 — 点击恢复看板自动调度'
+              }
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                mission.scheduler?.enabled
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                  : 'border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              {mission.scheduler?.enabled ? (
+                <>
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>调度中</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" />
+                  <span>调度已暂停</span>
+                </>
+              )}
+            </button>
+          )}
+
         {reconcileIssues.length > 0 && (
           <button
             type="button"

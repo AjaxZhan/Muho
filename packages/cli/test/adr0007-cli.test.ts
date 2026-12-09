@@ -139,6 +139,21 @@ describe('@muho/cli ADR-0007 commands: models, mission edit/rm, extended kanban 
       expect(kb1Data.card.acceptance_type).toBe('review_agent');
       expect(kb1Data.card.lifecycle).toBe('ephemeral');
 
+      // Calling `kanban upsert` with no card_id/title or with --help must NOT silently create a card
+      const emptyUpsert = await execCli(['kanban', 'upsert', '-m', 'alpha'], {
+        cwd: muhoHome,
+        env,
+      });
+      expect(emptyUpsert.code).toBe(CLI_EXIT_CODES.INVALID_ARGS);
+      const helpUpsert = await execCli(['kanban', 'upsert', '--help'], { cwd: muhoHome, env });
+      expect(helpUpsert.code).toBe(CLI_EXIT_CODES.OK);
+      expect(helpUpsert.stdout).toContain('kanban');
+      const lsAfter = await execCli(['kanban', 'ls', '-m', 'alpha', '--json'], {
+        cwd: muhoHome,
+        env,
+      });
+      expect(JSON.parse(lsAfter.stdout).cards).toHaveLength(1);
+
       // Mission rm
       const rmMission = await execCli(['mission', 'rm', 'alpha', '--json'], { cwd: muhoHome, env });
       expect(rmMission.code).toBe(CLI_EXIT_CODES.OK);

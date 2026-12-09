@@ -79,6 +79,7 @@ export const App: React.FC = () => {
   const [operatorDrawerOpen, setOperatorDrawerOpen] = useState(false);
   const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(520);
   const [creatingOperator, setCreatingOperator] = useState(false);
+  const [togglingScheduler, setTogglingScheduler] = useState(false);
   const operatorDrawerDraggingRef = useRef(false);
 
   // Modals & Drawers
@@ -2675,6 +2676,47 @@ export const App: React.FC = () => {
     [daemonConnected, pushToast],
   );
 
+  const handleToggleScheduler = useCallback(async () => {
+    if (!activeMission) return;
+    const nextEnabled = !activeMission.scheduler?.enabled;
+    setTogglingScheduler(true);
+    try {
+      if (daemonConnected) {
+        const updated = await daemonApi.updateMission(
+          activeMission.id,
+          { scheduler: { enabled: nextEnabled } },
+          activeMission,
+        );
+        setMissions((prev) => prev.map((m) => (m.id === activeMission.id ? updated : m)));
+      } else {
+        updateMissionById(activeMission.id, (m) => ({
+          ...m,
+          scheduler: {
+            enabled: nextEnabled,
+            dispatcher_node: m.scheduler?.dispatcher_node ?? 'dispatcher',
+            max_concurrent_nodes: m.scheduler?.max_concurrent_nodes ?? 3,
+            max_rework_rounds: m.scheduler?.max_rework_rounds ?? 2,
+          },
+        }));
+      }
+      pushToast({
+        tone: nextEnabled ? 'success' : 'info',
+        title: nextEnabled ? '已恢复自动调度' : '已暂停自动调度',
+        description: nextEnabled
+          ? '看板出现新的 todo 卡片或槽位释放时将通知 dispatcher'
+          : '已撤销所有未投递的 system:scheduler 唤醒消息，不会再自动叫醒 Agent',
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '切换自动调度失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTogglingScheduler(false);
+    }
+  }, [activeMission, daemonConnected, pushToast, updateMissionById]);
+
   const handleOpenOperatorFull = useCallback(() => {
     closeAllOverlays();
     if (activeView === 'overview' || activeView === 'console') {
@@ -2980,6 +3022,8 @@ export const App: React.FC = () => {
                 onOpenMissionTree={() => setShowMissionTree(true)}
                 operatorDrawerOpen={operatorDrawerOpen}
                 onToggleOperatorDrawer={() => setOperatorDrawerOpen((v) => !v)}
+                onToggleScheduler={() => void handleToggleScheduler()}
+                togglingScheduler={togglingScheduler}
                 onChangeTab={setActiveTab}
                 onSimulateDrift={handleSimulateDrift}
                 onOpenReconcileModal={() => setShowReconcileModal(true)}

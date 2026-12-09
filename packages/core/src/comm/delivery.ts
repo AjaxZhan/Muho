@@ -122,6 +122,12 @@ export class DeliveryEngine {
   private readonly maxPingPongTurns: number;
   private readonly spilloverBytes: number;
   private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
+  private beforeDeliverGuard?: (msg: {
+    id: string;
+    missionId: string;
+    fromNode: string;
+    toNode: string;
+  }) => boolean;
 
   private readonly targetLocks = new Map<string, Promise<void>>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -137,6 +143,50 @@ export class DeliveryEngine {
     this.maxPingPongTurns = options.maxPingPongTurns ?? 4;
     this.spilloverBytes = options.spilloverBytes ?? 2048;
     this.onDeliveryUpdate = options.onDeliveryUpdate;
+  }
+
+  /**
+   * Registers a synchronous pre-delivery validator invoked inside `flushTarget`
+   * immediately before writing to `hc`. Messages failing validation are marked
+   * `cancelled` so stale system wakeups can never fire after cards or scheduler
+   * state changed.
+   */
+  setBeforeDeliverGuard(
+    guard: (msg: { id: string; missionId: string; fromNode: string; toNode: string }) => boolean,
+  ): void {
+    this.beforeDeliverGuard = guard;
+  }
+
+  /**
+   * Cancels all undelivered (`pending` / `queued` / `delivering`) messages sent by `fromNode`
+   * in a Mission (optionally scoped to `toNode`).
+   */
+  cancelPendingFrom(missionId: string, fromNode: string, toNode?: string): number {
+    const conditions = [
+      eq(schema.messages.missionId, missionId),
+      eq(schema.messages.fromNode, fromNode),
+      inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+    ];
+    if (toNode) {
+      conditions.push(eq(schema.messages.toNode, toNode));
+    }
+    const matching = this.store.db
+      .select({ id: schema.messages.id })
+      .from(schema.messages)
+      .where(and(...conditions))
+      .all();
+    if (matching.length === 0) return 0;
+    this.store.db
+      .update(schema.messages)
+      .set({ status: 'cancelled' })
+      .where(
+        inArray(
+          schema.messages.id,
+          matching.map((m) => m.id),
+        ),
+      )
+      .run();
+    return matching.length;
   }
 
   start(): void {
@@ -385,10 +435,35 @@ export class DeliveryEngine {
         return { delivered: 0, status: 'deferred' };
       }
 
-      const batchToDeliver =
+      const candidateBatch =
         hasSteer && !isReadyForNormal
           ? pendingRows.filter((r) => r.deliveryMode === 'steer')
           : pendingRows;
+
+      // Re-validate queued messages right before delivery (drops stale scheduler wakeups)
+      const cancelledIds: string[] = [];
+      const batchToDeliver = candidateBatch.filter((row) => {
+        if (!this.beforeDeliverGuard) return true;
+        const ok = this.beforeDeliverGuard({
+          id: row.id,
+          missionId,
+          fromNode: row.fromNode,
+          toNode,
+        });
+        if (!ok) cancelledIds.push(row.id);
+        return ok;
+      });
+
+      if (cancelledIds.length > 0) {
+        this.store.db
+          .update(schema.messages)
+          .set({ status: 'cancelled' })
+          .where(inArray(schema.messages.id, cancelledIds))
+          .run();
+      }
+      if (batchToDeliver.length === 0) {
+        return { delivered: 0, status: 'empty' };
+      }
 
       const envelopes: MuhoMessageEnvelope[] = batchToDeliver.map((row) => {
         const parsed = this.parseStoredPayload(row.content);

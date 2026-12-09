@@ -833,4 +833,113 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect((await hc.terminalGet(resumeJson.address)).state).toBe('finished');
     expect((await hc.terminalGet(freshJson.address)).state).toBe('live');
   });
+
+  test('prevents scheduler self-wakeup, duplicate token-burning loops, stale queued wakeups, and provisions local bin/muho', async () => {
+    const home = makeTmpDir('muho-sched-guard-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1) Local `$MUHO_HOME/bin/muho` shim is provisioned automatically on daemon startup
+    expect(existsSync(join(home, 'bin', 'muho'))).toBe(true);
+
+    // 2) Create Mission with scheduler enabled and a working dispatcher
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'loop-guard', name: 'Loop Guard', background: 'Prevent runaway wakeups' },
+        scheduler: { enabled: true, dispatcher_node: 'dispatcher', max_concurrent_nodes: 4 },
+        nodes: [
+          {
+            id: 'dispatcher',
+            description: 'Dispatcher',
+            parent: null,
+            node_role: 'dispatcher',
+            hc: { machine: 'local', space: 'loop-guard', tag: 'dispatcher' },
+            workspace: { path: home, isolation: 'none' },
+            agent: { client: 'codex', role: 'Dispatcher' },
+          },
+        ],
+      }),
+    );
+    const dispTerm = await hc.terminalRun({
+      cwd: home,
+      labels: { 'muho.managed': '1', 'muho.mission': 'loop-guard', 'muho.node': 'dispatcher' },
+    });
+    dispTerm.status = { state: 'working' };
+    daemon.store.patchNodeRuntime('loop-guard', 'dispatcher', {
+      address: dispTerm.address,
+      hcStatus: 'working',
+      reconcileState: 'synced',
+    });
+
+    // 3) Dispatcher creating its own todo card must NOT self-wake
+    const dispToken = daemon.auth.issueNodeToken('loop-guard', 'dispatcher');
+    const selfUpsert = await fetch(`${info.url}/api/agent/kanban/upsert`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'KB-SELF', title: 'Created by dispatcher', status: 'todo' }),
+    });
+    expect(selfUpsert.status).toBe(200);
+    expect(hc.sentMessages.length).toBe(0);
+
+    // 4) External user creating a todo card queues a single wakeup while dispatcher is working
+    const userUpsert = await fetch(`${info.url}/api/ui/missions/loop-guard/kanban/cards`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ id: 'KB-USER', title: 'User task', status: 'todo' }),
+    });
+    expect(userUpsert.status).toBe(200);
+
+    // Repeated evaluation for the exact same unchanged ready-card set is deduplicated (no loop!)
+    const dupWake = daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'kanban_disk_sync');
+    expect(dupWake.woke).toBe(false);
+    expect(dupWake.skippedReason).toBe('already_notified');
+
+    // Dispatcher transitioning to idle must NOT self-wake
+    const selfIdleWake = daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'node_idle', {
+      actorNode: 'dispatcher',
+    });
+    expect(selfIdleWake.woke).toBe(false);
+    expect(selfIdleWake.skippedReason).toBe('self_actor');
+
+    // 5) Before dispatcher finishes, cards are moved out of todo (or scheduler paused) ->
+    // when user later interrupts dispatcher to idle, stale queued wakeup is CANCELLED and NOT delivered!
+    await fetch(`${info.url}/api/ui/missions/loop-guard/kanban/cards/KB-SELF`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ status: 'backlog' }),
+    });
+    await fetch(`${info.url}/api/ui/missions/loop-guard/kanban/cards/KB-USER`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ status: 'backlog' }),
+    });
+    dispTerm.status = { state: 'idle' };
+    const flushRes = await daemon.delivery.flushTarget('loop-guard', 'dispatcher');
+    expect(flushRes.delivered).toBe(0);
+    expect(hc.sentMessages.length).toBe(0);
+
+    // 6) Pausing scheduler via PATCH cancels any queued wakeup even when todo cards remain
+    dispTerm.status = { state: 'working' };
+    await fetch(`${info.url}/api/ui/missions/loop-guard/kanban/cards`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ id: 'KB-PAUSE', title: 'Should pause cleanly', status: 'todo' }),
+    });
+    await fetch(`${info.url}/api/ui/missions/loop-guard`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ scheduler: { enabled: false } }),
+    });
+    dispTerm.status = { state: 'idle' };
+    const flushAfterPause = await daemon.delivery.flushTarget('loop-guard', 'dispatcher');
+    expect(flushAfterPause.delivered).toBe(0);
+    expect(hc.sentMessages.length).toBe(0);
+  });
 });
