@@ -1,5 +1,5 @@
 import type { HcClient } from '@muho/hc-client';
-import type { NodeConfig } from '@muho/shared';
+import type { ArchivedSession, HarnessClient, NodeConfig } from '@muho/shared';
 import { GLOBAL_MUHO_SKILL_MD } from '../storage/mission-store.ts';
 import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import {
@@ -198,6 +198,206 @@ export class CodexAdapter implements HarnessAdapter {
   }
 }
 
+/** Shared remote asset push for non-Codex harnesses (thin CLI + global Muho Skill, zero MCP). */
+async function prepareCommonRemoteAssets(
+  ctx: NodeLaunchContext,
+  hc: HcClient,
+): Promise<PreparedAssets> {
+  const machine = ctx.node.hc.machine;
+  const { homeDir, basePath } = await resolveMachineEnv(hc, machine);
+  const joinHome = (rel: string) => (homeDir ? `${homeDir}/${rel}` : rel);
+  const binPath = joinHome('.muho/bin/muho');
+  const skillPath = joinHome('.agents/skills/muho/SKILL.md');
+
+  await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
+  await syncRemoteFileIfChanged({
+    hc,
+    machine,
+    remotePath: skillPath,
+    content: GLOBAL_MUHO_SKILL_MD,
+  });
+
+  return {
+    remoteBinDir: joinHome('.muho/bin'),
+    basePath,
+  };
+}
+
+function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+  const lines = rawJsonl
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const turns: NormalizedTurn[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    try {
+      const obj = JSON.parse(lines[i]) as {
+        role?: string;
+        type?: string;
+        text?: string;
+        content?: string;
+        timestamp?: string;
+      };
+      const rawRole = obj.role ?? obj.type ?? 'assistant';
+      const role: NormalizedTurn['role'] =
+        rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
+      const text =
+        typeof obj.text === 'string'
+          ? obj.text
+          : typeof obj.content === 'string'
+            ? obj.content
+            : lines[i];
+      turns.push({ index: i + 1, role, text, timestamp: obj.timestamp });
+    } catch {
+      turns.push({ index: i + 1, role: 'assistant', text: lines[i] });
+    }
+  }
+  return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
+}
+
+/** Claude Code CLI adapter (`claude --resume <session_id>`, ADR-0008). */
+export class ClaudeAdapter implements HarnessAdapter {
+  readonly client = 'claude' as const;
+  readonly capabilities = {
+    emitsOsc7501: true,
+    supportsHooks: true,
+    supportsDeterministicSessionId: true,
+    supportsResume: true,
+    supportsDeveloperInstructions: true,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    return prepareCommonRemoteAssets(ctx, hc);
+  }
+
+  private buildBaseFlags(ctx: NodeLaunchContext): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    if (ctx.developerInstructions.trim()) {
+      flags.push('--append-system-prompt', ctx.developerInstructions);
+    }
+    return flags;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['claude', ...this.buildBaseFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['claude', '--resume', sessionId, ...this.buildBaseFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
+    return null;
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
+/** AGY CLI adapter (`agy --conversation <session_id>`, ADR-0008). */
+export class AgyAdapter implements HarnessAdapter {
+  readonly client = 'agy' as const;
+  readonly resumeFlag: string;
+  readonly capabilities = {
+    emitsOsc7501: true,
+    supportsHooks: false,
+    supportsDeterministicSessionId: false,
+    supportsResume: true,
+    supportsDeveloperInstructions: false,
+  };
+
+  constructor(options?: { resumeFlag?: string }) {
+    this.resumeFlag = options?.resumeFlag ?? '--conversation';
+  }
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    return prepareCommonRemoteAssets(ctx, hc);
+  }
+
+  private buildModelFlags(ctx: NodeLaunchContext): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    return flags;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['agy', ...this.buildModelFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['agy', this.resumeFlag, sessionId, ...this.buildModelFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
+    return null;
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
+/** Pi CLI adapter (`pi --session <session_id_or_path>`, ADR-0008). */
+export class PiAdapter implements HarnessAdapter {
+  readonly client = 'pi' as const;
+  readonly capabilities = {
+    emitsOsc7501: false,
+    supportsHooks: false,
+    supportsDeterministicSessionId: false,
+    supportsResume: true,
+    supportsDeveloperInstructions: false,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    return prepareCommonRemoteAssets(ctx, hc);
+  }
+
+  private buildModelFlags(ctx: NodeLaunchContext): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    return flags;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['pi', ...this.buildModelFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['pi', '--session', sessionId, ...this.buildModelFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
+    return null;
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
 /** Pure Terminal adapter (`agent: null`, e.g. exp_runner_r2). */
 export class TerminalAdapter implements HarnessAdapter {
   readonly client = 'terminal' as const;
@@ -228,4 +428,81 @@ export class TerminalAdapter implements HarnessAdapter {
   normalizeSessionTurns(): NormalizedTurn[] {
     return [];
   }
+}
+
+const ADAPTER_REGISTRY: Record<HarnessClient | 'terminal', HarnessAdapter> = {
+  codex: new CodexAdapter(),
+  claude: new ClaudeAdapter(),
+  agy: new AgyAdapter(),
+  pi: new PiAdapter(),
+  terminal: new TerminalAdapter(),
+};
+
+export function getHarnessAdapter(client: HarnessClient | 'terminal'): HarnessAdapter {
+  return ADAPTER_REGISTRY[client] ?? ADAPTER_REGISTRY.terminal;
+}
+
+export function listHarnessMetadata(): Array<{
+  client: HarnessClient;
+  resumeSyntax: string;
+  capabilities: HarnessAdapter['capabilities'];
+  providerMode: 'native_inherited';
+}> {
+  return [
+    {
+      client: 'codex',
+      resumeSyntax: 'codex --no-daemon ... resume <session_id>',
+      capabilities: ADAPTER_REGISTRY.codex.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'claude',
+      resumeSyntax: 'claude --resume <session_id>',
+      capabilities: ADAPTER_REGISTRY.claude.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'agy',
+      resumeSyntax: 'agy --conversation <session_id>',
+      capabilities: ADAPTER_REGISTRY.agy.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'pi',
+      resumeSyntax: 'pi --session <session_id>',
+      capabilities: ADAPTER_REGISTRY.pi.capabilities,
+      providerMode: 'native_inherited',
+    },
+  ];
+}
+
+/**
+ * Builds the structured Context-Bootstrap fallback prompt when an archived session is restored
+ * across machines, across Harness clients, or without a recoverable native `session_id` (ADR-0008 D3).
+ */
+export function buildContextBootstrapMessage(
+  archive: ArchivedSession,
+  recentTurns: NormalizedTurn[],
+  reason: string,
+): string {
+  const transcriptSnippet =
+    recentTurns.length > 0
+      ? recentTurns
+          .slice(-12)
+          .map((t) => `[${t.role}] ${t.text.slice(0, 600)}`)
+          .join('\n')
+      : '(no mirrored transcript turns available)';
+
+  return [
+    `[Restored Archived Session ${archive.archive_id} — Context-Bootstrap Fallback (${reason})]`,
+    `Title: ${archive.title}`,
+    archive.summary ? `Summary: ${archive.summary}` : '',
+    `Origin: mission=${archive.mission_id}, node=${archive.origin_node_id}, client=${archive.client}, machine=${archive.machine}, workspace=${archive.workspace_path}`,
+    archive.tags.length > 0 ? `Tags: ${archive.tags.join(', ')}` : '',
+    '\nRecent session context:',
+    transcriptSnippet,
+    '\nPlease inspect the workspace files and continue seamlessly from where the archived session left off.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

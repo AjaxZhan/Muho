@@ -79,6 +79,9 @@ const VALUE_FLAGS = new Set([
   'recovery-auto-resume',
   'max-resume-attempts',
   'dispatcher-node',
+  'q',
+  'node-id',
+  'tags',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact']);
@@ -299,6 +302,7 @@ const GROUP_A_COMMANDS = new Set([
   'serve',
   'mission',
   'node',
+  'archive',
   'reconcile',
   'sync',
   'status',
@@ -356,7 +360,10 @@ Group B (Operator & Managed Node):
   }
 
   // Enforce strict Node mode boundary: Group A commands return exit code 4 (forbidden)
-  if (ctx.mode === 'node' && GROUP_A_COMMANDS.has(cmd)) {
+  // Exception: `muho node archive` is permitted in Node mode (scoped server-side to self/children/dispatcher)
+  const isNodeArchiveInNodeMode =
+    ctx.mode === 'node' && cmd === 'node' && parsed.positionals[1] === 'archive';
+  if (ctx.mode === 'node' && GROUP_A_COMMANDS.has(cmd) && !isNodeArchiveInNodeMode) {
     emitError(
       io,
       'forbidden',
@@ -578,6 +585,63 @@ Group B (Operator & Managed Node):
 
     if (cmd === 'node') {
       const sub = parsed.positionals[1];
+
+      if (sub === 'archive') {
+        const nodeId = parsed.positionals[2];
+        const rawTags = [
+          ...(strFlag(parsed.flags, 'tags') ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          ...(strFlag(parsed.flags, 'tag') ? [strFlag(parsed.flags, 'tag') as string] : []),
+        ];
+        const body = {
+          ...(nodeId ? { target_node_id: nodeId } : {}),
+          ...(strFlag(parsed.flags, 'title') ? { title: strFlag(parsed.flags, 'title') } : {}),
+          ...(strFlag(parsed.flags, 'summary')
+            ? { summary: strFlag(parsed.flags, 'summary') }
+            : {}),
+          ...(rawTags.length > 0 ? { tags: rawTags } : {}),
+          ...(boolFlag(parsed.flags, 'drop-worktree') ? { drop_worktree: true } : {}),
+        };
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/node/archive', body);
+          emitOutput(io, jsonMode, data, (d) => {
+            const a = d.archive as {
+              archive_id: string;
+              origin_node_id: string;
+              resume_mode: string;
+            };
+            return `Archived session of "${a.origin_node_id}" -> ${a.archive_id} (${a.resume_mode})`;
+          });
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        if (!nodeId) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho node archive <node_id> [-m <id>] [--title <t>] [--summary <s>] [--tags a,b] [--drop-worktree]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(nodeId)}/archive`,
+          body,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const a = d.archive as {
+            archive_id: string;
+            origin_node_id: string;
+            resume_mode: string;
+          };
+          return `Archived session of "${a.origin_node_id}" -> ${a.archive_id} (${a.resume_mode})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
       const mid = requireMission();
 
       if (sub === 'ls') {
@@ -1036,6 +1100,127 @@ Group B (Operator & Managed Node):
       );
       emitOutput(io, jsonMode, data);
       return CLI_EXIT_CODES.OK;
+    }
+
+    if (cmd === 'archive') {
+      const sub = parsed.positionals[1] ?? 'ls';
+      if (sub === 'ls') {
+        const qs = new URLSearchParams();
+        if (!boolFlag(parsed.flags, 'all') && ctx.missionId) {
+          qs.set('mission', ctx.missionId);
+        }
+        if (strFlag(parsed.flags, 'q')) qs.set('q', strFlag(parsed.flags, 'q') as string);
+        if (strFlag(parsed.flags, 'client'))
+          qs.set('client', strFlag(parsed.flags, 'client') as string);
+        if (strFlag(parsed.flags, 'tag')) qs.set('tag', strFlag(parsed.flags, 'tag') as string);
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/archives${suffix}`);
+        emitOutput(io, jsonMode, data, (d) => {
+          const list = (d.archives ?? []) as Array<{
+            archive_id: string;
+            mission_id: string;
+            client: string;
+            title: string;
+            machine: string;
+            resume_mode: string;
+          }>;
+          if (list.length === 0) return 'No archived sessions found.';
+          return list
+            .map(
+              (a) =>
+                `${a.archive_id}\t${a.mission_id}\t${a.client}@${a.machine}\t[${a.resume_mode}]\t${a.title}`,
+            )
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'show') {
+        const archiveId = parsed.positionals[2];
+        if (!archiveId) {
+          emitError(io, 'invalid_args', 'Usage: muho archive show <archive_id> [--tail 20]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const tail = strFlag(parsed.flags, 'tail') ?? '20';
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/archives/${encodeURIComponent(archiveId)}?tail=${encodeURIComponent(tail)}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const a = d.archive as {
+            archive_id: string;
+            title: string;
+            client: string;
+            machine: string;
+          };
+          const turns = (d.turns ?? []) as Array<{ role: string; text: string }>;
+          return `Archive ${a.archive_id}: ${a.title} (${a.client}@${a.machine})\nTurns (${turns.length}):\n${turns.map((t) => `[${t.role}] ${t.text}`).join('\n')}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'restore') {
+        const archiveId = parsed.positionals[2];
+        if (!archiveId) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho archive restore <archive_id> [--mission <id>] [--node-id <id>] [--parent <pid>] [--machine <m>] [--workspace <p>] [--client <c>] [--fallback-bootstrap]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const body: Record<string, unknown> = {
+          ...(strFlag(parsed.flags, 'm', 'mission')
+            ? { mission_id: strFlag(parsed.flags, 'm', 'mission') }
+            : {}),
+          ...(strFlag(parsed.flags, 'node-id')
+            ? { node_id: strFlag(parsed.flags, 'node-id') }
+            : {}),
+          ...(strFlag(parsed.flags, 'parent') ? { parent: strFlag(parsed.flags, 'parent') } : {}),
+          ...(strFlag(parsed.flags, 'tag') ? { tag: strFlag(parsed.flags, 'tag') } : {}),
+          ...(strFlag(parsed.flags, 'space') ? { space: strFlag(parsed.flags, 'space') } : {}),
+          ...(strFlag(parsed.flags, 'machine')
+            ? { machine: strFlag(parsed.flags, 'machine') }
+            : {}),
+          ...(strFlag(parsed.flags, 'workspace')
+            ? { workspace_path: strFlag(parsed.flags, 'workspace') }
+            : {}),
+          ...(strFlag(parsed.flags, 'client') ? { client: strFlag(parsed.flags, 'client') } : {}),
+          ...(strFlag(parsed.flags, 'model') ? { model: strFlag(parsed.flags, 'model') } : {}),
+          ...(strFlag(parsed.flags, 'effort') ? { effort: strFlag(parsed.flags, 'effort') } : {}),
+          ...(boolFlag(parsed.flags, 'fallback-bootstrap') ? { fallback_bootstrap: true } : {}),
+        };
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/archives/${encodeURIComponent(archiveId)}/restore`,
+          body,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const n = d.node as { id: string; missionId: string };
+          return `Restored archive ${archiveId} as node "${n.id}" in mission "${n.missionId}" (mode=${String(d.restoreMode)})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const archiveId = parsed.positionals[2];
+        if (!archiveId) {
+          emitError(io, 'invalid_args', 'Usage: muho archive rm <archive_id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/archives/${encodeURIComponent(archiveId)}`,
+        );
+        emitOutput(io, jsonMode, data, () => `Deleted archive "${archiveId}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(io, 'invalid_args', `Unknown archive subcommand: ${sub}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
     if (cmd === 'models') {

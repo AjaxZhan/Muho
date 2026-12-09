@@ -11,7 +11,9 @@ import {
 import {
   type CardAcceptanceType,
   type CardComplexity,
+  type EffortLevel,
   type GlobalModelProfile,
+  type HarnessClient,
   type KnowledgeRef,
   type MissionFile,
   MissionFileSchema,
@@ -30,7 +32,7 @@ import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { evaluatePreToolUseCommand, syncRemoteFileIfChanged } from '../harnesses/codex-assets.ts';
-import { CodexAdapter, TerminalAdapter } from '../harnesses/index.ts';
+import { getHarnessAdapter, listHarnessMetadata } from '../harnesses/index.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { buildManagedLabels, reconcileMission } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
@@ -39,6 +41,7 @@ import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
 import { GLOBAL_AGENTS_MD, GLOBAL_MUHO_SKILL_MD, MissionStore } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
+import { SessionArchiveService } from '../storage/session-archive.ts';
 import { pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
@@ -114,14 +117,13 @@ export class MuhoDaemon {
   readonly modelCatalog: ModelCatalogService;
   readonly scheduler: KanbanSchedulerService;
   readonly recovery: RecoveryMonitorService;
+  readonly archives: SessionArchiveService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
   private readonly maxTreeDepth: number;
   private readonly webDistDir?: string;
   private readonly enableBackgroundLoops: boolean;
-  private readonly codexAdapter = new CodexAdapter();
-  private readonly terminalAdapter = new TerminalAdapter();
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
@@ -192,6 +194,34 @@ export class MuhoDaemon {
       kanban: this.kanban,
       delivery: this.delivery,
       subs: this.subs,
+    });
+    this.archives = new SessionArchiveService({
+      store: this.store,
+      hc: this.hc,
+      mirror: this.mirror,
+      delivery: this.delivery,
+    });
+    // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
+    this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
+      const prevNode = this.store.getNodeRow(missionId, nodeId);
+      const archived = await this.archives.archiveNode({
+        missionId,
+        nodeId,
+        title: `${card.id}: ${card.title}`,
+        summary: `Auto-archived after completing ephemeral Kanban card ${card.id}`,
+        tags: ['ephemeral', card.id],
+        kanbanCardId: card.id,
+        dropWorktree: true,
+        actorNode: 'system:scheduler',
+      });
+      if (prevNode?.hcAddress) {
+        this.terminalAddrToNode.delete(prevNode.hcAddress);
+      }
+      this.broadcastMissionEvent(missionId, {
+        type: 'node.archived',
+        nodeId,
+        archiveId: archived.archive_id,
+      });
     });
 
     this.app = this.buildHonoApp();
@@ -397,7 +427,7 @@ export class MuhoDaemon {
       developerInstructions: devInstructions,
     };
 
-    const adapter = ctx.node.agent?.client === 'codex' ? this.codexAdapter : this.terminalAdapter;
+    const adapter = getHarnessAdapter(ctx.node.agent?.client ?? 'terminal');
     const assets =
       ctx.node.hc.machine !== 'local'
         ? await adapter.prepareRemoteAssets(launchCtx, this.hc)
@@ -813,7 +843,15 @@ export class MuhoDaemon {
           );
         }
         const killTerminals = c.req.query('kill_terminals') !== 'false';
+        const archiveSessions = c.req.query('archive_sessions') !== 'false';
         const purgeFiles = c.req.query('purge_files') === 'true';
+
+        // ADR-0007 D8 + ADR-0008: archive active Agent sessions into durable global storage before deletion
+        const archivedBeforeDelete = archiveSessions
+          ? await this.archives.archiveMissionNodesBeforeDelete(id, {
+              keepTerminals: !killTerminals,
+            })
+          : [];
 
         const liveTerms = await this.hc
           .terminalList({ all: true, labels: { 'muho.mission': id } })
@@ -876,6 +914,7 @@ export class MuhoDaemon {
         return c.json({
           ok: result.deleted,
           deleted: id,
+          archivedSessions: archivedBeforeDelete.map((a) => a.archive_id),
           killedTerminals,
           detachedTerminals,
           trashPath: result.trashPath,
@@ -966,53 +1005,205 @@ export class MuhoDaemon {
       app.get(`${prefix}/harnesses`, async (c) => {
         const machines = await this.hc.machineList().catch(() => []);
         return c.json({
-          harnesses: [
-            {
-              client: 'codex',
-              resumeSyntax: 'codex --no-daemon ... resume <session_id>',
-              capabilities: this.codexAdapter.capabilities,
-              providerMode: 'native_inherited',
-            },
-            {
-              client: 'claude',
-              resumeSyntax: 'claude --resume <session_id>',
-              capabilities: {
-                emitsOsc7501: true,
-                supportsHooks: true,
-                supportsDeterministicSessionId: true,
-                supportsResume: true,
-                supportsDeveloperInstructions: false,
-              },
-              providerMode: 'native_inherited',
-            },
-            {
-              client: 'agy',
-              resumeSyntax: 'agy --conversation <session_id>',
-              capabilities: {
-                emitsOsc7501: true,
-                supportsHooks: false,
-                supportsDeterministicSessionId: false,
-                supportsResume: true,
-                supportsDeveloperInstructions: false,
-              },
-              providerMode: 'native_inherited',
-            },
-            {
-              client: 'pi',
-              resumeSyntax: 'pi --session <session_id>',
-              capabilities: {
-                emitsOsc7501: false,
-                supportsHooks: false,
-                supportsDeterministicSessionId: false,
-                supportsResume: true,
-                supportsDeveloperInstructions: false,
-              },
-              providerMode: 'native_inherited',
-            },
-          ],
+          harnesses: listHarnessMetadata(),
           machines,
           muhoHome: this.muhoHome,
         });
+      });
+
+      // ADR-0008: Session-Centric Archiving & Cross-Harness Restore endpoints
+      app.post(`${prefix}/missions/:id/nodes/:nid/archive`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          title?: string;
+          summary?: string;
+          tags?: string[];
+          drop_worktree?: boolean;
+          kanban_card_id?: string | null;
+        };
+        try {
+          const prevNode = this.store.getNodeRow(id, nid);
+          const archive = await this.archives.archiveNode({
+            missionId: id,
+            nodeId: nid,
+            title: body.title,
+            summary: body.summary,
+            tags: body.tags,
+            kanbanCardId: body.kanban_card_id,
+            dropWorktree: body.drop_worktree,
+            actorNode: 'user:web',
+          });
+          if (prevNode?.hcAddress) {
+            this.terminalAddrToNode.delete(prevNode.hcAddress);
+          }
+          this.broadcastMissionEvent(id, {
+            type: 'node.archived',
+            nodeId: nid,
+            archiveId: archive.archive_id,
+          });
+          return c.json({ ok: true, archive }, 201);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes('not found') ? 404 : 400;
+          return c.json(
+            { error: { kind: status === 404 ? 'not_found' : 'invalid_params', message: msg } },
+            status,
+          );
+        }
+      });
+
+      app.get(`${prefix}/archives`, (c) => {
+        const mission = c.req.query('mission') || undefined;
+        const q = c.req.query('q') || undefined;
+        const client = (c.req.query('client') as HarnessClient | undefined) || undefined;
+        const tag = c.req.query('tag') || undefined;
+        return c.json({
+          archives: this.archives.listArchives({ missionId: mission, q, client, tag }),
+        });
+      });
+
+      app.get(`${prefix}/archives/:archiveId`, (c) => {
+        const archiveId = c.req.param('archiveId');
+        const archive = this.archives.getArchive(archiveId);
+        if (!archive) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Archived session "${archiveId}" not found` } },
+            404,
+          );
+        }
+        const tail = Number.parseInt(c.req.query('tail') ?? '20', 10) || 20;
+        const turns = this.archives.readArchiveTranscript(archiveId, tail);
+        return c.json({ archive, turns });
+      });
+
+      app.post(`${prefix}/archives/:archiveId/restore`, async (c) => {
+        const archiveId = c.req.param('archiveId');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          mission_id?: string;
+          node_id?: string;
+          parent?: string | null;
+          tag?: string;
+          space?: string;
+          machine?: string;
+          workspace_path?: string;
+          client?: HarnessClient;
+          model?: string;
+          effort?: EffortLevel;
+          fallback_bootstrap?: boolean;
+        };
+        try {
+          const plan = this.archives.planRestore(archiveId, {
+            targetMissionId: body.mission_id,
+            nodeId: body.node_id,
+            parent: body.parent,
+            tag: body.tag,
+            space: body.space,
+            machine: body.machine,
+            workspacePath: body.workspace_path,
+            client: body.client,
+            model: body.model,
+            effort: body.effort,
+            fallbackBootstrap: body.fallback_bootstrap,
+            actorNode: 'user:web',
+          });
+
+          this.store.addNodeToMission(plan.targetMissionId, plan.node);
+          let launchedArgv: string[] = [];
+          const herdrSpaceByName = await this.getHerdrSpaceMap();
+          const rec = await reconcileMission({
+            missionId: plan.targetMissionId,
+            desiredNodes: this.store.readMissionYaml(plan.targetMissionId).nodes,
+            hc: this.hc,
+            effectiveWorkspaces: {
+              [plan.node.id]:
+                plan.node.hc.machine === 'local'
+                  ? this.resolveLocalWorkspacePath(plan.node.workspace.path)
+                  : plan.node.workspace.path,
+            },
+            herdrSpaceByName,
+            resolveLaunch: async (ctx) => {
+              if (
+                ctx.node.id === plan.node.id &&
+                plan.restoreMode === 'native' &&
+                plan.resumeSessionArg
+              ) {
+                const spec = await this.buildLaunchForNode({
+                  ...ctx,
+                  action: 'resume',
+                  node: {
+                    ...ctx.node,
+                    agent: ctx.node.agent
+                      ? { ...ctx.node.agent, session_id: plan.resumeSessionArg }
+                      : null,
+                  },
+                });
+                launchedArgv = spec.argv ?? [];
+                return spec;
+              }
+              const spec = await this.buildLaunchForNode(ctx);
+              if (ctx.node.id === plan.node.id) {
+                launchedArgv = spec.argv ?? [];
+              }
+              return spec;
+            },
+          });
+
+          const spawned = rec.applied.find((a) => a.nodeId === plan.node.id);
+          if (spawned) {
+            this.store.patchNodeRuntime(plan.targetMissionId, plan.node.id, {
+              address: spawned.hcAddress,
+              effectiveWorkspacePath: spawned.effectiveWorkspacePath,
+              reconcileState: 'synced',
+            });
+            this.terminalAddrToNode.set(spawned.hcAddress, {
+              missionId: plan.targetMissionId,
+              nodeId: plan.node.id,
+            });
+          }
+
+          this.archives.finalizeRestore({
+            plan,
+            hcAddress: spawned?.hcAddress ?? null,
+            actorNode: 'user:web',
+          });
+          this.broadcastMissionEvent(plan.targetMissionId, {
+            type: 'archive.restored',
+            archiveId: plan.archive.archive_id,
+            nodeId: plan.node.id,
+            restoreMode: plan.restoreMode,
+          });
+          return c.json(
+            {
+              ok: true,
+              node: this.store.getNodeRow(plan.targetMissionId, plan.node.id),
+              archive: plan.archive,
+              restoreMode: plan.restoreMode,
+              fallbackReason: plan.fallbackReason,
+              launchedArgv,
+            },
+            201,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes('not found') ? 404 : 400;
+          return c.json(
+            { error: { kind: status === 404 ? 'not_found' : 'invalid_params', message: msg } },
+            status,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/archives/:archiveId`, (c) => {
+        const archiveId = c.req.param('archiveId');
+        const deleted = this.archives.deleteArchive(archiveId);
+        if (!deleted) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Archived session "${archiveId}" not found` } },
+            404,
+          );
+        }
+        return c.json({ ok: true, deleted: archiveId });
       });
 
       // Mission Scheduler & Recovery Control Endpoints (ADR-0007 D1/D3/D5)
@@ -2720,6 +2911,72 @@ export class MuhoDaemon {
       await this.mirror.syncNodeSession(missionId, body.target).catch(() => null);
       const res = this.mirror.readSessionTurns(missionId, body.target, body.tail ?? 10);
       return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
+    });
+
+    app.post('/api/agent/node/archive', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json()) as {
+        target_node_id?: string;
+        title?: string;
+        summary?: string;
+        tags?: string[];
+        drop_worktree?: boolean;
+      };
+      const targetId = body.target_node_id?.trim() || nodeId;
+      const targetRow = this.store.getNodeRow(missionId, targetId);
+      if (!targetRow) {
+        return c.json(
+          { error: { kind: 'not_found', message: `Node "${targetId}" not found` } },
+          404,
+        );
+      }
+      // Security: a managed node can only archive itself or its direct children (or any node if it is dispatcher)
+      const callerRow = this.store.getNodeRow(missionId, nodeId);
+      const isDispatcher = callerRow?.nodeRole === 'dispatcher';
+      if (targetId !== nodeId && targetRow.parentId !== nodeId && !isDispatcher) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message: `Node "${nodeId}" may only archive itself or its direct child nodes`,
+            },
+          },
+          403,
+        );
+      }
+      try {
+        const archive = await this.archives.archiveNode({
+          missionId,
+          nodeId: targetId,
+          title: body.title,
+          summary: body.summary,
+          tags: body.tags,
+          dropWorktree: body.drop_worktree,
+          actorNode: nodeId,
+        });
+        if (targetRow.hcAddress) {
+          this.terminalAddrToNode.delete(targetRow.hcAddress);
+        }
+        this.broadcastMissionEvent(missionId, {
+          type: 'node.archived',
+          nodeId: targetId,
+          archiveId: archive.archive_id,
+        });
+        return c.json(
+          { ok: true, archive, _state: this.buildNodeStateFooter(missionId, nodeId) },
+          201,
+        );
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          400,
+        );
+      }
     });
 
     app.post('/api/agent/hook/:hookKind', async (c) => {
