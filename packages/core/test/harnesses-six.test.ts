@@ -158,11 +158,13 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
       'high',
       '--mode',
       'auto',
+      '--dangerously-skip-permissions',
       '--add-dir',
       '/tmp/muho-m-six',
     ]);
     const agyResume = new AgyAdapter().buildResumeArgv(agyCtx, 'conv-123', assets);
     expect(agyResume.argv.slice(0, 3)).toEqual(['agy', '--conversation', 'conv-123']);
+    expect(agyResume.argv).toContain('--dangerously-skip-permissions');
 
     // 4. Pi
     const piCtx = makeLaunchCtx('pi', { model: 'anthropic/claude-sonnet-4', effort: 'medium' });
@@ -197,8 +199,10 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     expect(JSON.parse(ocLaunch.env.OPENCODE_CONFIG_CONTENT)).toEqual({
       instructions: ['/home/u/.muho/runtime/opencode-m-six-node_opencode.md'],
     });
+    expect(JSON.parse(ocLaunch.env.OPENCODE_PERMISSION)).toEqual({ '*': 'allow' });
     const ocResume = new OpenCodeAdapter().buildResumeArgv(ocCtx, 'ses_oc_99', assets);
     expect(ocResume.argv.slice(0, 3)).toEqual(['opencode', '--session', 'ses_oc_99']);
+    expect(JSON.parse(ocResume.env.OPENCODE_PERMISSION)).toEqual({ '*': 'allow' });
 
     // 6. Kimi Code CLI (2.9+)
     const kimiCtx = makeLaunchCtx('kimi', {
@@ -230,6 +234,100 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
       'session_dee9dd30-7602-4f03-bb59-79a05605b49f',
     ]);
     expect(kimiResume.argv).not.toContain('--agent-file');
+  });
+
+  test('All 6 harnesses default to no-approval mode and respect explicit restrictive overrides', () => {
+    const assets = {
+      remoteBinDir: '/home/u/.muho/bin',
+      skillPath: '/home/u/.agents/skills/muho/SKILL.md',
+      instructionsFilePath: '/home/u/.muho/runtime/opencode-m-six-node_opencode.md',
+      extraPathDirs: ['/home/u/.kimi-code/bin'],
+    };
+
+    // Codex defaults to --yolo when sandbox & approval_policy are omitted
+    const codexDefault = new CodexAdapter().buildLaunchArgv(makeLaunchCtx('codex'), assets);
+    expect(codexDefault.argv).toContain('--yolo');
+    expect(codexDefault.argv).not.toContain('-s');
+    expect(codexDefault.argv).not.toContain('-a');
+    const codexResumeDefault = new CodexAdapter().buildResumeArgv(
+      makeLaunchCtx('codex'),
+      's1',
+      assets,
+    );
+    expect(codexResumeDefault.argv).toContain('--yolo');
+    const codexRestricted = new CodexAdapter().buildLaunchArgv(
+      makeLaunchCtx('codex', { extraConfig: { sandbox: 'read-only', approval_policy: 'on-request' } }),
+      assets,
+    );
+    expect(codexRestricted.argv).not.toContain('--yolo');
+    expect(codexRestricted.argv).toContain('-s');
+    expect(codexRestricted.argv).toContain('read-only');
+
+    // Claude defaults to --dangerously-skip-permissions unless permission_mode/approval_policy overrides it
+    const claudeDefault = new ClaudeAdapter().buildLaunchArgv(makeLaunchCtx('claude'), assets);
+    expect(claudeDefault.argv).toContain('--dangerously-skip-permissions');
+    expect(claudeDefault.argv).not.toContain('--permission-mode');
+    const claudeResumeDefault = new ClaudeAdapter().buildResumeArgv(
+      makeLaunchCtx('claude'),
+      'c1',
+      assets,
+    );
+    expect(claudeResumeDefault.argv).toContain('--dangerously-skip-permissions');
+    const claudeRestricted = new ClaudeAdapter().buildLaunchArgv(
+      makeLaunchCtx('claude', { extraConfig: { permission_mode: 'plan' } }),
+      assets,
+    );
+    expect(claudeRestricted.argv).not.toContain('--dangerously-skip-permissions');
+    expect(claudeRestricted.argv).toContain('--permission-mode');
+    expect(claudeRestricted.argv).toContain('plan');
+
+    // AGY defaults to --dangerously-skip-permissions unless mode=plan or restrictive approval_policy
+    const agyDefault = new AgyAdapter().buildLaunchArgv(makeLaunchCtx('agy'), assets);
+    expect(agyDefault.argv).toContain('--dangerously-skip-permissions');
+    const agyPlan = new AgyAdapter().buildLaunchArgv(
+      makeLaunchCtx('agy', { extraConfig: { mode: 'plan' } }),
+      assets,
+    );
+    expect(agyPlan.argv).toContain('--mode');
+    expect(agyPlan.argv).toContain('plan');
+    expect(agyPlan.argv).not.toContain('--dangerously-skip-permissions');
+
+    // Pi natively executes built-in tools without approval prompts and has no --yolo flag
+    const piDefault = new PiAdapter().buildLaunchArgv(makeLaunchCtx('pi'), assets);
+    expect(piDefault.argv).not.toContain('--yolo');
+    expect(piDefault.argv).not.toContain('--auto-approve');
+
+    // OpenCode defaults to OPENCODE_PERMISSION={"*":"allow"} unless explicitly restricted
+    const ocDefault = new OpenCodeAdapter().buildLaunchArgv(makeLaunchCtx('opencode'), assets);
+    expect(JSON.parse(ocDefault.env.OPENCODE_PERMISSION)).toEqual({ '*': 'allow' });
+    const ocRestricted = new OpenCodeAdapter().buildLaunchArgv(
+      makeLaunchCtx('opencode', { extraConfig: { approval_policy: 'ask' } }),
+      assets,
+    );
+    expect(ocRestricted.env.OPENCODE_PERMISSION).toBeUndefined();
+
+    // Kimi defaults to --auto (Never Ask mode); explicit yolo -> --yolo; explicit ask -> neither
+    const kimiDefault = new KimiAdapter().buildLaunchArgv(makeLaunchCtx('kimi'), assets);
+    expect(kimiDefault.argv).toContain('--auto');
+    expect(kimiDefault.argv).not.toContain('--yolo');
+    const kimiResumeDefault = new KimiAdapter().buildResumeArgv(
+      makeLaunchCtx('kimi'),
+      'k1',
+      assets,
+    );
+    expect(kimiResumeDefault.argv).toContain('--auto');
+    const kimiYolo = new KimiAdapter().buildLaunchArgv(
+      makeLaunchCtx('kimi', { extraConfig: { approval_policy: 'yolo' } }),
+      assets,
+    );
+    expect(kimiYolo.argv).toContain('--yolo');
+    expect(kimiYolo.argv).not.toContain('--auto');
+    const kimiAsk = new KimiAdapter().buildLaunchArgv(
+      makeLaunchCtx('kimi', { extraConfig: { approval_policy: 'ask' } }),
+      assets,
+    );
+    expect(kimiAsk.argv).not.toContain('--auto');
+    expect(kimiAsk.argv).not.toContain('--yolo');
   });
 
   test('Non-destructive token-gated hooks merge cleanly for Claude, AGY, and Kimi (and Kimi TOML validates with kimi doctor)', () => {

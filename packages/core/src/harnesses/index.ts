@@ -220,6 +220,7 @@ async function prepareCommonRemoteAssets(
 /**
  * Codex CLI 0.175.0 adapter (ADR-0004):
  * - Always passes `--no-daemon` (hc requirement)
+ * - Defaults to `--yolo` (no-approval mode) unless explicit `sandbox`/`approval_policy` is configured
  * - NEVER overrides CODEX_HOME (preserves auth, custom providers, trust & state_5.sqlite)
  * - Injects rules via `-c developer_instructions=...`
  * - Non-destructively merges token-gated hooks into `~/.codex/hooks.json`
@@ -256,8 +257,15 @@ export class CodexAdapter implements HarnessAdapter {
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('-c', `model=${tomlQuote(cfg.model)}`);
     if (cfg?.effort) flags.push('-c', `model_reasoning_effort=${tomlQuote(cfg.effort)}`);
-    if (cfg?.sandbox) flags.push('-s', cfg.sandbox);
-    if (cfg?.approval_policy) flags.push('-a', cfg.approval_policy);
+    const hasExplicitSandbox = typeof cfg?.sandbox === 'string' && cfg.sandbox.length > 0;
+    const hasExplicitApproval =
+      typeof cfg?.approval_policy === 'string' && cfg.approval_policy.length > 0;
+    if ((!hasExplicitSandbox && !hasExplicitApproval) || cfg?.approval_policy === 'yolo') {
+      flags.push('--yolo');
+    } else {
+      if (hasExplicitSandbox && cfg?.sandbox) flags.push('-s', cfg.sandbox);
+      if (hasExplicitApproval && cfg?.approval_policy) flags.push('-a', cfg.approval_policy);
+    }
     if (ctx.developerInstructions.trim()) {
       flags.push('-c', `developer_instructions=${tomlQuote(ctx.developerInstructions)}`);
     }
@@ -366,7 +374,8 @@ const CLAUDE_PERMISSION_MODES = new Set([
 
 /**
  * Claude Code CLI adapter (verified `2.1.326`):
- * - Launch: `claude [--model <m>] [--effort <level>] [--append-system-prompt <txt>] [--add-dir <dir>]`
+ * - Launch: `claude --dangerously-skip-permissions [--model <m>] [--effort <level>] [--append-system-prompt <txt>] [--add-dir <dir>]`
+ * - Defaults to `--dangerously-skip-permissions` unless an explicit `permission_mode`/`approval_policy` is configured
  * - Resume: `claude --resume <session_id> ...`
  * - Syncs global skill to `~/.claude/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
  * - Non-destructively merges token-gated hooks into `~/.claude/settings.json`
@@ -409,7 +418,9 @@ export class ClaudeAdapter implements HarnessAdapter {
         : typeof cfg?.approval_policy === 'string'
           ? cfg.approval_policy
           : undefined;
-    if (permMode && CLAUDE_PERMISSION_MODES.has(permMode)) {
+    if (!permMode || permMode === 'bypassPermissions' || permMode === 'yolo') {
+      flags.push('--dangerously-skip-permissions');
+    } else if (CLAUDE_PERMISSION_MODES.has(permMode)) {
       flags.push('--permission-mode', permMode);
     }
     if (ctx.developerInstructions.trim()) {
@@ -498,7 +509,8 @@ const AGY_EXECUTION_MODES = new Set(['accept-edits', 'auto', 'plan']);
 
 /**
  * Antigravity CLI (`agy`, verified `1.5.27`) adapter:
- * - Launch: `agy [--model <m>] [--effort <level>] [--add-dir <dir>]`
+ * - Launch: `agy --dangerously-skip-permissions [--model <m>] [--effort <level>] [--add-dir <dir>]`
+ * - Defaults to `--dangerously-skip-permissions` unless `mode: 'plan'` or an explicit ask/manual `approval_policy` is set
  * - Resume: `agy --conversation <conversation_id> ...` (alias `--resume` / `-r`)
  * - Syncs global skill to `~/.gemini/config/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
  * - Non-destructively merges token-gated protojson hooks under `"muho"` in `~/.gemini/config/hooks.json`
@@ -542,8 +554,18 @@ export class AgyAdapter implements HarnessAdapter {
     if (cfg?.model) flags.push('--model', cfg.model);
     if (cfg?.effort) flags.push('--effort', cfg.effort);
     const mode = typeof cfg?.mode === 'string' ? cfg.mode : undefined;
+    const approvalPolicy =
+      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
     if (mode && AGY_EXECUTION_MODES.has(mode)) {
       flags.push('--mode', mode);
+    }
+    if (
+      mode !== 'plan' &&
+      approvalPolicy !== 'on-request' &&
+      approvalPolicy !== 'ask' &&
+      approvalPolicy !== 'manual'
+    ) {
+      flags.push('--dangerously-skip-permissions');
     }
     const sockDir = sockDirOf(ctx.hubSock);
     if (sockDir) flags.push('--add-dir', sockDir);
@@ -635,6 +657,7 @@ export class AgyAdapter implements HarnessAdapter {
 /**
  * Pi (`pi-coding-agent`) CLI adapter:
  * - Launch: `pi [--model <m>] [--thinking <level>] [--append-system-prompt <txt>] [--skill <path>]`
+ * - No-approval behavior: Pi runs built-in tools (`read`, `write`, `edit`, `bash`) without approval prompts natively (no `--yolo` flag exists)
  * - Resume: `pi --session <session_id_or_path> ...`
  * - Syncs global skill to `~/.pi/agent/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
  * - Fallback session discovery scans `~/.pi/agent/sessions/--<encoded-cwd>--/*.jsonl`
@@ -750,6 +773,7 @@ export class PiAdapter implements HarnessAdapter {
  * OpenCode CLI (`opencode`) adapter:
  * - Launch: `opencode [--model <provider/model>] [--agent <name>]`
  * - Resume: `opencode --session <session_id> [--model <provider/model>] [--agent <name>]`
+ * - Defaults to no-approval mode via `OPENCODE_PERMISSION='{"*":"allow"}'` unless `approval_policy` is explicitly restrictive
  * - Injects developer instructions cleanly via `OPENCODE_CONFIG_CONTENT={"instructions":[...]}`
  *   pointing at a synced instruction file without polluting the business repository
  * - Syncs global skill to `~/.config/opencode/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
@@ -797,6 +821,16 @@ export class OpenCodeAdapter implements HarnessAdapter {
 
   private buildEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
     const env = buildMuhoEnv(ctx, assets);
+    const cfg = ctx.node.agent?.config;
+    const approvalPolicy =
+      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
+    if (
+      approvalPolicy !== 'on-request' &&
+      approvalPolicy !== 'ask' &&
+      approvalPolicy !== 'manual'
+    ) {
+      env.OPENCODE_PERMISSION = JSON.stringify({ '*': 'allow' });
+    }
     if (assets.instructionsFilePath) {
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
         instructions: [assets.instructionsFilePath],
@@ -872,10 +906,11 @@ export class OpenCodeAdapter implements HarnessAdapter {
 
 /**
  * Kimi Code CLI (`kimi`, verified `2.9.0` at `~/.kimi-code/bin/kimi`) adapter:
- * - Launch: `kimi [--model <alias>] [--add-dir <dir>] [--auto|--yolo]`
- *   (Note: `kimi 2.9.0` has no `--effort` flag, `--skills-dir` replaces auto-discovery so we do NOT pass it,
+ * - Launch: `kimi --auto [--model <alias>] [--add-dir <dir>]`
+ *   (Note: in `kimi 2.9.0`, `--auto` is Never Ask mode while `--yolo` is Ask When Needed;
+ *    `kimi` has no `--effort` flag, `--skills-dir` replaces auto-discovery so we do NOT pass it,
  *    and `--agent-file` cannot be combined with `--session`)
- * - Resume: `kimi --session <session_id> [--model <alias>] [--add-dir <dir>]`
+ * - Resume: `kimi --session <session_id> --auto [--model <alias>] [--add-dir <dir>]`
  * - Syncs global skill to `~/.kimi-code/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
  * - Non-destructively merges token-gated `[[hooks]]` (`SessionStart`, `PreToolUse`, `Stop`) into
  *   `~/.kimi-code/config.toml` (validates cleanly under `kimi doctor`)
@@ -914,10 +949,16 @@ export class KimiAdapter implements HarnessAdapter {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
-    if (cfg?.approval_policy === 'never' || cfg?.approval_policy === 'auto') {
-      flags.push('--auto');
-    } else if (cfg?.approval_policy === 'yolo') {
+    const approvalPolicy =
+      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
+    if (approvalPolicy === 'yolo') {
       flags.push('--yolo');
+    } else if (
+      approvalPolicy !== 'on-request' &&
+      approvalPolicy !== 'ask' &&
+      approvalPolicy !== 'manual'
+    ) {
+      flags.push('--auto');
     }
     const sockDir = sockDirOf(ctx.hubSock);
     if (sockDir) flags.push('--add-dir', sockDir);
@@ -1073,22 +1114,23 @@ export function listHarnessMetadata(): Array<{
   return [
     {
       client: 'codex',
-      launchSyntax: 'codex --no-daemon [-c model=...] [-c model_reasoning_effort=...]',
-      resumeSyntax: 'codex --no-daemon ... resume <session_id>',
+      launchSyntax: 'codex --no-daemon --yolo [-c model=...] [-c model_reasoning_effort=...]',
+      resumeSyntax: 'codex --no-daemon --yolo ... resume <session_id>',
       capabilities: ADAPTER_REGISTRY.codex.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'claude',
-      launchSyntax: 'claude [--model <model>] [--effort <level>] [--append-system-prompt ...]',
-      resumeSyntax: 'claude --resume <session_id>',
+      launchSyntax:
+        'claude --dangerously-skip-permissions [--model <model>] [--effort <level>] [--append-system-prompt ...]',
+      resumeSyntax: 'claude --resume <session_id> --dangerously-skip-permissions',
       capabilities: ADAPTER_REGISTRY.claude.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'agy',
-      launchSyntax: 'agy [--model <model>] [--effort <level>]',
-      resumeSyntax: 'agy --conversation <session_id>',
+      launchSyntax: 'agy --dangerously-skip-permissions [--model <model>] [--effort <level>]',
+      resumeSyntax: 'agy --conversation <session_id> --dangerously-skip-permissions',
       capabilities: ADAPTER_REGISTRY.agy.capabilities,
       providerMode: 'native_inherited',
     },
@@ -1101,15 +1143,16 @@ export function listHarnessMetadata(): Array<{
     },
     {
       client: 'opencode',
-      launchSyntax: 'opencode [--model <provider/model>] [--agent <name>]',
+      launchSyntax:
+        'OPENCODE_PERMISSION=\'{"*":"allow"}\' opencode [--model <provider/model>] [--agent <name>]',
       resumeSyntax: 'opencode --session <session_id>',
       capabilities: ADAPTER_REGISTRY.opencode.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'kimi',
-      launchSyntax: 'kimi [--model <alias>] [--add-dir <dir>]',
-      resumeSyntax: 'kimi --session <session_id>',
+      launchSyntax: 'kimi --auto [--model <alias>] [--add-dir <dir>]',
+      resumeSyntax: 'kimi --session <session_id> --auto',
       capabilities: ADAPTER_REGISTRY.kimi.capabilities,
       providerMode: 'native_inherited',
     },
