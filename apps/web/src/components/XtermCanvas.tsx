@@ -401,6 +401,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     disabled,
     readOnly,
     isTerminal: node.agent === null,
+    agentClient: node.agent?.client ?? null,
     liveMode: Boolean(liveWsUrl),
     onModeSync,
     onWsStatusChange,
@@ -413,6 +414,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     disabled,
     readOnly,
     isTerminal: node.agent === null,
+    agentClient: node.agent?.client ?? null,
     liveMode: Boolean(liveWsUrl),
     onModeSync,
     onWsStatusChange,
@@ -496,8 +498,48 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       webgl = null;
     }
 
-    // Native macOS terminal shortcuts: Cmd+K clear, Cmd+C copy when selected, Cmd+V native paste
+    const sendLiveBytes = (seq: string) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (serverObserveRef.current) {
+        serverObserveRef.current = false;
+        lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+        ws.send(
+          JSON.stringify({
+            type: 'takeover',
+            cols: term.cols,
+            rows: term.rows,
+          })
+        );
+        latestRef.current.onModeSync?.(false);
+      }
+      ws.send(UTF8_ENCODER.encode(seq));
+    };
+
+    // Native macOS terminal shortcuts (Cmd+K/C/V) + Shift+Enter multiline input for TUI harnesses
     term.attachCustomKeyEventHandler((ev) => {
+      // Shift+Enter: xterm.js ignores Shift on Enter and sends bare `\r` (submitting prompts).
+      // Emit Kitty CSI u (`\x1b[13;2u`) for modern TUI harnesses (Codex/Claude/Agy/Pi/OpenCode),
+      // and ESC+CR (`\x1b\r`) for Kimi (prompt_toolkit) & Pure Terminal shells (avoids literal `13;2u`).
+      if (
+        ev.key === 'Enter' &&
+        ev.shiftKey &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.metaKey &&
+        !ev.isComposing
+      ) {
+        const { disabled: isDis, liveMode, isTerminal, agentClient } = latestRef.current;
+        if (liveMode && !isDis) {
+          if (ev.type === 'keydown') {
+            ev.preventDefault();
+            const seq = isTerminal || agentClient === 'kimi' ? '\x1b\r' : '\x1b[13;2u';
+            sendLiveBytes(seq);
+          }
+          return false;
+        }
+      }
+
       if (ev.type !== 'keydown') return true;
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const key = ev.key.toLowerCase();
@@ -574,21 +616,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
       // Real live PTY mode: send raw binary UTF-8 bytes directly over WebSocket (zero JSON overhead)
       if (liveMode) {
-        const ws = wsRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
-        if (serverObserveRef.current) {
-          serverObserveRef.current = false;
-          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
-          ws.send(
-            JSON.stringify({
-              type: 'takeover',
-              cols: term.cols,
-              rows: term.rows,
-            })
-          );
-          latestRef.current.onModeSync?.(false);
-        }
-        ws.send(UTF8_ENCODER.encode(data));
+        sendLiveBytes(data);
         return;
       }
 

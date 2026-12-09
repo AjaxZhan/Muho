@@ -701,4 +701,136 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(newTerm.argv).not.toContain('--conversation');
     expect(newTerm.argv).not.toContain('claude-sess-old-999');
   });
+
+  test('edge-triggered error observation and open inbox deduplication prevent duplicate recovery/inbox spam', async () => {
+    const home = makeTmpDir('muho-dedupe-');
+    const workDir = makeTmpDir('muho-dedupe-work-');
+
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome: home,
+      hc,
+      port: 0,
+      enableBackgroundLoops: false,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'dedupe-m', name: 'Dedupe Test', background: 'Test error dedupe' },
+        recovery: { auto_resume: true, max_attempts: 3 },
+        nodes: [
+          {
+            id: 'dispatcher',
+            description: 'Dispatcher',
+            parent: null,
+            node_role: 'dispatcher',
+            hc: { machine: 'local', space: 'dedupe-m', tag: 'dispatcher', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 'codex-sess-123', role: 'dispatcher' },
+          },
+        ],
+      }),
+    );
+
+    // 1) Repeated error events while staying in error -> only 1 node.interrupted & 1 open inbox item
+    const obs1 = daemon.recovery.observeNodeTransition({
+      missionId: 'dedupe-m',
+      nodeId: 'dispatcher',
+      previousStatus: 'working',
+      status: { state: 'error', msg: 'unexpected status 502 Bad Gateway' },
+    });
+    const obs2 = daemon.recovery.observeNodeTransition({
+      missionId: 'dedupe-m',
+      nodeId: 'dispatcher',
+      previousStatus: 'error',
+      status: { state: 'error', msg: 'unexpected status 502 Bad Gateway' },
+    });
+    expect(obs1.tagged).toBe(true);
+    expect(obs2.tagged).toBe(false);
+
+    const sub1 = await daemon.subs.handleNodeTransition({
+      missionId: 'dedupe-m',
+      nodeId: 'dispatcher',
+      state: 'live',
+      status: { state: 'error', msg: 'unexpected status 502 Bad Gateway' },
+      previousStatus: 'working',
+      previousState: 'live',
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    const sub2 = await daemon.subs.handleNodeTransition({
+      missionId: 'dedupe-m',
+      nodeId: 'dispatcher',
+      state: 'live',
+      status: { state: 'error', msg: 'unexpected status 502 Bad Gateway' },
+      previousStatus: 'error',
+      previousState: 'live',
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    // Even if status flickers working -> error again while previous open error inbox is unresolved, dedupe open inbox!
+    const sub3 = await daemon.subs.handleNodeTransition({
+      missionId: 'dedupe-m',
+      nodeId: 'dispatcher',
+      state: 'live',
+      status: { state: 'error', msg: 'unexpected status 502 Bad Gateway (retry)' },
+      previousStatus: 'working',
+      previousState: 'live',
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    expect(sub1.createdInboxIds).toHaveLength(1);
+    expect(sub2.createdInboxIds).toHaveLength(0);
+    expect(sub3.createdInboxIds).toHaveLength(0);
+    expect(daemon.subs.listInbox('dedupe-m')).toHaveLength(1);
+    const interruptedEvents = daemon.store
+      .listEvents('dedupe-m')
+      .filter((e) => e.kind === 'node.interrupted');
+    expect(interruptedEvents).toHaveLength(1);
+
+    // 2) Live restart via /resume endpoint preserves session_id when fresh=false and clears when fresh=true
+    const resResume = await fetch(`${info.url}/api/ui/missions/dedupe-m/nodes/dispatcher/resume`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fresh: false }),
+    });
+    expect(resResume.status).toBe(200);
+    const resumeJson = (await resResume.json()) as {
+      ok: boolean;
+      address: string;
+      session_id: string | null;
+      action: string;
+    };
+    expect(resumeJson.ok).toBe(true);
+    expect(resumeJson.action).toBe('resume');
+    expect(resumeJson.session_id).toBe('codex-sess-123');
+    const resumedTerm = await hc.terminalGet(resumeJson.address);
+    expect(resumedTerm.argv).toContain('resume');
+    expect(resumedTerm.argv).toContain('codex-sess-123');
+
+    const resFresh = await fetch(`${info.url}/api/ui/missions/dedupe-m/nodes/dispatcher/resume`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fresh: true }),
+    });
+    expect(resFresh.status).toBe(200);
+    const freshJson = (await resFresh.json()) as {
+      ok: boolean;
+      address: string;
+      session_id: string | null;
+      action: string;
+    };
+    expect(freshJson.action).toBe('spawn');
+    expect(freshJson.session_id).toBeNull();
+    // Previous live PTY was terminated
+    expect((await hc.terminalGet(resumeJson.address)).state).toBe('finished');
+    expect((await hc.terminalGet(freshJson.address)).state).toBe('live');
+  });
 });

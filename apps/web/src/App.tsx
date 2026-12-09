@@ -1655,29 +1655,63 @@ export const App: React.FC = () => {
     });
   };
 
+  const [restartingNodeIds, setRestartingNodeIds] = useState<Set<string>>(() => new Set());
+
+  // Restart / Resume managed node (live or disconnected)
+  const handleRestartNode = (nodeId: string, options?: { fresh?: boolean }) => {
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    if (!daemonConnected) {
+      handleToggleWindowClose(nodeId);
+      return;
+    }
+    setRestartingNodeIds((prev) => {
+      const next = new Set(prev);
+      next.add(nodeId);
+      return next;
+    });
+    void (async () => {
+      try {
+        const res = await daemonApi.resumeNode(missionId, nodeId, options);
+        await refreshActiveMissionFromDaemon(missionId);
+        const resumed = res.action === 'resume' && Boolean(res.session_id);
+        pushToast({
+          tone: 'success',
+          title: node.agent
+            ? options?.fresh
+              ? `节点 ${nodeId} 已全新重启`
+              : resumed
+                ? `节点 ${nodeId} 已重启并恢复会话`
+                : `节点 ${nodeId} 已重启`
+            : `终端 ${nodeId} 已重启`,
+          description: resumed
+            ? `会话: ${res.session_id} · 新 hc 地址: ${res.address}`
+            : `新 hc 地址: ${res.address}`,
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `重启节点 ${nodeId} 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setRestartingNodeIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nodeId);
+          return next;
+        });
+      }
+    })();
+  };
+
   // Close window or --resume (per-node reconcileState!)
   const handleToggleWindowClose = (nodeId: string) => {
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
     if (daemonConnected) {
-      void (async () => {
-        try {
-          const res = await daemonApi.resumeNode(missionId, nodeId);
-          await refreshActiveMissionFromDaemon(missionId);
-          pushToast({
-            tone: 'success',
-            title: `节点 ${nodeId} 已恢复`,
-            description: `新 hc 地址: ${res.address}`,
-          });
-        } catch (err) {
-          pushToast({
-            tone: 'warning',
-            title: `恢复节点 ${nodeId} 失败`,
-            description: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
+      handleRestartNode(nodeId, { fresh: false });
       return;
     }
     const t = nowTimeStr();
@@ -2848,6 +2882,8 @@ export const App: React.FC = () => {
                   onEditNode={(nid) => setEditTargetNodeId(nid)}
                   onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
+                  onRestartNode={handleRestartNode}
+                  restartingNodeIds={restartingNodeIds}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
                 />

@@ -22,6 +22,8 @@ export interface AskHumanInput {
   summary?: string;
   question?: string;
   options?: string[];
+  /** When true, reuse/update an existing open inbox item for the same (missionId, nodeId, kind). */
+  dedupeOpen?: boolean;
 }
 
 export interface InboxItemRecord {
@@ -79,9 +81,43 @@ export class SubscriptionAndInboxService {
 
   /** Creates a Priority Inbox item (from `muho ask-human`, blocked dialog, machine_offline, etc.). */
   createInboxItem(input: AskHumanInput): InboxItemRecord {
+    const kind = input.kind ?? 'need_human';
+    if (input.dedupeOpen && input.nodeId) {
+      const existing = this.store.db
+        .select()
+        .from(schema.inboxItems)
+        .where(
+          and(
+            eq(schema.inboxItems.missionId, input.missionId),
+            eq(schema.inboxItems.nodeId, input.nodeId),
+            eq(schema.inboxItems.kind, kind),
+            eq(schema.inboxItems.status, 'open'),
+          ),
+        )
+        .orderBy(desc(schema.inboxItems.createdAt))
+        .get();
+      if (existing) {
+        const nextSummary = input.summary ?? existing.summary;
+        const nextTitle = input.title || existing.title;
+        if (nextSummary !== existing.summary || nextTitle !== existing.title) {
+          this.store.db
+            .update(schema.inboxItems)
+            .set({ title: nextTitle, summary: nextSummary })
+            .where(eq(schema.inboxItems.id, existing.id))
+            .run();
+        }
+        const record = this.rowToInbox({
+          ...existing,
+          title: nextTitle,
+          summary: nextSummary,
+        });
+        this.onInboxChange?.(input.missionId, record);
+        return record;
+      }
+    }
+
     const id = `INB-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const now = Date.now();
-    const kind = input.kind ?? 'need_human';
     const row = {
       id,
       missionId: input.missionId,
@@ -281,6 +317,8 @@ export class SubscriptionAndInboxService {
     nodeId: string;
     state: 'live' | 'finished';
     status: HcTerminalStatus | null;
+    previousStatus?: string | null;
+    previousState?: 'live' | 'finished' | null;
     previousTurn: number;
     currentTurn: number;
     turnStartedAtMs?: number;
@@ -291,7 +329,7 @@ export class SubscriptionAndInboxService {
     const createdInboxIds: string[] = [];
     let remindedChild = false;
 
-    const triggerKind: SubscriptionEventKind | null =
+    const rawTriggerKind: SubscriptionEventKind | null =
       input.state === 'finished'
         ? 'finished'
         : input.status?.state === 'blocked'
@@ -299,6 +337,13 @@ export class SubscriptionAndInboxService {
           : input.status?.state === 'error'
             ? 'error'
             : null;
+
+    // Edge-triggered: ignore repeated events while the node stays in the same alert state
+    const isRepeatState =
+      (rawTriggerKind === 'finished' && input.previousState === 'finished') ||
+      (rawTriggerKind === 'blocked' && input.previousStatus === 'blocked') ||
+      (rawTriggerKind === 'error' && input.previousStatus === 'error');
+    const triggerKind = isRepeatState ? null : rawTriggerKind;
 
     if (triggerKind) {
       const matchingSubs = subs.filter((s) => s.events.includes(triggerKind));
@@ -335,19 +380,37 @@ export class SubscriptionAndInboxService {
         });
         notifiedParents.push(nodeRow.parentId);
       } else {
-        // Root node (or missing parent) escalates straight to Priority Inbox
+        // Root node (or missing parent) escalates straight to Priority Inbox (deduplicated while open)
+        const inboxKind = triggerKind === 'blocked' ? 'blocked_dialog' : 'error';
+        const hadOpen = Boolean(
+          this.store.db
+            .select({ id: schema.inboxItems.id })
+            .from(schema.inboxItems)
+            .where(
+              and(
+                eq(schema.inboxItems.missionId, input.missionId),
+                eq(schema.inboxItems.nodeId, input.nodeId),
+                eq(schema.inboxItems.kind, inboxKind),
+                eq(schema.inboxItems.status, 'open'),
+              ),
+            )
+            .get(),
+        );
         const item = this.createInboxItem({
           missionId: input.missionId,
           nodeId: input.nodeId,
-          kind: triggerKind === 'blocked' ? 'blocked_dialog' : 'error',
+          kind: inboxKind,
           title:
             triggerKind === 'blocked'
               ? `Node "${input.nodeId}" blocked (${input.status?.kind ?? 'prompt'})`
               : `Node "${input.nodeId}" ${triggerKind}`,
           summary: input.status?.msg ?? `Node "${input.nodeId}" transitioned to ${triggerKind}`,
           question: 'Please inspect the terminal or provide guidance to unblock this node.',
+          dedupeOpen: true,
         });
-        createdInboxIds.push(item.id);
+        if (!hadOpen) {
+          createdInboxIds.push(item.id);
+        }
       }
       return { notifiedParents, createdInboxIds, remindedChild };
     }

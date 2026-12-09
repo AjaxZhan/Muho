@@ -410,7 +410,11 @@ function formatAuditSummary(
     case 'node.removed':
       return `删除节点 ${target}${payload.killTerminal ? '（已终止终端）' : ''}`.trim();
     case 'node.resumed':
-      return `恢复节点 ${target}${payload.address ? ` (${String(payload.address)})` : ''}`.trim();
+      return `${payload.action === 'spawn' ? '重启节点' : '恢复节点'} ${target}${payload.address ? ` (${String(payload.address)})` : ''}`.trim();
+    case 'node.interrupted':
+      return `检测到节点 ${target} 瞬态中断（已标记待恢复）`.trim();
+    case 'recovery.auto_resume_triggered':
+      return `断网/休眠恢复已触发（${String(payload.trigger ?? 'recovery')}）`;
     default:
       return `${kind}${cardId ? ` (${cardId})` : ''}${title ? `: ${title}` : ''}`;
   }
@@ -833,10 +837,19 @@ export const daemonApi = {
     });
   },
 
-  resumeNode(missionId: string, nodeId: string): Promise<{ ok: boolean; address: string }> {
+  resumeNode(
+    missionId: string,
+    nodeId: string,
+    options?: { fresh?: boolean },
+  ): Promise<{
+    ok: boolean;
+    address: string;
+    session_id?: string | null;
+    action?: 'spawn' | 'resume';
+  }> {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/resume`,
-      { method: 'POST', body: '{}' },
+      { method: 'POST', body: JSON.stringify({ fresh: Boolean(options?.fresh) }) },
     );
   },
 

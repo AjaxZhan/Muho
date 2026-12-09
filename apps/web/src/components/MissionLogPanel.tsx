@@ -244,6 +244,8 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
     // 2. Activity timeline & communication events
     for (const ev of mission.auditEvents) {
       if (ev.deliveryType === 'kanban') continue;
+      // Internal transient-interrupt tag belongs in full Audit tab, not the live activity bubble stream
+      if (ev.hcTrace?.action === 'node.interrupted') continue;
 
       const { kind, isComm } = classifyEvent(ev);
       const isMeta =

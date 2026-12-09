@@ -152,6 +152,8 @@ export class MuhoDaemon {
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
   private readonly terminalAddrToOperator = new Map<string, string>();
+  /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
+  private readonly hcEventLocks = new Map<string, Promise<void>>();
   /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
   private activeDisplayFacts: HcDisplayFacts = {
     fg: '#1f2328',
@@ -642,9 +644,48 @@ export class MuhoDaemon {
       this.terminalAddrToNode.delete(nodeRow.hcAddress);
     }
 
-    const effectiveSessionId = options?.forceFresh
+    const rawEffectiveWorkspace = nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path;
+    let effectiveSessionId = options?.forceFresh
       ? null
       : (nodeCfg.agent?.session_id ?? nodeRow.sessionId ?? null);
+
+    // Fallback session discovery (e.g. Codex state_db / Claude jsonl) when hook hasn't bound session_id yet
+    if (!options?.forceFresh && nodeCfg.agent && !effectiveSessionId) {
+      const adapter = getHarnessAdapter(nodeCfg.agent.client);
+      if (adapter.capabilities.supportsResume) {
+        const resolvedCwd =
+          nodeCfg.hc.machine === 'local'
+            ? this.resolveLocalWorkspacePath(rawEffectiveWorkspace)
+            : rawEffectiveWorkspace;
+        const discovered = await adapter
+          .discoverSessionFallback(
+            {
+              missionId,
+              node: nodeCfg,
+              effectiveWorkspacePath: resolvedCwd,
+              nodeToken: '',
+              developerInstructions: '',
+            },
+            this.hc,
+          )
+          .catch(() => null);
+        if (discovered?.sessionId) {
+          effectiveSessionId = discovered.sessionId;
+          if (discovered.logPath) {
+            this.mirror.bindSession({
+              missionId,
+              nodeId,
+              machine: nodeCfg.hc.machine,
+              sessionId: discovered.sessionId,
+              remotePath: discovered.logPath,
+            });
+          } else {
+            this.store.patchNodeRuntime(missionId, nodeId, { sessionId: discovered.sessionId });
+          }
+        }
+      }
+    }
+
     const effectiveNodeCfg: NodeConfig =
       nodeCfg.agent && effectiveSessionId !== nodeCfg.agent.session_id
         ? {
@@ -662,7 +703,7 @@ export class MuhoDaemon {
       missionId,
       node: effectiveNodeCfg,
       action,
-      effectiveWorkspacePath: nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path,
+      effectiveWorkspacePath: rawEffectiveWorkspace,
     });
     const parentRow = nodeCfg.parent ? this.store.getNodeRow(missionId, nodeCfg.parent) : null;
     const herdrSpaceByName = await this.getHerdrSpaceMap();
@@ -4615,6 +4656,33 @@ export class MuhoDaemon {
     const addr = typeof ev.terminal === 'string' ? ev.terminal : ev.terminal?.address;
     if (!addr) return;
 
+    const prev = this.hcEventLocks.get(addr) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.hcEventLocks.set(addr, tail);
+    await prev;
+    try {
+      await this.handleHcEventUnlocked(addr, ev);
+    } finally {
+      release();
+      if (this.hcEventLocks.get(addr) === tail) {
+        this.hcEventLocks.delete(addr);
+      }
+    }
+  }
+
+  private async handleHcEventUnlocked(
+    addr: string,
+    ev: {
+      type?: string;
+      terminal?: string | HcTerminal;
+      data?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+
     // Fast path for `status` events: use payload directly without extra hc.terminalGet RPC round-trip
     if (ev.type === 'status' && ev.data && 'status' in ev.data) {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
@@ -4671,6 +4739,8 @@ export class MuhoDaemon {
               nodeId: cached.nodeId,
               state: 'live',
               status: statusObj,
+              previousStatus: prevNode.hcStatus,
+              previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
               previousTurn: prevNode.lastTurn,
               currentTurn: prevNode.lastTurn,
             })
@@ -4773,6 +4843,8 @@ export class MuhoDaemon {
         nodeId,
         state: term.state,
         status: term.status,
+        previousStatus: prevNode.hcStatus,
+        previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
         previousTurn: prevTurn,
         currentTurn: term.turn,
       })

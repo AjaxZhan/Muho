@@ -124,6 +124,10 @@ export class RecoveryMonitorService {
     const nextState = input.status?.state ?? null;
 
     if (nextState === 'error') {
+      // Edge-triggered: never re-tag or duplicate `node.interrupted` while already in error / tagged
+      if (input.previousStatus === 'error' || nodeRow.interruptReason === 'network_or_sleep') {
+        return { tagged: false, cleared: false };
+      }
       const transient =
         RecoveryMonitorService.isTransientNetworkError(input.status?.msg, input.screenTail) ||
         this.isWithinWakeWindow(now);
@@ -152,7 +156,8 @@ export class RecoveryMonitorService {
     if (
       (nextState === 'idle' || nextState === 'done') &&
       input.previousStatus === 'working' &&
-      this.isWithinWakeWindow(now)
+      this.isWithinWakeWindow(now) &&
+      nodeRow.interruptReason !== 'network_or_sleep'
     ) {
       const hasRunningCard =
         this.kanban.listCards(input.missionId, { status: 'running', assignee: input.nodeId })
@@ -282,6 +287,7 @@ export class RecoveryMonitorService {
           title: `Node "${n.id}" exceeded auto-resume limit (${recovery.max_attempts})`,
           summary: `Interrupted by network/sleep (${trigger}) and failed to recover after ${recovery.max_attempts} automatic resume attempts.`,
           question: 'Please inspect the terminal and manually resume or intervene.',
+          dedupeOpen: true,
         });
         escalatedNodes.push(n.id);
         continue;

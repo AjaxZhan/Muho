@@ -41,6 +41,8 @@ interface NodeTerminalPanelProps {
   onOpenSpawnModal: () => void;
   onEditNode?: () => void;
   onToggleWindowClose: () => void;
+  onRestartNode?: (options?: { fresh?: boolean }) => void;
+  restarting?: boolean;
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
   onJumpToDiff: () => void;
@@ -96,6 +98,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onOpenSpawnModal,
   onEditNode,
   onToggleWindowClose,
+  onRestartNode,
+  restarting = false,
   onDeleteNode,
   onOpenSessionMirror,
   onJumpToDiff,
@@ -287,10 +291,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             {isDisconnected && !isOffline && (
               <button
                 onClick={onToggleWindowClose}
-                className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                disabled={restarting}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
               >
-                <RotateCcw className="h-3 w-3" />
-                {node.agent ? (hasRealSession ? '恢复会话' : '重新启动') : '重建 PTY'}
+                <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
+                {restarting
+                  ? '重启中…'
+                  : node.agent
+                    ? hasRealSession
+                      ? '恢复会话'
+                      : '重新启动'
+                    : '重建 PTY'}
               </button>
             )}
 
@@ -370,7 +381,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
 
               {showMoreMenu && (
-                <div className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
                   <button
                     onClick={() => {
                       setShowMoreMenu(false);
@@ -405,7 +416,41 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       模拟完成回合 → done
                     </button>
                   )}
-                  {(isDisconnected || !liveMode) && (
+                  {liveMode && !isOffline && onRestartNode && (
+                    <>
+                      <button
+                        disabled={restarting}
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          onRestartNode({ fresh: false });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw
+                          className={`h-3.5 w-3.5 text-emerald-500 ${restarting ? 'animate-spin' : ''}`}
+                        />
+                        {restarting
+                          ? '重启中…'
+                          : node.agent
+                            ? '重启 Harness（恢复会话）'
+                            : '重启终端 (PTY)'}
+                      </button>
+                      {node.agent && (
+                        <button
+                          disabled={restarting}
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            onRestartNode({ fresh: true });
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                        >
+                          <PowerOff className="h-3.5 w-3.5 text-amber-500" />
+                          全新重启（新建会话）
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {(!liveMode || (!onRestartNode && isDisconnected)) && (
                     <button
                       onClick={() => {
                         setShowMoreMenu(false);
