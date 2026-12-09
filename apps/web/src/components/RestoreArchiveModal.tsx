@@ -25,7 +25,9 @@ const RESUME_HINT: Record<HarnessClient, string> = {
   codex: 'codex --no-daemon ... resume <id>',
   claude: 'claude --resume <id>',
   agy: 'agy --conversation <id>',
-  pi: 'pi --session <id>',
+  pi: 'pi --session <id_or_path>',
+  opencode: 'opencode --session <id>',
+  kimi: 'kimi --session <id>',
 };
 
 export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
@@ -206,6 +208,8 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
                 <option value="claude">claude</option>
                 <option value="agy">agy</option>
                 <option value="pi">pi</option>
+                <option value="opencode">opencode</option>
+                <option value="kimi">kimi</option>
               </select>
             </div>
             <div>

@@ -29,6 +29,8 @@ const HARNESS_OPTIONS: SelectOption[] = [
   { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
   { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
   { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
+  { value: 'opencode', label: 'OpenCode', dotClass: 'bg-emerald-500' },
+  { value: 'kimi', label: 'Kimi Code', dotClass: 'bg-rose-500' },
 ];
 
 function collectDescendants(rootId: string, nodes: MuhoNode[]): Set<string> {

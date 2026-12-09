@@ -15,7 +15,7 @@ export const ReconcileStateSchema = z.enum([
 ]);
 export type ReconcileState = z.infer<typeof ReconcileStateSchema>;
 
-export const HarnessClientSchema = z.enum(['codex', 'claude', 'agy', 'pi']);
+export const HarnessClientSchema = z.enum(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi']);
 export type HarnessClient = z.infer<typeof HarnessClientSchema>;
 
 export const EffortLevelSchema = z.enum(['low', 'medium', 'high']);

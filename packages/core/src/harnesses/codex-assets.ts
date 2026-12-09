@@ -189,7 +189,12 @@ fi`,
         command: `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${resolveBinSnippet}
-  [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook pre-tool-use
+  if [ -x "$MUHO_BIN" ]; then
+    "$MUHO_BIN" _hook pre-tool-use
+    rc=$?
+    [ "$rc" -eq 4 ] && exit 2
+    exit "$rc"
+  fi
 fi`,
       },
     ],
@@ -345,3 +350,5 @@ export async function discoverCodexSessionFromStateDb(options: {
   }
   return null;
 }
+
+export * from './harness-assets.ts';

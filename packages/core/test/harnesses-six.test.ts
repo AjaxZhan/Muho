@@ -1,0 +1,644 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { type HarnessClient, HarnessClientSchema, MissionFileSchema } from '@muho/shared';
+import {
+  AgyAdapter,
+  ClaudeAdapter,
+  CodexAdapter,
+  getHarnessAdapter,
+  KimiAdapter,
+  listHarnessMetadata,
+  MuhoDaemon,
+  mergeGatedAgyHooks,
+  mergeGatedClaudeHooks,
+  mergeGatedKimiHooks,
+  type NodeLaunchContext,
+  OpenCodeAdapter,
+  PiAdapter,
+} from '../src/index.ts';
+
+const tmpDirs: string[] = [];
+const daemons: MuhoDaemon[] = [];
+
+function makeTmpDir(prefix = 'muho-harness-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+function makeLaunchCtx(
+  client: HarnessClient,
+  overrides?: Partial<NodeLaunchContext> & {
+    model?: string;
+    effort?: 'low' | 'medium' | 'high';
+    extraConfig?: Record<string, unknown>;
+  },
+): NodeLaunchContext {
+  return {
+    missionId: 'm-six',
+    effectiveWorkspacePath: '/work/repo',
+    nodeToken: 'tok-node-123',
+    hubSock: '/tmp/muho-m-six/hub.sock',
+    developerInstructions: 'Follow Muho coordination protocol.',
+    ...overrides,
+    node: overrides?.node ?? {
+      id: `node_${client}`,
+      description: '',
+      parent: null,
+      hc: { machine: 'gpu1', space: 'm-six', tag: client, address: null },
+      workspace: { path: '/work/repo', isolation: 'none' },
+      agent: {
+        client,
+        session_id: null,
+        role: 'worker',
+        config: {
+          ...(overrides?.model ? { model: overrides.model } : {}),
+          ...(overrides?.effort ? { effort: overrides.effort } : {}),
+          ...(overrides?.extraConfig ?? {}),
+        },
+      },
+    },
+  };
+}
+
+afterEach(async () => {
+  while (daemons.length > 0) {
+    const d = daemons.pop();
+    if (d) await d.stop().catch(() => {});
+  }
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', () => {
+  test('HarnessClientSchema and listHarnessMetadata expose all 6 harnesses', () => {
+    const allClients: HarnessClient[] = ['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi'];
+    for (const c of allClients) {
+      expect(HarnessClientSchema.parse(c)).toBe(c);
+      expect(getHarnessAdapter(c).client).toBe(c);
+    }
+    const meta = listHarnessMetadata();
+    expect(meta.map((m) => m.client)).toEqual(allClients);
+    for (const m of meta) {
+      expect(m.capabilities.supportsResume).toBe(true);
+      expect(m.launchSyntax.length).toBeGreaterThan(0);
+      expect(m.resumeSyntax.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('Launch and Resume CLI argv match verified syntax for all 6 harnesses', () => {
+    const assets = {
+      remoteBinDir: '/home/u/.muho/bin',
+      skillPath: '/home/u/.agents/skills/muho/SKILL.md',
+      instructionsFilePath: '/home/u/.muho/runtime/opencode-m-six-node_opencode.md',
+      extraPathDirs: ['/home/u/.kimi-code/bin'],
+    };
+
+    // 1. Codex
+    const codexCtx = makeLaunchCtx('codex', {
+      model: 'gpt-5-codex',
+      effort: 'high',
+      extraConfig: { sandbox: 'workspace-write', approval_policy: 'on-request' },
+    });
+    const codexLaunch = new CodexAdapter().buildLaunchArgv(codexCtx, assets);
+    expect(codexLaunch.argv[0]).toBe('codex');
+    expect(codexLaunch.argv).toContain('--no-daemon');
+    expect(codexLaunch.argv).toContain('--dangerously-bypass-hook-trust');
+    expect(codexLaunch.argv).toContain('model="gpt-5-codex"');
+    expect(codexLaunch.argv).toContain('model_reasoning_effort="high"');
+    expect(codexLaunch.argv).toContain('-s');
+    expect(codexLaunch.argv).toContain('workspace-write');
+    expect(codexLaunch.argv).toContain('--add-dir');
+    expect(codexLaunch.argv).toContain('/tmp/muho-m-six');
+    expect(codexLaunch.env.CODEX_HOME).toBeUndefined();
+    const codexResume = new CodexAdapter().buildResumeArgv(codexCtx, 'codex-s1', assets);
+    expect(codexResume.argv.slice(-2)).toEqual(['resume', 'codex-s1']);
+
+    // 2. Claude Code
+    const claudeCtx = makeLaunchCtx('claude', {
+      model: 'claude-opus-4-6',
+      effort: 'high',
+      extraConfig: { permission_mode: 'acceptEdits' },
+    });
+    const claudeLaunch = new ClaudeAdapter().buildLaunchArgv(claudeCtx, assets);
+    expect(claudeLaunch.argv).toEqual([
+      'claude',
+      '--model',
+      'claude-opus-4-6',
+      '--effort',
+      'high',
+      '--permission-mode',
+      'acceptEdits',
+      '--append-system-prompt',
+      'Follow Muho coordination protocol.',
+      '--add-dir',
+      '/tmp/muho-m-six',
+    ]);
+    const claudeResume = new ClaudeAdapter().buildResumeArgv(claudeCtx, 'claude-s1', assets);
+    expect(claudeResume.argv.slice(0, 3)).toEqual(['claude', '--resume', 'claude-s1']);
+    expect(claudeResume.argv).toContain('--effort');
+
+    // 3. Antigravity (agy)
+    const agyCtx = makeLaunchCtx('agy', {
+      model: 'gemini-4-neon',
+      effort: 'high',
+      extraConfig: { mode: 'auto' },
+    });
+    const agyLaunch = new AgyAdapter().buildLaunchArgv(agyCtx, assets);
+    expect(agyLaunch.argv).toEqual([
+      'agy',
+      '--model',
+      'gemini-4-neon',
+      '--effort',
+      'high',
+      '--mode',
+      'auto',
+      '--add-dir',
+      '/tmp/muho-m-six',
+    ]);
+    const agyResume = new AgyAdapter().buildResumeArgv(agyCtx, 'conv-123', assets);
+    expect(agyResume.argv.slice(0, 3)).toEqual(['agy', '--conversation', 'conv-123']);
+
+    // 4. Pi
+    const piCtx = makeLaunchCtx('pi', { model: 'anthropic/claude-sonnet-4', effort: 'medium' });
+    const piLaunch = new PiAdapter().buildLaunchArgv(piCtx, assets);
+    expect(piLaunch.argv).toEqual([
+      'pi',
+      '--model',
+      'anthropic/claude-sonnet-4',
+      '--thinking',
+      'medium',
+      '--append-system-prompt',
+      'Follow Muho coordination protocol.',
+      '--skill',
+      '/home/u/.agents/skills/muho/SKILL.md',
+    ]);
+    const piResume = new PiAdapter().buildResumeArgv(piCtx, '/home/u/.pi/s1.jsonl', assets);
+    expect(piResume.argv.slice(0, 3)).toEqual(['pi', '--session', '/home/u/.pi/s1.jsonl']);
+
+    // 5. OpenCode
+    const ocCtx = makeLaunchCtx('opencode', {
+      model: 'anthropic/claude-sonnet-4-5',
+      extraConfig: { agent: 'build' },
+    });
+    const ocLaunch = new OpenCodeAdapter().buildLaunchArgv(ocCtx, assets);
+    expect(ocLaunch.argv).toEqual([
+      'opencode',
+      '--model',
+      'anthropic/claude-sonnet-4-5',
+      '--agent',
+      'build',
+    ]);
+    expect(JSON.parse(ocLaunch.env.OPENCODE_CONFIG_CONTENT)).toEqual({
+      instructions: ['/home/u/.muho/runtime/opencode-m-six-node_opencode.md'],
+    });
+    const ocResume = new OpenCodeAdapter().buildResumeArgv(ocCtx, 'ses_oc_99', assets);
+    expect(ocResume.argv.slice(0, 3)).toEqual(['opencode', '--session', 'ses_oc_99']);
+
+    // 6. Kimi Code CLI (2.9+)
+    const kimiCtx = makeLaunchCtx('kimi', {
+      model: 'kimi-code/k3',
+      effort: 'high', // MUST NOT be passed as --effort (unsupported by kimi CLI)
+      extraConfig: { approval_policy: 'auto' },
+    });
+    const kimiLaunch = new KimiAdapter().buildLaunchArgv(kimiCtx, assets);
+    expect(kimiLaunch.argv).toEqual([
+      'kimi',
+      '--model',
+      'kimi-code/k3',
+      '--auto',
+      '--add-dir',
+      '/tmp/muho-m-six',
+    ]);
+    expect(kimiLaunch.argv).not.toContain('--effort');
+    expect(kimiLaunch.argv).not.toContain('--skills-dir');
+    expect(kimiLaunch.env.PATH).toContain('/home/u/.kimi-code/bin');
+
+    const kimiResume = new KimiAdapter().buildResumeArgv(
+      kimiCtx,
+      'session_dee9dd30-7602-4f03-bb59-79a05605b49f',
+      assets,
+    );
+    expect(kimiResume.argv.slice(0, 3)).toEqual([
+      'kimi',
+      '--session',
+      'session_dee9dd30-7602-4f03-bb59-79a05605b49f',
+    ]);
+    expect(kimiResume.argv).not.toContain('--agent-file');
+  });
+
+  test('Non-destructive token-gated hooks merge cleanly for Claude, AGY, and Kimi (and Kimi TOML validates with kimi doctor)', () => {
+    // Claude settings.json merge preserves existing settings and third-party hooks
+    const claudeInput = JSON.stringify({
+      model: 'opus',
+      hooks: {
+        PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'echo user-lint' }] }],
+      },
+    });
+    const claudeMerged = mergeGatedClaudeHooks(claudeInput);
+    expect(claudeMerged.model).toBe('opus');
+    expect(claudeMerged.hooks?.PreToolUse).toHaveLength(2);
+    expect(claudeMerged.hooks?.PreToolUse?.[0].hooks[0].command).toBe('echo user-lint');
+    expect(claudeMerged.hooks?.PreToolUse?.[1].hooks[0].command).toContain('MUHO_NODE_TOKEN');
+    expect(claudeMerged.hooks?.PreToolUse?.[1].hooks[0].command).toContain('exit 2');
+    // Idempotent re-merge
+    expect(mergeGatedClaudeHooks(JSON.stringify(claudeMerged)).hooks?.PreToolUse).toHaveLength(2);
+
+    // AGY hooks.json merge preserves other named hooks and uses AGY flat/grouped schema
+    const agyInput = JSON.stringify({
+      'user-lint': {
+        PostToolUse: [{ matcher: 'edit_file', hooks: [{ type: 'command', command: 'echo ok' }] }],
+      },
+    });
+    const agyMerged = mergeGatedAgyHooks(agyInput);
+    expect(agyMerged['user-lint']).toBeDefined();
+    expect(agyMerged.muho.SessionStart).toHaveLength(1);
+    expect(agyMerged.muho.PreToolUse?.[0].matcher).toBe('run_command');
+    expect(agyMerged.muho.PreToolUse?.[0].hooks[0].command).toContain('MUHO_NODE_TOKEN');
+    expect(agyMerged.muho.Stop).toHaveLength(1);
+
+    // Kimi config.toml merge preserves top-level keys + tables and is idempotent
+    const kimiInput = [
+      'default_model = "kimi-code/k3"',
+      'default_permission_mode = "auto"',
+      '',
+      '[providers.custom]',
+      'type = "kimi"',
+      'base_url = "http://127.0.0.1:3425/v1"',
+      '',
+    ].join('\n');
+    const kimiMerged = mergeGatedKimiHooks(kimiInput);
+    expect(kimiMerged).toContain('default_model = "kimi-code/k3"');
+    expect(kimiMerged).toContain('[providers.custom]');
+    expect(kimiMerged).toContain('event = "SessionStart"');
+    expect(kimiMerged).toContain('event = "PreToolUse"');
+    expect(kimiMerged).toContain('matcher = "Shell|Bash|shell|bash"');
+    expect(kimiMerged).toContain('MUHO_NODE_TOKEN');
+    // Idempotent re-merge produces identical output
+    expect(mergeGatedKimiHooks(kimiMerged)).toBe(kimiMerged);
+
+    // If `kimi` binary is installed locally, validate merged TOML with real `kimi doctor`!
+    const whichKimi = Bun.spawnSync([
+      'sh',
+      '-c',
+      'command -v kimi || echo "$HOME/.kimi-code/bin/kimi"',
+    ]);
+    const kimiBin = Buffer.from(whichKimi.stdout).toString('utf8').trim();
+    if (kimiBin && existsSync(kimiBin)) {
+      const tmpKimiHome = makeTmpDir('muho-kimi-doc-');
+      writeFileSync(join(tmpKimiHome, 'config.toml'), kimiMerged, 'utf8');
+      const doc = Bun.spawnSync([kimiBin, 'doctor'], {
+        env: { ...process.env, KIMI_CODE_HOME: tmpKimiHome },
+      });
+      expect(doc.exitCode).toBe(0);
+    }
+  });
+
+  test('prepareRemoteAssets syncs harness-specific skills, hooks, and runtime instruction files', async () => {
+    const hc = new MockHcClient({ machines: [{ name: 'gpu1', state: 'connected' }] });
+    hc.execHandler = (params) => {
+      if (params.argv?.[2]?.includes('$HOME')) {
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from('/home/dev\n/usr/local/bin:/usr/bin:/bin').toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        };
+      }
+      return {
+        code: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        timed_out: false,
+        ms: 1,
+      };
+    };
+
+    // Kimi remote asset sync
+    const kimiAssets = await new KimiAdapter().prepareRemoteAssets(makeLaunchCtx('kimi'), hc);
+    expect(kimiAssets.extraPathDirs).toEqual(['/home/dev/.kimi-code/bin']);
+    const kimiSkill = await hc.fileRead({
+      on: 'gpu1',
+      path: '/home/dev/.kimi-code/skills/muho/SKILL.md',
+    });
+    expect(kimiSkill.text).toContain('muho');
+    const kimiConfig = await hc.fileRead({ on: 'gpu1', path: '/home/dev/.kimi-code/config.toml' });
+    expect(kimiConfig.text).toContain('[[hooks]]');
+
+    // OpenCode remote asset sync
+    const ocAssets = await new OpenCodeAdapter().prepareRemoteAssets(makeLaunchCtx('opencode'), hc);
+    const ocInstrPath = ocAssets.instructionsFilePath ?? '';
+    expect(ocInstrPath).toBe('/home/dev/.muho/runtime/opencode-m-six-node_opencode.md');
+    const ocSkill = await hc.fileRead({
+      on: 'gpu1',
+      path: '/home/dev/.config/opencode/skills/muho/SKILL.md',
+    });
+    expect(ocSkill.text).toContain('muho');
+    const ocInstr = await hc.fileRead({ on: 'gpu1', path: ocInstrPath });
+    expect(ocInstr.text).toContain('Follow Muho coordination protocol.');
+
+    // AGY remote asset sync
+    await new AgyAdapter().prepareRemoteAssets(makeLaunchCtx('agy'), hc);
+    const agyHooks = await hc.fileRead({ on: 'gpu1', path: '/home/dev/.gemini/config/hooks.json' });
+    expect(JSON.parse(agyHooks.text).muho.PreToolUse[0].matcher).toBe('run_command');
+
+    // Claude remote asset sync
+    await new ClaudeAdapter().prepareRemoteAssets(makeLaunchCtx('claude'), hc);
+    const claudeSettings = await hc.fileRead({
+      on: 'gpu1',
+      path: '/home/dev/.claude/settings.json',
+    });
+    expect(JSON.parse(claudeSettings.text).hooks.PreToolUse[0].matcher).toBe('Bash');
+  });
+
+  test('normalizeSessionTurns parses native JSONL formats for all 6 harnesses', () => {
+    // Codex response_item / event_msg
+    const codexRaw = [
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'user_message', message: 'Fix build' },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: { role: 'assistant', content: [{ type: 'output_text', text: 'Build fixed.' }] },
+      }),
+    ].join('\n');
+    expect(
+      new CodexAdapter().normalizeSessionTurns(codexRaw, 10).map((t) => [t.role, t.text]),
+    ).toEqual([
+      ['user', 'Fix build'],
+      ['assistant', 'Build fixed.'],
+    ]);
+
+    // Claude JSONL
+    const claudeRaw = [
+      JSON.stringify({ type: 'mode', mode: 'normal' }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'Add tests' } }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Added 5 tests.' }] },
+      }),
+    ].join('\n');
+    expect(
+      new ClaudeAdapter().normalizeSessionTurns(claudeRaw, 10).map((t) => [t.role, t.text]),
+    ).toEqual([
+      ['user', 'Add tests'],
+      ['assistant', 'Added 5 tests.'],
+    ]);
+
+    // AGY transcript.jsonl
+    const agyRaw = [
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content: 'Support kimi CLI',
+        created_at: '2026-12-09T08:00:00Z',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        response: 'Done!',
+        created_at: '2026-12-09T08:01:00Z',
+      }),
+    ].join('\n');
+    expect(new AgyAdapter().normalizeSessionTurns(agyRaw, 10).map((t) => [t.role, t.text])).toEqual(
+      [
+        ['user', 'Support kimi CLI'],
+        ['assistant', 'Done!'],
+      ],
+    );
+
+    // Pi DAG JSONL
+    const piRaw = [
+      JSON.stringify({ type: 'session', id: 'pi-1' }),
+      JSON.stringify({ type: 'message', message: { role: 'user', content: 'Check lint' } }),
+      JSON.stringify({
+        type: 'message',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'All clean' }] },
+      }),
+    ].join('\n');
+    expect(new PiAdapter().normalizeSessionTurns(piRaw, 10).map((t) => [t.role, t.text])).toEqual([
+      ['user', 'Check lint'],
+      ['assistant', 'All clean'],
+    ]);
+
+    // OpenCode JSONL
+    const ocRaw = [
+      JSON.stringify({
+        info: { role: 'user' },
+        parts: [{ type: 'text', text: 'Refactor router' }],
+      }),
+      JSON.stringify({
+        info: { role: 'assistant' },
+        parts: [{ type: 'text', text: 'Refactored.' }],
+      }),
+    ].join('\n');
+    expect(
+      new OpenCodeAdapter().normalizeSessionTurns(ocRaw, 10).map((t) => [t.role, t.text]),
+    ).toEqual([
+      ['user', 'Refactor router'],
+      ['assistant', 'Refactored.'],
+    ]);
+
+    // Kimi wire.jsonl
+    const kimiRaw = [
+      JSON.stringify({ type: 'metadata', protocol_version: '1.5' }),
+      JSON.stringify({ type: 'usage.record', usage: { output: 50 } }),
+      JSON.stringify({
+        type: 'context.append_message',
+        agentId: 'main',
+        message: { role: 'user', content: [{ type: 'text', text: 'Write KimiAdapter' }] },
+      }),
+      JSON.stringify({
+        type: 'context.append_message',
+        agentId: 'main',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'KimiAdapter implemented.' }],
+        },
+      }),
+    ].join('\n');
+    expect(
+      new KimiAdapter().normalizeSessionTurns(kimiRaw, 10).map((t) => [t.role, t.text]),
+    ).toEqual([
+      ['user', 'Write KimiAdapter'],
+      ['assistant', 'KimiAdapter implemented.'],
+    ]);
+  });
+
+  test('Daemon hook endpoints handle AGY protojson, Kimi wire.jsonl + additionalContext, and archive/restore for kimi & opencode', async () => {
+    const home = makeTmpDir('muho-six-daemon-');
+    const ws = makeTmpDir('muho-six-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'six-test', name: 'Six Harness Test', background: 'Verify all harnesses' },
+        nodes: [
+          {
+            id: 'n_agy',
+            description: 'AGY worker',
+            parent: null,
+            hc: { machine: 'local', space: 'six-test', tag: 'agy', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'agy', session_id: null, role: 'agy-worker' },
+          },
+          {
+            id: 'n_kimi',
+            description: 'Kimi worker',
+            parent: null,
+            hc: { machine: 'local', space: 'six-test', tag: 'kimi', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: {
+              client: 'kimi',
+              session_id: null,
+              role: 'kimi-worker',
+              config: { model: 'kimi-code/k3' },
+            },
+          },
+          {
+            id: 'n_oc',
+            description: 'OpenCode worker',
+            parent: null,
+            hc: { machine: 'local', space: 'six-test', tag: 'oc', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: {
+              client: 'opencode',
+              session_id: 'ses_oc_1',
+              role: 'oc-worker',
+              config: { model: 'anthropic/claude-sonnet-4-5' },
+            },
+          },
+        ],
+      }),
+    );
+
+    // Reconcile launches all 3 nodes with correct argv + OpenCode OPENCODE_CONFIG_CONTENT
+    const recRes = await fetch(`${info.url}/api/ui/missions/six-test/reconcile?dry_run=false`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: '{}',
+    });
+    expect(recRes.status).toBe(200);
+    const terms = await hc.terminalList({ all: true });
+    expect(terms.some((t) => t.argv?.[0] === 'agy')).toBe(true);
+    expect(terms.some((t) => t.argv?.[0] === 'kimi')).toBe(true);
+    const ocTerm = terms.find((t) => t.argv?.[0] === 'opencode');
+    expect(ocTerm).toBeDefined();
+    expect(existsSync(join(home, 'missions', 'six-test', 'runtime', 'opencode-n_oc.md'))).toBe(
+      true,
+    );
+
+    // AGY SessionStart hook binds camelCase conversationId + transcriptPath and returns injectSteps
+    const agyTok = daemon.auth.issueNodeToken('six-test', 'n_agy');
+    const agyStartRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agyTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hookEventName: 'SessionStart',
+        conversationId: 'conv-agy-777',
+        transcriptPath: '/tmp/agy-777.jsonl',
+      }),
+    });
+    expect(agyStartRes.status).toBe(200);
+    const agyStartJson = (await agyStartRes.json()) as {
+      injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }>;
+    };
+    expect(agyStartJson.injectSteps?.[0]?.systemMessage?.systemMessage).toContain('node=n_agy');
+    expect(daemon.store.getNodeRow('six-test', 'n_agy')?.sessionId).toBe('conv-agy-777');
+
+    // AGY PreToolUse hook returns strict protojson (HTTP 200) for run_command
+    const agyDenyRes = await fetch(`${info.url}/api/agent/hook/pre-tool-use`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agyTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { id: 'tc1', name: 'run_command', args: { CommandLine: 'hc send t1 hi' } },
+      }),
+    });
+    expect(agyDenyRes.status).toBe(200);
+    const agyDenyJson = (await agyDenyRes.json()) as { decision: string; reason?: string };
+    expect(agyDenyJson.decision).toBe('deny');
+    expect(agyDenyJson.reason).toContain('muho send');
+
+    const agyAllowRes = await fetch(`${info.url}/api/agent/hook/pre-tool-use`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agyTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { id: 'tc2', name: 'run_command', args: { CommandLine: 'hc ls --json' } },
+      }),
+    });
+    expect(agyAllowRes.status).toBe(200);
+    expect((await agyAllowRes.json()) as { decision: string }).toEqual({ decision: 'allow' });
+
+    // Kimi SessionStart hook binds session_dir -> agents/main/wire.jsonl and returns additionalContext
+    const kimiTok = daemon.auth.issueNodeToken('six-test', 'n_kimi');
+    const kimiWire = '/tmp/kimi-s1/agents/main/wire.jsonl';
+    await hc.fileWrite({
+      path: kimiWire,
+      data: `${JSON.stringify({
+        type: 'context.append_message',
+        message: { role: 'user', content: [{ type: 'text', text: 'Check Kimi integration' }] },
+      })}\n`,
+    });
+    const kimiStartRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${kimiTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: 'session_kimi_999',
+        session_dir: '/tmp/kimi-s1',
+      }),
+    });
+    expect(kimiStartRes.status).toBe(200);
+    const kimiStartJson = (await kimiStartRes.json()) as {
+      hookSpecificOutput?: { additionalContext?: string };
+    };
+    expect(kimiStartJson.hookSpecificOutput?.additionalContext).toContain('node=n_kimi');
+    expect(daemon.store.getNodeRow('six-test', 'n_kimi')?.sessionId).toBe('session_kimi_999');
+
+    // Archive Kimi node and natively restore -> launches `kimi --session session_kimi_999 ...`
+    const arcRes = await fetch(`${info.url}/api/ui/missions/six-test/nodes/n_kimi/archive`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ title: 'Kimi archived task' }),
+    });
+    expect(arcRes.status).toBe(201);
+    const arcData = (await arcRes.json()) as { archive: { archive_id: string; client: string } };
+    expect(arcData.archive.client).toBe('kimi');
+
+    const restoreRes = await fetch(
+      `${info.url}/api/ui/archives/${arcData.archive.archive_id}/restore`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ node_id: 'n_kimi_r1' }),
+      },
+    );
+    expect(restoreRes.status).toBe(201);
+    const restoreData = (await restoreRes.json()) as {
+      restoreMode: string;
+      launchedArgv: string[];
+    };
+    expect(restoreData.restoreMode).toBe('native');
+    expect(restoreData.launchedArgv.slice(0, 3)).toEqual(['kimi', '--session', 'session_kimi_999']);
+  });
+});

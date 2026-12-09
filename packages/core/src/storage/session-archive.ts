@@ -180,14 +180,18 @@ export class SessionArchiveService {
           );
           if (discovered) {
             sessionId = discovered.sessionId;
-            rolloutPath = discovered.logPath;
-            this.mirror.bindSession({
-              missionId,
-              nodeId,
-              machine: nodeRow.hcMachine,
-              sessionId,
-              remotePath: rolloutPath,
-            });
+            rolloutPath = discovered.logPath || null;
+            if (discovered.logPath) {
+              this.mirror.bindSession({
+                missionId,
+                nodeId,
+                machine: nodeRow.hcMachine,
+                sessionId,
+                remotePath: discovered.logPath,
+              });
+            } else {
+              this.store.patchNodeRuntime(missionId, nodeId, { sessionId });
+            }
           }
         }
       } catch {

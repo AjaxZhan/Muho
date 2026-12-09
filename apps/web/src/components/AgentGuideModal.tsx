@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { DaemonMachineInfo } from '../api/daemonClient';
 
-export type GuideClientId = 'codex' | 'claude' | 'agy';
+export type GuideClientId = 'codex' | 'claude' | 'agy' | 'kimi' | 'opencode' | 'pi';
 
 export interface ClientGuideSpec {
   id: GuideClientId;
@@ -29,8 +29,8 @@ export const AGENT_CLIENT_GUIDES: ClientGuideSpec[] = [
     label: 'Codex',
     cliCmd: 'codex',
     skillInstallCmd:
-      'mkdir -p ~/.codex/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.codex/skills/muho/SKILL.md',
-    skillPath: '~/.codex/skills/muho/SKILL.md',
+      'mkdir -p ~/.agents/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.agents/skills/muho/SKILL.md',
+    skillPath: '~/.agents/skills/muho/SKILL.md',
   },
   {
     id: 'claude',
@@ -42,11 +42,35 @@ export const AGENT_CLIENT_GUIDES: ClientGuideSpec[] = [
   },
   {
     id: 'agy',
-    label: 'Antigravity / 通用',
+    label: 'Antigravity',
     cliCmd: 'agy',
     skillInstallCmd:
-      'mkdir -p ~/.agents/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.agents/skills/muho/SKILL.md',
-    skillPath: '~/.agents/skills/muho/SKILL.md',
+      'mkdir -p ~/.gemini/config/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.gemini/config/skills/muho/SKILL.md',
+    skillPath: '~/.gemini/config/skills/muho/SKILL.md',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi Code',
+    cliCmd: 'kimi',
+    skillInstallCmd:
+      'mkdir -p ~/.kimi-code/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.kimi-code/skills/muho/SKILL.md',
+    skillPath: '~/.kimi-code/skills/muho/SKILL.md',
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    cliCmd: 'opencode',
+    skillInstallCmd:
+      'mkdir -p ~/.config/opencode/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.config/opencode/skills/muho/SKILL.md',
+    skillPath: '~/.config/opencode/skills/muho/SKILL.md',
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    cliCmd: 'pi',
+    skillInstallCmd:
+      'mkdir -p ~/.pi/agent/skills/muho && cp ~/.muho/skills/muho/SKILL.md ~/.pi/agent/skills/muho/SKILL.md',
+    skillPath: '~/.pi/agent/skills/muho/SKILL.md',
   },
 ];
 
@@ -130,8 +154,8 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({
         </div>
 
         {/* Client Selector Tabs */}
-        <div className="flex items-center justify-between gap-2 border-b border-hairline bg-elevated/35 px-5 py-2.5">
-          <div className="inline-flex rounded-lg border border-hairline bg-surface p-0.5 text-[12px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-elevated/35 px-5 py-2.5">
+          <div className="inline-flex flex-wrap rounded-lg border border-hairline bg-surface p-0.5 text-[12px]">
             {AGENT_CLIENT_GUIDES.map((c) => (
               <button
                 key={c.id}

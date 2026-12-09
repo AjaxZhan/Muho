@@ -77,8 +77,10 @@ archived_at: "2026-12-09T11:00:00+08:00"
 | :--- | :--- | :--- |
 | **`codex`** | `codex --no-daemon ... resume <session_id>` | 已实现（见 `CodexAdapter`），严禁覆盖 `CODEX_HOME`（ADR-0004） |
 | **`claude`** | `claude --resume <session_id> ...` | 在原 `effective_workspace_path` 启动以确保命中 `~/.claude/projects/` 会话索引 |
-| **`agy`** | 按 AGY CLI 实机参数（如 `--conversation <session_id>` / `--resume <session_id>`） | Adapter 封装版本/参数探测，避免硬编码漂移 |
-| **`pi`** | 按 Pi CLI 原生 session 标志（如 `--session <rollout_path_or_id>`） | 支持按路径或 ID 续接 |
+| **`agy`** | `agy --conversation <session_id> ...` | Adapter 支持自定义 `resumeFlag`，同步 `~/.gemini/config/hooks.json` |
+| **`pi`** | `pi --session <rollout_path_or_id> ...` | 支持按路径或 ID 续接，使用 `--thinking` 映射 effort |
+| **`opencode`** | `opencode --session <session_id> ...` | 通过 `OPENCODE_CONFIG_CONTENT` 注入规则文件，兜底查询 `opencode.db` |
+| **`kimi`** | `kimi --session <session_id> ...` | 不与 `--agent-file` 混用，同步 `~/.kimi-code/config.toml` `[[hooks]]`，兜底 `kimi session list --json` + `wire.jsonl` |
 
 3. **双轨降级策略（Context-Bootstrap Fallback）**：
    - 当出现以下任一情况，无法执行原生 CLI Resume 时：
@@ -108,7 +110,7 @@ archived_at: "2026-12-09T11:00:00+08:00"
 muho node archive <node_id> [-m <id>] [--title <title>] [--summary <text>] [--tag <t>]... [--drop-worktree]
 
 # 全局或按 Mission 检索归档会话
-muho archive ls [-m <id> | --all] [--q <keyword>] [--client codex|claude|agy|pi] [--tag <t>]
+muho archive ls [-m <id> | --all] [--q <keyword>] [--client codex|claude|agy|pi|opencode|kimi] [--tag <t>]
 
 # 预览归档会话轨迹
 muho archive show <archive_id> [--tail 20]

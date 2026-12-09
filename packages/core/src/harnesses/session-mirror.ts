@@ -1,11 +1,12 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
+import type { HarnessClient } from '@muho/shared';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import { redactSecrets } from '../storage/redact.ts';
-import { CodexAdapter, type NormalizedTurn } from './index.ts';
+import { getHarnessAdapter, type NormalizedTurn } from './index.ts';
 
 export interface SessionMirrorSyncResult {
   missionId: string;
@@ -27,7 +28,6 @@ export interface SessionMirrorSyncResult {
 export class SessionMirrorService {
   private readonly store: MissionStore;
   private readonly hc: HcClient;
-  private readonly codexAdapter = new CodexAdapter();
   private readonly syncLocks = new Map<string, Promise<void>>();
 
   constructor(options: { store: MissionStore; hc: HcClient }) {
@@ -205,9 +205,10 @@ export class SessionMirrorService {
       return { sessionId, turns: [] };
     }
     const raw = readFileSync(localPath, 'utf8');
+    const adapter = getHarnessAdapter((nodeRow?.client as HarnessClient | null) ?? 'codex');
     return {
       sessionId,
-      turns: this.codexAdapter.normalizeSessionTurns(raw, tailTurns),
+      turns: adapter.normalizeSessionTurns(raw, tailTurns),
     };
   }
 }

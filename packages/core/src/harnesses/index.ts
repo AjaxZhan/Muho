@@ -8,6 +8,16 @@ import {
   resolveMachineEnv,
   syncRemoteFileIfChanged,
 } from './codex-assets.ts';
+import {
+  discoverAgySession,
+  discoverClaudeSession,
+  discoverKimiSession,
+  discoverOpenCodeSession,
+  discoverPiSession,
+  mergeGatedAgyHooks,
+  mergeGatedClaudeHooks,
+  mergeGatedKimiHooks,
+} from './harness-assets.ts';
 
 export interface NodeLaunchContext {
   missionId: string;
@@ -22,6 +32,9 @@ export interface NodeLaunchContext {
 export interface PreparedAssets {
   remoteBinDir: string;
   basePath?: string;
+  extraPathDirs?: string[];
+  skillPath?: string;
+  instructionsFilePath?: string;
 }
 
 export interface NormalizedTurn {
@@ -32,11 +45,12 @@ export interface NormalizedTurn {
 }
 
 /**
- * Uniform adapter isolating CLI harness specifics (Codex, Terminal, Pi, Claude, AGY).
+ * Uniform adapter isolating CLI harness specifics
+ * (Codex, Claude Code, Antigravity, Pi, OpenCode, Kimi Code, Pure Terminal).
  * Per ADR-0006, all harnesses share the auto-pushed `muho` Thin CLI via PATH — zero MCP config.
  */
 export interface HarnessAdapter {
-  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'terminal';
+  readonly client: HarnessClient | 'terminal';
   readonly capabilities: {
     emitsOsc7501: boolean;
     supportsHooks: boolean;
@@ -63,10 +77,14 @@ export interface HarnessAdapter {
 
 function buildMuhoEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
   const basePath = assets.basePath ?? process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
+  const existingDirs = basePath.split(':').filter(Boolean);
+  const prependDirs = [assets.remoteBinDir, ...(assets.extraPathDirs ?? [])].filter(
+    (d) => d && !existingDirs.includes(d),
+  );
+  const fullPath = prependDirs.length > 0 ? [...prependDirs, basePath].join(':') : basePath;
+
   const env: Record<string, string> = {
-    PATH: basePath.split(':').includes(assets.remoteBinDir)
-      ? basePath
-      : `${assets.remoteBinDir}:${basePath}`,
+    PATH: fullPath,
     MUHO_MISSION: ctx.missionId,
     MUHO_NODE: ctx.node.id,
     MUHO_NODE_TOKEN: ctx.nodeToken,
@@ -81,11 +99,130 @@ function tomlQuote(str: string): string {
   return JSON.stringify(str);
 }
 
+function sockDirOf(hubSock?: string): string | null {
+  if (!hubSock) return null;
+  const idx = hubSock.lastIndexOf('/');
+  return idx > 0 ? hubSock.slice(0, idx) : null;
+}
+
+function extractTextContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === 'string') {
+        parts.push(item);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.text === 'string' && rec.text.trim()) {
+          parts.push(rec.text);
+        } else if (rec.type === 'tool_use' && typeof rec.name === 'string') {
+          parts.push(`[tool:${rec.name}]`);
+        } else if (rec.type === 'tool_result' && typeof rec.content === 'string') {
+          parts.push(rec.content);
+        } else if (typeof rec.content === 'string' && rec.content.trim()) {
+          parts.push(rec.content);
+        }
+      }
+    }
+    return parts.join('\n').trim();
+  }
+  if (content && typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec.text === 'string') return rec.text;
+    if (typeof rec.content === 'string') return rec.content;
+  }
+  return '';
+}
+
+function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+  const lines = rawJsonl
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const turns: NormalizedTurn[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    try {
+      const obj = JSON.parse(lines[i]) as {
+        role?: string;
+        type?: string;
+        text?: string;
+        content?: unknown;
+        timestamp?: string;
+      };
+      const rawRole = obj.role ?? obj.type ?? 'assistant';
+      const role: NormalizedTurn['role'] =
+        rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
+      const text =
+        typeof obj.text === 'string' ? obj.text : extractTextContent(obj.content) || lines[i];
+      turns.push({ index: i + 1, role, text, timestamp: obj.timestamp });
+    } catch {
+      turns.push({ index: i + 1, role: 'assistant', text: lines[i] });
+    }
+  }
+  return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
+}
+
+async function readRemoteFileOrNull(
+  hc: HcClient,
+  machine: string,
+  path: string,
+): Promise<string | null> {
+  const on = machine !== 'local' ? machine : undefined;
+  try {
+    const read = await hc.fileRead({ on, path });
+    return read.text;
+  } catch {
+    return null;
+  }
+}
+
+/** Shared remote asset push (thin CLI + `~/.agents/skills/muho/SKILL.md` + optional extra skill paths). */
+async function prepareCommonRemoteAssets(
+  ctx: NodeLaunchContext,
+  hc: HcClient,
+  extraSkillRelPaths: string[] = [],
+): Promise<{ homeDir: string; joinHome: (rel: string) => string; assets: PreparedAssets }> {
+  const machine = ctx.node.hc.machine;
+  const { homeDir, basePath } = await resolveMachineEnv(hc, machine);
+  const joinHome = (rel: string) => (homeDir ? `${homeDir}/${rel}` : rel);
+  const binPath = joinHome('.muho/bin/muho');
+  const primarySkillPath = joinHome('.agents/skills/muho/SKILL.md');
+
+  await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
+  await syncRemoteFileIfChanged({
+    hc,
+    machine,
+    remotePath: primarySkillPath,
+    content: GLOBAL_MUHO_SKILL_MD,
+  });
+
+  for (const rel of extraSkillRelPaths) {
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: joinHome(rel),
+      content: GLOBAL_MUHO_SKILL_MD,
+    });
+  }
+
+  return {
+    homeDir,
+    joinHome,
+    assets: {
+      remoteBinDir: joinHome('.muho/bin'),
+      basePath,
+      skillPath: primarySkillPath,
+    },
+  };
+}
+
 /**
- * Codex CLI 0.174.0 adapter (ADR-0004):
+ * Codex CLI 0.175.0 adapter (ADR-0004):
  * - Always passes `--no-daemon` (hc requirement)
  * - NEVER overrides CODEX_HOME (preserves auth, custom providers, trust & state_5.sqlite)
  * - Injects rules via `-c developer_instructions=...`
+ * - Non-destructively merges token-gated hooks into `~/.codex/hooks.json`
  */
 export class CodexAdapter implements HarnessAdapter {
   readonly client = 'codex' as const;
@@ -99,30 +236,10 @@ export class CodexAdapter implements HarnessAdapter {
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
     const machine = ctx.node.hc.machine;
-    const { homeDir, basePath } = await resolveMachineEnv(hc, machine);
-    const joinHome = (rel: string) => (homeDir ? `${homeDir}/${rel}` : rel);
-
-    const binPath = joinHome('.muho/bin/muho');
-    const skillPath = joinHome('.agents/skills/muho/SKILL.md');
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc);
     const hooksPath = joinHome('.codex/hooks.json');
 
-    await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
-    await syncRemoteFileIfChanged({
-      hc,
-      machine,
-      remotePath: skillPath,
-      content: GLOBAL_MUHO_SKILL_MD,
-    });
-
-    // Non-destructively merge token-gated hooks into ~/.codex/hooks.json
-    const on = machine !== 'local' ? machine : undefined;
-    let existingHooks: string | null = null;
-    try {
-      const read = await hc.fileRead({ on, path: hooksPath });
-      existingHooks = read.text;
-    } catch {
-      existingHooks = null;
-    }
+    const existingHooks = await readRemoteFileOrNull(hc, machine, hooksPath);
     const merged = mergeGatedCodexHooks(existingHooks);
     await syncRemoteFileIfChanged({
       hc,
@@ -131,10 +248,7 @@ export class CodexAdapter implements HarnessAdapter {
       content: `${JSON.stringify(merged, null, 2)}\n`,
     });
 
-    return {
-      remoteBinDir: joinHome('.muho/bin'),
-      basePath,
-    };
+    return assets;
   }
 
   private buildConfigFlags(ctx: NodeLaunchContext): string[] {
@@ -142,12 +256,14 @@ export class CodexAdapter implements HarnessAdapter {
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('-c', `model=${tomlQuote(cfg.model)}`);
     if (cfg?.effort) flags.push('-c', `model_reasoning_effort=${tomlQuote(cfg.effort)}`);
+    if (cfg?.sandbox) flags.push('-s', cfg.sandbox);
+    if (cfg?.approval_policy) flags.push('-a', cfg.approval_policy);
     if (ctx.developerInstructions.trim()) {
       flags.push('-c', `developer_instructions=${tomlQuote(ctx.developerInstructions)}`);
     }
-    if (ctx.hubSock) {
-      const sockDir = ctx.hubSock.slice(0, ctx.hubSock.lastIndexOf('/'));
-      if (sockDir) flags.push('--add-dir', sockDir);
+    const sockDir = sockDirOf(ctx.hubSock);
+    if (sockDir) {
+      flags.push('--add-dir', sockDir);
     } else if (ctx.hubUrl) {
       flags.push('-c', 'sandbox_workspace_write.network_access=true');
     }
@@ -184,78 +300,77 @@ export class CodexAdapter implements HarnessAdapter {
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-    const turns: NormalizedTurn[] = [];
+    const structured: NormalizedTurn[] = [];
+    let sawStructuredCodex = false;
+
     for (let i = 0; i < lines.length; i++) {
       try {
-        const obj = JSON.parse(lines[i]) as { role?: string; text?: string; timestamp?: string };
-        const role = obj.role === 'user' || obj.role === 'tool' ? obj.role : 'assistant';
-        turns.push({ index: i + 1, role, text: obj.text ?? lines[i], timestamp: obj.timestamp });
+        const obj = JSON.parse(lines[i]) as Record<string, unknown>;
+        const ts = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
+        if (obj.type === 'response_item' && obj.payload && typeof obj.payload === 'object') {
+          sawStructuredCodex = true;
+          const payload = obj.payload as Record<string, unknown>;
+          const rawRole = typeof payload.role === 'string' ? payload.role : '';
+          const text = extractTextContent(payload.content);
+          if ((rawRole === 'user' || rawRole === 'assistant') && text) {
+            structured.push({ index: structured.length + 1, role: rawRole, text, timestamp: ts });
+          } else if (payload.type === 'function_call' && typeof payload.name === 'string') {
+            structured.push({
+              index: structured.length + 1,
+              role: 'tool',
+              text: `[tool:${payload.name}]`,
+              timestamp: ts,
+            });
+          }
+          continue;
+        }
+        if (obj.type === 'event_msg' && obj.payload && typeof obj.payload === 'object') {
+          sawStructuredCodex = true;
+          const payload = obj.payload as Record<string, unknown>;
+          if (payload.type === 'user_message' && typeof payload.message === 'string') {
+            structured.push({
+              index: structured.length + 1,
+              role: 'user',
+              text: payload.message,
+              timestamp: ts,
+            });
+          } else if (payload.type === 'agent_message' && typeof payload.message === 'string') {
+            structured.push({
+              index: structured.length + 1,
+              role: 'assistant',
+              text: payload.message,
+              timestamp: ts,
+            });
+          }
+        }
       } catch {
-        turns.push({ index: i + 1, role: 'assistant', text: lines[i] });
+        // handled by fallback if needed
       }
     }
-    return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
-  }
-}
 
-/** Shared remote asset push for non-Codex harnesses (thin CLI + global Muho Skill, zero MCP). */
-async function prepareCommonRemoteAssets(
-  ctx: NodeLaunchContext,
-  hc: HcClient,
-): Promise<PreparedAssets> {
-  const machine = ctx.node.hc.machine;
-  const { homeDir, basePath } = await resolveMachineEnv(hc, machine);
-  const joinHome = (rel: string) => (homeDir ? `${homeDir}/${rel}` : rel);
-  const binPath = joinHome('.muho/bin/muho');
-  const skillPath = joinHome('.agents/skills/muho/SKILL.md');
-
-  await pushThinClientIfChanged({ hc, machine, remoteBinPath: binPath });
-  await syncRemoteFileIfChanged({
-    hc,
-    machine,
-    remotePath: skillPath,
-    content: GLOBAL_MUHO_SKILL_MD,
-  });
-
-  return {
-    remoteBinDir: joinHome('.muho/bin'),
-    basePath,
-  };
-}
-
-function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
-  const lines = rawJsonl
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const turns: NormalizedTurn[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    try {
-      const obj = JSON.parse(lines[i]) as {
-        role?: string;
-        type?: string;
-        text?: string;
-        content?: string;
-        timestamp?: string;
-      };
-      const rawRole = obj.role ?? obj.type ?? 'assistant';
-      const role: NormalizedTurn['role'] =
-        rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
-      const text =
-        typeof obj.text === 'string'
-          ? obj.text
-          : typeof obj.content === 'string'
-            ? obj.content
-            : lines[i];
-      turns.push({ index: i + 1, role, text, timestamp: obj.timestamp });
-    } catch {
-      turns.push({ index: i + 1, role: 'assistant', text: lines[i] });
+    if (sawStructuredCodex) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
     }
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
   }
-  return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
 }
 
-/** Claude Code CLI adapter (`claude --resume <session_id>`, ADR-0008). */
+const CLAUDE_PERMISSION_MODES = new Set([
+  'acceptEdits',
+  'auto',
+  'bypassPermissions',
+  'manual',
+  'dontAsk',
+  'plan',
+]);
+
+/**
+ * Claude Code CLI adapter (verified `2.1.326`):
+ * - Launch: `claude [--model <m>] [--effort <level>] [--append-system-prompt <txt>] [--add-dir <dir>]`
+ * - Resume: `claude --resume <session_id> ...`
+ * - Syncs global skill to `~/.claude/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - Non-destructively merges token-gated hooks into `~/.claude/settings.json`
+ */
 export class ClaudeAdapter implements HarnessAdapter {
   readonly client = 'claude' as const;
   readonly capabilities = {
@@ -267,16 +382,41 @@ export class ClaudeAdapter implements HarnessAdapter {
   };
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
-    return prepareCommonRemoteAssets(ctx, hc);
+    const machine = ctx.node.hc.machine;
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.claude/skills/muho/SKILL.md',
+    ]);
+    const settingsPath = joinHome('.claude/settings.json');
+    const existingSettings = await readRemoteFileOrNull(hc, machine, settingsPath);
+    const merged = mergeGatedClaudeHooks(existingSettings);
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: settingsPath,
+      content: `${JSON.stringify(merged, null, 2)}\n`,
+    });
+    return assets;
   }
 
   private buildBaseFlags(ctx: NodeLaunchContext): string[] {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.effort) flags.push('--effort', cfg.effort);
+    const permMode =
+      typeof cfg?.permission_mode === 'string'
+        ? cfg.permission_mode
+        : typeof cfg?.approval_policy === 'string'
+          ? cfg.approval_policy
+          : undefined;
+    if (permMode && CLAUDE_PERMISSION_MODES.has(permMode)) {
+      flags.push('--permission-mode', permMode);
+    }
     if (ctx.developerInstructions.trim()) {
       flags.push('--append-system-prompt', ctx.developerInstructions);
     }
+    const sockDir = sockDirOf(ctx.hubSock);
+    if (sockDir) flags.push('--add-dir', sockDir);
     return flags;
   }
 
@@ -294,25 +434,85 @@ export class ClaudeAdapter implements HarnessAdapter {
     };
   }
 
-  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
-    return null;
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverClaudeSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
   }
 
   normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawClaudeFormat = false;
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const t = typeof obj.type === 'string' ? obj.type : '';
+        if (
+          t === 'mode' ||
+          t === 'permission-mode' ||
+          t === 'cost-state' ||
+          t === 'last-prompt' ||
+          t === 'system' ||
+          t === 'progress' ||
+          t === 'file-history-snapshot'
+        ) {
+          sawClaudeFormat = true;
+          continue;
+        }
+        if ((t === 'user' || t === 'assistant') && obj.message && typeof obj.message === 'object') {
+          sawClaudeFormat = true;
+          const msg = obj.message as Record<string, unknown>;
+          const text = extractTextContent(msg.content);
+          if (text) {
+            structured.push({
+              index: structured.length + 1,
+              role: t === 'user' ? 'user' : 'assistant',
+              text,
+              timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
+            });
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawClaudeFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
     return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
   }
 }
 
-/** AGY CLI adapter (`agy --conversation <session_id>`, ADR-0008). */
+const AGY_EXECUTION_MODES = new Set(['accept-edits', 'auto', 'plan']);
+
+/**
+ * Antigravity CLI (`agy`, verified `1.5.27`) adapter:
+ * - Launch: `agy [--model <m>] [--effort <level>] [--add-dir <dir>]`
+ * - Resume: `agy --conversation <conversation_id> ...` (alias `--resume` / `-r`)
+ * - Syncs global skill to `~/.gemini/config/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - Non-destructively merges token-gated protojson hooks under `"muho"` in `~/.gemini/config/hooks.json`
+ *   (captures `conversationId` + `transcriptPath` and injects `developerInstructions` via `SessionStart.injectSteps`)
+ */
 export class AgyAdapter implements HarnessAdapter {
   readonly client = 'agy' as const;
   readonly resumeFlag: string;
   readonly capabilities = {
     emitsOsc7501: true,
-    supportsHooks: false,
-    supportsDeterministicSessionId: false,
+    supportsHooks: true,
+    supportsDeterministicSessionId: true,
     supportsResume: true,
-    supportsDeveloperInstructions: false,
+    supportsDeveloperInstructions: true,
   };
 
   constructor(options?: { resumeFlag?: string }) {
@@ -320,40 +520,125 @@ export class AgyAdapter implements HarnessAdapter {
   }
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
-    return prepareCommonRemoteAssets(ctx, hc);
+    const machine = ctx.node.hc.machine;
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.gemini/config/skills/muho/SKILL.md',
+    ]);
+    const hooksPath = joinHome('.gemini/config/hooks.json');
+    const existingHooks = await readRemoteFileOrNull(hc, machine, hooksPath);
+    const merged = mergeGatedAgyHooks(existingHooks);
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: hooksPath,
+      content: `${JSON.stringify(merged, null, 2)}\n`,
+    });
+    return assets;
   }
 
-  private buildModelFlags(ctx: NodeLaunchContext): string[] {
+  private buildBaseFlags(ctx: NodeLaunchContext): string[] {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.effort) flags.push('--effort', cfg.effort);
+    const mode = typeof cfg?.mode === 'string' ? cfg.mode : undefined;
+    if (mode && AGY_EXECUTION_MODES.has(mode)) {
+      flags.push('--mode', mode);
+    }
+    const sockDir = sockDirOf(ctx.hubSock);
+    if (sockDir) flags.push('--add-dir', sockDir);
     return flags;
   }
 
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
     return {
-      argv: ['agy', ...this.buildModelFlags(ctx)],
+      argv: ['agy', ...this.buildBaseFlags(ctx)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
   buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
     return {
-      argv: ['agy', this.resumeFlag, sessionId, ...this.buildModelFlags(ctx)],
+      argv: ['agy', this.resumeFlag, sessionId, ...this.buildBaseFlags(ctx)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
-  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
-    return null;
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverAgySession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
   }
 
   normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawAgyFormat = false;
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const stepType = typeof obj.type === 'string' ? obj.type : '';
+        if (
+          stepType === 'USER_INPUT' ||
+          stepType === 'PLANNER_RESPONSE' ||
+          stepType === 'GENERIC' ||
+          typeof obj.step_index === 'number'
+        ) {
+          sawAgyFormat = true;
+          const ts = typeof obj.created_at === 'string' ? obj.created_at : undefined;
+          if (stepType === 'USER_INPUT') {
+            const text = extractTextContent(obj.content);
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'user', text, timestamp: ts });
+            }
+          } else if (stepType === 'PLANNER_RESPONSE') {
+            const text =
+              extractTextContent(obj.response) ||
+              extractTextContent(obj.content) ||
+              extractTextContent(obj.thinking);
+            if (text) {
+              structured.push({
+                index: structured.length + 1,
+                role: 'assistant',
+                text,
+                timestamp: ts,
+              });
+            }
+          } else {
+            const text = extractTextContent(obj.content);
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'tool', text, timestamp: ts });
+            }
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawAgyFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
     return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
   }
 }
 
-/** Pi CLI adapter (`pi --session <session_id_or_path>`, ADR-0008). */
+/**
+ * Pi (`pi-coding-agent`) CLI adapter:
+ * - Launch: `pi [--model <m>] [--thinking <level>] [--append-system-prompt <txt>] [--skill <path>]`
+ * - Resume: `pi --session <session_id_or_path> ...`
+ * - Syncs global skill to `~/.pi/agent/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - Fallback session discovery scans `~/.pi/agent/sessions/--<encoded-cwd>--/*.jsonl`
+ */
 export class PiAdapter implements HarnessAdapter {
   readonly client = 'pi' as const;
   readonly capabilities = {
@@ -361,39 +646,373 @@ export class PiAdapter implements HarnessAdapter {
     supportsHooks: false,
     supportsDeterministicSessionId: false,
     supportsResume: true,
-    supportsDeveloperInstructions: false,
+    supportsDeveloperInstructions: true,
   };
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
-    return prepareCommonRemoteAssets(ctx, hc);
+    const { assets } = await prepareCommonRemoteAssets(ctx, hc, ['.pi/agent/skills/muho/SKILL.md']);
+    return assets;
   }
 
-  private buildModelFlags(ctx: NodeLaunchContext): string[] {
+  private buildBaseFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.effort) flags.push('--thinking', cfg.effort);
+    if (ctx.developerInstructions.trim()) {
+      flags.push('--append-system-prompt', ctx.developerInstructions);
+    }
+    if (assets.skillPath) {
+      flags.push('--skill', assets.skillPath);
+    }
     return flags;
   }
 
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
     return {
-      argv: ['pi', ...this.buildModelFlags(ctx)],
+      argv: ['pi', ...this.buildBaseFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
   buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
     return {
-      argv: ['pi', '--session', sessionId, ...this.buildModelFlags(ctx)],
+      argv: ['pi', '--session', sessionId, ...this.buildBaseFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
-  async discoverSessionFallback(): Promise<{ sessionId: string; logPath: string } | null> {
-    return null;
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverPiSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
   }
 
   normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawPiFormat = false;
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const t = typeof obj.type === 'string' ? obj.type : '';
+        if (
+          t === 'session' ||
+          t === 'model_change' ||
+          t === 'thinking_level_change' ||
+          t === 'compaction'
+        ) {
+          sawPiFormat = true;
+          continue;
+        }
+        if (t === 'message' && obj.message && typeof obj.message === 'object') {
+          sawPiFormat = true;
+          const msg = obj.message as Record<string, unknown>;
+          const rawRole = typeof msg.role === 'string' ? msg.role : 'assistant';
+          const role: NormalizedTurn['role'] =
+            rawRole === 'user'
+              ? 'user'
+              : rawRole === 'toolResult' || rawRole === 'tool'
+                ? 'tool'
+                : 'assistant';
+          const text = extractTextContent(msg.content);
+          if (text) {
+            structured.push({
+              index: structured.length + 1,
+              role,
+              text,
+              timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
+            });
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawPiFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
+/**
+ * OpenCode CLI (`opencode`) adapter:
+ * - Launch: `opencode [--model <provider/model>] [--agent <name>]`
+ * - Resume: `opencode --session <session_id> [--model <provider/model>] [--agent <name>]`
+ * - Injects developer instructions cleanly via `OPENCODE_CONFIG_CONTENT={"instructions":[...]}`
+ *   pointing at a synced instruction file without polluting the business repository
+ * - Syncs global skill to `~/.config/opencode/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - Fallback session discovery queries OpenCode SQLite DB (`opencode.db`) or `opencode session list --format json`
+ */
+export class OpenCodeAdapter implements HarnessAdapter {
+  readonly client = 'opencode' as const;
+  readonly capabilities = {
+    emitsOsc7501: false,
+    supportsHooks: false,
+    supportsDeterministicSessionId: false,
+    supportsResume: true,
+    supportsDeveloperInstructions: true,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    const machine = ctx.node.hc.machine;
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.config/opencode/skills/muho/SKILL.md',
+    ]);
+    if (ctx.developerInstructions.trim()) {
+      const safeMission = ctx.missionId.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const instrPath = joinHome(`.muho/runtime/opencode-${safeMission}-${safeNode}.md`);
+      const written = await syncRemoteFileIfChanged({
+        hc,
+        machine,
+        remotePath: instrPath,
+        content: `${ctx.developerInstructions.trim()}\n`,
+      });
+      assets.instructionsFilePath = written.path;
+    }
+    return assets;
+  }
+
+  private buildBaseFlags(ctx: NodeLaunchContext): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    if (typeof cfg?.agent === 'string' && cfg.agent.trim()) {
+      flags.push('--agent', cfg.agent.trim());
+    }
+    return flags;
+  }
+
+  private buildEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
+    const env = buildMuhoEnv(ctx, assets);
+    if (assets.instructionsFilePath) {
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+        instructions: [assets.instructionsFilePath],
+      });
+    }
+    return env;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['opencode', ...this.buildBaseFlags(ctx)],
+      env: this.buildEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['opencode', '--session', sessionId, ...this.buildBaseFlags(ctx)],
+      env: this.buildEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverOpenCodeSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawOpenCodeFormat = false;
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        if (Array.isArray(obj.parts)) {
+          sawOpenCodeFormat = true;
+          const info =
+            obj.info && typeof obj.info === 'object' ? (obj.info as Record<string, unknown>) : obj;
+          const rawRole = typeof info.role === 'string' ? info.role : 'assistant';
+          const role: NormalizedTurn['role'] =
+            rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
+          const text = extractTextContent(obj.parts);
+          if (text) {
+            structured.push({
+              index: structured.length + 1,
+              role,
+              text,
+              timestamp: typeof info.timestamp === 'string' ? info.timestamp : undefined,
+            });
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawOpenCodeFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
+/**
+ * Kimi Code CLI (`kimi`, verified `2.9.0` at `~/.kimi-code/bin/kimi`) adapter:
+ * - Launch: `kimi [--model <alias>] [--add-dir <dir>] [--auto|--yolo]`
+ *   (Note: `kimi 2.9.0` has no `--effort` flag, `--skills-dir` replaces auto-discovery so we do NOT pass it,
+ *    and `--agent-file` cannot be combined with `--session`)
+ * - Resume: `kimi --session <session_id> [--model <alias>] [--add-dir <dir>]`
+ * - Syncs global skill to `~/.kimi-code/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - Non-destructively merges token-gated `[[hooks]]` (`SessionStart`, `PreToolUse`, `Stop`) into
+ *   `~/.kimi-code/config.toml` (validates cleanly under `kimi doctor`)
+ * - Fallback session discovery uses `kimi session list --cwd <dir> --json --limit 1` + `projects.json`
+ *   and locates `<sessionDir>/agents/main/wire.jsonl`
+ */
+export class KimiAdapter implements HarnessAdapter {
+  readonly client = 'kimi' as const;
+  readonly capabilities = {
+    emitsOsc7501: false,
+    supportsHooks: true,
+    supportsDeterministicSessionId: true,
+    supportsResume: true,
+    supportsDeveloperInstructions: true,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    const machine = ctx.node.hc.machine;
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.kimi-code/skills/muho/SKILL.md',
+    ]);
+    const configPath = joinHome('.kimi-code/config.toml');
+    const existingToml = await readRemoteFileOrNull(hc, machine, configPath);
+    const mergedToml = mergeGatedKimiHooks(existingToml);
+    await syncRemoteFileIfChanged({
+      hc,
+      machine,
+      remotePath: configPath,
+      content: mergedToml,
+    });
+    assets.extraPathDirs = [joinHome('.kimi-code/bin')];
+    return assets;
+  }
+
+  private buildBaseFlags(ctx: NodeLaunchContext): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.approval_policy === 'never' || cfg?.approval_policy === 'auto') {
+      flags.push('--auto');
+    } else if (cfg?.approval_policy === 'yolo') {
+      flags.push('--yolo');
+    }
+    const sockDir = sockDirOf(ctx.hubSock);
+    if (sockDir) flags.push('--add-dir', sockDir);
+    return flags;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['kimi', ...this.buildBaseFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['kimi', '--session', sessionId, ...this.buildBaseFlags(ctx)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverKimiSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawKimiWire = false;
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const t = typeof obj.type === 'string' ? obj.type : '';
+        if (
+          t === 'metadata' ||
+          t === 'environment.set_binding' ||
+          t === 'permission.set_mode' ||
+          t === 'changeNotifier.snapshot' ||
+          t === 'profile.bind' ||
+          t === 'context.append_loop_event' ||
+          t === 'usage.record' ||
+          t === 'token_counting.measured' ||
+          t === 'token_counting.turn_recorded' ||
+          t === 'tools.settled' ||
+          t === 'tool_select.initialized' ||
+          t === 'llm.tools_snapshot' ||
+          t === 'tools.update_store' ||
+          t === 'turn.prompt' ||
+          t === 'turn.ended' ||
+          t === 'prompt.completed' ||
+          t === 'plugin.session_start'
+        ) {
+          sawKimiWire = true;
+          continue;
+        }
+        if (t === 'context.append_message' && obj.message && typeof obj.message === 'object') {
+          sawKimiWire = true;
+          const msg = obj.message as Record<string, unknown>;
+          const rawRole = typeof msg.role === 'string' ? msg.role : 'assistant';
+          const role: NormalizedTurn['role'] =
+            rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
+          const text = extractTextContent(msg.content);
+          const timeVal =
+            typeof obj.time === 'number'
+              ? new Date(obj.time).toISOString()
+              : typeof obj.timestamp === 'string'
+                ? obj.timestamp
+                : undefined;
+          if (text) {
+            structured.push({
+              index: structured.length + 1,
+              role,
+              text,
+              timestamp: timeVal,
+            });
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawKimiWire) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
     return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
   }
 }
@@ -435,6 +1054,8 @@ const ADAPTER_REGISTRY: Record<HarnessClient | 'terminal', HarnessAdapter> = {
   claude: new ClaudeAdapter(),
   agy: new AgyAdapter(),
   pi: new PiAdapter(),
+  opencode: new OpenCodeAdapter(),
+  kimi: new KimiAdapter(),
   terminal: new TerminalAdapter(),
 };
 
@@ -444,6 +1065,7 @@ export function getHarnessAdapter(client: HarnessClient | 'terminal'): HarnessAd
 
 export function listHarnessMetadata(): Array<{
   client: HarnessClient;
+  launchSyntax: string;
   resumeSyntax: string;
   capabilities: HarnessAdapter['capabilities'];
   providerMode: 'native_inherited';
@@ -451,26 +1073,44 @@ export function listHarnessMetadata(): Array<{
   return [
     {
       client: 'codex',
+      launchSyntax: 'codex --no-daemon [-c model=...] [-c model_reasoning_effort=...]',
       resumeSyntax: 'codex --no-daemon ... resume <session_id>',
       capabilities: ADAPTER_REGISTRY.codex.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'claude',
+      launchSyntax: 'claude [--model <model>] [--effort <level>] [--append-system-prompt ...]',
       resumeSyntax: 'claude --resume <session_id>',
       capabilities: ADAPTER_REGISTRY.claude.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'agy',
+      launchSyntax: 'agy [--model <model>] [--effort <level>]',
       resumeSyntax: 'agy --conversation <session_id>',
       capabilities: ADAPTER_REGISTRY.agy.capabilities,
       providerMode: 'native_inherited',
     },
     {
       client: 'pi',
-      resumeSyntax: 'pi --session <session_id>',
+      launchSyntax: 'pi [--model <model>] [--thinking <level>] [--append-system-prompt ...]',
+      resumeSyntax: 'pi --session <session_id_or_path>',
       capabilities: ADAPTER_REGISTRY.pi.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'opencode',
+      launchSyntax: 'opencode [--model <provider/model>] [--agent <name>]',
+      resumeSyntax: 'opencode --session <session_id>',
+      capabilities: ADAPTER_REGISTRY.opencode.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'kimi',
+      launchSyntax: 'kimi [--model <alias>] [--add-dir <dir>]',
+      resumeSyntax: 'kimi --session <session_id>',
+      capabilities: ADAPTER_REGISTRY.kimi.capabilities,
       providerMode: 'native_inherited',
     },
   ];

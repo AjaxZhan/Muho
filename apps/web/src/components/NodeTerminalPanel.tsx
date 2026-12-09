@@ -70,6 +70,16 @@ const HARNESS_META: Record<
     color: 'text-cyan-600 dark:text-cyan-400',
     icon: <Bot className="h-3.5 w-3.5" />,
   },
+  opencode: {
+    label: 'OpenCode',
+    color: 'text-emerald-600 dark:text-emerald-400',
+    icon: <TerminalIcon className="h-3.5 w-3.5" />,
+  },
+  kimi: {
+    label: 'Kimi Code',
+    color: 'text-rose-600 dark:text-rose-400',
+    icon: <Sparkles className="h-3.5 w-3.5" />,
+  },
 };
 
 export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({

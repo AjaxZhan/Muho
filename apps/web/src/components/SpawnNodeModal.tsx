@@ -45,6 +45,8 @@ const HARNESS_OPTIONS: SelectOption[] = [
   { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
   { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
   { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
+  { value: 'opencode', label: 'OpenCode', dotClass: 'bg-emerald-500' },
+  { value: 'kimi', label: 'Kimi Code', dotClass: 'bg-rose-500' },
 ];
 
 function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>): string {
@@ -422,10 +424,25 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             client,
             sessionId,
             role: role.trim(),
-            config: {
-              model: client === 'claude' ? 'claude-4.5-sonnet' : 'gpt-5-codex',
-              effort: 'medium',
-            },
+            ...(liveMode
+              ? {}
+              : {
+                  config: {
+                    model:
+                      client === 'claude'
+                        ? 'claude-4.5-sonnet'
+                        : client === 'kimi'
+                          ? 'kimi-code/k3'
+                          : client === 'agy'
+                            ? 'gemini-4-neon'
+                            : client === 'opencode'
+                              ? 'anthropic/claude-sonnet-4-5'
+                              : client === 'pi'
+                                ? 'anthropic/claude-sonnet-4'
+                                : 'gpt-5-codex',
+                    effort: 'medium',
+                  },
+                }),
           },
       status: isTerminal ? (startupCommand.trim() ? 'working' : 'idle') : 'working',
       statusReason: isTerminal ? '纯终端就绪' : '已启动',

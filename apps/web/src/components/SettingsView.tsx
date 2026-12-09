@@ -53,14 +53,14 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'models',
     group: 'AI 能力',
     label: '模型目录',
-    keywords: 'model effort provider codex claude agy pi 模型 描述',
+    keywords: 'model effort provider codex claude agy pi opencode kimi 模型 描述',
     icon: <Cpu className="h-4 w-4" />,
   },
   {
     id: 'harnesses',
     group: 'AI 能力',
     label: '代理与 Harness',
-    keywords: 'codex claude agy pi cli resume hooks 代理',
+    keywords: 'codex claude agy pi opencode kimi cli resume hooks 代理',
     icon: <Bot className="h-4 w-4" />,
   },
   {
@@ -484,6 +484,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <option value="claude">claude</option>
                           <option value="agy">agy</option>
                           <option value="pi">pi</option>
+                          <option value="opencode">opencode</option>
+                          <option value="kimi">kimi</option>
                         </select>
                       </div>
                       <div>
@@ -627,13 +629,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {
                           client: 'agy' as HarnessClient,
                           resumeSyntax: 'agy --conversation <session_id>',
-                          capabilities: { supportsResume: true, supportsHooks: false },
+                          capabilities: { supportsResume: true, supportsHooks: true },
                           providerMode: 'native_inherited',
                         },
                         {
                           client: 'pi' as HarnessClient,
-                          resumeSyntax: 'pi --session <session_id>',
+                          resumeSyntax: 'pi --session <session_id_or_path>',
                           capabilities: { supportsResume: true, supportsHooks: false },
+                          providerMode: 'native_inherited',
+                        },
+                        {
+                          client: 'opencode' as HarnessClient,
+                          resumeSyntax: 'opencode --session <session_id>',
+                          capabilities: { supportsResume: true, supportsHooks: false },
+                          providerMode: 'native_inherited',
+                        },
+                        {
+                          client: 'kimi' as HarnessClient,
+                          resumeSyntax: 'kimi --session <session_id>',
+                          capabilities: { supportsResume: true, supportsHooks: true },
                           providerMode: 'native_inherited',
                         },
                       ]
@@ -862,6 +876,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <option value="claude">claude</option>
                     <option value="agy">agy</option>
                     <option value="pi">pi</option>
+                    <option value="opencode">opencode</option>
+                    <option value="kimi">kimi</option>
                   </select>
                 </div>
 

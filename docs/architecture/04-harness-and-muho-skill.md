@@ -9,11 +9,11 @@ diagram: ../diagrams/05-harness-adapter-class.html
 # 04 · 多 Harness 适配、无损 Codex 集成与全局 Muho Skill（v1.0）
 
 ## 1. 统一 `HarnessAdapter` 抽象
-由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径与会话捕获。第一阶段交付 `CodexAdapter` 与 `TerminalAdapter`（`agent: null`），预留 `PiAdapter`、`AgyAdapter`、`ClaudeAdapter`：
+由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径、Hooks 与会话捕获。目前已完整接入六大 Coding Harness（`CodexAdapter`、`ClaudeAdapter`、`AgyAdapter`、`PiAdapter`、`OpenCodeAdapter`、`KimiAdapter`）以及纯终端 `TerminalAdapter`（`agent: null`）：
 
 ```ts
 export interface HarnessAdapter {
-  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'terminal';
+  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi' | 'terminal';
   readonly capabilities: {
     emitsOsc7501: boolean;
     supportsHooks: boolean;
@@ -51,7 +51,16 @@ export interface HarnessAdapter {
    - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)` 与 `herdr-app do`（提示改用 `muho send` / `muho delegate`），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）。
    - **`Stop` Hook**：委派子节点结束回合时若未汇报父节点也未更新看板，注入温和提醒。
 
-## 4. 多 Harness 原生 Resume 与会话归档适配（ADR-0008）
-- `HarnessAdapter.buildResumeArgv(ctx, sessionId, assets)` 隔离所有 CLI 恢复语法差异：`CodexAdapter`（`codex --no-daemon ... resume <id>`）、`ClaudeAdapter`（`claude --resume <id>`）、`AgyAdapter`（`agy --conversation <id>`）、`PiAdapter`（`pi --session <id_or_path>`）。
+## 4. 六大 Harness 启动、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）
+
+| Harness (`client`) | 启动语法 (`buildLaunchArgv`) | 原生 Resume 语法 (`buildResumeArgv`) | 规则注入方式 | Skill 同步路径 | Hooks 与会话兜底发现 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`codex`** (`0.175+`) | `codex --no-daemon --dangerously-bypass-hook-trust [-c model=...] [-c model_reasoning_effort=...] [-c developer_instructions=...] [--add-dir <sockDir>]` | `codex <flags...> resume <id>` | `-c developer_instructions=...` | `~/.agents/skills/muho/SKILL.md` | `~/.codex/hooks.json`；兜底 `~/.codex/state_5.sqlite` `threads` |
+| **`claude`** (`2.1+`) | `claude [--model <m>] [--effort <lvl>] [--append-system-prompt <txt>] [--add-dir <sockDir>]` | `claude --resume <id> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.claude/skills/muho/SKILL.md` | `~/.claude/settings.json`（`hooks` 字段）；兜底 `~/.claude/projects/<encoded-cwd>/*.jsonl` |
+| **`agy`** (`1.5+`) | `agy [--model <m>] [--effort <lvl>] [--add-dir <sockDir>]` | `agy --conversation <id> <flags...>` | `SessionStart` Hook 返回 protojson `injectSteps` | `~/.agents/skills/muho/SKILL.md` + `~/.gemini/config/skills/muho/SKILL.md` | `~/.gemini/config/hooks.json`（`"muho"` 键，camelCase protojson）；兜底 `~/.gemini/antigravity-cli/brain/*/transcript.jsonl` |
+| **`pi`** (`pi-coding-agent`) | `pi [--model <m>] [--thinking <lvl>] [--append-system-prompt <txt>] [--skill <path>]` | `pi --session <id_or_path> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.pi/agent/skills/muho/SKILL.md` | 兜底 `~/.pi/agent/sessions/--<encoded-cwd>--/*.jsonl` |
+| **`opencode`** | `opencode [--model <provider/model>] [--agent <name>]` | `opencode --session <id> <flags...>` | `OPENCODE_CONFIG_CONTENT={"instructions":[<file>]}` | `~/.agents/skills/muho/SKILL.md` + `~/.config/opencode/skills/muho/SKILL.md` | 兜底 `~/.local/share/opencode/opencode.db` / `opencode session list --format json` |
+| **`kimi`** (`2.9+`) | `kimi [--model <alias>] [--add-dir <sockDir>] [--auto\|--yolo]`（不传 `--effort` 与 `--skills-dir`） | `kimi --session <id> <flags...>`（不与 `--agent-file` 混用） | `SessionStart` Hook 返回 `hookSpecificOutput.additionalContext` | `~/.agents/skills/muho/SKILL.md` + `~/.kimi-code/skills/muho/SKILL.md` | `~/.kimi-code/config.toml` `[[hooks]]` 区块（`kimi doctor` 校验通过）；兜底 `kimi session list --cwd <dir> --json` + `agents/main/wire.jsonl` |
+
 - 当跨机/换客户端恢复或缺少原生 `session_id` 时，统一降级为 **Context-Bootstrap Fallback**（新建会话并注入 `sessions/<session_id>.jsonl` 结构化摘要与原路径）。
 - 全局 `skills/muho/SKILL.md` 内置《任务卡片编写规范》（ADR-0007），规范任意 Agent 帮用户新建看板卡片时的 `complexity / t_machine / t_workspace / depends_on / acceptance_type / acceptance_criteria / lifecycle` 填写标准。

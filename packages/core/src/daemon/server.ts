@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
@@ -468,6 +468,20 @@ export class MuhoDaemon {
     return map;
   }
 
+  private buildDeveloperInstructions(
+    missionId: string,
+    node: { id: string; parent?: string | null; role?: string | null },
+  ): string {
+    const missionAgents = this.store.readAgentsMd(missionId);
+    return [
+      GLOBAL_AGENTS_MD.trim(),
+      missionAgents.trim(),
+      `Node Identity: mission=${missionId} node=${node.id} parent=${node.parent ?? 'none'} role=${node.role ?? 'terminal'}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   private async buildLaunchForNode(ctx: {
     missionId: string;
     node: NodeConfig;
@@ -481,14 +495,11 @@ export class MuhoDaemon {
     const nodeToken = this.auth.issueNodeToken(ctx.missionId, ctx.node.id);
     const route = await this.tunnelManager.ensureRoute(ctx.node.hc.machine);
 
-    const missionAgents = this.store.readAgentsMd(ctx.missionId);
-    const devInstructions = [
-      GLOBAL_AGENTS_MD.trim(),
-      missionAgents.trim(),
-      `Node Identity: mission=${ctx.missionId} node=${ctx.node.id} parent=${ctx.node.parent ?? 'none'} role=${ctx.node.agent?.role ?? 'terminal'}`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const devInstructions = this.buildDeveloperInstructions(ctx.missionId, {
+      id: ctx.node.id,
+      parent: ctx.node.parent,
+      role: ctx.node.agent?.role,
+    });
 
     const launchCtx = {
       missionId: ctx.missionId,
@@ -500,11 +511,25 @@ export class MuhoDaemon {
       developerInstructions: devInstructions,
     };
 
-    const adapter = getHarnessAdapter(ctx.node.agent?.client ?? 'terminal');
-    const assets =
-      ctx.node.hc.machine !== 'local'
-        ? await adapter.prepareRemoteAssets(launchCtx, this.hc)
-        : { remoteBinDir: '$HOME/.muho/bin' };
+    const client = ctx.node.agent?.client ?? 'terminal';
+    const adapter = getHarnessAdapter(client);
+    let assets: import('../harnesses/index.ts').PreparedAssets;
+    if (ctx.node.hc.machine !== 'local') {
+      assets = await adapter.prepareRemoteAssets(launchCtx, this.hc);
+    } else {
+      assets = {
+        remoteBinDir: join(homedir(), '.muho', 'bin'),
+        ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
+      };
+      if (client === 'opencode' && devInstructions.trim()) {
+        const runtimeDir = join(this.store.missionRoot(ctx.missionId), 'runtime');
+        mkdirSync(runtimeDir, { recursive: true });
+        const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const instrPath = join(runtimeDir, `opencode-${safeNode}.md`);
+        writeFileSync(instrPath, `${devInstructions.trim()}\n`, 'utf8');
+        assets.instructionsFilePath = instrPath;
+      }
+    }
 
     const built =
       ctx.action === 'resume' && ctx.node.agent?.session_id
@@ -1650,6 +1675,13 @@ export class MuhoDaemon {
         const missionFile = this.store.readMissionYaml(id);
         const machines = Array.from(new Set(missionFile.nodes.map((n) => n.hc.machine)));
         const synced: Array<{ machine: string; updated: boolean; sha256: string }> = [];
+        const skillPathsByClient: Partial<Record<HarnessClient, string>> = {
+          claude: '.claude/skills/muho/SKILL.md',
+          agy: '.gemini/config/skills/muho/SKILL.md',
+          pi: '.pi/agent/skills/muho/SKILL.md',
+          opencode: '.config/opencode/skills/muho/SKILL.md',
+          kimi: '.kimi-code/skills/muho/SKILL.md',
+        };
         try {
           for (const m of machines) {
             if (m === 'local') continue;
@@ -1660,6 +1692,22 @@ export class MuhoDaemon {
               remotePath: '.agents/skills/muho/SKILL.md',
               content: GLOBAL_MUHO_SKILL_MD,
             });
+            const clientsOnMachine = new Set(
+              missionFile.nodes
+                .filter((n) => n.hc.machine === m && n.agent?.client)
+                .map((n) => n.agent?.client as HarnessClient),
+            );
+            for (const cl of clientsOnMachine) {
+              const relSkill = skillPathsByClient[cl];
+              if (relSkill) {
+                await syncRemoteFileIfChanged({
+                  hc: this.hc,
+                  machine: m,
+                  remotePath: relSkill,
+                  content: GLOBAL_MUHO_SKILL_MD,
+                });
+              }
+            }
             synced.push({ machine: m, updated: res.updated, sha256: res.sha256 });
           }
           return c.json({ ok: true, synced });
@@ -2139,7 +2187,7 @@ export class MuhoDaemon {
               inherit_from?: string;
             };
             agent?: {
-              client?: 'codex' | 'claude' | 'agy' | 'pi';
+              client?: HarnessClient;
               role?: string;
               config?: { model?: string; effort?: 'low' | 'medium' | 'high' };
             };
@@ -2921,7 +2969,7 @@ export class MuhoDaemon {
         workspace: string;
         role: string;
         task?: string;
-        client?: 'codex' | 'claude' | 'agy' | 'pi';
+        client?: HarnessClient;
         tag?: string;
         space?: string;
         worktree?: boolean;
@@ -3596,11 +3644,26 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       const hookKind = c.req.param('hookKind');
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const isAgyPayload =
+        typeof body.conversationId === 'string' ||
+        typeof body.hookEventName === 'string' ||
+        (body.toolCall !== undefined && typeof body.toolCall === 'object');
 
       if (hookKind === 'session-start') {
-        const sessionId = typeof body.session_id === 'string' ? body.session_id : null;
+        const sessionId =
+          typeof body.session_id === 'string'
+            ? body.session_id
+            : typeof body.conversationId === 'string'
+              ? body.conversationId
+              : null;
         const transcriptPath =
-          typeof body.transcript_path === 'string' ? body.transcript_path : null;
+          typeof body.transcript_path === 'string'
+            ? body.transcript_path
+            : typeof body.transcriptPath === 'string'
+              ? body.transcriptPath
+              : typeof body.session_dir === 'string' && body.session_dir.trim()
+                ? `${body.session_dir.replace(/\/$/, '')}/agents/main/wire.jsonl`
+                : null;
         const nodeRow = this.store.getNodeRow(missionId, nodeId);
         if (sessionId && transcriptPath) {
           this.mirror.bindSession({
@@ -3611,21 +3674,76 @@ export class MuhoDaemon {
             remotePath: transcriptPath,
           });
           this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
+        } else if (sessionId) {
+          this.store.patchNodeRuntime(missionId, nodeId, { sessionId });
+          this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
+        }
+
+        const parsedRole = (() => {
+          if (!nodeRow?.configJson) return null;
+          try {
+            return (JSON.parse(nodeRow.configJson) as { role?: string }).role ?? null;
+          } catch {
+            return null;
+          }
+        })();
+        const devInstructions = nodeRow
+          ? this.buildDeveloperInstructions(missionId, {
+              id: nodeRow.id,
+              parent: nodeRow.parentId,
+              role: parsedRole,
+            })
+          : '';
+
+        if (isAgyPayload) {
+          if (devInstructions && body.source !== 'resume') {
+            return c.json({
+              injectSteps: [{ systemMessage: { systemMessage: devInstructions } }],
+            });
+          }
+          return c.json({});
+        }
+        if (nodeRow?.client === 'kimi' && devInstructions) {
+          return c.json({
+            ok: true,
+            hookSpecificOutput: {
+              hookEventName: 'SessionStart',
+              additionalContext: devInstructions,
+            },
+          });
         }
         return c.json({ ok: true });
       }
 
       if (hookKind === 'pre-tool-use') {
+        const toolCall = body.toolCall as { args?: Record<string, unknown> } | undefined;
+        const toolInput = body.tool_input as Record<string, unknown> | undefined;
         const command =
           typeof body.command === 'string'
             ? body.command
-            : typeof (body.tool_input as { command?: unknown } | undefined)?.command === 'string'
-              ? String((body.tool_input as { command?: unknown }).command)
-              : '';
+            : typeof toolInput?.command === 'string'
+              ? toolInput.command
+              : typeof toolCall?.args?.CommandLine === 'string'
+                ? toolCall.args.CommandLine
+                : typeof toolCall?.args?.command === 'string'
+                  ? toolCall.args.command
+                  : '';
         const decision = evaluatePreToolUseCommand(command);
+        if (isAgyPayload) {
+          if (decision.allowed) {
+            return c.json({ decision: 'allow' });
+          }
+          return c.json({
+            decision: 'deny',
+            reason: [decision.reason, decision.suggestion].filter(Boolean).join(' '),
+          });
+        }
         return c.json(decision, decision.allowed ? 200 : 403);
       }
 
+      if (isAgyPayload) {
+        return c.json({});
+      }
       return c.json({ ok: true });
     });
 

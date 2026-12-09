@@ -50,6 +50,8 @@ const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
   claude: <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0" />,
   agy: <Sparkles className="h-3 w-3 text-violet-600 dark:text-violet-400 shrink-0" />,
   pi: <Bot className="h-3 w-3 text-cyan-600 dark:text-cyan-400 shrink-0" />,
+  opencode: <Terminal className="h-3 w-3 text-emerald-600 dark:text-emerald-400 shrink-0" />,
+  kimi: <Sparkles className="h-3 w-3 text-rose-600 dark:text-rose-400 shrink-0" />,
 };
 
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {

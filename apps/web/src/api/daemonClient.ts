@@ -999,6 +999,7 @@ export const daemonApi = {
   getHarnesses(): Promise<{
     harnesses: Array<{
       client: HarnessClient;
+      launchSyntax?: string;
       resumeSyntax: string;
       capabilities: Record<string, boolean>;
       providerMode: string;

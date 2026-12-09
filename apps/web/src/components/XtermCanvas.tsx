@@ -169,6 +169,8 @@ const CLIENT_TITLE: Record<string, { label: string; cmd: string; accent: string 
   claude: { label: 'Claude Code', cmd: 'claude', accent: YELLOW },
   agy: { label: 'Antigravity CLI', cmd: 'agy', accent: B_MAGENTA },
   pi: { label: 'Pi Agent', cmd: 'pi', accent: B_CYAN },
+  opencode: { label: 'OpenCode CLI', cmd: 'opencode', accent: B_GREEN },
+  kimi: { label: 'Kimi Code CLI', cmd: 'kimi', accent: RED },
 };
 
 function rule(cols: number): string {
