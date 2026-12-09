@@ -94,10 +94,6 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [modalMode, setModalMode] = useState<'create' | 'adopt'>('create');
   const initialParent = existingNodes.find((n) => n.id === defaultParentId);
   const fallbackNode = initialParent ?? existingNodes[0];
-  const cwdBasename = defaultCwd?.split('/').filter(Boolean).pop();
-  const matchedHerdrSpace =
-    herdrSpaces.find((s) => s.name === missionId)?.name ??
-    (cwdBasename ? herdrSpaces.find((s) => s.name === cwdBasename)?.name : undefined);
   const [isTerminal, setIsTerminal] = useState(liveMode);
   const [nodeId, setNodeId] = useState(() => {
     const taken = new Set(existingNodes.map((n) => n.id));
@@ -114,9 +110,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [machine, setMachine] = useState(
     fallbackNode?.hc.machine ?? (liveMode ? 'local' : 'gpu1.tailnet')
   );
-  const [space, setSpace] = useState(
-    fallbackNode?.hc.space ?? matchedHerdrSpace ?? missionId
-  );
+  const [space, setSpace] = useState(fallbackNode?.hc.space ?? missionId);
   const [tag, setTag] = useState('');
   const fallbackPath =
     fallbackNode?.workspace.effectivePath &&
@@ -315,21 +309,22 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const spaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
+    const missionHasLiveHerdrSpace = herdrSpaces.some((sp) => sp.name === missionId);
+    map.set(missionId, {
+      value: missionId,
+      label: missionId,
+      dotClass: missionHasLiveHerdrSpace ? 'bg-emerald-500' : 'bg-zinc-400',
+      meta: missionHasLiveHerdrSpace ? 'Herdr App' : 'Mission',
+    });
     for (const sp of herdrSpaces) {
-      map.set(sp.name, {
-        value: sp.name,
-        label: sp.name,
-        dotClass: 'bg-emerald-500',
-        meta: 'Herdr App',
-      });
-    }
-    if (!map.has(missionId)) {
-      map.set(missionId, {
-        value: missionId,
-        label: missionId,
-        dotClass: 'bg-zinc-400',
-        meta: 'Mission',
-      });
+      if (!map.has(sp.name)) {
+        map.set(sp.name, {
+          value: sp.name,
+          label: sp.name,
+          dotClass: 'bg-emerald-500',
+          meta: 'Herdr App',
+        });
+      }
     }
     if (space.trim() && !map.has(space.trim())) {
       map.set(space.trim(), {
