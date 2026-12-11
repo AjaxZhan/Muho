@@ -2,10 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import type { IBufferCell, IBufferLine } from '@xterm/xterm';
 import {
   computeLinksForBufferLine,
+  computeOsc8LinksForBufferLine,
   detectLinksInText,
   isAllowedOsc8Uri,
   isLinkOpenModifier,
   type MinimalBuffer,
+  type MinimalOsc8Buffer,
+  type MinimalOsc8Cell,
+  type MinimalOsc8Line,
 } from './terminalLinks';
 
 function isWideChar(ch: string): boolean {
@@ -144,6 +148,10 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     expect(line1Links[0].range.start).toEqual({ x: 21, y: 1 });
     // 4 spaces + 'atch/showcase.html' (18 chars) -> ends at column 22 on line 2
     expect(line1Links[0].range.end).toEqual({ x: 22, y: 2 });
+    expect(line1Links[0].segments).toEqual([
+      { y: 1, xStart: 21, xEnd: 92 },
+      { y: 2, xStart: 5, xEnd: 22 },
+    ]);
 
     const line2Links = computeLinksForBufferLine(buffer, 2, cols);
     expect(line2Links).toHaveLength(1);
@@ -208,5 +216,115 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     expect(isLinkOpenModifier({ metaKey: false, ctrlKey: true, altKey: false }, true)).toBe(false);
     expect(isLinkOpenModifier({ metaKey: false, ctrlKey: true, altKey: false }, false)).toBe(true);
     expect(isLinkOpenModifier({ metaKey: true, ctrlKey: false, altKey: false }, false)).toBe(false);
+  });
+
+  test('merges multi-line OSC 8 hyperlinks across indented wrapped rows with exact per-line segments', () => {
+    type CellEntry = { chars: string; width: number; urlId: number };
+    const showcaseUri =
+      'file:///Users/zexunzhan/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase-topo.html';
+    const uriMap = new Map<number, string>([
+      [1, showcaseUri],
+      [2, showcaseUri],
+      [3, 'https://example.com/same-url'],
+    ]);
+
+    const makeOscRow = (spans: Array<{ text: string; urlId?: number }>): MinimalOsc8Line => {
+      const cells: CellEntry[] = [];
+      for (const span of spans) {
+        const urlId = span.urlId ?? 0;
+        for (const ch of span.text) {
+          const width = isWideChar(ch) ? 2 : 1;
+          cells.push({ chars: ch, width, urlId });
+          if (width === 2) {
+            cells.push({ chars: '', width: 0, urlId });
+          }
+        }
+      }
+      const trimmedLen = cells.length;
+      while (cells.length < 120) {
+        cells.push({ chars: '', width: 1, urlId: 0 });
+      }
+      return {
+        length: cells.length,
+        getTrimmedLength: () => trimmedLen,
+        hasContent: (col) => Boolean(cells[col]?.chars),
+        loadCell(col, target) {
+          const e = cells[col] ?? { chars: '', width: 1, urlId: 0 };
+          const mutable = target as MockOscCell;
+          mutable._chars = e.chars;
+          mutable._width = e.width;
+          mutable.extended = { urlId: e.urlId };
+        },
+      };
+    };
+
+    type MockOscCell = MinimalOsc8Cell & { _chars: string; _width: number };
+    const createOscCell = (): MockOscCell => {
+      const cell: MockOscCell = {
+        _chars: '',
+        _width: 1,
+        extended: { urlId: 0 },
+        hasExtendedAttrs: () => Boolean(cell.extended?.urlId),
+        getChars: () => cell._chars,
+        getWidth: () => cell._width,
+      };
+      return cell;
+    };
+
+    const rows: MinimalOsc8Line[] = [
+      makeOscRow([{ text: '  打开' }]),
+      // Row 2 (1-based): indented OSC 8 link (urlId 1) ending at column 90 inside a 120-col pane
+      makeOscRow([
+        { text: '  ' },
+        {
+          text: '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase-to',
+          urlId: 1,
+        },
+      ]),
+      // Row 3 (1-based): indented continuation with separate urlId 2 (same URI!) followed by CJK text
+      makeOscRow([
+        { text: '  ' },
+        { text: 'po.html', urlId: 2 },
+        { text: ' 看看，选定一版' },
+      ]),
+      // Row 4 & 5: two separate list items with the same URL should NOT merge because row 4 has trailing text & row 5 has bullet prefix
+      makeOscRow([
+        { text: '  • ' },
+        { text: 'item1', urlId: 3 },
+        { text: ' trailing' },
+      ]),
+      makeOscRow([
+        { text: '  • ' },
+        { text: 'item2', urlId: 3 },
+      ]),
+    ];
+
+    const oscBuffer: MinimalOsc8Buffer = {
+      length: rows.length,
+      getLine: (r) => rows[r],
+      getUriById: (id) => uriMap.get(id),
+      createCell: createOscCell,
+    };
+
+    const fromRow2 = computeOsc8LinksForBufferLine(oscBuffer, 2);
+    const fromRow3 = computeOsc8LinksForBufferLine(oscBuffer, 3);
+    expect(fromRow2).toHaveLength(1);
+    expect(fromRow3).toHaveLength(1);
+    expect(fromRow2[0]).toEqual(fromRow3[0]);
+    expect(fromRow2[0].kind).toBe('path');
+    expect(fromRow2[0].text).toBe(showcaseUri);
+    expect(fromRow2[0].range).toEqual({
+      start: { x: 3, y: 2 },
+      end: { x: 9, y: 3 },
+    });
+    expect(fromRow2[0].segments).toEqual([
+      { y: 2, xStart: 3, xEnd: 90 },
+      { y: 3, xStart: 3, xEnd: 9 },
+    ]);
+
+    const fromRow4 = computeOsc8LinksForBufferLine(oscBuffer, 4);
+    const fromRow5 = computeOsc8LinksForBufferLine(oscBuffer, 5);
+    expect(fromRow4[0].segments).toEqual([{ y: 4, xStart: 5, xEnd: 9 }]);
+    expect(fromRow5[0].segments).toEqual([{ y: 5, xStart: 5, xEnd: 9 }]);
   });
 });

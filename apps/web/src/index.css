@@ -310,6 +310,23 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   z-index: 6;
 }
 
+.herdr-xterm-host .muho-link-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 7;
+}
+
+.herdr-xterm-host .muho-link-underline-seg {
+  position: absolute;
+  height: 1.5px;
+  border-radius: 1px;
+  background-color: var(--accent, currentColor);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
 .herdr-xterm-host .muho-kitty-gfx-item {
   position: absolute;
   overflow: hidden;

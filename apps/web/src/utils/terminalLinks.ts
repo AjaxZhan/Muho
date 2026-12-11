@@ -1,4 +1,21 @@
-import type { IBuffer, IBufferCell, IBufferLine, IBufferRange, ILink, ILinkProvider } from '@xterm/xterm';
+import type {
+  IBuffer,
+  IBufferCell,
+  IBufferLine,
+  IBufferRange,
+  ILink,
+  ILinkProvider,
+  Terminal,
+} from '@xterm/xterm';
+
+export interface LinkLineSegment {
+  /** 1-based buffer row index */
+  y: number;
+  /** 1-based inclusive start column */
+  xStart: number;
+  /** 1-based inclusive end column */
+  xEnd: number;
+}
 
 export interface LinkCellPosition {
   xStart: number;
@@ -27,9 +44,31 @@ export interface ResolvedBufferLink {
   text: string;
   fallbackTarget?: string;
   range: IBufferRange;
+  segments: LinkLineSegment[];
 }
 
 export type MinimalBuffer = Pick<IBuffer, 'length' | 'getLine' | 'getNullCell'>;
+
+export interface MinimalOsc8Cell {
+  hasExtendedAttrs(): boolean;
+  extended?: { urlId?: number };
+  getChars(): string;
+  getWidth(): number;
+}
+
+export interface MinimalOsc8Line {
+  length: number;
+  getTrimmedLength(): number;
+  hasContent(col: number): boolean;
+  loadCell(col: number, cell: MinimalOsc8Cell): void;
+}
+
+export interface MinimalOsc8Buffer {
+  length: number;
+  getLine(rowIndex: number): MinimalOsc8Line | undefined;
+  getUriById(urlId: number): string | undefined;
+  createCell(): MinimalOsc8Cell;
+}
 
 const ALLOWED_URI_PROTOCOLS = new Set([
   'http:',
@@ -379,8 +418,37 @@ export function canHardWrapJoin(
   if (prevTail.length >= 18 && nextHasPathOrExt) {
     return true;
   }
+  // Constrained-width TUI (e.g. 88-col content inside a 140-col pane) wrapping a long path mid-segment
+  if (
+    prevTail.length >= 24 &&
+    prev.trimmedEndCol >= 50 &&
+    /^[A-Za-z0-9._-]+$/.test(cleanedNextFirst) &&
+    !cleanedNextFirst.startsWith('.')
+  ) {
+    return true;
+  }
 
   return false;
+}
+
+function buildLineSegmentsFromPositions(
+  positions: LinkCellPosition[],
+  startIdx: number,
+  endExclusive: number,
+): LinkLineSegment[] {
+  const segments: LinkLineSegment[] = [];
+  for (let i = startIdx; i < endExclusive; i += 1) {
+    const pos = positions[i];
+    if (!pos) continue;
+    const last = segments[segments.length - 1];
+    if (last && last.y === pos.y) {
+      last.xStart = Math.min(last.xStart, pos.xStart);
+      last.xEnd = Math.max(last.xEnd, pos.xEnd);
+    } else {
+      segments.push({ y: pos.y, xStart: pos.xStart, xEnd: pos.xEnd });
+    }
+  }
+  return segments;
 }
 
 export function computeLinksForBufferLine(
@@ -496,6 +564,8 @@ export function computeLinksForBufferLine(
     const endPos = combinedPositions[item.end - 1];
     if (!startPos || !endPos) continue;
     if (startPos.y > bufferLineNumber || endPos.y < bufferLineNumber) continue;
+    const lineSegments = buildLineSegmentsFromPositions(combinedPositions, item.start, item.end);
+    if (lineSegments.length === 0) continue;
 
     const crossedHardWrap = hardWrapCharOffsets.some(
       (offset) => offset > item.start && offset < item.end,
@@ -527,10 +597,168 @@ export function computeLinksForBufferLine(
         start: { x: startPos.xStart, y: startPos.y },
         end: { x: endPos.xEnd, y: endPos.y },
       },
+      segments: lineSegments,
     });
   }
 
   return resolved;
+}
+
+interface ScannedOsc8Segment {
+  rowIndex: number;
+  startCol: number;
+  endCol: number;
+  urlId: number;
+  uri: string;
+  isAtLineStart: boolean;
+  isAtLineEnd: boolean;
+}
+
+function scanOsc8SegmentsInRow(
+  oscBuffer: MinimalOsc8Buffer,
+  rowIndex: number,
+  cell: MinimalOsc8Cell,
+): ScannedOsc8Segment[] {
+  if (rowIndex < 0 || rowIndex >= oscBuffer.length) return [];
+  const line = oscBuffer.getLine(rowIndex);
+  if (!line) return [];
+
+  const trimmedLen = line.getTrimmedLength();
+  if (trimmedLen <= 0) return [];
+
+  let firstNonSpaceCol = -1;
+  let lastNonSpaceCol = -1;
+
+  interface RawRun {
+    startCol: number;
+    endCol: number;
+    urlId: number;
+    uri: string;
+  }
+  const runs: RawRun[] = [];
+  let activeRun: RawRun | null = null;
+
+  for (let col = 0; col < trimmedLen; col += 1) {
+    line.loadCell(col, cell);
+    const width = cell.getWidth();
+    if (width === 0) {
+      // Trailing half of a wide character; extend active run end column if it owns col - 1
+      if (activeRun && activeRun.endCol === col - 1) {
+        activeRun.endCol = col;
+      }
+      continue;
+    }
+    const chars = cell.getChars();
+    const isNonSpace = Boolean(chars && chars !== ' ');
+    if (isNonSpace) {
+      if (firstNonSpaceCol === -1) firstNonSpaceCol = col;
+      lastNonSpaceCol = col + width - 1;
+    }
+
+    const urlId = cell.hasExtendedAttrs() ? (cell.extended?.urlId ?? 0) : 0;
+    if (urlId) {
+      const uri = oscBuffer.getUriById(urlId);
+      if (uri) {
+        const endCol = col + width - 1;
+        if (activeRun && activeRun.uri === uri) {
+          activeRun.endCol = endCol;
+        } else {
+          if (activeRun) runs.push(activeRun);
+          activeRun = { startCol: col, endCol, urlId, uri };
+        }
+        continue;
+      }
+    }
+
+    if (activeRun) {
+      runs.push(activeRun);
+      activeRun = null;
+    }
+  }
+  if (activeRun) runs.push(activeRun);
+
+  if (runs.length === 0 || firstNonSpaceCol === -1) return [];
+
+  return runs.map((run) => ({
+    rowIndex,
+    startCol: run.startCol,
+    endCol: run.endCol,
+    urlId: run.urlId,
+    uri: run.uri,
+    isAtLineStart: run.startCol <= firstNonSpaceCol,
+    isAtLineEnd: run.endCol >= lastNonSpaceCol,
+  }));
+}
+
+export function computeOsc8LinksForBufferLine(
+  oscBuffer: MinimalOsc8Buffer,
+  bufferLineNumber: number,
+): ResolvedBufferLink[] {
+  const targetRow = bufferLineNumber - 1;
+  const cell = oscBuffer.createCell();
+  const rowCache = new Map<number, ScannedOsc8Segment[]>();
+  const getRowSegments = (row: number) => {
+    let cached = rowCache.get(row);
+    if (!cached) {
+      cached = scanOsc8SegmentsInRow(oscBuffer, row, cell);
+      rowCache.set(row, cached);
+    }
+    return cached;
+  };
+
+  const centerSegments = getRowSegments(targetRow);
+  if (centerSegments.length === 0) return [];
+
+  const maxWalkLines = 8;
+  const results: ResolvedBufferLink[] = [];
+
+  for (const seg of centerSegments) {
+    if (!isAllowedOsc8Uri(seg.uri)) continue;
+    const chain: ScannedOsc8Segment[] = [seg];
+
+    // Walk upward while current top segment begins at line start and previous row ends with same URI
+    let top = seg;
+    for (let step = 0; step < maxWalkLines && top.isAtLineStart; step += 1) {
+      const prevRow = top.rowIndex - 1;
+      if (prevRow < 0) break;
+      const prevSegments = getRowSegments(prevRow);
+      const prevLast = prevSegments[prevSegments.length - 1];
+      if (!prevLast || !prevLast.isAtLineEnd || prevLast.uri !== seg.uri) break;
+      chain.unshift(prevLast);
+      top = prevLast;
+    }
+
+    // Walk downward while current bottom segment reaches line end and next row starts with same URI
+    let bottom = seg;
+    for (let step = 0; step < maxWalkLines && bottom.isAtLineEnd; step += 1) {
+      const nextRow = bottom.rowIndex + 1;
+      if (nextRow >= oscBuffer.length) break;
+      const nextSegments = getRowSegments(nextRow);
+      const nextFirst = nextSegments[0];
+      if (!nextFirst || !nextFirst.isAtLineStart || nextFirst.uri !== seg.uri) break;
+      chain.push(nextFirst);
+      bottom = nextFirst;
+    }
+
+    const segments: LinkLineSegment[] = chain.map((part) => ({
+      y: part.rowIndex + 1,
+      xStart: part.startCol + 1,
+      xEnd: part.endCol + 1,
+    }));
+    const first = segments[0];
+    const last = segments[segments.length - 1];
+    results.push({
+      kind: /^file:/i.test(seg.uri) ? 'path' : 'url',
+      text: seg.uri,
+      range: {
+        start: { x: first.xStart, y: first.y },
+        end: { x: last.xEnd, y: last.y },
+      },
+      segments,
+    });
+  }
+
+  return results;
 }
 
 export interface ActiveHoverLinkInfo {
@@ -538,6 +766,7 @@ export interface ActiveHoverLinkInfo {
   target: string;
   fallbackTarget?: string;
   display: string;
+  segments: LinkLineSegment[];
   isOsc8: boolean;
   link?: ILink;
 }
@@ -575,7 +804,7 @@ export function createTerminalLinkProvider(
           range: m.range,
           text: m.text,
           decorations: {
-            underline: active,
+            underline: false,
             pointerCursor: active,
           },
           activate(event) {
@@ -591,6 +820,7 @@ export function createTerminalLinkProvider(
               target: m.text,
               fallbackTarget: m.fallbackTarget,
               display: formatLinkDisplay(m.text),
+              segments: m.segments,
               isOsc8: false,
               link,
             });
@@ -605,4 +835,116 @@ export function createTerminalLinkProvider(
       callback(links);
     },
   };
+}
+
+export interface InstallMultiLineOscLinkProviderOptions {
+  isModifierHeld: () => boolean;
+  onActivate: (
+    event: MouseEvent,
+    info: { kind: 'url' | 'path'; target: string },
+  ) => void;
+  onHover: (event: MouseEvent, info: ActiveHoverLinkInfo) => void;
+  onLeave: (event: MouseEvent, target: string) => void;
+}
+
+interface InternalXtermOscProvider {
+  _bufferService?: {
+    buffer?: {
+      lines?: {
+        length: number;
+        get(index: number): MinimalOsc8Line | undefined;
+      };
+    };
+  };
+  _oscLinkService?: {
+    getLinkData(id: number): { uri: string } | undefined;
+  };
+}
+
+interface InternalXtermCore {
+  _linkProviderService?: {
+    linkProviders?: ILinkProvider[];
+  };
+}
+
+/**
+ * Upgrades xterm.js's built-in single-line `OscLinkProvider` in-place so wrapped OSC 8 hyperlinks
+ * (both soft-wrapped and TUI hard-wrapped across indented lines) merge into one continuous multi-line
+ * link with per-line highlight segments and Cmd/Ctrl-gated pointer/underline decorations.
+ */
+export function installMultiLineOscLinkProvider(
+  term: Terminal,
+  options: InstallMultiLineOscLinkProviderOptions,
+): boolean {
+  const core = (term as unknown as { _core?: InternalXtermCore })._core;
+  const providers = core?._linkProviderService?.linkProviders;
+  if (!Array.isArray(providers) || providers.length === 0) return false;
+
+  const oscIndex = providers.findIndex((p) => {
+    const candidate = p as unknown as InternalXtermOscProvider;
+    return Boolean(candidate?._oscLinkService && candidate?._bufferService?.buffer?.lines);
+  });
+  if (oscIndex === -1) return false;
+
+  const builtin = providers[oscIndex] as unknown as InternalXtermOscProvider;
+  const bufferService = builtin._bufferService;
+  const oscLinkService = builtin._oscLinkService;
+  if (!bufferService || !oscLinkService) return false;
+
+  const createCell = (): MinimalOsc8Cell =>
+    term.buffer.active.getNullCell() as unknown as MinimalOsc8Cell;
+
+  const upgradedProvider: ILinkProvider = {
+    provideLinks(bufferLineNumber, callback) {
+      const lines = bufferService.buffer?.lines;
+      if (!lines) {
+        callback(undefined);
+        return;
+      }
+      const oscBuffer: MinimalOsc8Buffer = {
+        length: lines.length,
+        getLine: (row) => lines.get(row),
+        getUriById: (id) => oscLinkService.getLinkData(id)?.uri,
+        createCell,
+      };
+      const matches = computeOsc8LinksForBufferLine(oscBuffer, bufferLineNumber);
+      if (matches.length === 0) {
+        callback(undefined);
+        return;
+      }
+
+      const links: ILink[] = matches.map((m) => {
+        const active = options.isModifierHeld();
+        const link: ILink = {
+          range: m.range,
+          text: m.text,
+          decorations: {
+            underline: false,
+            pointerCursor: active,
+          },
+          activate(event) {
+            options.onActivate(event, { kind: m.kind, target: m.text });
+          },
+          hover(event) {
+            options.onHover(event, {
+              kind: m.kind,
+              target: m.text,
+              display: formatLinkDisplay(m.text),
+              segments: m.segments,
+              isOsc8: true,
+              link,
+            });
+          },
+          leave(event) {
+            options.onLeave(event, m.text);
+          },
+        };
+        return link;
+      });
+      callback(links);
+    },
+  };
+
+  providers[oscIndex] = upgradedProvider;
+  return true;
 }

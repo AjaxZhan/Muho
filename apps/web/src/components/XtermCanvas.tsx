@@ -13,6 +13,7 @@ import {
   ActiveHoverLinkInfo,
   createTerminalLinkProvider,
   formatLinkDisplay,
+  installMultiLineOscLinkProvider,
   isAllowedOsc8Uri,
   isLinkOpenModifier,
   isMacPlatform,
@@ -775,13 +776,54 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       x: number;
       y: number;
     } | null = null;
+    let linkHighlightLayer: HTMLDivElement | null = null;
+
+    const clearLinkUnderlines = () => {
+      if (linkHighlightLayer && linkHighlightLayer.childElementCount > 0) {
+        linkHighlightLayer.textContent = '';
+      }
+    };
+
+    const renderLinkUnderlines = () => {
+      if (!linkHighlightLayer) return;
+      if (!activeHoverLink || !linkModifierHeld || activeHoverLink.segments.length === 0) {
+        clearLinkUnderlines();
+        return;
+      }
+      const { width: cellW, height: cellH } = measureXtermCellCssSize(term);
+      if (cellW <= 0 || cellH <= 0) {
+        clearLinkUnderlines();
+        return;
+      }
+      const viewportY = term.buffer.active.viewportY;
+      const frag = document.createDocumentFragment();
+      for (const seg of activeHoverLink.segments) {
+        const viewRow = seg.y - 1 - viewportY;
+        if (viewRow < 0 || viewRow >= term.rows) continue;
+        const colStart = Math.max(0, seg.xStart - 1);
+        const colEnd = Math.min(term.cols - 1, seg.xEnd - 1);
+        if (colEnd < colStart) continue;
+        const bar = document.createElement('div');
+        bar.className = 'muho-link-underline-seg';
+        bar.style.left = `${(colStart * cellW).toFixed(2)}px`;
+        bar.style.top = `${((viewRow + 1) * cellH - 2).toFixed(2)}px`;
+        bar.style.width = `${((colEnd - colStart + 1) * cellW).toFixed(2)}px`;
+        frag.appendChild(bar);
+      }
+      linkHighlightLayer.textContent = '';
+      linkHighlightLayer.appendChild(frag);
+    };
 
     const syncHoverDecorations = () => {
-      if (!activeHoverLink) return;
+      if (!activeHoverLink) {
+        clearLinkUnderlines();
+        return;
+      }
       if (activeHoverLink.link?.decorations) {
-        activeHoverLink.link.decorations.underline = linkModifierHeld;
+        activeHoverLink.link.decorations.underline = false;
         activeHoverLink.link.decorations.pointerCursor = linkModifierHeld;
       }
+      renderLinkUnderlines();
       setHoveredLink({
         display: activeHoverLink.display,
         kind: activeHoverLink.kind,
@@ -791,6 +833,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const clearHoveredLink = () => {
       activeHoverLink = null;
+      clearLinkUnderlines();
       setHoveredLink(null);
     };
 
@@ -827,20 +870,23 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             target: uri,
           });
         },
-        hover(ev, uri) {
+        hover(ev, uri, range) {
           if (!isAllowedOsc8Uri(uri)) return;
           linkModifierHeld = isLinkOpenModifier(ev, isMac);
           activeHoverLink = {
             kind: /^file:/i.test(uri) ? 'path' : 'url',
             target: uri,
             display: formatLinkDisplay(uri),
+            segments: [
+              {
+                y: range.start.y,
+                xStart: range.start.x,
+                xEnd: range.end.x,
+              },
+            ],
             isOsc8: true,
           };
-          setHoveredLink({
-            display: activeHoverLink.display,
-            kind: activeHoverLink.kind,
-            modifierHeld: linkModifierHeld,
-          });
+          syncHoverDecorations();
         },
         leave(_ev, uri) {
           if (activeHoverLink?.target === uri) {
@@ -856,6 +902,33 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     term.loadAddon(unicode11);
     term.unicode.activeVersion = '11';
     term.open(el);
+
+    const xtermScreenEl = term.element?.querySelector('.xterm-screen') as HTMLElement | null;
+    if (xtermScreenEl) {
+      const layer = document.createElement('div');
+      layer.className = 'muho-link-highlight-layer';
+      xtermScreenEl.appendChild(layer);
+      linkHighlightLayer = layer;
+    }
+
+    installMultiLineOscLinkProvider(term, {
+      isModifierHeld: () => linkModifierHeld,
+      onActivate: (ev, info) => {
+        if (!isLinkOpenModifier(ev, isMac)) return;
+        if (!wasClickNotDrag(ev)) return;
+        void openTerminalLink(info);
+      },
+      onHover: (ev, info) => {
+        linkModifierHeld = isLinkOpenModifier(ev, isMac);
+        activeHoverLink = info;
+        syncHoverDecorations();
+      },
+      onLeave: (_ev, target) => {
+        if (activeHoverLink?.target === target) {
+          clearHoveredLink();
+        }
+      },
+    });
 
     const terminalLinkProviderDisposable = term.registerLinkProvider(
       createTerminalLinkProvider({
@@ -1168,6 +1241,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           ws.send(JSON.stringify({ type: 'facts', ...facts, cell }));
         }
         kittyGfx.scheduleRender();
+        renderLinkUnderlines();
       } catch {
         // ignore if disposed
       }
@@ -1310,6 +1384,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       const sel = term.hasSelection() ? term.getSelection().trim().replace(/\s+/g, ' ') : '';
       setActiveSelectionText(sel.length > 0 && sel.length <= 240 ? sel : '');
+    });
+    const scrollDisposable = term.onScroll(() => {
+      renderLinkUnderlines();
     });
 
     // Hold-modifier + mouse drag auto-capture (Herdr-style effortless term collection)
@@ -1507,7 +1584,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       window.removeEventListener('blur', onWindowBlur);
       el.removeEventListener('copy', onContainerCopy, true);
       terminalLinkProviderDisposable.dispose();
+      scrollDisposable.dispose();
       selectionDisposable.dispose();
+      linkHighlightLayer?.remove();
+      linkHighlightLayer = null;
       osc52Disposable.dispose();
       kittyPushDisposable.dispose();
       kittyPopDisposable.dispose();
