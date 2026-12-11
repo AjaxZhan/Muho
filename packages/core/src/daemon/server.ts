@@ -76,6 +76,13 @@ import { SkillSyncService } from '../skills/skill-sync.ts';
 import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
+import {
+  canSelfUpdateForMode,
+  detectRuntimeMode,
+  getMuhoBuildInfo,
+  type MuhoRuntimeMode,
+  type SystemInfoResponse,
+} from '../system/runtime-info.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
@@ -100,6 +107,10 @@ export interface MuhoDaemonOptions {
   localHomeDir?: string;
   /** Optional custom runner for Glossary batch explanations (primarily for tests). */
   glossaryRunner?: GlossaryExplainRunner;
+  /** Optional runtime mode override (primarily for tests). */
+  runtimeMode?: MuhoRuntimeMode;
+  /** Callback invoked when Operator requests a graceful Daemon restart. */
+  onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
 }
 
 type WsData =
@@ -240,6 +251,9 @@ export class MuhoDaemon {
   private readonly enableBackgroundLoops: boolean;
   private readonly syncHerdrApp: boolean;
   private readonly localHomeDir?: string;
+  private readonly runtimeMode: MuhoRuntimeMode;
+  private readonly onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
+  private restartScheduled = false;
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
@@ -275,6 +289,8 @@ export class MuhoDaemon {
     this.enableBackgroundLoops = options.enableBackgroundLoops ?? true;
     this.syncHerdrApp = options.syncHerdrApp ?? false;
     this.localHomeDir = options.localHomeDir;
+    this.runtimeMode = options.runtimeMode ?? detectRuntimeMode();
+    this.onRestartRequested = options.onRestartRequested;
 
     const initialPort = options.port ?? 3721;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
@@ -391,6 +407,47 @@ export class MuhoDaemon {
         // Ignore broken sockets
       }
     }
+  }
+
+  broadcastGlobalEvent(payload: Record<string, unknown>): void {
+    const text = JSON.stringify({ ts: Date.now(), ...payload });
+    for (const sockets of this.missionEventSockets.values()) {
+      for (const ws of sockets) {
+        try {
+          ws.send(text);
+        } catch {
+          // Ignore broken sockets
+        }
+      }
+    }
+  }
+
+  getSystemInfo(): SystemInfoResponse {
+    const build = getMuhoBuildInfo();
+    const startedAt = this.runtimeInfo?.startedAt ?? Date.now();
+    const port = this.runtimeInfo?.port ?? 3721;
+    const host = this.runtimeInfo?.host ?? this.host;
+    const url = this.runtimeInfo?.url ?? `http://${host}:${port}`;
+    return {
+      version: build.version,
+      commitSha: build.commitSha,
+      buildTime: build.buildTime,
+      repo: build.repo,
+      platform: process.platform,
+      arch: process.arch,
+      runtimeMode: this.runtimeMode,
+      pid: this.runtimeInfo?.pid ?? process.pid,
+      startedAt,
+      uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      host,
+      port,
+      url,
+      muhoHome: this.muhoHome,
+      webDistDir: this.webDistDir ?? null,
+      execPath: process.execPath,
+      canRestart: true,
+      canSelfUpdate: canSelfUpdateForMode(this.runtimeMode),
+    };
   }
 
   private buildNodeStateFooter(missionId: string, nodeId: string) {
@@ -1666,10 +1723,18 @@ export class MuhoDaemon {
           this.hc.terminalList({ all: true }).catch(() => []),
         ]);
         const herdrSpaces = this.discoverHerdrSpaces(allTerminals);
+        const build = getMuhoBuildInfo();
         return c.json({
           ok: true,
           daemon: this.runtimeInfo
-            ? { pid: this.runtimeInfo.pid, url: this.runtimeInfo.url, port: this.runtimeInfo.port }
+            ? {
+                pid: this.runtimeInfo.pid,
+                url: this.runtimeInfo.url,
+                port: this.runtimeInfo.port,
+                startedAt: this.runtimeInfo.startedAt,
+                version: build.version,
+                runtimeMode: this.runtimeMode,
+              }
             : null,
           hc: hcStatus,
           machines,
@@ -1677,6 +1742,51 @@ export class MuhoDaemon {
           cwd: process.cwd() === '/' ? homedir() : process.cwd(),
           homeDir: homedir(),
         });
+      });
+
+      app.get(`${prefix}/system/info`, (c) => c.json(this.getSystemInfo()));
+
+      app.post(`${prefix}/system/daemon/restart`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown };
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'operator_requested';
+        const oldPid = this.runtimeInfo?.pid ?? process.pid;
+        const oldStartedAt = this.runtimeInfo?.startedAt ?? Date.now();
+        if (this.restartScheduled) {
+          return c.json(
+            {
+              ok: true,
+              restarting: true,
+              alreadyScheduled: true,
+              runtimeMode: this.runtimeMode,
+              oldPid,
+              oldStartedAt,
+            },
+            202,
+          );
+        }
+        this.restartScheduled = true;
+        this.broadcastGlobalEvent({
+          type: 'daemon.restarting',
+          reason,
+          oldPid,
+          oldStartedAt,
+        });
+        if (this.onRestartRequested) {
+          const timer = setTimeout(() => {
+            void Promise.resolve(this.onRestartRequested?.({ reason })).catch(() => {});
+          }, 120);
+          if (typeof timer.unref === 'function') timer.unref();
+        }
+        return c.json(
+          {
+            ok: true,
+            restarting: true,
+            runtimeMode: this.runtimeMode,
+            oldPid,
+            oldStartedAt,
+          },
+          202,
+        );
       });
 
       app.get(`${prefix}/hc/terminals`, async (c) => {
@@ -7816,6 +7926,11 @@ export class MuhoDaemon {
     if (this.server) {
       this.server.stop(true);
       this.server = null;
+    }
+    try {
+      this.dbHandle.sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Best-effort WAL checkpoint before closing DB
     }
     this.dbHandle.close();
   }

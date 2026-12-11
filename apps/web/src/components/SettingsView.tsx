@@ -20,6 +20,7 @@ import {
   Moon,
   Sparkles,
   BookMarked,
+  Server,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -32,7 +33,7 @@ import {
   OperatorDefaults,
   ThemeId,
 } from '../types/muho';
-import { daemonApi } from '../api/daemonClient';
+import { daemonApi, SystemInfoResult } from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
@@ -44,7 +45,8 @@ export type SettingsSectionId =
   | 'glossary'
   | 'skills'
   | 'archives'
-  | 'appearance';
+  | 'appearance'
+  | 'system';
 
 type SettingsGroup = '总控' | 'Dispatch' | 'Agent' | '通用';
 
@@ -108,6 +110,13 @@ const NAV_ITEMS: SettingsNavItem[] = [
     keywords: 'theme dark light appearance 主题 外观 明暗',
     icon: <Palette className="h-4 w-4" />,
   },
+  {
+    id: 'system',
+    group: '通用',
+    label: '系统与更新',
+    keywords: 'system daemon restart update hc-core version github release 重启 更新 版本',
+    icon: <Server className="h-4 w-4" />,
+  },
 ];
 
 const DEFAULT_DEMO_MODELS: GlobalModelProfile[] = [
@@ -147,7 +156,33 @@ interface SettingsViewProps {
   glossaryDefaults?: GlossaryDefaults;
   onGlossaryDefaultsSaved?: (defaults: GlossaryDefaults) => void;
   onOpenMachinesSkills?: () => void;
+  restartingDaemon?: boolean;
+  onRestartDaemon?: () => Promise<void> | void;
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
+}
+
+function formatUptime(sec: number): string {
+  if (sec < 60) return `${sec} 秒`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins} 分钟`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return `${hours} 小时 ${remMins} 分钟`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天 ${hours % 24} 小时`;
+}
+
+function formatRuntimeModeLabel(mode: SystemInfoResult['runtimeMode']): string {
+  switch (mode) {
+    case 'desktop_sidecar':
+      return 'Desktop App';
+    case 'standalone_binary':
+      return 'Standalone Binary';
+    case 'supervised':
+      return 'OS Service';
+    case 'dev_source':
+      return 'Dev Source';
+  }
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -163,6 +198,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   glossaryDefaults,
   onGlossaryDefaultsSaved,
   onOpenMachinesSkills,
+  restartingDaemon = false,
+  onRestartDaemon,
   onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -213,6 +250,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Control-plane path shown quietly in sidebar footer
   const [muhoHome, setMuhoHome] = useState('~/.muho');
   const [copiedHome, setCopiedHome] = useState(false);
+
+  // System runtime info
+  const [systemInfo, setSystemInfo] = useState<SystemInfoResult | null>(null);
+  const [loadingSystemInfo, setLoadingSystemInfo] = useState(false);
 
   // Global AGENTS.md & SKILL.md
   const [globalAgentsMd, setGlobalAgentsMd] = useState('');
@@ -307,8 +348,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const loadSystemInfo = async () => {
+    if (!daemonConnected) return;
+    setLoadingSystemInfo(true);
+    try {
+      const info = await daemonApi.getSystemInfo();
+      setSystemInfo(info);
+      if (info.muhoHome) setMuhoHome(info.muhoHome);
+    } catch {
+      // Keep previous system info on transient failure
+    } finally {
+      setLoadingSystemInfo(false);
+    }
+  };
+
   useEffect(() => {
     void loadSettingsData();
+    void loadSystemInfo();
   }, [daemonConnected]);
 
   useEffect(() => {
@@ -316,6 +372,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       void loadArchives();
     }
   }, [section, daemonConnected, archiveQuery, archiveClientFilter]);
+
+  useEffect(() => {
+    if (section === 'system') {
+      void loadSystemInfo();
+    }
+  }, [section, daemonConnected]);
 
   const filteredNav = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
@@ -1548,6 +1610,102 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </>
+            )}
+
+            {/* GENERAL -> SYSTEM & UPDATES */}
+            {section === 'system' && (
+              <>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h1 className="text-[20px] font-semibold text-primary">系统与更新</h1>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      管理 Muho Central Daemon 生命周期、检查与更新 Muho 及 hc-core 运行时。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadSystemInfo()}
+                    disabled={!daemonConnected || loadingSystemInfo}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingSystemInfo ? 'animate-spin' : ''}`} />
+                    <span>刷新状态</span>
+                  </button>
+                </div>
+
+                {/* Card 1: Muho Daemon Runtime */}
+                <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[15px] font-semibold text-primary">Muho Central Daemon</h2>
+                        {systemInfo && (
+                          <span className="rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
+                            {formatRuntimeModeLabel(systemInfo.runtimeMode)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-muted">
+                        所有 Agent 与纯终端均由 hc-core 托管，重启 Daemon 不会中断任何运行中的终端或会话。
+                      </p>
+                    </div>
+                    {onRestartDaemon && (
+                      <button
+                        type="button"
+                        disabled={!daemonConnected || restartingDaemon}
+                        onClick={async () => {
+                          await onRestartDaemon();
+                          await loadSystemInfo();
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw className={`h-3.5 w-3.5 ${restartingDaemon ? 'animate-spin' : ''}`} />
+                        <span>{restartingDaemon ? '正在重启…' : '重启 Daemon'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {!daemonConnected ? (
+                    <div className="rounded-lg border border-hairline bg-canvas/60 px-4 py-3 text-[12.5px] text-muted">
+                      当前处于离线 Demo 模式，未连接到本地 Muho Daemon。
+                    </div>
+                  ) : systemInfo ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono-code text-[12px]">
+                      <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                        <div className="text-[11px] text-muted font-sans">当前版本</div>
+                        <div className="mt-0.5 text-primary font-semibold">
+                          v{systemInfo.version}
+                          {systemInfo.commitSha ? (
+                            <span className="ml-1.5 font-normal text-muted">
+                              ({systemInfo.commitSha.slice(0, 7)})
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                        <div className="text-[11px] text-muted font-sans">进程与运行时长</div>
+                        <div className="mt-0.5 text-primary">
+                          PID {systemInfo.pid} · 已运行 {formatUptime(systemInfo.uptimeSec)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                        <div className="text-[11px] text-muted font-sans">监听地址与平台</div>
+                        <div className="mt-0.5 text-primary truncate">
+                          {systemInfo.url} · {systemInfo.platform}/{systemInfo.arch}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                        <div className="text-[11px] text-muted font-sans">控制面目录 (MUHO_HOME)</div>
+                        <div className="mt-0.5 text-primary truncate" title={systemInfo.muhoHome}>
+                          {systemInfo.muhoHome}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px] text-muted">正在加载运行时信息…</div>
+                  )}
                 </div>
               </>
             )}

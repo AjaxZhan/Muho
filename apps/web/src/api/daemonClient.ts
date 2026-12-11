@@ -85,8 +85,52 @@ export interface DirectoryListingResult {
   fallback_from?: string;
 }
 
+export type MuhoRuntimeMode =
+  | 'desktop_sidecar'
+  | 'standalone_binary'
+  | 'supervised'
+  | 'dev_source';
+
+export interface SystemInfoResult {
+  version: string;
+  commitSha: string | null;
+  buildTime: string | null;
+  repo: string;
+  platform: string;
+  arch: string;
+  runtimeMode: MuhoRuntimeMode;
+  pid: number;
+  startedAt: number;
+  uptimeSec: number;
+  host: string;
+  port: number;
+  url: string;
+  muhoHome: string;
+  webDistDir: string | null;
+  execPath: string;
+  canRestart: boolean;
+  canSelfUpdate: boolean;
+}
+
+export interface DaemonRestartResult {
+  ok: boolean;
+  restarting: boolean;
+  alreadyScheduled?: boolean;
+  runtimeMode: MuhoRuntimeMode;
+  oldPid: number;
+  oldStartedAt: number;
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
+  daemon?: {
+    pid: number;
+    url: string;
+    port: number;
+    startedAt?: number;
+    version?: string;
+    runtimeMode?: MuhoRuntimeMode;
+  } | null;
   hc?: { version: string; live: number; finished: number; pid: number } | null;
   machines: DaemonMachineInfo[];
   herdrSpaces?: HerdrSpaceInfo[];
@@ -847,6 +891,17 @@ export const daemonApi = {
 
   checkHealth(): Promise<DaemonHealthResult> {
     return daemonFetch<DaemonHealthResult>('/api/ui/health');
+  },
+
+  getSystemInfo(): Promise<SystemInfoResult> {
+    return daemonFetch<SystemInfoResult>('/api/ui/system/info');
+  },
+
+  restartDaemon(reason?: string): Promise<DaemonRestartResult> {
+    return daemonFetch<DaemonRestartResult>('/api/ui/system/daemon/restart', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
   },
 
   writeClipboard(text: string): Promise<{ ok: boolean; bytes: number }> {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   RefreshCw,
+  RotateCcw,
   AlertTriangle,
   Check,
   Copy,
@@ -18,7 +19,9 @@ interface StatusBarProps {
   mission?: Mission;
   liveMode: boolean;
   daemonHealth: DaemonHealthResult | null;
+  restartingDaemon?: boolean;
   onReconnectDaemon: (bootstrapCode?: string) => void;
+  onRestartDaemon?: () => void;
   onOpenReconcileModal: () => void;
   onOpenInbox: () => void;
   onOpenMissionTree: () => void;
@@ -29,7 +32,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   mission,
   liveMode,
   daemonHealth,
+  restartingDaemon = false,
   onReconnectDaemon,
+  onRestartDaemon,
   onOpenReconcileModal,
   onOpenInbox,
   onOpenMissionTree,
@@ -74,13 +79,22 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                liveMode ? 'bg-emerald-500' : 'bg-zinc-400'
+                restartingDaemon
+                  ? 'bg-amber-500 animate-pulse'
+                  : liveMode
+                    ? 'bg-emerald-500'
+                    : 'bg-zinc-400'
               }`}
             />
-            <span>{liveMode ? 'Live' : 'Demo'}</span>
-            {liveMode && daemonHealth?.hc?.version && (
+            <span>{restartingDaemon ? '重启中…' : liveMode ? 'Live' : 'Demo'}</span>
+            {liveMode && !restartingDaemon && daemonHealth?.daemon?.version && (
               <span className="font-mono-code text-[12px] text-muted">
-                hc {daemonHealth.hc.version}
+                v{daemonHealth.daemon.version}
+              </span>
+            )}
+            {liveMode && !restartingDaemon && daemonHealth?.hc?.version && (
+              <span className="font-mono-code text-[12px] text-muted">
+                · hc {daemonHealth.hc.version}
               </span>
             )}
           </button>
@@ -108,6 +122,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               {liveMode ? (
                 <div className="space-y-2">
                   <div className="rounded-lg border border-hairline bg-rail px-2.5 py-2 font-mono-code text-[11px] text-secondary space-y-0.5">
+                    {daemonHealth?.daemon && (
+                      <div>
+                        muho: <span className="text-primary">v{daemonHealth.daemon.version ?? '1.0.0'}</span>
+                        {' · '}pid <span className="text-primary">{daemonHealth.daemon.pid}</span>
+                      </div>
+                    )}
                     <div>
                       hc-core: <span className="text-primary">{daemonHealth?.hc?.version ?? 'online'}</span>
                     </div>
@@ -118,6 +138,20 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       </div>
                     )}
                   </div>
+                  {onRestartDaemon && (
+                    <button
+                      type="button"
+                      disabled={restartingDaemon}
+                      onClick={() => {
+                        setConnMenuOpen(false);
+                        onRestartDaemon();
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-hairline bg-rail px-2.5 py-1.5 text-[11.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className={`h-3 w-3 ${restartingDaemon ? 'animate-spin' : ''}`} />
+                      <span>{restartingDaemon ? '正在重启 Daemon…' : '重启 Muho Daemon（不中断终端）'}</span>
+                    </button>
+                  )}
 
                   <div className="space-y-1">
                     <div className="text-[11px] font-medium text-muted">机器连接</div>

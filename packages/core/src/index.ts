@@ -24,5 +24,6 @@ export * from './storage/mission-store.ts';
 export * from './storage/model-catalog.ts';
 export * from './storage/redact.ts';
 export * from './storage/session-archive.ts';
+export * from './system/runtime-info.ts';
 export * from './tunnel/thin-client.ts';
 export * from './tunnel/tunnel-manager.ts';

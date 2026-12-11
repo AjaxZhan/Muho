@@ -1,7 +1,14 @@
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { type DaemonRuntimeInfo, MuhoDaemon } from '@muho/core';
+import {
+  type DaemonRuntimeInfo,
+  detectRuntimeMode,
+  getMuhoBuildInfo,
+  MUHO_RESTART_EXIT_CODE,
+  MuhoDaemon,
+} from '@muho/core';
 import { HcConnectClient } from '@muho/hc-client';
 import {
   CLI_EXIT_CODES,
@@ -88,6 +95,7 @@ const VALUE_FLAGS = new Set([
   'ref',
   'skill',
   'plan',
+  'wait-pid',
   'as',
 ]);
 
@@ -328,6 +336,7 @@ async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise
 
 const GROUP_A_COMMANDS = new Set([
   'serve',
+  'daemon',
   'mission',
   'machine',
   'skill',
@@ -373,6 +382,8 @@ Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls
 
 Group A (Operator Mode):
   muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+  muho daemon status | restart
+  muho version
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
   muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
@@ -713,6 +724,19 @@ Lists live hc / Herdr terminals with detected Harness client, foreground cwd, sp
     return `Usage: muho status [-m <id>]
 `;
   }
+  if (cmd === 'daemon' && !isNodeMode) {
+    return `Usage:
+  muho daemon status    Show running Muho Daemon version, runtime mode, PID, uptime, and hc-core status
+  muho daemon restart   Gracefully restart Muho Daemon without interrupting running hc terminals
+`;
+  }
+
+  if (cmd === 'version') {
+    return `Usage: muho version [--json]
+Show Muho CLI version and (if running) local Daemon & hc-core versions.
+`;
+  }
+
   if (cmd === 'serve' && !isNodeMode) {
     return `Usage: muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
 `;
@@ -841,14 +865,32 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
     const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
     const publicHubUrl = strFlag(parsed.flags, 'public-url');
+    const waitPidRaw = strFlag(parsed.flags, 'wait-pid');
+    const waitPid = waitPidRaw ? Number.parseInt(waitPidRaw, 10) : Number.NaN;
+    if (Number.isInteger(waitPid) && waitPid > 0 && waitPid !== process.pid) {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(waitPid, 0);
+          await new Promise((r) => setTimeout(r, 100));
+        } catch {
+          break;
+        }
+      }
+    }
     const webDistFlag = strFlag(parsed.flags, 'web-dist') ?? io.env.MUHO_WEB_DIST;
     const webDistCandidates = [
       ...(webDistFlag ? [resolve(webDistFlag)] : []),
+      resolve(muhoHome, 'web-dist'),
       resolve(io.cwd, 'apps', 'web', 'dist'),
       resolve(import.meta.dir, '..', '..', '..', 'apps', 'web', 'dist'),
     ];
     const webDistDir = webDistCandidates.find((p) => existsSync(p));
+    const runtimeMode = detectRuntimeMode(io.env, process.execPath, process.argv);
     const hc = new HcConnectClient();
+    let restartExitCode: number | null = null;
+    let resolveServeStop: (() => void) | null = null;
+
     const daemon = new MuhoDaemon({
       muhoHome,
       hc,
@@ -856,6 +898,43 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       port,
       publicHubUrl,
       webDistDir,
+      runtimeMode,
+      onRestartRequested: async () => {
+        await daemon.stop().catch(() => {});
+        await hc.close().catch(() => {});
+        if (runtimeMode === 'desktop_sidecar') {
+          restartExitCode = MUHO_RESTART_EXIT_CODE;
+          resolveServeStop?.();
+          return;
+        }
+        if (runtimeMode === 'supervised') {
+          restartExitCode = 0;
+          resolveServeStop?.();
+          return;
+        }
+        // standalone_binary or dev_source: spawn a detached relay process waiting on current PID
+        const nextArgs: string[] = [];
+        const origArgs = process.argv.slice(1);
+        for (let i = 0; i < origArgs.length; i += 1) {
+          const arg = origArgs[i];
+          if (arg === '--wait-pid') {
+            i += 1;
+            continue;
+          }
+          if (arg.startsWith('--wait-pid=')) continue;
+          nextArgs.push(arg);
+        }
+        nextArgs.push('--wait-pid', String(process.pid));
+        const child = spawn(process.execPath, nextArgs, {
+          cwd: io.cwd,
+          env: io.env as NodeJS.ProcessEnv,
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+        restartExitCode = 0;
+        resolveServeStop?.();
+      },
     });
     const info = await daemon.start(port);
     const loginUrl = `${info.url}/?bootstrap=${info.bootstrapCode}`;
@@ -864,8 +943,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         ? `${JSON.stringify({ ...info, loginUrl })}\n`
         : `Muho Central Daemon running at ${info.url}\nWeb Workbench one-time login: ${loginUrl}\nMUHO_HOME: ${muhoHome}\n`,
     );
-    // Keep serving until SIGINT/SIGTERM
+    // Keep serving until SIGINT/SIGTERM or graceful restart
     await new Promise<void>((resolveStop) => {
+      resolveServeStop = resolveStop;
       const stop = () => {
         void daemon
           .stop()
@@ -874,6 +954,51 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       };
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
+    });
+    return restartExitCode ?? CLI_EXIT_CODES.OK;
+  }
+
+  if (cmd === 'version') {
+    const build = getMuhoBuildInfo(io.env);
+    const cliRuntimeMode = detectRuntimeMode(io.env, process.execPath, process.argv);
+    let daemonInfo: Record<string, unknown> | null = null;
+    let hcVersion: string | null = null;
+    try {
+      const [{ data: sysData }, { data: healthData }] = await Promise.all([
+        apiRequest(ctx, 'GET', '/api/ui/system/info'),
+        apiRequest(ctx, 'GET', '/api/ui/health'),
+      ]);
+      daemonInfo = sysData as Record<string, unknown>;
+      hcVersion =
+        ((healthData as { hc?: { version?: string } | null }).hc?.version as string | undefined) ??
+        null;
+    } catch {
+      // Daemon may not be running; still print CLI version cleanly
+    }
+    const payload = {
+      cli: {
+        version: build.version,
+        commitSha: build.commitSha,
+        runtimeMode: cliRuntimeMode,
+        platform: process.platform,
+        arch: process.arch,
+      },
+      daemon: daemonInfo,
+      hcVersion,
+    };
+    emitOutput(io, jsonMode, payload, () => {
+      const lines = [`muho ${build.version} (${process.platform}/${process.arch}, ${cliRuntimeMode})`];
+      if (daemonInfo) {
+        lines.push(
+          `daemon: v${daemonInfo.version} (pid=${daemonInfo.pid}, mode=${daemonInfo.runtimeMode}, url=${daemonInfo.url})`,
+        );
+      } else {
+        lines.push('daemon: not running');
+      }
+      if (hcVersion) {
+        lines.push(`hc-core: ${hcVersion}`);
+      }
+      return lines.join('\n');
     });
     return CLI_EXIT_CODES.OK;
   }
@@ -893,6 +1018,72 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   try {
     // ======================== GROUP A (Operator) ========================
+    if (cmd === 'daemon') {
+      const sub = parsed.positionals[1];
+      if (sub === 'status') {
+        const [{ data: sys }, { data: health }] = await Promise.all([
+          apiRequest(ctx, 'GET', '/api/ui/system/info'),
+          apiRequest(ctx, 'GET', '/api/ui/health'),
+        ]);
+        const s = sys as {
+          version: string;
+          runtimeMode: string;
+          pid: number;
+          uptimeSec: number;
+          url: string;
+          muhoHome: string;
+        };
+        const hc = (health as { hc?: { version?: string; live?: number } | null }).hc;
+        emitOutput(io, jsonMode, { system: sys, hc }, () =>
+          [
+            `Muho Daemon v${s.version} [${s.runtimeMode}]`,
+            `PID: ${s.pid}  Uptime: ${s.uptimeSec}s  URL: ${s.url}`,
+            `MUHO_HOME: ${s.muhoHome}`,
+            hc ? `hc-core: ${hc.version ?? 'online'} (live terminals: ${hc.live ?? 0})` : 'hc-core: offline',
+          ].join('\n'),
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'restart') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/system/daemon/restart', {
+          reason: 'cli_requested',
+        });
+        const res = data as {
+          ok: boolean;
+          restarting: boolean;
+          runtimeMode: string;
+          oldPid: number;
+          oldStartedAt: number;
+        };
+        // Poll until new daemon instance comes online (up to 15s)
+        const deadline = Date.now() + 15_000;
+        let newInfo: { pid?: number; startedAt?: number; version?: string; url?: string } | null = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 350));
+          try {
+            const refreshed = resolveCliContext(io.cwd, io.env);
+            const { data: healthData } = await apiRequest(refreshed, 'GET', '/api/ui/health');
+            const d = (healthData as { daemon?: { pid?: number; startedAt?: number; version?: string; url?: string } | null }).daemon;
+            if (d && (d.pid !== res.oldPid || d.startedAt !== res.oldStartedAt)) {
+              newInfo = d;
+              break;
+            }
+          } catch {
+            // Still restarting
+          }
+        }
+        const out = { ...res, restarted: Boolean(newInfo), daemon: newInfo };
+        emitOutput(io, jsonMode, out, () =>
+          newInfo
+            ? `Muho Daemon restarted cleanly (old pid=${res.oldPid} -> new pid=${newInfo.pid}, v${newInfo.version ?? '?'})`
+            : `Muho Daemon restart initiated (old pid=${res.oldPid}), still starting up — check \`muho daemon status\``,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', 'Usage: muho daemon status | restart');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
     if (cmd === 'mission') {
       const sub = parsed.positionals[1];
       if (sub === 'ls') {

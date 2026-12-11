@@ -4,10 +4,13 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent};
+
+const MUHO_RESTART_EXIT_CODE: i32 = 42;
 
 #[derive(Debug, Deserialize, Clone)]
 struct DaemonRuntimeInfo {
@@ -27,16 +30,19 @@ struct BootstrapCodeResponse {
 
 struct ManagedDaemon {
     child: Arc<Mutex<Option<Child>>>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl ManagedDaemon {
     fn new() -> Self {
         Self {
             child: Arc::new(Mutex::new(None)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         }
     }
 
     fn kill_if_owned(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
@@ -183,6 +189,7 @@ fn spawn_local_daemon(resource_dir: Option<&Path>) -> Result<Child, String> {
         }
         cmd.current_dir(&repo_root)
             .env("PATH", &path_env)
+            .env("MUHO_MANAGED_BY", "tauri")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -202,6 +209,7 @@ fn spawn_local_daemon(resource_dir: Option<&Path>) -> Result<Child, String> {
             }
         }
         cmd.env("PATH", &path_env)
+            .env("MUHO_MANAGED_BY", "tauri")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -266,10 +274,86 @@ fn ensure_daemon_login_url(
     Err("本地 Muho Daemon 启动超时，请确认 hc-core 正常运行".to_string())
 }
 
+fn spawn_daemon_supervisor(
+    managed: Arc<Mutex<Option<Child>>>,
+    shutting_down: Arc<AtomicBool>,
+    resource_dir: Option<PathBuf>,
+) {
+    thread::spawn(move || {
+        let mut crash_window_start = Instant::now();
+        let mut crash_count: u32 = 0;
+
+        loop {
+            if shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+
+            let exited_code = {
+                let mut guard = match managed.lock() {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+                if let Some(child) = guard.as_mut() {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            *guard = None;
+                            Some(status.code())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            };
+
+            let Some(code_opt) = exited_code else {
+                continue;
+            };
+            if shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let is_intentional_restart = code_opt == Some(MUHO_RESTART_EXIT_CODE);
+            if !is_intentional_restart {
+                if crash_window_start.elapsed() > Duration::from_secs(60) {
+                    crash_window_start = Instant::now();
+                    crash_count = 0;
+                }
+                crash_count += 1;
+                if crash_count > 5 {
+                    eprintln!("[muho-desktop] Daemon crashed repeatedly; halting auto-respawn");
+                    break;
+                }
+                thread::sleep(Duration::from_millis(500 * u64::from(crash_count)));
+            } else {
+                // Reset crash budget on clean operator-requested restart
+                crash_count = 0;
+                thread::sleep(Duration::from_millis(120));
+            }
+
+            if shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
+            match spawn_local_daemon(resource_dir.as_deref()) {
+                Ok(new_child) => {
+                    if let Ok(mut guard) = managed.lock() {
+                        *guard = Some(new_child);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[muho-desktop] Failed to respawn daemon: {err}");
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let managed = ManagedDaemon::new();
     let child_arc = managed.child.clone();
+    let shutting_down_arc = managed.shutting_down.clone();
 
     let app = tauri::Builder::default()
         .manage(managed)
@@ -277,10 +361,12 @@ pub fn run() {
             let handle = app.handle().clone();
             let resource_dir = app.path().resource_dir().ok();
             let child_ref = child_arc.clone();
+            let shutting_down_ref = shutting_down_arc.clone();
 
             thread::spawn(move || {
                 match ensure_daemon_login_url(&child_ref, resource_dir.as_deref()) {
                     Ok(login_url) => {
+                        spawn_daemon_supervisor(child_ref, shutting_down_ref, resource_dir);
                         if let Some(win) = handle.get_webview_window("main") {
                             if let Ok(url) = login_url.parse() {
                                 let _ = win.navigate(url);

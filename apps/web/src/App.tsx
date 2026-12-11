@@ -127,6 +127,7 @@ export const App: React.FC = () => {
 
   // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffRefreshTick, setDiffRefreshTick] = useState(0);
@@ -299,6 +300,59 @@ export const App: React.FC = () => {
     },
     [activeMissionId, pushToast]
   );
+
+  const handleRestartDaemon = useCallback(async () => {
+    if (restartingDaemon) return;
+    setRestartingDaemon(true);
+    pushToast({
+      tone: 'info',
+      title: '正在重启 Muho Daemon…',
+      description: '运行中的 hc 终端与 Agent 会话不会中断，重启完成后将自动重连',
+    });
+    try {
+      const res = await daemonApi.restartDaemon('ui_requested');
+      const deadline = Date.now() + 20_000;
+      let reconnected = false;
+      while (Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        try {
+          const health = await daemonApi.checkHealth();
+          if (
+            health.ok &&
+            (!health.daemon ||
+              health.daemon.pid !== res.oldPid ||
+              health.daemon.startedAt !== res.oldStartedAt)
+          ) {
+            reconnected = true;
+            break;
+          }
+        } catch {
+          // Daemon still restarting
+        }
+      }
+      if (reconnected) {
+        await connectToDaemon(true);
+        pushToast({
+          tone: 'success',
+          title: 'Muho Daemon 已重启并重新连接',
+        });
+      } else {
+        pushToast({
+          tone: 'warning',
+          title: '等待 Daemon 重启超时',
+          description: '请检查后台服务状态后点击左下角刷新重连',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '重启 Daemon 失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestartingDaemon(false);
+    }
+  }, [restartingDaemon, connectToDaemon, pushToast]);
 
   // Auto-detect Central Daemon on startup
   useEffect(() => {
@@ -3378,6 +3432,8 @@ export const App: React.FC = () => {
                 setMachinesTab('skills');
                 setActiveView('machines');
               }}
+              restartingDaemon={restartingDaemon}
+              onRestartDaemon={handleRestartDaemon}
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }
@@ -3618,7 +3674,9 @@ export const App: React.FC = () => {
         mission={activeMission}
         liveMode={daemonConnected}
         daemonHealth={daemonHealth}
+        restartingDaemon={restartingDaemon}
         onReconnectDaemon={(code) => void connectToDaemon(false, code)}
+        onRestartDaemon={() => void handleRestartDaemon()}
         onOpenReconcileModal={() => setShowReconcileModal(true)}
         onOpenInbox={() => setShowInbox(true)}
         onOpenMissionTree={() => setShowMissionTree(true)}
