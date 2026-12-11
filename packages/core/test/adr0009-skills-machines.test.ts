@@ -817,6 +817,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
             agent: null,
           },
         ],
+        shared: { dir: 'shared' },
       });
 
       // Delete without force is blocked with 409 when Mission nodes reference it

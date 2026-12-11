@@ -195,7 +195,10 @@ export class MuhoUpdateService {
     const build = getMuhoBuildInfo();
     this.currentVersion = options.currentVersion ?? build.version;
     this.repo = (options.repo ?? build.repo ?? DEFAULT_MUHO_UPDATE_REPO).trim();
-    this.target = getPlatformTarget(options.platform, options.arch);
+    this.target = getPlatformTarget(
+      options.platform as NodeJS.Platform | undefined,
+      options.arch as NodeJS.Architecture | undefined,
+    );
     this.execPath = options.execPath ?? process.execPath;
     this.desktopAppPath =
       options.desktopAppPath?.trim() ||

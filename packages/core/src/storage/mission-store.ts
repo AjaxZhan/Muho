@@ -31,7 +31,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
 3. Report milestones, blockers, and results upward to your \`parent\` via \`muho send\`.
 4. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
-5. Coordinate horizontally with peers via \`muho send\`, and keep shared truth in \`shared/kanban/\` & \`shared/\`.
+5. Coordinate horizontally with Agent peers via \`muho send\` (Agent nodes only; for Pure Terminal nodes with \`agent: null\`, use \`muho terminal exec\` / \`muho terminal read\`), and keep shared truth in \`shared/kanban/\` & \`shared/\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
 8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or call Daemon HTTP APIs directly.
@@ -51,11 +51,11 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
 - **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
-- **Send Message**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer).
+- **Send Message (Agent Nodes Only)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer). Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Priority Inbox.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
 - **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
-- **Terminal Lifecycle**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, restart your direct Pure Terminal child in-place (re-running its saved \`cmd\`), or remove an obsolete Pure Terminal child (never create duplicate \`-2\` terminals when you can restart in-place!).
+- **Terminal Control**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal exec <node_id> "<cmd>"\` (or \`-\` for stdin) / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, run raw shell commands directly in any Pure Terminal node in the Mission (without XML message envelopes), restart your direct Pure Terminal child in-place (re-running its saved \`cmd\`), or remove an obsolete Pure Terminal child (never create duplicate \`-2\` terminals when you can restart in-place!).
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
 - **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree.
@@ -147,6 +147,7 @@ muho node adopt --space <space_name> [--tag <q1>] [--tag <q2>] -m <mission_id> [
 const LEGACY_BUILTIN_AGENTS_HASHES = new Set<string>([
   '77f87a85e4f8731e5f4783bc35d05e4d9494c1d9fb71006256bad29102a4660b',
   '0aa356c2d8469875ff55c6f42197a96c5d090548147f4708ec8fe4639e90b606',
+  '3cb360e53e1b0e2d5bf23468741157eefa1525450b6fb9d912f2c333b427f3f8',
 ]);
 const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   'ec22399c5b4f12e5bfac10a1fd9e0ed9d0b878031323aaf2df1a61d0732a8a5c',
@@ -156,6 +157,7 @@ const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   'a16f0f58c4fb4b0bcffba044bb83c7feecfa42fd40e3b8f67883bde14967e136',
   '2ab1cbb42587f1cbd64df4c4ce7351bf3e3fbbd1fbca305a2503b37721d2c7b9',
   '577fe29044abb9cbc626673a36832d23e064a61afbf2beb1de2ec1b3331c949c',
+  '42f1d1594d503611861d0638de8ce4cb1f04ddda1f878f876bf08dcedbf831a7',
 ]);
 
 export function sha256Hex(content: string | Uint8Array): string {

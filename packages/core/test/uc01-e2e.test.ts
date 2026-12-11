@@ -195,6 +195,62 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
       expect(runnerRow?.effectiveWorkspacePath).toBe(r2Row?.effectiveWorkspacePath);
       expect(runnerRow?.client).toBeNull();
 
+      // Pure Terminal nodes MUST reject `muho send` (agent messages) and use `muho terminal exec`
+      const sendToTerm = await agentPost(r2Tok, '/api/agent/send', {
+        to: 'exp_runner_r2',
+        content: 'echo should-not-wrap',
+      });
+      expect(sendToTerm.status).toBe(400);
+      expect((sendToTerm.data.error as { kind: string; hint?: string }).kind).toBe('invalid_params');
+      expect((sendToTerm.data.error as { hint?: string }).hint).toContain('muho terminal exec');
+
+      const uiSendToTerm = await fetch(
+        `${base}/api/ui/missions/icse27-rebuttal/nodes/exp_runner_r2/send`,
+        {
+          method: 'POST',
+          headers: uiHeaders,
+          body: JSON.stringify({ content: 'echo should-not-wrap' }),
+        },
+      );
+      expect(uiSendToTerm.status).toBe(400);
+
+      // `terminal exec` rejects Agent nodes and guides to `muho send`
+      const execOnAgent = await agentPost(r2Tok, '/api/agent/terminal/exec', {
+        target: 'exp_manager',
+        command: 'ls',
+      });
+      expect(execOnAgent.status).toBe(400);
+      expect((execOnAgent.data.error as { hint?: string }).hint).toContain('muho send');
+
+      // `terminal exec` sends raw command text without <muho_msg> envelope and audits `terminal.exec`
+      const execOnTerm = await agentPost(r2Tok, '/api/agent/terminal/exec', {
+        target: 'exp_runner_r2',
+        command: 'echo "__EXEC_OK__"',
+      });
+      expect(execOnTerm.status).toBe(200);
+      expect(execOnTerm.data.ok).toBe(true);
+      const runnerSent = hc.sentMessages.filter((s) => s.terminal === runnerRow?.hcAddress);
+      expect(runnerSent.some((s) => s.text === 'echo "__EXEC_OK__"')).toBe(true);
+      expect(runnerSent.some((s) => s.text.includes('<muho_msg'))).toBe(false);
+
+      const uiExecOnTerm = await fetch(
+        `${base}/api/ui/missions/icse27-rebuttal/nodes/exp_runner_r2/terminal-exec`,
+        {
+          method: 'POST',
+          headers: uiHeaders,
+          body: JSON.stringify({ command: 'pwd', from: 'operator:cli' }),
+        },
+      );
+      expect(uiExecOnTerm.status).toBe(200);
+
+      const execEvents = daemon.store
+        .listEvents('icse27-rebuttal', 50)
+        .filter((e) => e.kind === 'terminal.exec' && e.targetNode === 'exp_runner_r2');
+      expect(execEvents.length).toBeGreaterThanOrEqual(2);
+      expect(
+        daemon.delivery.listMessages('icse27-rebuttal', 100).some((m) => m.toNode === 'exp_runner_r2'),
+      ).toBe(false);
+
       // =========================================================================
       // STAGE 3: Progress report + exp_verifier independent verification via session read
       // =========================================================================

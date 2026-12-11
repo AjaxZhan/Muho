@@ -950,9 +950,9 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       node_role: 'normal',
       lifecycle: 'normal',
       ownership: 'managed',
-      hc: { machine: 'local', space: 'loop-guard', tag: 'active_worker' },
+      hc: { machine: 'local', space: 'loop-guard', tag: 'active_worker', address: null },
       workspace: { path: home, isolation: 'none' },
-      agent: { client: 'codex', role: 'Worker' },
+      agent: { client: 'codex', session_id: null, role: 'Worker' },
     });
     const activeTerm = await hc.terminalRun({
       cwd: home,

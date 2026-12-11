@@ -23,9 +23,9 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 | 分组 | `muho` CLI 命令 | 语义 |
 | :--- | :--- | :--- |
 | **上下文** | `muho context` | 返回当前 Mission 背景、`knowledge`、实时节点树（含 `effective_workspace_path`）与自身定位 |
-| **通信** | `muho send <to> <text> [--urgent] [--expects-reply]` | 落盘审计 + 异步状态感知投递；默认 `expects_reply=false` 附加 `reply="none"` 防乒乓 |
+| **通信** | `muho send <to> <text> [--urgent] [--expects-reply]` | 仅限 Agent 节点（`agent !== null`）：落盘审计 + 异步状态感知投递；默认 `expects_reply=false` 附加 `reply="none"` 防乒乓；纯终端节点会被拦截并引导使用 `muho terminal exec` |
 | **人类介入** | **`muho ask-human --title ... --question ... [--options ...]`** | 补齐对话式人工确认（突破 OSC 7501 `blocked` 仅覆盖弹窗的限制），直推 Priority Inbox |
-| **委托/终端** | `muho delegate <id> --machine <m> --workspace <p> --role ... --task ...` / `muho spawn-terminal <id> ...` | 派发受管子节点（自动设 `parent` + 写 `mission.yaml` + 注册订阅）/ 挂载继承工作区的纯终端 |
+| **委托/终端** | `muho delegate <id> ...` / `muho spawn-terminal <id> ...` / `muho terminal read\|exec\|restart\|rm <id>` | 派发受管子节点 / 挂载纯终端 / 读取输出、向纯终端直接发送原始命令（不套 `<muho_msg>` 信封，落 `terminal.exec` 审计事件）、原地重启或移除纯终端 |
 | **看板** | `muho kanban ls` / `muho kanban upsert ...` / `muho kanban schema ...` | 读写认领看板卡片及动态扩展字段 |
 | **共享区** | `muho shared ls` / `muho shared read <p>` / `muho shared write <p>` / `muho shared stage <p>` | 远端沙箱读写 `shared/`，大文件按需经 `hc` 分片 `terminal.put_*` 投送 |
 | **轨迹** | `muho session read <node_or_session> [--tail N]` | 从 Hub `sessions/` 镜像读取最近 N 轮结构化轨迹 |

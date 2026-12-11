@@ -138,7 +138,7 @@ muho glossary explain [-m <id>] [--id <item_id>]... [--client <c>] [--model <m>]
 muho context [-m <id>]
 # 返回: mission.background, knowledge[], nodes[](含 effective_workspace_path 与 hc_status), self{id, parent, role}
 
-# 2. 状态感知发消息（默认不打断：idle/done 直达，working/blocked 排队合并 <muho_inbox>）
+# 2. 状态感知发消息（仅限 Agent 节点，默认不打断：idle/done 直达，working/blocked 排队合并 <muho_inbox>；纯终端请用 `muho terminal exec`）
 muho send <to_node> <message | -> [-m <id>] \
   [--urgent]                                     # 紧急 Steer，跳过队列直接注入
   [--expects-reply]                              # 缺省 false -> 接收方信封带 reply="none" 防乒乓
@@ -178,9 +178,10 @@ muho shared write <rel_path> <content | -> [-m <id>] \
   [--mode overwrite|append|create_only] [--sha256 <expected_hex>]
 muho shared stage <rel_path> [--dest <remote_dir>] [-m <id>]   # 大文件经 hc 分片投送至本机目录
 
-# 8. 跨机会话镜像与纯终端输出/重启/清理（Node 模式下 restart/rm 仅限直接 Pure Terminal 子节点或 dispatcher）
+# 8. 跨机会话镜像与纯终端输出/执行/重启/清理（exec 仅限纯终端且直接发送原始命令不套 XML 信封；Node 模式下 restart/rm 仅限直接 Pure Terminal 子节点或 dispatcher）
 muho session read <node_or_session_id> [-m <id>] [--tail 10]
 muho terminal read <node_id> [-m <id>] [--lines 80]
+muho terminal exec <node_id> <shell_command | -> [-m <id>]
 muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
 muho terminal rm <node_id> [-m <id>] [--keep-terminal]
 ```

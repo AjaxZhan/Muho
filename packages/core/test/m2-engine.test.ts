@@ -768,17 +768,21 @@ describe('@muho/core M2 engine', () => {
       const fakeRemoteHome = join(env.tempDir, 'gpu1-home');
       mkdirSync(fakeRemoteHome, { recursive: true });
       env.hc.execHandler = (params) => {
-        const joined = params.argv.join(' ');
+        const joined = (params.argv ?? []).join(' ');
         if (joined.includes('printf') && joined.includes('$HOME')) {
           return {
             code: 0,
+            signal: null,
             stdout: Buffer.from(`${fakeRemoteHome}\n/usr/local/bin:/usr/bin:/bin\n`, 'utf8').toString(
               'base64',
             ),
             stderr: '',
+            truncated: false,
+            timed_out: false,
+            ms: 1,
           };
         }
-        return { code: 0, stdout: '', stderr: '' };
+        return { code: 0, signal: null, stdout: '', stderr: '', truncated: false, timed_out: false, ms: 1 };
       };
       const adapter = new CodexAdapter();
       const assets = await adapter.prepareRemoteAssets(

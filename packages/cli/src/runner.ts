@@ -363,11 +363,11 @@ Start here:
 
 Collaboration & Execution Commands:
   muho models ls                            List global model profiles (client, model, effort, description)
-  muho send <to_node> <msg|-> [options]     Send message (--urgent, --expects-reply, --kind)
+  muho send <to_node> <msg|-> [options]     Send message to an Agent node (--urgent, --expects-reply, --kind)
   muho ask-human --title <t> --question <q> Escalate decision to Priority Inbox ([--summary <s>] [--option <opt>]...)
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
-  muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] | rm <node_id>
+  muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
   muho session read <node_or_session> [--tail 10]
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
@@ -415,7 +415,7 @@ Group B (Operator & Managed Node):
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho session read <node_or_session> [--tail 10]
-  muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] | rm <node_id>
+  muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for detailed flags.
 `;
@@ -435,6 +435,9 @@ live node tree (including effective_workspace_path and hc_status), model catalog
   }
   if (cmd === 'send') {
     return `Usage: muho send <to_node> <message|-> [-m <id>] [options]
+
+Sends a structured <muho_msg> envelope to an Agent node (agent !== null).
+For Pure Terminal nodes (agent: null), use \`muho terminal exec <node_id> "<shell_command>"\` instead.
 
 Options:
   --urgent                               Skip queue and inject immediately (use sparingly for critical steer)
@@ -492,10 +495,18 @@ Options:
   --tag <t>                              Custom hc tag (default: <node_id>)
   --replace                              If <node_id> already exists as your managed Pure Terminal child, update & restart it in-place
 
-Tip: Manage the terminal afterwards with \`muho terminal read|restart|rm <node_id>\`.
+Tip: Manage the terminal afterwards with \`muho terminal read|exec|restart|rm <node_id>\`.
 `;
   }
   if (cmd === 'terminal') {
+    if (sub === 'exec') {
+      return `Usage: muho terminal exec <node_id> <shell_command|-> [-m <id>]
+
+Executes raw shell input directly in a live Pure Terminal node (agent: null) without XML message envelopes.
+Pass \`-\` as <shell_command> to read multi-line commands from stdin.
+Note: Only applies to Pure Terminal nodes; use \`muho send\` for Agent nodes.
+`;
+    }
     if (sub === 'restart') {
       return `Usage: muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
 
@@ -513,6 +524,7 @@ In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal
     }
     return `Usage:
   muho terminal read <node_id> [-m <id>] [--lines <n>]
+  muho terminal exec <node_id> <shell_command|-> [-m <id>]
   muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
   muho terminal rm <node_id> [-m <id>] [--keep-terminal]
 
@@ -1128,7 +1140,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 350));
           try {
-            const refreshed = resolveCliContext(io.cwd, io.env);
+            const refreshed = resolveCliContext({
+              cwd: io.cwd,
+              env: io.env,
+              daemonInfo: loadLocalDaemonInfo(muhoHome),
+            });
             const { data: healthData } = await apiRequest(refreshed, 'GET', '/api/ui/health');
             const d = (healthData as { daemon?: { pid?: number; startedAt?: number; version?: string; url?: string } | null }).daemon;
             if (d && (d.pid !== res.oldPid || d.startedAt !== res.oldStartedAt)) {
@@ -3311,6 +3327,53 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
 
+      if (sub === 'exec' && target) {
+        const cmdArg = parsed.positionals[3];
+        if (!cmdArg) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho terminal exec <node_id> <shell_command | -> [-m <id>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const command = await resolveTextOrStdin(cmdArg, io);
+        if (!command.trim()) {
+          emitError(io, 'invalid_args', 'Command cannot be empty');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/terminal/exec', {
+            target,
+            command,
+          });
+          emitOutput(
+            io,
+            jsonMode,
+            data,
+            (d) => `Executed command in terminal "${target}" (${String(d.address ?? '')})`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(target)}/terminal-exec`,
+          {
+            from: 'operator:cli',
+            command,
+          },
+        );
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Executed command in terminal "${target}" (${String(d.address ?? '')})`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
       if (sub === 'restart' && target) {
         const cmdFlag = strFlag(parsed.flags, 'cmd');
         const workspaceFlag = strFlag(parsed.flags, 'workspace');
@@ -3370,7 +3433,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       emitError(
         io,
         'invalid_args',
-        'Usage: muho terminal read <node_id> [--lines 80] | restart <node_id> [--cmd <cmd>] [--workspace <p>] | rm <node_id> [--keep-terminal]',
+        'Usage: muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] [--workspace <p>] | rm <node_id> [--keep-terminal]',
       );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }

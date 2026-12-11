@@ -22,6 +22,20 @@ export class RateLimitedError extends Error {
   }
 }
 
+export class InvalidTargetError extends Error {
+  readonly kind = 'invalid_params' as const;
+  readonly hint: string;
+
+  constructor(
+    message: string,
+    hint = 'Use `muho terminal exec <node_id> "<shell_command>"` for Pure Terminal nodes.',
+  ) {
+    super(message);
+    this.name = 'InvalidTargetError';
+    this.hint = hint;
+  }
+}
+
 export interface SendMessageInput {
   missionId: string;
   fromNode: string;
@@ -302,6 +316,12 @@ export class DeliveryEngine {
     if (!targetRow) {
       throw new Error(`Target node "${input.toNode}" not found in mission "${input.missionId}"`);
     }
+    if (targetRow.client === null) {
+      throw new InvalidTargetError(
+        `Target node "${input.toNode}" is a Pure Terminal node (agent: null) and cannot receive agent messages via \`muho send\``,
+        `Use \`muho terminal exec ${input.toNode} "<shell_command>"\` to run a command in a Pure Terminal, or \`muho terminal read ${input.toNode}\` to inspect its output.`,
+      );
+    }
 
     this.checkAntiPingPong(input.missionId, input.fromNode, input.toNode);
 
@@ -409,6 +429,15 @@ export class DeliveryEngine {
       }
 
       const nodeRow = this.store.getNodeRow(missionId, toNode);
+      if (nodeRow?.client === null) {
+        const legacyIds = pendingRows.map((r) => r.id);
+        this.store.db
+          .update(schema.messages)
+          .set({ status: 'cancelled' })
+          .where(inArray(schema.messages.id, legacyIds))
+          .run();
+        return { delivered: 0, status: 'empty' };
+      }
       if (!nodeRow?.hcAddress) {
         return { delivered: 0, status: 'deferred' };
       }
@@ -430,7 +459,7 @@ export class DeliveryEngine {
       const hasSteer = pendingRows.some((r) => r.deliveryMode === 'steer');
       const liveState = liveTerm.status?.state ?? null;
 
-      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or plain terminal (status === null)
+      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or agent without OSC 7501 status (status === null)
       const isReadyForNormal =
         liveState === 'idle' || liveState === 'done' || liveState === 'error' || liveState === null;
       if (!hasSteer && !isReadyForNormal) {
@@ -522,7 +551,7 @@ export class DeliveryEngine {
             ...(recheckedState === 'idle' ? { if: 'idle' as const } : {}),
           });
         } else {
-          // Pure terminal (status === null)
+          // Agent terminal without OSC 7501 status (status === null)
           sendResult = await this.hc.terminalSend({
             terminal: liveTerm.address,
             text: formattedText,

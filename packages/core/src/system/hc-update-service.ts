@@ -172,7 +172,7 @@ export class HcUpdateService {
         : currentVersion ?? latestVersion;
 
     const remoteMachines: HcRemoteMachineVersion[] = machineList
-      .filter((m) => !m.is_local)
+      .filter((m) => !m.is_hub)
       .map((m) => {
         const outdated = Boolean(
           m.hc_version && targetVersion && isNewerSemver(targetVersion, m.hc_version),
@@ -234,7 +234,7 @@ export class HcUpdateService {
         const all = await this.machines.listMachines({ refresh: true }).catch(() => []);
         const newLocalVersion = after?.version ?? null;
         for (const m of all) {
-          if (m.is_local || m.state !== 'connected') continue;
+          if (m.is_hub || m.state !== 'connected') continue;
           const needsUpdate =
             !newLocalVersion ||
             !m.hc_version ||

@@ -43,7 +43,12 @@ import {
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
 import { type Context, Hono } from 'hono';
-import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../comm/delivery.ts';
+import {
+  DeliveryEngine,
+  InvalidTargetError,
+  RateLimitedError,
+  type SendMessageReceipt,
+} from '../comm/delivery.ts';
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
@@ -1610,6 +1615,7 @@ export class MuhoDaemon {
         machine: 'local',
         space: session.hcSpace,
         tag: session.hcTag,
+        address: null,
       },
       workspace: {
         path: resolvedCwd,
@@ -1620,6 +1626,7 @@ export class MuhoDaemon {
           ? null
           : {
               client,
+              session_id: null,
               role: 'Muho Global Operator',
               config: {
                 ...(session.model ? { model: session.model } : {}),
@@ -2525,7 +2532,7 @@ export class MuhoDaemon {
           );
         }
         try {
-          const execRes = await this.hc.exec({
+          const execRes = await this.hc.machineExec({
             on: machine,
             argv: ['cat', rawPath],
             timeout: 10,
@@ -3973,7 +3980,6 @@ export class MuhoDaemon {
         await this.hc.terminalSend({
           terminal: existing.hcAddress,
           text,
-          enter: true,
         });
         return c.json({ ok: true });
       });
@@ -5441,6 +5447,9 @@ export class MuhoDaemon {
           if (err instanceof RateLimitedError) {
             return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
           }
+          if (err instanceof InvalidTargetError) {
+            return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 400);
+          }
           return c.json(
             {
               error: {
@@ -5449,6 +5458,112 @@ export class MuhoDaemon {
               },
             },
             404,
+          );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/terminal-exec`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          command?: string;
+          from?: string;
+        };
+        const command = typeof body.command === 'string' ? body.command : '';
+        if (!command.trim()) {
+          return c.json(
+            { error: { kind: 'invalid_params', message: 'Missing required command' } },
+            400,
+          );
+        }
+        const targetRow = this.store.getNodeRow(id, nid);
+        if (!targetRow) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Node "${nid}" not found in mission "${id}"` } },
+            404,
+          );
+        }
+        if (targetRow.client !== null) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: `Node "${nid}" is an Agent node (${targetRow.client}); \`muho terminal exec\` only applies to Pure Terminal nodes`,
+                hint: `Use \`muho send ${nid} "<message>"\` to send messages to Agent nodes.`,
+              },
+            },
+            400,
+          );
+        }
+        if (targetRow.reconcileState === 'machine_offline') {
+          return c.json(
+            {
+              error: {
+                kind: 'machine_offline',
+                message: `Machine "${targetRow.hcMachine}" for terminal "${nid}" is currently offline`,
+              },
+            },
+            503,
+          );
+        }
+        if (!targetRow.hcAddress) {
+          return c.json(
+            {
+              error: {
+                kind: 'conflict',
+                message: `Node "${nid}" has no live hc terminal attached`,
+              },
+            },
+            409,
+          );
+        }
+        try {
+          const liveTerm = await this.hc.terminalGet(targetRow.hcAddress);
+          if (liveTerm.state !== 'live') {
+            return c.json(
+              {
+                error: {
+                  kind: 'conflict',
+                  message: `Terminal "${nid}" (${targetRow.hcAddress}) is not live (state=${liveTerm.state})`,
+                },
+              },
+              409,
+            );
+          }
+          await this.hc.terminalSend({
+            terminal: targetRow.hcAddress,
+            text: command,
+          });
+          const normalized = command.replace(/\s+/g, ' ').trim();
+          const preview =
+            normalized.length <= 140 ? normalized : `${normalized.slice(0, 139).trimEnd()}…`;
+          this.store.appendEvent({
+            missionId: id,
+            actorNode: body.from ?? 'user:web',
+            targetNode: nid,
+            kind: 'terminal.exec',
+            payload: {
+              address: targetRow.hcAddress,
+              preview,
+              bytes: Buffer.byteLength(command, 'utf8'),
+            },
+          });
+          return c.json({
+            ok: true,
+            node_id: nid,
+            address: targetRow.hcAddress,
+            preview,
+          });
+        } catch (err) {
+          if (
+            err instanceof HcRpcError &&
+            (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+          ) {
+            return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+          }
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            502,
           );
         }
       });
@@ -5521,6 +5636,9 @@ export class MuhoDaemon {
         } catch (err) {
           if (err instanceof RateLimitedError) {
             return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
+          }
+          if (err instanceof InvalidTargetError) {
+            return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 400);
           }
           return c.json(
             {
@@ -6136,6 +6254,9 @@ export class MuhoDaemon {
       } catch (err) {
         if (err instanceof RateLimitedError) {
           return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
+        }
+        if (err instanceof InvalidTargetError) {
+          return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 400);
         }
         return c.json(
           {
@@ -6886,6 +7007,124 @@ export class MuhoDaemon {
       }
     });
 
+    app.post('/api/agent/terminal/exec', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        target?: string;
+        command?: string;
+      };
+      const targetId = body.target?.trim();
+      if (!targetId) {
+        return c.json(
+          { error: { kind: 'invalid_params', message: 'Missing required target node_id' } },
+          400,
+        );
+      }
+      const command = typeof body.command === 'string' ? body.command : '';
+      if (!command.trim()) {
+        return c.json(
+          { error: { kind: 'invalid_params', message: 'Missing required command' } },
+          400,
+        );
+      }
+      const targetRow = this.store.getNodeRow(missionId, targetId);
+      if (!targetRow) {
+        return c.json(
+          {
+            error: {
+              kind: 'not_found',
+              message: `Node "${targetId}" not found in mission "${missionId}"`,
+            },
+          },
+          404,
+        );
+      }
+      if (targetRow.client !== null) {
+        return c.json(
+          {
+            error: {
+              kind: 'invalid_params',
+              message: `Node "${targetId}" is an Agent node (${targetRow.client}); \`muho terminal exec\` only applies to Pure Terminal nodes`,
+              hint: `Use \`muho send ${targetId} "<message>"\` to send messages to Agent nodes.`,
+            },
+          },
+          400,
+        );
+      }
+      if (targetRow.reconcileState === 'machine_offline') {
+        return c.json(
+          {
+            error: {
+              kind: 'machine_offline',
+              message: `Machine "${targetRow.hcMachine}" for terminal "${targetId}" is currently offline`,
+            },
+          },
+          503,
+        );
+      }
+      if (!targetRow.hcAddress) {
+        return c.json(
+          {
+            error: {
+              kind: 'conflict',
+              message: `Node "${targetId}" has no live hc terminal attached`,
+            },
+          },
+          409,
+        );
+      }
+      try {
+        const liveTerm = await this.hc.terminalGet(targetRow.hcAddress);
+        if (liveTerm.state !== 'live') {
+          return c.json(
+            {
+              error: {
+                kind: 'conflict',
+                message: `Terminal "${targetId}" (${targetRow.hcAddress}) is not live (state=${liveTerm.state})`,
+              },
+            },
+            409,
+          );
+        }
+        await this.hc.terminalSend({
+          terminal: targetRow.hcAddress,
+          text: command,
+        });
+        const normalized = command.replace(/\s+/g, ' ').trim();
+        const preview =
+          normalized.length <= 140 ? normalized : `${normalized.slice(0, 139).trimEnd()}…`;
+        this.store.appendEvent({
+          missionId,
+          actorNode: nodeId,
+          targetNode: targetId,
+          kind: 'terminal.exec',
+          payload: {
+            address: targetRow.hcAddress,
+            preview,
+            bytes: Buffer.byteLength(command, 'utf8'),
+          },
+        });
+        return c.json({
+          ok: true,
+          node_id: targetId,
+          address: targetRow.hcAddress,
+          preview,
+          _state: this.buildNodeStateFooter(missionId, nodeId),
+        });
+      } catch (err) {
+        if (
+          err instanceof HcRpcError &&
+          (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+        ) {
+          return c.json({ error: { kind: 'machine_offline', message: err.message } }, 503);
+        }
+        return c.json(
+          { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+          502,
+        );
+      }
+    });
+
     app.post('/api/agent/terminal/restart', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json().catch(() => ({}))) as {
@@ -7191,7 +7430,9 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       const hookKind = c.req.param('hookKind');
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const nodeRow = this.store.getNodeRow(missionId, nodeId);
       const isAgyPayload =
+        nodeRow?.client === 'agy' ||
         typeof body.conversationId === 'string' ||
         typeof body.hookEventName === 'string' ||
         (body.toolCall !== undefined && typeof body.toolCall === 'object');
@@ -7211,7 +7452,6 @@ export class MuhoDaemon {
               : typeof body.session_dir === 'string' && body.session_dir.trim()
                 ? `${body.session_dir.replace(/\/$/, '')}/agents/main/wire.jsonl`
                 : null;
-        const nodeRow = this.store.getNodeRow(missionId, nodeId);
         if (sessionId && transcriptPath) {
           this.mirror.bindSession({
             missionId,
@@ -7269,15 +7509,17 @@ export class MuhoDaemon {
         const command =
           typeof body.command === 'string'
             ? body.command
-            : typeof toolInput?.command === 'string'
-              ? toolInput.command
-              : typeof toolInput?.cmd === 'string'
-                ? toolInput.cmd
-                : typeof toolCall?.args?.CommandLine === 'string'
-                  ? toolCall.args.CommandLine
-                  : typeof toolCall?.args?.command === 'string'
-                    ? toolCall.args.command
-                    : '';
+            : typeof toolInput?.CommandLine === 'string'
+              ? toolInput.CommandLine
+              : typeof toolInput?.command === 'string'
+                ? toolInput.command
+                : typeof toolInput?.cmd === 'string'
+                  ? toolInput.cmd
+                  : typeof toolCall?.args?.CommandLine === 'string'
+                    ? toolCall.args.CommandLine
+                    : typeof toolCall?.args?.command === 'string'
+                      ? toolCall.args.command
+                      : '';
         const decision = evaluatePreToolUseCommand(command);
         const blockReason = [decision.reason, decision.suggestion].filter(Boolean).join(' ');
         if (isAgyPayload) {

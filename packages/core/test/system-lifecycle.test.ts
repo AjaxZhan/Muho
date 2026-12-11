@@ -147,13 +147,13 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     await hc.machineAdd({ name: 'gpu-1', target: 'user@gpu-1' });
 
     let fetchCalls = 0;
-    const mockFetch: typeof fetch = (async () => {
+    const mockFetch = (async () => {
       fetchCalls += 1;
       return new Response(JSON.stringify({ version: '0.1.25' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     const daemon = new MuhoDaemon({
       muhoHome,
@@ -404,7 +404,7 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     await new Promise((r) => setTimeout(r, 40));
 
     // Immediate done -> idle must NOT fire a duplicate completion notification
-    hc.setTerminalStatus(addr, { state: 'idle', msg: null });
+    hc.setTerminalStatus(addr, { state: 'idle' });
     await new Promise((r) => setTimeout(r, 40));
 
     expect(sent.length).toBe(1);
