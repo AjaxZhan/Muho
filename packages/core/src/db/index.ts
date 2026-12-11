@@ -185,6 +185,33 @@ CREATE TABLE IF NOT EXISTS operator_sessions (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS glossary_items (
+  id TEXT PRIMARY KEY NOT NULL,
+  mission_id TEXT,
+  term TEXT NOT NULL,
+  normalized_term TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  context_snippet TEXT NOT NULL DEFAULT '',
+  source_node_id TEXT,
+  source_client TEXT,
+  source_workspace TEXT,
+  user_note TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  context_meaning TEXT NOT NULL DEFAULT '',
+  example TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  explained_by_client TEXT,
+  explained_by_model TEXT,
+  error_message TEXT,
+  user_edited INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  explained_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS glossary_mission_status_idx ON glossary_items (mission_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS glossary_normalized_term_idx ON glossary_items (normalized_term, mission_id);
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [

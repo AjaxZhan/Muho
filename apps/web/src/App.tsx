@@ -5,6 +5,8 @@ import {
   AuditEvent,
   ConsoleTab,
   DiffComment,
+  GlossaryDefaults,
+  GlossaryItem,
   InboxItem,
   KanbanCard,
   KanbanField,
@@ -15,6 +17,7 @@ import {
   OperatorSession,
   QueuedMessage,
   ReconcileState,
+  TerminalTermCapture,
   ThemeId,
   ToastNotice,
 } from './types/muho';
@@ -49,6 +52,7 @@ import {
   OperatorWorkbench,
   UpdateOperatorPayload,
 } from './components/OperatorWorkbench';
+import { GlossaryDrawer, GlossaryDrawerTab } from './components/GlossaryDrawer';
 import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
   AdoptTerminalInput,
@@ -84,6 +88,21 @@ export const App: React.FC = () => {
   const [creatingOperator, setCreatingOperator] = useState(false);
   const [togglingScheduler, setTogglingScheduler] = useState(false);
   const operatorDrawerDraggingRef = useRef(false);
+
+  // Muho Glossary Basket & Knowledge Base right-side drawer
+  const [glossaryDefaults, setGlossaryDefaults] = useState<GlossaryDefaults>({
+    enabled: true,
+    client: 'codex',
+    trigger_modifier: 'meta',
+    context_lines: 8,
+    default_scope: 'mission',
+  });
+  const [glossaryItems, setGlossaryItems] = useState<GlossaryItem[]>([]);
+  const [glossaryDrawerOpen, setGlossaryDrawerOpen] = useState(false);
+  const [glossaryDrawerTab, setGlossaryDrawerTab] = useState<GlossaryDrawerTab>('basket');
+  const [glossaryDrawerWidth, setGlossaryDrawerWidth] = useState(430);
+  const [glossaryExplaining, setGlossaryExplaining] = useState(false);
+  const glossaryDrawerDraggingRef = useRef(false);
 
   // Modals & Drawers
   const [showWizard, setShowWizard] = useState(false);
@@ -475,6 +494,20 @@ export const App: React.FC = () => {
         } else {
           setOperatorDrawerOpen((v) => !v);
         }
+        return;
+      }
+
+      if (
+        e.key.toLowerCase() === 'l' &&
+        e.shiftKey &&
+        (e.metaKey || e.ctrlKey)
+      ) {
+        e.preventDefault();
+        setGlossaryDrawerOpen((v) => {
+          const next = !v;
+          if (next) setOperatorDrawerOpen(false);
+          return next;
+        });
         return;
       }
 
@@ -2500,6 +2533,27 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, [daemonConnected, refreshOperators]);
 
+  const refreshGlossary = useCallback(async () => {
+    if (!daemonConnected) return;
+    try {
+      const missionScope = activeView === 'console' ? activeMissionId : undefined;
+      const res = await daemonApi.listGlossary({
+        missionId: missionScope,
+        scope: 'all',
+        status: 'all',
+      });
+      setGlossaryItems(res.items ?? []);
+      if (res.defaults) setGlossaryDefaults(res.defaults);
+    } catch {
+      // ignore transient errors
+    }
+  }, [daemonConnected, activeMissionId, activeView]);
+
+  useEffect(() => {
+    if (!daemonConnected) return;
+    void refreshGlossary();
+  }, [daemonConnected, refreshGlossary]);
+
   const operatorVisible = activeView === 'operator' || operatorDrawerOpen;
 
   useEffect(() => {
@@ -2519,13 +2573,22 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (!operatorDrawerDraggingRef.current) return;
-      const next = Math.min(860, Math.max(360, window.innerWidth - e.clientX));
-      setOperatorDrawerWidth(next);
+      if (operatorDrawerDraggingRef.current) {
+        const next = Math.min(860, Math.max(360, window.innerWidth - e.clientX));
+        setOperatorDrawerWidth(next);
+      } else if (glossaryDrawerDraggingRef.current) {
+        const next = Math.min(720, Math.max(340, window.innerWidth - e.clientX));
+        setGlossaryDrawerWidth(next);
+      }
     };
     const onUp = () => {
       if (operatorDrawerDraggingRef.current) {
         operatorDrawerDraggingRef.current = false;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      }
+      if (glossaryDrawerDraggingRef.current) {
+        glossaryDrawerDraggingRef.current = false;
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
       }
@@ -2543,6 +2606,290 @@ export const App: React.FC = () => {
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   };
+
+  const startGlossaryDrawerResize = () => {
+    glossaryDrawerDraggingRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const handleExplainGlossaryBatch = useCallback(
+    async (itemIds?: string[]) => {
+      if (glossaryExplaining) return;
+      setGlossaryExplaining(true);
+      try {
+        if (!daemonConnected) {
+          const now = Date.now();
+          setGlossaryItems((prev) =>
+            prev.map((item) => {
+              const targeted =
+                itemIds && itemIds.length > 0
+                  ? itemIds.includes(item.id)
+                  : item.status === 'queued' || item.status === 'error';
+              if (!targeted) return item;
+              return {
+                ...item,
+                status: 'done',
+                summary: `${item.term} 的演示释义：连接本地 Muho Daemon 后将调用 ${glossaryDefaults.client} 单轮只读模型结合终端上下文生成真实解释。`,
+                context_meaning: item.context_snippet
+                  ? '已携带你划选位置的终端上下文切片。'
+                  : '当前未附带终端上下文切片。',
+                example: `例如在当前工程中遇到 ${item.term} 时，可对照这里快速理解其职责。`,
+                explained_by_client: glossaryDefaults.client,
+                explained_by_model: glossaryDefaults.model ?? null,
+                error_message: null,
+                explained_at: now,
+                updated_at: now,
+              };
+            }),
+          );
+          setGlossaryDrawerTab('library');
+          pushToast({
+            tone: 'success',
+            title: '已完成批量解释（演示模式）',
+          });
+          return;
+        }
+
+        const res = await daemonApi.explainGlossaryBatch({
+          ...(itemIds && itemIds.length > 0 ? { item_ids: itemIds } : {}),
+          mission_id: activeView === 'console' ? activeMissionId : null,
+        });
+        await refreshGlossary();
+        if (res.explained.length > 0) {
+          setGlossaryDrawerTab('library');
+        }
+        if (res.failed.length > 0) {
+          pushToast({
+            tone: 'warning',
+            title: `完成 ${res.explained.length} 条，失败 ${res.failed.length} 条`,
+            description: res.failed[0]?.error_message ?? '可在待解释清单中查看错误并重试',
+          });
+        } else if (res.explained.length > 0) {
+          pushToast({
+            tone: 'success',
+            title: `已批量解释 ${res.explained.length} 个术语`,
+            description: `由 ${res.client}${res.model ? `/${res.model}` : ''} 只读生成（${(res.durationMs / 1000).toFixed(1)}s），已同步至词库`,
+          });
+        }
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '批量解释请求失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setGlossaryExplaining(false);
+      }
+    },
+    [
+      glossaryExplaining,
+      daemonConnected,
+      glossaryDefaults.client,
+      glossaryDefaults.model,
+      activeView,
+      activeMissionId,
+      refreshGlossary,
+      pushToast,
+    ],
+  );
+
+  const handleCaptureGlossaryTerm = useCallback(
+    async (capture: TerminalTermCapture) => {
+      const term = capture.term.trim();
+      if (!term) return;
+      const targetMissionId =
+        glossaryDefaults.default_scope === 'mission' && activeMissionId
+          ? activeMissionId
+          : null;
+
+      if (!daemonConnected) {
+        const now = Date.now();
+        const demoItem: GlossaryItem = {
+          id: `gl-demo-${now.toString(36)}`,
+          mission_id: targetMissionId,
+          term,
+          normalized_term: term.toLowerCase(),
+          status: 'queued',
+          context_snippet: capture.contextSnippet,
+          source_node_id: capture.sourceNodeId ?? null,
+          source_client: capture.sourceClient ?? null,
+          source_workspace: capture.sourceWorkspace ?? null,
+          user_note: '',
+          summary: '',
+          context_meaning: '',
+          example: '',
+          tags: [],
+          aliases: [],
+          explained_by_client: null,
+          explained_by_model: null,
+          error_message: null,
+          user_edited: false,
+          created_at: now,
+          updated_at: now,
+          explained_at: null,
+        };
+        setGlossaryItems((prev) => [demoItem, ...prev]);
+        if (capture.explainImmediately) {
+          setOperatorDrawerOpen(false);
+          setGlossaryDrawerOpen(true);
+          setGlossaryDrawerTab('basket');
+          void handleExplainGlossaryBatch([demoItem.id]);
+        }
+        return;
+      }
+
+      try {
+        const res = await daemonApi.createGlossaryItem({
+          term,
+          mission_id: targetMissionId,
+          context_snippet: capture.contextSnippet,
+          source_node_id: capture.sourceNodeId ?? null,
+          source_client: capture.sourceClient ?? null,
+          source_workspace: capture.sourceWorkspace ?? null,
+        });
+        setGlossaryItems((prev) => [res.item, ...prev.filter((i) => i.id !== res.item.id)]);
+        if (capture.explainImmediately) {
+          setOperatorDrawerOpen(false);
+          setGlossaryDrawerOpen(true);
+          setGlossaryDrawerTab('basket');
+          await handleExplainGlossaryBatch([res.item.id]);
+        } else if (res.existingMatch) {
+          pushToast({
+            tone: 'info',
+            title: `「${term}」已入篮（词库已有旧释义）`,
+            description: res.existingMatch.summary.slice(0, 80),
+          });
+        }
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '加入术语清单失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [
+      glossaryDefaults.default_scope,
+      activeMissionId,
+      daemonConnected,
+      handleExplainGlossaryBatch,
+      pushToast,
+    ],
+  );
+
+  const handleAddManualGlossaryTerm = useCallback(
+    async (payload: {
+      term: string;
+      missionId: string | null;
+      userNote?: string;
+      status: 'queued' | 'done';
+      summary?: string;
+      contextMeaning?: string;
+      example?: string;
+      tags?: string[];
+    }) => {
+      if (!daemonConnected) {
+        const now = Date.now();
+        const demoItem: GlossaryItem = {
+          id: `gl-demo-${now.toString(36)}`,
+          mission_id: payload.missionId,
+          term: payload.term,
+          normalized_term: payload.term.toLowerCase(),
+          status: payload.status,
+          context_snippet: '',
+          source_node_id: null,
+          source_client: null,
+          source_workspace: null,
+          user_note: payload.userNote ?? '',
+          summary: payload.summary ?? '',
+          context_meaning: payload.contextMeaning ?? '',
+          example: payload.example ?? '',
+          tags: payload.tags ?? [],
+          aliases: [],
+          explained_by_client: payload.status === 'done' ? 'manual' : null,
+          explained_by_model: null,
+          error_message: null,
+          user_edited: payload.status === 'done',
+          created_at: now,
+          updated_at: now,
+          explained_at: payload.status === 'done' ? now : null,
+        };
+        setGlossaryItems((prev) => [demoItem, ...prev]);
+        return;
+      }
+      const res = await daemonApi.createGlossaryItem({
+        term: payload.term,
+        mission_id: payload.missionId,
+        user_note: payload.userNote,
+        status: payload.status,
+        summary: payload.summary,
+        context_meaning: payload.contextMeaning,
+        example: payload.example,
+        tags: payload.tags,
+      });
+      setGlossaryItems((prev) => [res.item, ...prev.filter((i) => i.id !== res.item.id)]);
+    },
+    [daemonConnected],
+  );
+
+  const handleUpdateGlossaryItem = useCallback(
+    async (
+      itemId: string,
+      patch: {
+        term?: string;
+        mission_id?: string | null;
+        user_note?: string;
+        summary?: string;
+        context_meaning?: string;
+        example?: string;
+        tags?: string[];
+        aliases?: string[];
+        status?: 'queued' | 'explaining' | 'done' | 'error';
+        user_edited?: boolean;
+      },
+    ) => {
+      if (!daemonConnected) {
+        setGlossaryItems((prev) =>
+          prev.map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  ...patch,
+                  normalized_term: (patch.term ?? item.term).toLowerCase(),
+                  updated_at: Date.now(),
+                }
+              : item,
+          ),
+        );
+        return;
+      }
+      const res = await daemonApi.updateGlossaryItem(itemId, patch);
+      setGlossaryItems((prev) => prev.map((item) => (item.id === itemId ? res.item : item)));
+    },
+    [daemonConnected],
+  );
+
+  const handleDeleteGlossaryItem = useCallback(
+    async (itemId: string) => {
+      if (!daemonConnected) {
+        setGlossaryItems((prev) => prev.filter((item) => item.id !== itemId));
+        return;
+      }
+      await daemonApi.deleteGlossaryItem(itemId);
+      setGlossaryItems((prev) => prev.filter((item) => item.id !== itemId));
+    },
+    [daemonConnected],
+  );
+
+  const handleClearGlossaryBasket = useCallback(async () => {
+    if (!daemonConnected) {
+      setGlossaryItems((prev) => prev.filter((item) => item.status === 'done'));
+      return;
+    }
+    await daemonApi.clearGlossaryBasket(activeView === 'console' ? activeMissionId : null);
+    await refreshGlossary();
+  }, [daemonConnected, activeView, activeMissionId, refreshGlossary]);
 
   const handleCreateOperator = useCallback(
     async (payload: CreateOperatorPayload) => {
@@ -3025,6 +3372,8 @@ export const App: React.FC = () => {
               onEditMission={(mid) => setEditMissionId(mid)}
               onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
               onOperatorDefaultsSaved={setOperatorDefaults}
+              glossaryDefaults={glossaryDefaults}
+              onGlossaryDefaultsSaved={setGlossaryDefaults}
               onOpenMachinesSkills={() => {
                 setMachinesTab('skills');
                 setActiveView('machines');
@@ -3070,7 +3419,23 @@ export const App: React.FC = () => {
                 onOpenArchives={() => openSettings('archives')}
                 onOpenMissionTree={() => setShowMissionTree(true)}
                 operatorDrawerOpen={operatorDrawerOpen}
-                onToggleOperatorDrawer={() => setOperatorDrawerOpen((v) => !v)}
+                onToggleOperatorDrawer={() =>
+                  setOperatorDrawerOpen((v) => {
+                    const next = !v;
+                    if (next) setGlossaryDrawerOpen(false);
+                    return next;
+                  })
+                }
+                glossaryDrawerOpen={glossaryDrawerOpen}
+                glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
+                glossaryExplaining={glossaryExplaining}
+                onToggleGlossaryDrawer={() =>
+                  setGlossaryDrawerOpen((v) => {
+                    const next = !v;
+                    if (next) setOperatorDrawerOpen(false);
+                    return next;
+                  })
+                }
                 onToggleScheduler={() => void handleToggleScheduler()}
                 togglingScheduler={togglingScheduler}
                 onChangeTab={setActiveTab}
@@ -3105,6 +3470,10 @@ export const App: React.FC = () => {
                   restartingNodeIds={restartingNodeIds}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
+                  glossaryEnabled={glossaryDefaults.enabled}
+                  glossaryTrigger={glossaryDefaults.trigger_modifier}
+                  glossaryContextLines={glossaryDefaults.context_lines}
+                  onCaptureGlossaryTerm={(capture) => void handleCaptureGlossaryTerm(capture)}
                 />
               )}
 
@@ -3194,8 +3563,45 @@ export const App: React.FC = () => {
                 setOperatorDrawerOpen(true);
               }}
               onCloseDrawer={() => setOperatorDrawerOpen(false)}
+              glossaryEnabled={glossaryDefaults.enabled}
+              glossaryTrigger={glossaryDefaults.trigger_modifier}
+              glossaryContextLines={glossaryDefaults.context_lines}
+              onCaptureGlossaryTerm={(capture) => void handleCaptureGlossaryTerm(capture)}
             />
           </section>
+        )}
+
+        {/* Resize Handle & Right-side Non-blocking Split Drawer for Muho Glossary */}
+        {glossaryDrawerOpen && (
+          <>
+            <div
+              onMouseDown={startGlossaryDrawerResize}
+              title="拖拽调整术语抽屉宽度"
+              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-amber-500/40 transition-colors"
+            />
+            <section
+              style={{ width: glossaryDrawerWidth }}
+              className="flex shrink-0 min-h-0 flex-col overflow-hidden border-l border-hairline bg-surface"
+            >
+              <GlossaryDrawer
+                visible={glossaryDrawerOpen}
+                missionId={activeMission?.id ?? null}
+                missionName={activeMission?.name}
+                items={glossaryItems}
+                defaults={glossaryDefaults}
+                explaining={glossaryExplaining}
+                activeTab={glossaryDrawerTab}
+                onChangeTab={setGlossaryDrawerTab}
+                onAddManualTerm={handleAddManualGlossaryTerm}
+                onUpdateItem={handleUpdateGlossaryItem}
+                onDeleteItem={handleDeleteGlossaryItem}
+                onClearBasket={handleClearGlossaryBasket}
+                onExplainBatch={handleExplainGlossaryBatch}
+                onOpenSettings={() => openSettings('glossary')}
+                onClose={() => setGlossaryDrawerOpen(false)}
+              />
+            </section>
+          </>
         )}
       </div>
 

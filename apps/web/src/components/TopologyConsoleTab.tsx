@@ -31,7 +31,14 @@ import {
   Trash2,
   PowerOff,
 } from 'lucide-react';
-import { HarnessClient, Mission, MuhoNode, ThemeId } from '../types/muho';
+import {
+  GlossaryTriggerModifier,
+  HarnessClient,
+  Mission,
+  MuhoNode,
+  TerminalTermCapture,
+  ThemeId,
+} from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
 import { MissionLogPanel } from './MissionLogPanel';
@@ -285,6 +292,10 @@ export interface TopologyConsoleTabProps {
   restartingNodeIds?: Set<string>;
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
+  glossaryEnabled?: boolean;
+  glossaryTrigger?: GlossaryTriggerModifier;
+  glossaryContextLines?: number;
+  onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
 }
 
 const TopologyCanvasInner: React.FC<{
@@ -587,6 +598,10 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   restartingNodeIds,
   onOpenSessionMirror,
   onJumpToDiff,
+  glossaryEnabled = true,
+  glossaryTrigger = 'meta',
+  glossaryContextLines = 8,
+  onCaptureGlossaryTerm,
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
@@ -886,6 +901,10 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onDeleteNode={() => onDeleteNode(tabNode.id)}
                 onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
                 onJumpToDiff={() => onJumpToDiff(tabNode.id)}
+                glossaryEnabled={glossaryEnabled}
+                glossaryTrigger={glossaryTrigger}
+                glossaryContextLines={glossaryContextLines}
+                onCaptureGlossaryTerm={onCaptureGlossaryTerm}
               />
             </div>
           );

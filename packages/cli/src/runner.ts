@@ -339,6 +339,7 @@ Collaboration & Execution Commands:
   muho session read <node_or_session> [--tail 10]
   muho kanban ls | upsert [card_id] ... | schema show | schema add-field ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
+  muho glossary search <query> [--mission-only] [--limit <n>] | ls | get <term>
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
@@ -369,6 +370,7 @@ Group A (Operator Mode):
 Group B (Operator & Managed Node):
   muho context [-m <id>]
   muho models ls
+  muho glossary search <query> | ls | get <term>   (Operator also supports add | explain)
   muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
@@ -545,6 +547,25 @@ Run \`muho kanban upsert --help\` for all scheduling & acceptance flags.
   muho models ls [--json]
   muho models add <id> --client codex|claude|agy|pi|opencode|kimi --model <name> [--effort <lvl>] --desc <text>
   muho models rm <id>
+`;
+  }
+  if (cmd === 'glossary') {
+    return isNodeMode
+      ? `Usage:
+  muho glossary search <query> [--mission-only] [--limit <n>] [--json]
+  muho glossary ls [--mission-only] [--limit <n>] [--json]
+  muho glossary get <term> [--json]
+
+Searches the Mission & Global terminology glossary (also mirrored to \`shared/glossary.md\`).
+`
+      : `Usage:
+  muho glossary search <query> [-m <id>] [--mission-only] [--limit <n>] [--json]
+  muho glossary ls [-m <id>] [--scope all|mission|global] [--status done|basket|all] [--json]
+  muho glossary get <term> [-m <id>] [--json]
+  muho glossary add <term> [-m <id>] [--global] [--context <text>] [--note <text>] [--summary <s>] [--meaning <m>] [--example <e>] [--tag <t>]...
+  muho glossary explain [-m <id>] [--id <item_id>]... [--client <c>] [--model <m>] [--effort <lvl>] [--json]
+
+Manages the Muho Glossary basket and user-revisable Mission/Global terminology knowledge base.
 `;
   }
   if (cmd === 'machine' && !isNodeMode) {
@@ -1877,6 +1898,164 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
       emitError(io, 'invalid_args', `Unknown models subcommand: ${sub}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'glossary') {
+      const sub = parsed.positionals[1] ?? 'ls';
+      const formatGlossaryList = (d: Record<string, unknown>) => {
+        const list = (d.items ?? []) as Array<{
+          id: string;
+          term: string;
+          mission_id: string | null;
+          status: string;
+          summary: string;
+          context_meaning: string;
+          example: string;
+          tags: string[];
+        }>;
+        if (list.length === 0) return 'No glossary entries found.';
+        return list
+          .map((item) => {
+            const scopeTag = item.mission_id ? `mission:${item.mission_id}` : 'global';
+            const tags = item.tags?.length ? ` [${item.tags.join(', ')}]` : '';
+            const body = [
+              item.summary ? `  直觉: ${item.summary}` : '',
+              item.context_meaning ? `  语境: ${item.context_meaning}` : '',
+              item.example ? `  示例: ${item.example}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+            return `• ${item.term} (${scopeTag}, ${item.status}, ${item.id})${tags}${body ? `\n${body}` : ''}`;
+          })
+          .join('\n\n');
+      };
+
+      if (sub === 'search' || sub === 'ls') {
+        const query =
+          sub === 'search'
+            ? parsed.positionals.slice(2).join(' ').trim()
+            : (strFlag(parsed.flags, 'q') ?? '');
+        const missionOnly = boolFlag(parsed.flags, 'mission-only');
+        const limitStr = strFlag(parsed.flags, 'limit');
+        const limit = limitStr ? Number.parseInt(limitStr, 10) : undefined;
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/glossary/search', {
+            ...(query ? { query } : {}),
+            include_global: !missionOnly,
+            ...(limit && Number.isFinite(limit) ? { limit } : {}),
+          });
+          emitOutput(io, jsonMode, data, formatGlossaryList);
+          return CLI_EXIT_CODES.OK;
+        }
+        const missionId = ctx.missionId;
+        const scope = missionOnly ? 'mission' : (strFlag(parsed.flags, 'scope') ?? 'all');
+        const status = strFlag(parsed.flags, 'status') ?? (sub === 'search' ? 'done' : 'all');
+        const qs = new URLSearchParams();
+        if (missionId) qs.set('mission_id', missionId);
+        if (scope) qs.set('scope', scope);
+        if (status) qs.set('status', status);
+        if (query) qs.set('q', query);
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/glossary?${qs.toString()}`);
+        emitOutput(io, jsonMode, data, formatGlossaryList);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'get') {
+        const term = parsed.positionals.slice(2).join(' ').trim();
+        if (!term) {
+          emitError(io, 'invalid_args', 'Usage: muho glossary get <term>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        if (ctx.mode === 'node') {
+          const { data } = await apiRequest(ctx, 'POST', '/api/agent/glossary/get', { term });
+          emitOutput(io, jsonMode, data, (d) => {
+            const item = d.item as {
+              term?: string;
+              summary?: string;
+              context_meaning?: string;
+              example?: string;
+            } | null;
+            if (!item) return `Glossary term not found: ${term}`;
+            return [
+              `${item.term}`,
+              item.summary ? `直觉: ${item.summary}` : '',
+              item.context_meaning ? `语境: ${item.context_meaning}` : '',
+              item.example ? `示例: ${item.example}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+          });
+          return CLI_EXIT_CODES.OK;
+        }
+        const qs = new URLSearchParams({ status: 'done', q: term });
+        if (ctx.missionId) qs.set('mission_id', ctx.missionId);
+        const { data } = await apiRequest(ctx, 'GET', `/api/ui/glossary?${qs.toString()}`);
+        const list = (data.items ?? []) as Array<{ term: string; normalized_term: string }>;
+        const exact = list.find((i) => i.normalized_term === term.toLowerCase()) ?? list[0] ?? null;
+        emitOutput(io, jsonMode, { item: exact }, () =>
+          exact ? formatGlossaryList({ items: [exact] }) : `Glossary term not found: ${term}`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (ctx.mode === 'node') {
+        emitError(io, 'forbidden', 'Node mode only supports `muho glossary search|ls|get`');
+        return CLI_EXIT_CODES.FORBIDDEN;
+      }
+
+      if (sub === 'add') {
+        const term = parsed.positionals[2]?.trim();
+        if (!term) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho glossary add <term> [-m <id>] [--global] [--context <text>] [--note <text>] [--summary <s>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const isGlobal = boolFlag(parsed.flags, 'global');
+        const summary = strFlag(parsed.flags, 'summary');
+        const meaning = strFlag(parsed.flags, 'meaning');
+        const example = strFlag(parsed.flags, 'example');
+        const tags = listFlag(parsed.flags, 'tag');
+        const status = summary || meaning ? 'done' : 'queued';
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/glossary', {
+          term,
+          mission_id: isGlobal ? null : (ctx.missionId ?? null),
+          context_snippet: strFlag(parsed.flags, 'context') ?? '',
+          user_note: strFlag(parsed.flags, 'note') ?? '',
+          status,
+          ...(summary ? { summary } : {}),
+          ...(meaning ? { context_meaning: meaning } : {}),
+          ...(example ? { example } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
+        });
+        emitOutput(io, jsonMode, data, (d) => {
+          const item = d.item as { id?: string; term?: string; status?: string } | undefined;
+          return `Added glossary item "${item?.term ?? term}" (${item?.id ?? ''}, status=${item?.status ?? status})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'explain') {
+        const itemIds = listFlag(parsed.flags, 'id');
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/glossary/explain', {
+          ...(itemIds.length > 0 ? { item_ids: itemIds } : {}),
+          ...(ctx.missionId ? { mission_id: ctx.missionId } : {}),
+          ...(strFlag(parsed.flags, 'client') ? { client: strFlag(parsed.flags, 'client') } : {}),
+          ...(strFlag(parsed.flags, 'model') ? { model: strFlag(parsed.flags, 'model') } : {}),
+          ...(strFlag(parsed.flags, 'effort') ? { effort: strFlag(parsed.flags, 'effort') } : {}),
+        });
+        emitOutput(io, jsonMode, data, (d) => {
+          const explained = (d.explained ?? []) as unknown[];
+          const failed = (d.failed ?? []) as unknown[];
+          return `Explained ${explained.length} term(s), ${failed.length} failed (${d.client ?? ''}${d.model ? `/${d.model}` : ''}).`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      emitError(io, 'invalid_args', `Unknown glossary subcommand: ${sub}`);
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 

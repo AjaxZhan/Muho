@@ -7,6 +7,8 @@ import {
   GlobalModelProfileSchema,
   type GlobalModelsFile,
   GlobalModelsFileSchema,
+  type GlossaryDefaults,
+  GlossaryDefaultsSchema,
   type OperatorDefaults,
   OperatorDefaultsSchema,
 } from '@muho/shared';
@@ -93,6 +95,7 @@ export class ModelCatalogService {
       version: 1,
       dispatcher_defaults: nextDefaults,
       ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      ...(current.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
       models: current.models,
     });
     writeAtomicFile(this.modelsPath, stringify(validated));
@@ -107,7 +110,9 @@ export class ModelCatalogService {
     return OperatorDefaultsSchema.parse({
       client: current.dispatcher_defaults?.client ?? 'codex',
       ...(current.dispatcher_defaults?.model ? { model: current.dispatcher_defaults.model } : {}),
-      ...(current.dispatcher_defaults?.effort ? { effort: current.dispatcher_defaults.effort } : {}),
+      ...(current.dispatcher_defaults?.effort
+        ? { effort: current.dispatcher_defaults.effort }
+        : {}),
     });
   }
 
@@ -134,6 +139,83 @@ export class ModelCatalogService {
       version: 1,
       ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
       operator_defaults: nextDefaults,
+      ...(current.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
+      models: current.models,
+    });
+    writeAtomicFile(this.modelsPath, stringify(validated));
+    return validated;
+  }
+
+  getGlossaryDefaults(): GlossaryDefaults {
+    const current = this.readCatalog();
+    if (current.glossary_defaults) {
+      return GlossaryDefaultsSchema.parse(current.glossary_defaults);
+    }
+    // Prefer a lightweight profile from models.yaml if available, otherwise fall back to dispatcher defaults
+    const lightProfile =
+      current.models.find((m) => /light|mini|fast|haiku|flash/i.test(`${m.id} ${m.model_name}`)) ??
+      current.models[0];
+    if (lightProfile) {
+      return GlossaryDefaultsSchema.parse({
+        profile_id: lightProfile.id,
+        client: lightProfile.client,
+        model: lightProfile.model_name,
+        ...(lightProfile.effort ? { effort: lightProfile.effort } : {}),
+      });
+    }
+    return GlossaryDefaultsSchema.parse({
+      client: current.dispatcher_defaults?.client ?? 'codex',
+      ...(current.dispatcher_defaults?.model ? { model: current.dispatcher_defaults.model } : {}),
+      ...(current.dispatcher_defaults?.effort
+        ? { effort: current.dispatcher_defaults.effort }
+        : {}),
+    });
+  }
+
+  setGlossaryDefaults(defaults: Partial<GlossaryDefaults>): GlobalModelsFile {
+    const current = this.readCatalog();
+    const prev = this.getGlossaryDefaults();
+    const profileId =
+      defaults.profile_id === undefined
+        ? prev.profile_id
+        : typeof defaults.profile_id === 'string' && defaults.profile_id.trim()
+          ? defaults.profile_id.trim()
+          : undefined;
+    const cleanedModel =
+      defaults.model === undefined
+        ? prev.model
+        : typeof defaults.model === 'string' && defaults.model.trim()
+          ? defaults.model.trim()
+          : undefined;
+    const cleanedEffort =
+      defaults.effort === undefined
+        ? prev.effort
+        : typeof defaults.effort === 'string' && defaults.effort.trim()
+          ? defaults.effort.trim()
+          : undefined;
+    const cleanedCustom =
+      defaults.custom_instructions === undefined
+        ? prev.custom_instructions
+        : typeof defaults.custom_instructions === 'string' && defaults.custom_instructions.trim()
+          ? defaults.custom_instructions.trim()
+          : undefined;
+
+    const nextDefaults = GlossaryDefaultsSchema.parse({
+      enabled: defaults.enabled ?? prev.enabled,
+      ...(profileId ? { profile_id: profileId } : {}),
+      client: defaults.client ?? prev.client,
+      ...(cleanedModel ? { model: cleanedModel } : {}),
+      ...(cleanedEffort ? { effort: cleanedEffort } : {}),
+      trigger_modifier: defaults.trigger_modifier ?? prev.trigger_modifier,
+      context_lines: defaults.context_lines ?? prev.context_lines,
+      default_scope: defaults.default_scope ?? prev.default_scope,
+      ...(cleanedCustom ? { custom_instructions: cleanedCustom } : {}),
+    });
+    const validated = GlobalModelsFileSchema.parse({
+      version: 1,
+      ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
+      ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      glossary_defaults: nextDefaults,
       models: current.models,
     });
     writeAtomicFile(this.modelsPath, stringify(validated));
@@ -146,6 +228,7 @@ export class ModelCatalogService {
       version: 1,
       ...(current?.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
       ...(current?.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      ...(current?.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
       models,
     });
     const ids = new Set<string>();

@@ -23,6 +23,7 @@ import {
   type CardComplexity,
   type EffortLevel,
   type GlobalModelProfile,
+  type GlossaryDefaults,
   type HarnessClient,
   HarnessClientSchema,
   type KnowledgeRef,
@@ -42,6 +43,7 @@ import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../co
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
+import { type GlossaryExplainRunner, GlossaryService } from '../glossary/glossary-service.ts';
 import {
   evaluatePreToolUseCommand,
   mergeGatedAgyHooks,
@@ -92,6 +94,8 @@ export interface MuhoDaemonOptions {
   syncHerdrApp?: boolean;
   /** Optional override for local machine `$HOME` in SkillSyncService (primarily for isolated tests). */
   localHomeDir?: string;
+  /** Optional custom runner for Glossary batch explanations (primarily for tests). */
+  glossaryRunner?: GlossaryExplainRunner;
 }
 
 type WsData =
@@ -169,6 +173,7 @@ export class MuhoDaemon {
   readonly skillRegistry: SkillRegistry;
   readonly skillSync: SkillSyncService;
   readonly machines: MachineService;
+  readonly glossary: GlossaryService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -280,6 +285,12 @@ export class MuhoDaemon {
       store: this.store,
       registry: this.skillRegistry,
       skillSync: this.skillSync,
+    });
+    this.glossary = new GlossaryService({
+      db: this.dbHandle.db,
+      store: this.store,
+      modelCatalog: this.modelCatalog,
+      runner: options.glossaryRunner,
     });
     // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
     this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
@@ -570,7 +581,9 @@ export class MuhoDaemon {
       if (t.labels['muho.managed'] !== '1') continue;
       if (t.labels['muho.ownership'] === 'adopted') continue;
 
-      const machine = t.address.includes('/') ? t.address.slice(0, t.address.indexOf('/')) : 'local';
+      const machine = t.address.includes('/')
+        ? t.address.slice(0, t.address.indexOf('/'))
+        : 'local';
       const isOperator = t.labels['muho.role'] === 'operator';
       const opId = t.labels['muho.operator_id'];
       const opRow = opId ? this.store.getOperatorSession(opId) : null;
@@ -925,8 +938,7 @@ export class MuhoDaemon {
   private ensureLocalHarnessHooks(client: HarnessClient | 'terminal'): void {
     if (client === 'terminal') return;
     const home =
-      this.localHomeDir ??
-      (this.muhoHome === resolve(join(homedir(), '.muho')) ? homedir() : null);
+      this.localHomeDir ?? (this.muhoHome === resolve(join(homedir(), '.muho')) ? homedir() : null);
     if (!home) return;
 
     const writeIfChanged = (filePath: string, nextContent: string) => {
@@ -1050,8 +1062,7 @@ export class MuhoDaemon {
     sha256: string;
   } {
     const builtin = this.skillRegistry.ensureBuiltinSkill();
-    const ensureClients =
-      targetClient && targetClient !== 'terminal' ? [targetClient] : undefined;
+    const ensureClients = targetClient && targetClient !== 'terminal' ? [targetClient] : undefined;
     try {
       void this.skillSync.syncMachine('local', { ensureClients });
     } catch {
@@ -1194,9 +1205,9 @@ export class MuhoDaemon {
 
     const resolvedCwd = this.resolveLocalWorkspacePath(session.cwd || this.muhoHome);
     mkdirSync(resolvedCwd, { recursive: true });
-    const client = (
-      session.client === 'terminal' ? 'terminal' : session.client
-    ) as HarnessClient | 'terminal';
+    const client = (session.client === 'terminal' ? 'terminal' : session.client) as
+      | HarnessClient
+      | 'terminal';
     const adapter = getHarnessAdapter(client);
     const devInstructions = this.buildOperatorDeveloperInstructions(options?.initialMissionId);
     const syntheticNode: NodeConfig = {
@@ -1337,7 +1348,8 @@ export class MuhoDaemon {
       }
     }
     return rows.map((row) => {
-      const live = (row.hcAddress ? byAddress.get(row.hcAddress) : undefined) ?? byOperatorId.get(row.id);
+      const live =
+        (row.hcAddress ? byAddress.get(row.hcAddress) : undefined) ?? byOperatorId.get(row.id);
       if (live && live.state === 'live') {
         const nextStatus = live.status?.state ?? 'idle';
         if (row.hcAddress !== live.address || row.hcStatus !== nextStatus) {
@@ -2306,7 +2318,10 @@ export class MuhoDaemon {
         try {
           const skill = this.skillRegistry.getSkill(id);
           if (!skill) {
-            return c.json({ error: { kind: 'not_found', message: `Skill "${id}" not found` } }, 404);
+            return c.json(
+              { error: { kind: 'not_found', message: `Skill "${id}" not found` } },
+              404,
+            );
           }
           const content = this.skillRegistry.readSkillMd(id);
           const files = this.skillRegistry.listSkillFiles(id);
@@ -2315,16 +2330,15 @@ export class MuhoDaemon {
             machine: m.name,
             is_hub: m.is_hub,
             machine_state: m.state,
-            state:
-              m.skill_states.find((st) => st.skill_id === id) ?? {
-                machine: m.name,
-                skill_id: id,
-                status: m.state === 'connected' ? 'missing' : 'offline',
-                remote_tree_hash: null,
-                expected_tree_hash: skill.tree_hash,
-                harnesses: [],
-                synced_at: null,
-              },
+            state: m.skill_states.find((st) => st.skill_id === id) ?? {
+              machine: m.name,
+              skill_id: id,
+              status: m.state === 'connected' ? 'missing' : 'offline',
+              remote_tree_hash: null,
+              expected_tree_hash: skill.tree_hash,
+              harnesses: [],
+              synced_at: null,
+            },
           }));
           return c.json({ skill, content, files, machine_states: machineStates });
         } catch (err) {
@@ -2361,14 +2375,19 @@ export class MuhoDaemon {
           const syncResults =
             body.sync !== false
               ? await this.skillSync.syncAllOnlineMachines({
-                  ...(updated.enabled ? { skillIds: [updated.id] } : { removeSkillIds: [updated.id] }),
+                  ...(updated.enabled
+                    ? { skillIds: [updated.id] }
+                    : { removeSkillIds: [updated.id] }),
                 })
               : null;
           return c.json({ ok: true, skill: updated, sync: syncResults });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const status = msg.includes('not found') ? 404 : 400;
-          return c.json({ error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } }, status);
+          return c.json(
+            { error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } },
+            status,
+          );
         }
       });
 
@@ -2385,7 +2404,10 @@ export class MuhoDaemon {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const status = msg.includes('not found') ? 404 : 400;
-          return c.json({ error: { kind: status === 404 ? 'not_found' : 'git_error', message: msg } }, status);
+          return c.json(
+            { error: { kind: status === 404 ? 'not_found' : 'git_error', message: msg } },
+            status,
+          );
         }
       });
 
@@ -2401,7 +2423,10 @@ export class MuhoDaemon {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const status = msg.includes('not found') ? 404 : 400;
-          return c.json({ error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } }, status);
+          return c.json(
+            { error: { kind: status === 404 ? 'not_found' : 'invalid_argument', message: msg } },
+            status,
+          );
         }
       });
 
@@ -2418,8 +2443,14 @@ export class MuhoDaemon {
       app.put(`${prefix}/display`, async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as HcDisplayFacts;
         const next: HcDisplayFacts = {
-          fg: typeof body.fg === 'string' && body.fg.trim() ? body.fg.trim() : this.activeDisplayFacts.fg,
-          bg: typeof body.bg === 'string' && body.bg.trim() ? body.bg.trim() : this.activeDisplayFacts.bg,
+          fg:
+            typeof body.fg === 'string' && body.fg.trim()
+              ? body.fg.trim()
+              : this.activeDisplayFacts.fg,
+          bg:
+            typeof body.bg === 'string' && body.bg.trim()
+              ? body.bg.trim()
+              : this.activeDisplayFacts.bg,
           cursor:
             typeof body.cursor === 'string' && body.cursor.trim()
               ? body.cursor.trim()
@@ -2469,6 +2500,222 @@ export class MuhoDaemon {
         }
       });
 
+      // Glossary Defaults (`$MUHO_HOME/models.yaml` -> `glossary_defaults`)
+      app.get(`${prefix}/glossary/defaults`, (c) => {
+        return c.json({
+          defaults: this.modelCatalog.getGlossaryDefaults(),
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      app.put(`${prefix}/glossary/defaults`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Partial<GlossaryDefaults>;
+        try {
+          const catalog = this.modelCatalog.setGlossaryDefaults(body);
+          return c.json({
+            defaults: catalog.glossary_defaults ?? this.modelCatalog.getGlossaryDefaults(),
+            muhoHome: this.muhoHome,
+          });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      // Glossary Basket & Knowledge Base CRUD + Batch Read-Only Explainer
+      app.get(`${prefix}/glossary`, (c) => {
+        const missionId = c.req.query('mission_id') ?? undefined;
+        const scopeRaw = c.req.query('scope');
+        const scope =
+          scopeRaw === 'mission' || scopeRaw === 'global' || scopeRaw === 'all' ? scopeRaw : 'all';
+        const statusRaw = c.req.query('status');
+        const status =
+          statusRaw === 'basket' ||
+          statusRaw === 'done' ||
+          statusRaw === 'queued' ||
+          statusRaw === 'explaining' ||
+          statusRaw === 'error' ||
+          statusRaw === 'all'
+            ? statusRaw
+            : 'all';
+        const query = c.req.query('q') ?? undefined;
+        const items = this.glossary.listItems({
+          missionId: missionId === 'null' ? null : missionId,
+          scope,
+          status,
+          query,
+        });
+        return c.json({ items, defaults: this.modelCatalog.getGlossaryDefaults() });
+      });
+
+      app.post(`${prefix}/glossary`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          term?: string;
+          mission_id?: string | null;
+          context_snippet?: string;
+          source_node_id?: string | null;
+          source_client?: string | null;
+          source_workspace?: string | null;
+          user_note?: string;
+          status?: 'queued' | 'done';
+          summary?: string;
+          context_meaning?: string;
+          example?: string;
+          tags?: string[];
+          aliases?: string[];
+        };
+        if (!body.term?.trim()) {
+          return c.json({ error: { kind: 'invalid_params', message: 'term is required' } }, 400);
+        }
+        try {
+          const defaults = this.modelCatalog.getGlossaryDefaults();
+          const missionId =
+            body.mission_id !== undefined
+              ? body.mission_id
+              : defaults.default_scope === 'global'
+                ? null
+                : null;
+          const result = this.glossary.enqueueItem({
+            term: body.term,
+            missionId,
+            contextSnippet: body.context_snippet,
+            sourceNodeId: body.source_node_id,
+            sourceClient: body.source_client,
+            sourceWorkspace: body.source_workspace,
+            userNote: body.user_note,
+            status: body.status,
+            summary: body.summary,
+            contextMeaning: body.context_meaning,
+            example: body.example,
+            tags: body.tags,
+            aliases: body.aliases,
+          });
+          return c.json(result, 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.patch(`${prefix}/glossary/:itemId`, async (c) => {
+        const itemId = c.req.param('itemId');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          term?: string;
+          mission_id?: string | null;
+          context_snippet?: string;
+          user_note?: string;
+          summary?: string;
+          context_meaning?: string;
+          example?: string;
+          tags?: string[];
+          aliases?: string[];
+          status?: 'queued' | 'explaining' | 'done' | 'error';
+          user_edited?: boolean;
+        };
+        try {
+          const updated = this.glossary.updateItem(itemId, {
+            term: body.term,
+            missionId: body.mission_id,
+            contextSnippet: body.context_snippet,
+            userNote: body.user_note,
+            summary: body.summary,
+            contextMeaning: body.context_meaning,
+            example: body.example,
+            tags: body.tags,
+            aliases: body.aliases,
+            status: body.status,
+            userEdited: body.user_edited,
+          });
+          if (!updated) {
+            return c.json(
+              { error: { kind: 'not_found', message: `Glossary item not found: ${itemId}` } },
+              404,
+            );
+          }
+          return c.json({ item: updated });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.delete(`${prefix}/glossary/:itemId`, (c) => {
+        const itemId = c.req.param('itemId');
+        const deleted = this.glossary.deleteItem(itemId);
+        if (!deleted) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Glossary item not found: ${itemId}` } },
+            404,
+          );
+        }
+        return c.json({ ok: true, id: itemId });
+      });
+
+      app.post(`${prefix}/glossary/clear-basket`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { mission_id?: string | null };
+        const cleared = this.glossary.clearBasket(body.mission_id ?? null);
+        return c.json({ ok: true, cleared });
+      });
+
+      app.post(`${prefix}/glossary/explain`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          item_ids?: string[];
+          mission_id?: string | null;
+          client?: HarnessClient;
+          model?: string;
+          effort?: EffortLevel;
+          custom_instructions?: string;
+        };
+        if (body.client && !HarnessClientSchema.safeParse(body.client).success) {
+          return c.json(
+            { error: { kind: 'invalid_params', message: `Unsupported client: ${body.client}` } },
+            400,
+          );
+        }
+        try {
+          const result = await this.glossary.explainBatch({
+            itemIds: body.item_ids,
+            missionId: body.mission_id,
+            client: body.client,
+            model: body.model,
+            effort: body.effort,
+            customInstructions: body.custom_instructions,
+          });
+          return c.json(result);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
       // Global Operator Sessions (above all Missions, full Operator CLI privileges)
       app.get(`${prefix}/operators`, async (c) => {
         const operators = await this.reconcileOperatorSessions();
@@ -2508,13 +2755,13 @@ export class MuhoDaemon {
           body.model !== undefined
             ? body.model?.trim() || null
             : inheritDefault
-              ? operatorDefaults.model ?? null
+              ? (operatorDefaults.model ?? null)
               : null;
         const effort =
           body.effort !== undefined
             ? body.effort?.trim() || null
             : inheritDefault
-              ? operatorDefaults.effort ?? null
+              ? (operatorDefaults.effort ?? null)
               : null;
 
         const existing = this.store.listOperatorSessions();
@@ -2567,7 +2814,10 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const existing = this.store.getOperatorSession(id);
         if (!existing) {
-          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" not found` } },
+            404,
+          );
         }
         const body = (await c.req.json().catch(() => ({}))) as {
           title?: string;
@@ -2586,16 +2836,20 @@ export class MuhoDaemon {
             const parsed = HarnessClientSchema.safeParse(rawClient);
             if (!parsed.success) {
               return c.json(
-                { error: { kind: 'invalid_params', message: `Unsupported harness "${rawClient}"` } },
+                {
+                  error: { kind: 'invalid_params', message: `Unsupported harness "${rawClient}"` },
+                },
                 400,
               );
             }
             nextClient = parsed.data;
           }
         }
-        const nextTitle = body.title !== undefined ? body.title.trim() || existing.title : existing.title;
+        const nextTitle =
+          body.title !== undefined ? body.title.trim() || existing.title : existing.title;
         const nextModel = body.model !== undefined ? body.model?.trim() || null : existing.model;
-        const nextEffort = body.effort !== undefined ? body.effort?.trim() || null : existing.effort;
+        const nextEffort =
+          body.effort !== undefined ? body.effort?.trim() || null : existing.effort;
         const nextCwd = body.cwd !== undefined ? body.cwd.trim() || this.muhoHome : existing.cwd;
         const runtimeChanged =
           nextClient !== existing.client ||
@@ -2635,7 +2889,10 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const existing = this.store.getOperatorSession(id);
         if (!existing) {
-          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" not found` } },
+            404,
+          );
         }
         const body = (await c.req.json().catch(() => ({}))) as { missionId?: string };
         try {
@@ -2682,7 +2939,10 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const existing = this.store.getOperatorSession(id);
         if (!existing) {
-          return c.json({ error: { kind: 'not_found', message: `Operator "${id}" not found` } }, 404);
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" not found` } },
+            404,
+          );
         }
         const killTerminal = c.req.query('kill_terminal') !== 'false';
         if (killTerminal && existing.hcAddress) {
@@ -3233,7 +3493,11 @@ export class MuhoDaemon {
           for (const m of machines) {
             if (m === 'local') {
               const localSkill = this.syncLocalMuhoSkill();
-              synced.push({ machine: 'local', updated: localSkill.updated, sha256: localSkill.sha256 });
+              synced.push({
+                machine: 'local',
+                updated: localSkill.updated,
+                sha256: localSkill.sha256,
+              });
               continue;
             }
             const res = await pushThinClientIfChanged({ hc: this.hc, machine: m });
@@ -3761,7 +4025,9 @@ export class MuhoDaemon {
           const updatedMission = this.store.updateNodeInMission(id, nid, body);
           const updatedCfg = updatedMission.nodes.find((n) => n.id === nid);
           const clientChanged = Boolean(
-            existing.client && updatedCfg?.agent?.client && existing.client !== updatedCfg.agent.client,
+            existing.client &&
+              updatedCfg?.agent?.client &&
+              existing.client !== updatedCfg.agent.client,
           );
           const prevConfigJson = existing.configJson ?? null;
           const nextConfigJson = updatedCfg?.agent ? JSON.stringify(updatedCfg.agent) : null;
@@ -4571,6 +4837,59 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       return c.json({
         ...this.modelCatalog.readCatalog(),
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.get('/api/agent/glossary', (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const query = c.req.query('q') ?? undefined;
+      const includeGlobal = c.req.query('include_global') !== 'false';
+      const limitRaw = c.req.query('limit');
+      const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined;
+      const items = this.glossary.searchForAgent({
+        missionId,
+        query,
+        includeGlobal,
+        limit: Number.isFinite(limit) ? limit : undefined,
+      });
+      return c.json({
+        mission_id: missionId,
+        items,
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.post('/api/agent/glossary/search', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as {
+        query?: string;
+        include_global?: boolean;
+        limit?: number;
+      };
+      const items = this.glossary.searchForAgent({
+        missionId,
+        query: body.query,
+        includeGlobal: body.include_global !== false,
+        limit: body.limit,
+      });
+      return c.json({
+        mission_id: missionId,
+        items,
+        _state: this.buildNodeStateFooter(missionId, nodeId),
+      });
+    });
+
+    app.post('/api/agent/glossary/get', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      const body = (await c.req.json().catch(() => ({}))) as { term?: string };
+      if (!body.term?.trim()) {
+        return c.json({ error: { kind: 'invalid_params', message: 'term is required' } }, 400);
+      }
+      const item = this.glossary.getByTerm({ missionId, term: body.term });
+      return c.json({
+        mission_id: missionId,
+        item,
         _state: this.buildNodeStateFooter(missionId, nodeId),
       });
     });
@@ -5516,9 +5835,7 @@ export class MuhoDaemon {
         );
       }
 
-      const children = this.store
-        .listNodeRows(missionId)
-        .filter((n) => n.parentId === targetId);
+      const children = this.store.listNodeRows(missionId).filter((n) => n.parentId === targetId);
       if (children.length > 0) {
         return c.json(
           {
@@ -6198,7 +6515,16 @@ export class MuhoDaemon {
               this.activeDisplayFacts = display;
             }
             const upgraded = server.upgrade(req, {
-              data: { kind: 'node_terminal', missionId, nodeId, cols, rows, observe, history, display },
+              data: {
+                kind: 'node_terminal',
+                missionId,
+                nodeId,
+                cols,
+                rows,
+                observe,
+                history,
+                display,
+              },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -6225,7 +6551,15 @@ export class MuhoDaemon {
               this.activeDisplayFacts = display;
             }
             const upgraded = server.upgrade(req, {
-              data: { kind: 'operator_terminal', operatorId, cols, rows, observe, history, display },
+              data: {
+                kind: 'operator_terminal',
+                operatorId,
+                cols,
+                rows,
+                observe,
+                history,
+                display,
+              },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -6331,7 +6665,9 @@ export class MuhoDaemon {
     const { cols, rows, observe, history } = ws.data;
     const target = this.resolveTerminalWsTarget(ws.data);
     if (!target.address) {
-      ws.send(JSON.stringify({ type: 'error', message: `${target.label} has no live hc terminal` }));
+      ws.send(
+        JSON.stringify({ type: 'error', message: `${target.label} has no live hc terminal` }),
+      );
       ws.close();
       return;
     }
@@ -6516,8 +6852,14 @@ export class MuhoDaemon {
 
         if (cmd.type === 'facts') {
           const nextDisplay: HcDisplayFacts = {
-            fg: typeof cmd.fg === 'string' && cmd.fg.trim() ? cmd.fg.trim() : this.activeDisplayFacts.fg,
-            bg: typeof cmd.bg === 'string' && cmd.bg.trim() ? cmd.bg.trim() : this.activeDisplayFacts.bg,
+            fg:
+              typeof cmd.fg === 'string' && cmd.fg.trim()
+                ? cmd.fg.trim()
+                : this.activeDisplayFacts.fg,
+            bg:
+              typeof cmd.bg === 'string' && cmd.bg.trim()
+                ? cmd.bg.trim()
+                : this.activeDisplayFacts.bg,
             cursor:
               typeof cmd.cursor === 'string' && cmd.cursor.trim()
                 ? cmd.cursor.trim()

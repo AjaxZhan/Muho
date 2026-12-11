@@ -19,10 +19,14 @@ import {
   Sun,
   Moon,
   Sparkles,
+  BookMarked,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
   GlobalModelProfile,
+  GlossaryDefaults,
+  GlossaryScope,
+  GlossaryTriggerModifier,
   HarnessClient,
   Mission,
   OperatorDefaults,
@@ -37,6 +41,7 @@ export type SettingsSectionId =
   | 'operator'
   | 'models'
   | 'scheduler'
+  | 'glossary'
   | 'skills'
   | 'archives'
   | 'appearance';
@@ -74,6 +79,13 @@ const NAV_ITEMS: SettingsNavItem[] = [
     label: '调度策略',
     keywords: 'dispatch scheduler recovery auto resume 调度 自愈 断网 休眠 并发 返工',
     icon: <SlidersHorizontal className="h-4 w-4" />,
+  },
+  {
+    id: 'glossary',
+    group: 'Agent',
+    label: '术语解释',
+    keywords: 'glossary term 术语 词库 解释 划词 快捷键 harness model 便宜 模型',
+    icon: <BookMarked className="h-4 w-4" />,
   },
   {
     id: 'skills',
@@ -132,6 +144,8 @@ interface SettingsViewProps {
   onEditMission?: (missionId: string) => void;
   onRestoreArchive?: (archive: ArchivedSessionItem) => void;
   onOperatorDefaultsSaved?: (defaults: OperatorDefaults) => void;
+  glossaryDefaults?: GlossaryDefaults;
+  onGlossaryDefaultsSaved?: (defaults: GlossaryDefaults) => void;
   onOpenMachinesSkills?: () => void;
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
@@ -146,6 +160,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onEditMission,
   onRestoreArchive,
   onOperatorDefaultsSaved,
+  glossaryDefaults,
+  onGlossaryDefaultsSaved,
   onOpenMachinesSkills,
   onNotify,
 }) => {
@@ -159,6 +175,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [opEffort, setOpEffort] = useState('');
   const [opCwd, setOpCwd] = useState('');
   const [savingOpDefaults, setSavingOpDefaults] = useState(false);
+
+  // Glossary Defaults state
+  const [glEnabled, setGlEnabled] = useState<boolean>(glossaryDefaults?.enabled ?? true);
+  const [glProfileId, setGlProfileId] = useState<string>(glossaryDefaults?.profile_id ?? '');
+  const [glClient, setGlClient] = useState<HarnessClient>(glossaryDefaults?.client ?? 'codex');
+  const [glModel, setGlModel] = useState<string>(glossaryDefaults?.model ?? '');
+  const [glEffort, setGlEffort] = useState<string>(glossaryDefaults?.effort ?? '');
+  const [glTrigger, setGlTrigger] = useState<GlossaryTriggerModifier>(
+    glossaryDefaults?.trigger_modifier ?? 'meta',
+  );
+  const [glContextLines, setGlContextLines] = useState<number>(
+    glossaryDefaults?.context_lines ?? 8,
+  );
+  const [glScope, setGlScope] = useState<GlossaryScope>(
+    glossaryDefaults?.default_scope ?? 'mission',
+  );
+  const [glCustomPrompt, setGlCustomPrompt] = useState<string>(
+    glossaryDefaults?.custom_instructions ?? '',
+  );
+  const [savingGlossaryDefaults, setSavingGlossaryDefaults] = useState(false);
 
   // Dispatch Model Catalog & Default Dispatcher state
   const [models, setModels] = useState<GlobalModelProfile[]>(DEFAULT_DEMO_MODELS);
@@ -216,12 +252,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!daemonConnected) return;
     setLoadingModels(true);
     try {
-      const [mRes, hRes, agRes, skRes, opRes] = await Promise.all([
+      const [mRes, hRes, agRes, skRes, opRes, glRes] = await Promise.all([
         daemonApi.listModels(),
         daemonApi.getHarnesses(),
         daemonApi.getGlobalAgentsMd(),
         daemonApi.getGlobalSkill(),
         daemonApi.getOperatorDefaults().catch(() => null),
+        daemonApi.getGlossaryDefaults().catch(() => null),
       ]);
       setModels(mRes.models);
       if (mRes.dispatcher_defaults) {
@@ -234,6 +271,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setOpModel(opRes.defaults.model ?? '');
         setOpEffort(opRes.defaults.effort ?? '');
         setOpCwd(opRes.defaults.cwd ?? '');
+      }
+      if (glRes?.defaults) {
+        setGlEnabled(glRes.defaults.enabled);
+        setGlProfileId(glRes.defaults.profile_id ?? '');
+        setGlClient(glRes.defaults.client);
+        setGlModel(glRes.defaults.model ?? '');
+        setGlEffort(glRes.defaults.effort ?? '');
+        setGlTrigger(glRes.defaults.trigger_modifier);
+        setGlContextLines(glRes.defaults.context_lines);
+        setGlScope(glRes.defaults.default_scope);
+        setGlCustomPrompt(glRes.defaults.custom_instructions ?? '');
       }
       if (hRes.muhoHome) setMuhoHome(hRes.muhoHome);
       setGlobalAgentsMd(agRes.content);
@@ -958,6 +1006,296 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   )}
                 </div>
+              </>
+            )}
+
+            {/* AGENT -> SKILLS & RULES */}
+            {/* AGENT -> GLOSSARY */}
+            {section === 'glossary' && (
+              <>
+                <div>
+                  <h1 className="text-[20px] font-semibold text-primary">术语解释与词库</h1>
+                  <p className="mt-1 text-[13px] text-secondary">
+                    配置终端长按修饰键划词收集、上下文自动切片，以及单轮只读批量解释所使用的 Harness 与便宜模型组合。
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const nextDefaults: GlossaryDefaults = {
+                      enabled: glEnabled,
+                      ...(glProfileId.trim() ? { profile_id: glProfileId.trim() } : {}),
+                      client: glClient,
+                      ...(glModel.trim() ? { model: glModel.trim() } : {}),
+                      ...(glEffort.trim() ? { effort: glEffort.trim() } : {}),
+                      trigger_modifier: glTrigger,
+                      context_lines: Math.max(0, Math.min(30, Math.round(glContextLines))),
+                      default_scope: glScope,
+                      ...(glCustomPrompt.trim()
+                        ? { custom_instructions: glCustomPrompt.trim() }
+                        : {}),
+                    };
+                    if (!daemonConnected) {
+                      onGlossaryDefaultsSaved?.(nextDefaults);
+                      onNotify?.('已保存术语解释配置（演示模式）', undefined, 'success');
+                      return;
+                    }
+                    setSavingGlossaryDefaults(true);
+                    try {
+                      const res = await daemonApi.updateGlossaryDefaults(nextDefaults);
+                      onGlossaryDefaultsSaved?.(res.defaults);
+                      onNotify?.(
+                        '已保存术语解释配置',
+                        `批量解释将使用 ${res.defaults.client}${res.defaults.model ? ` · ${res.defaults.model}` : ''}${res.defaults.effort ? ` (${res.defaults.effort})` : ''}`,
+                        'success',
+                      );
+                    } catch (err) {
+                      onNotify?.(
+                        '保存术语解释配置失败',
+                        err instanceof Error ? err.message : String(err),
+                        'warning',
+                      );
+                    } finally {
+                      setSavingGlossaryDefaults(false);
+                    }
+                  }}
+                  className="max-w-2xl rounded-xl border border-hairline bg-canvas/50 p-5 space-y-5"
+                >
+                  {/* Enable switch */}
+                  <div className="flex items-center justify-between gap-4 pb-3 border-b border-hairline">
+                    <div>
+                      <div className="text-[13px] font-semibold text-primary">启用内置终端划词收集</div>
+                      <p className="text-[12px] text-secondary mt-0.5">
+                        在终端中长按快捷键拖选文字自动加入待解释清单，并自动截取上下文，不打断当前 TUI 会话。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={glEnabled}
+                      onClick={() => setGlEnabled((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        glEnabled ? 'bg-accent' : 'bg-elevated border border-hairline'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                          glEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Trigger modifier */}
+                  <div className="space-y-2">
+                    <label className="block text-[12px] font-medium text-secondary">
+                      长按快捷键 + 鼠标拖选自动入篮
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          {
+                            value: 'meta' as const,
+                            title: '⌘ Cmd + 拖选',
+                            desc: '常规终端按 ⌘ 拖选即入篮；TUI 鼠标模式可配合 ⌘+⌥ 拖选',
+                          },
+                          {
+                            value: 'alt' as const,
+                            title: '⌥ Option + 拖选（Herdr 风格）',
+                            desc: '单键穿透 TUI 鼠标捕获，松手直接入篮，最顺手',
+                          },
+                          {
+                            value: 'shift' as const,
+                            title: '⇧ Shift + 拖选',
+                            desc: '单键穿透 TUI 鼠标捕获，且不与 ⌥ 常规复制冲突',
+                          },
+                          {
+                            value: 'meta+alt' as const,
+                            title: '⌘ + ⌥ 组合拖选',
+                            desc: '显式双键触发，完全隔离日常选词复制行为',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = glTrigger === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setGlTrigger(opt.value)}
+                            className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'border-accent bg-accent/10'
+                                : 'border-hairline bg-surface hover:border-strong'
+                            }`}
+                          >
+                            <div className="text-[12.5px] font-semibold text-primary">
+                              {opt.title}
+                            </div>
+                            <div className="text-[11px] text-secondary mt-0.5 leading-snug">
+                              {opt.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-muted">
+                      此外，任意普通选词后始终支持 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘E</kbd> 入篮、<kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘⇧E</kbd> 秒解，以及右下角不抢焦点悬浮按钮。
+                    </p>
+                  </div>
+
+                  {/* Context lines & default scope */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                        自动上下文切片行数（选区上下各 N 行）
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          step={1}
+                          value={glContextLines}
+                          onChange={(e) => setGlContextLines(Number(e.target.value))}
+                          className="flex-1 accent-[var(--accent)]"
+                        />
+                        <span className="w-14 text-right font-mono-code text-[12px] text-primary">
+                          ±{glContextLines} 行
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                        新收集词条默认归属词库
+                      </label>
+                      <Select
+                        size="sm"
+                        value={glScope}
+                        onChange={(val) => setGlScope(val as GlossaryScope)}
+                        options={[
+                          {
+                            value: 'mission',
+                            label: '当前 Mission 词库',
+                            meta: '同步至 shared/glossary.md，同 Mission Agent 可检索',
+                          },
+                          {
+                            value: 'global',
+                            label: '全局个人词库',
+                            meta: '跨所有 Mission 共享',
+                          },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Model Profile Quick Pick + Harness/Model Selection */}
+                  <div className="space-y-3 pt-3 border-t border-hairline">
+                    <div>
+                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                        从「模型管理」套用已配置档位（推荐选轻量/便宜模型）
+                      </label>
+                      <Select
+                        size="sm"
+                        value={glProfileId || '__custom__'}
+                        onChange={(val) => {
+                          if (val === '__custom__') {
+                            setGlProfileId('');
+                            return;
+                          }
+                          const matched = models.find((m) => m.id === val);
+                          if (matched) {
+                            setGlProfileId(matched.id);
+                            setGlClient(matched.client);
+                            setGlModel(matched.model_name);
+                            setGlEffort(matched.effort ?? '');
+                          }
+                        }}
+                        options={[
+                          {
+                            value: '__custom__',
+                            label: '自定义 Harness 与模型组合',
+                            meta: '在下方自由指定',
+                          },
+                          ...models.map((m) => ({
+                            value: m.id,
+                            label: `${m.id} (${m.client} / ${m.model_name}${m.effort ? ` · ${m.effort}` : ''})`,
+                            meta: m.description || undefined,
+                          })),
+                        ]}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                        解释 Harness（只读单轮批处理）
+                      </label>
+                      <Select
+                        size="sm"
+                        value={glClient}
+                        onChange={(val) => {
+                          const next = val as HarnessClient;
+                          setGlClient(next);
+                          setGlProfileId('');
+                          setGlModel('');
+                          setGlEffort('');
+                        }}
+                        options={[
+                          { value: 'codex', label: 'Codex CLI', meta: 'codex exec -s read-only' },
+                          { value: 'claude', label: 'Claude Code', meta: 'claude -p --permission-mode plan' },
+                          { value: 'agy', label: 'Antigravity (AGY)', meta: 'agy -p --mode plan' },
+                          { value: 'kimi', label: 'Kimi Code', meta: 'kimi --print' },
+                          { value: 'pi', label: 'Pi Agent', meta: 'pi -p --no-session' },
+                          { value: 'opencode', label: 'OpenCode', meta: 'opencode run' },
+                        ]}
+                      />
+                    </div>
+
+                    <ModelEffortFields
+                      client={glClient}
+                      model={glModel}
+                      effort={glEffort}
+                      liveMode={daemonConnected}
+                      size="sm"
+                      onChangeModel={(val) => {
+                        setGlModel(val);
+                        setGlProfileId('');
+                      }}
+                      onChangeEffort={(val) => {
+                        setGlEffort(val);
+                        setGlProfileId('');
+                      }}
+                    />
+                  </div>
+
+                  {/* Optional custom instructions */}
+                  <div>
+                    <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                      附加解释风格提示词（可选）
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={glCustomPrompt}
+                      onChange={(e) => setGlCustomPrompt(e.target.value)}
+                      placeholder="例如：优先用系统工程/分布式类比解释，每条控制在 100 字以内，不要泛泛而谈。"
+                      className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-2 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none resize-y"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-hairline">
+                    <span className="text-[11.5px] text-muted">
+                      保存后立即同步到所有内置终端与术语抽屉
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={savingGlossaryDefaults}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>{savingGlossaryDefaults ? '保存中…' : '保存术语配置'}</span>
+                    </button>
+                  </div>
+                </form>
               </>
             )}
 

@@ -86,10 +86,59 @@ export const OperatorDefaultsSchema = z.object({
 });
 export type OperatorDefaults = z.infer<typeof OperatorDefaultsSchema>;
 
+export const GlossaryTriggerModifierSchema = z.enum(['meta', 'alt', 'shift', 'meta+alt']);
+export type GlossaryTriggerModifier = z.infer<typeof GlossaryTriggerModifierSchema>;
+
+export const GlossaryScopeSchema = z.enum(['mission', 'global']);
+export type GlossaryScope = z.infer<typeof GlossaryScopeSchema>;
+
+export const GlossaryStatusSchema = z.enum(['queued', 'explaining', 'done', 'error']);
+export type GlossaryStatus = z.infer<typeof GlossaryStatusSchema>;
+
+export const GlossaryDefaultsSchema = z.object({
+  enabled: z.boolean().default(true),
+  profile_id: z.string().trim().min(1).optional(),
+  client: HarnessClientSchema.default('codex'),
+  model: z.string().trim().min(1).optional(),
+  effort: EffortLevelSchema.optional(),
+  trigger_modifier: GlossaryTriggerModifierSchema.default('meta'),
+  context_lines: z.number().int().min(0).max(30).default(8),
+  default_scope: GlossaryScopeSchema.default('mission'),
+  custom_instructions: z.string().max(1000).optional(),
+});
+export type GlossaryDefaults = z.infer<typeof GlossaryDefaultsSchema>;
+
+export const GlossaryItemSchema = z.object({
+  id: z.string().min(1),
+  mission_id: z.string().nullable().default(null),
+  term: z.string().min(1),
+  normalized_term: z.string().min(1),
+  status: GlossaryStatusSchema.default('queued'),
+  context_snippet: z.string().default(''),
+  source_node_id: z.string().nullable().default(null),
+  source_client: z.string().nullable().default(null),
+  source_workspace: z.string().nullable().default(null),
+  user_note: z.string().default(''),
+  summary: z.string().default(''),
+  context_meaning: z.string().default(''),
+  example: z.string().default(''),
+  tags: z.array(z.string()).default([]),
+  aliases: z.array(z.string()).default([]),
+  explained_by_client: z.string().nullable().default(null),
+  explained_by_model: z.string().nullable().default(null),
+  error_message: z.string().nullable().default(null),
+  user_edited: z.boolean().default(false),
+  created_at: z.number().int(),
+  updated_at: z.number().int(),
+  explained_at: z.number().int().nullable().default(null),
+});
+export type GlossaryItem = z.infer<typeof GlossaryItemSchema>;
+
 export const GlobalModelsFileSchema = z.object({
   version: z.literal(1).default(1),
   dispatcher_defaults: DispatcherDefaultsSchema.optional(),
   operator_defaults: OperatorDefaultsSchema.optional(),
+  glossary_defaults: GlossaryDefaultsSchema.optional(),
   models: z.array(GlobalModelProfileSchema).default([]),
 });
 export type GlobalModelsFile = z.infer<typeof GlobalModelsFileSchema>;

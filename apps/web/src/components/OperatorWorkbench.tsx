@@ -17,12 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  GlossaryTriggerModifier,
   HarnessClient,
   Mission,
   MuhoNode,
   NodeStatus,
   OperatorDefaults,
   OperatorSession,
+  TerminalTermCapture,
   ThemeId,
 } from '../types/muho';
 import { ModelEffortFields } from './ModelEffortPicker';
@@ -68,6 +70,10 @@ interface OperatorWorkbenchProps {
   onExpandToFull?: () => void;
   onSwitchToDrawer?: () => void;
   onCloseDrawer?: () => void;
+  glossaryEnabled?: boolean;
+  glossaryTrigger?: GlossaryTriggerModifier;
+  glossaryContextLines?: number;
+  onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
 }
 
 const HARNESS_OPTIONS: Array<{
@@ -199,6 +205,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   onExpandToFull,
   onSwitchToDrawer,
   onCloseDrawer,
+  glossaryEnabled = true,
+  glossaryTrigger = 'meta',
+  glossaryContextLines = 8,
+  onCaptureGlossaryTerm,
 }) => {
   const [configModalOpId, setConfigModalOpId] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
@@ -657,6 +667,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   liveWsUrl={liveWsUrl}
                   bannerSubtitle={`Muho Global Operator (${op.hcSpace}/${op.hcTag})`}
                   onSubmitInput={() => {}}
+                  glossaryEnabled={glossaryEnabled}
+                  glossaryTrigger={glossaryTrigger}
+                  glossaryContextLines={glossaryContextLines}
+                  onCaptureGlossaryTerm={onCaptureGlossaryTerm}
                 />
               </div>
             )}

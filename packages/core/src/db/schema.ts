@@ -9,6 +9,32 @@ export const missions = sqliteTable('missions', {
   updatedAt: integer('updated_at').notNull(),
 });
 
+/** Terminal-captured glossary basket & user-revisable Mission/Global term knowledge base. */
+export const glossaryItems = sqliteTable('glossary_items', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id'),
+  term: text('term').notNull(),
+  normalizedTerm: text('normalized_term').notNull(),
+  status: text('status').notNull().default('queued'),
+  contextSnippet: text('context_snippet').notNull().default(''),
+  sourceNodeId: text('source_node_id'),
+  sourceClient: text('source_client'),
+  sourceWorkspace: text('source_workspace'),
+  userNote: text('user_note').notNull().default(''),
+  summary: text('summary').notNull().default(''),
+  contextMeaning: text('context_meaning').notNull().default(''),
+  example: text('example').notNull().default(''),
+  tagsJson: text('tags_json').notNull().default('[]'),
+  aliasesJson: text('aliases_json').notNull().default('[]'),
+  explainedByClient: text('explained_by_client'),
+  explainedByModel: text('explained_by_model'),
+  errorMessage: text('error_message'),
+  userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  explainedAt: integer('explained_at'),
+});
+
 export const nodes = sqliteTable(
   'nodes',
   {

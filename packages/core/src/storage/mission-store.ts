@@ -60,6 +60,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
 - **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree.
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
+- **Glossary**: \`muho glossary search <query> [--limit 20]\` / \`muho glossary ls\` / \`muho glossary get <term>\` — search the Mission & Global terminology glossary (also mirrored to \`shared/glossary.md\`).
 
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
@@ -88,6 +89,7 @@ const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   '446a42f0477743d423221309828727537f200769497d8ea4836d675ebcfe8e48',
   '20ada34327ce1989649ecc5a3897bf97d06903f6a3c10b2b32369752b496e717',
   '09bae7ed51ece1d7d2def9454e2e8f6c9d78485bfcf7ffc1e1a6b071784380fd',
+  'a16f0f58c4fb4b0bcffba044bb83c7feecfa42fd40e3b8f67883bde14967e136',
 ]);
 
 export function sha256Hex(content: string | Uint8Array): string {

@@ -16,6 +16,7 @@ import {
   Sparkles,
   Pause,
   Play,
+  BookMarked,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -32,6 +33,10 @@ interface ConsoleHeaderProps {
   onOpenMissionTree: () => void;
   operatorDrawerOpen?: boolean;
   onToggleOperatorDrawer?: () => void;
+  glossaryDrawerOpen?: boolean;
+  glossaryBasketCount?: number;
+  glossaryExplaining?: boolean;
+  onToggleGlossaryDrawer?: () => void;
   onToggleScheduler?: () => void;
   togglingScheduler?: boolean;
   onChangeTab: (tab: ConsoleTab) => void;
@@ -49,6 +54,10 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   onOpenMissionTree,
   operatorDrawerOpen = false,
   onToggleOperatorDrawer,
+  glossaryDrawerOpen = false,
+  glossaryBasketCount = 0,
+  glossaryExplaining = false,
+  onToggleGlossaryDrawer,
   onToggleScheduler,
   togglingScheduler = false,
   onChangeTab,
@@ -340,6 +349,31 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
               className={`h-3.5 w-3.5 ${operatorDrawerOpen ? 'text-accent' : 'text-accent/80'}`}
             />
             <span>总控台</span>
+          </button>
+        )}
+
+        {onToggleGlossaryDrawer && (
+          <button
+            type="button"
+            onClick={onToggleGlossaryDrawer}
+            title="打开/收起术语清单与词库抽屉 (⌘⇧L)"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              glossaryDrawerOpen
+                ? 'bg-amber-500/15 border border-amber-500/50 text-amber-800 dark:text-amber-200'
+                : glossaryBasketCount > 0
+                  ? 'border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500/15'
+                  : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <BookMarked
+              className={`h-3.5 w-3.5 ${glossaryExplaining ? 'animate-pulse text-amber-500' : 'text-amber-500'}`}
+            />
+            <span>术语</span>
+            {glossaryBasketCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-zinc-950">
+                {glossaryBasketCount}
+              </span>
+            )}
           </button>
         )}
       </div>

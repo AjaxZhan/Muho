@@ -469,3 +469,53 @@ export interface SkillDetailResponse {
     state: MachineSkillSyncState;
   }>;
 }
+
+export type GlossaryTriggerModifier = 'meta' | 'alt' | 'shift' | 'meta+alt';
+export type GlossaryScope = 'mission' | 'global';
+export type GlossaryStatus = 'queued' | 'explaining' | 'done' | 'error';
+
+export interface GlossaryDefaults {
+  enabled: boolean;
+  profile_id?: string;
+  client: HarnessClient;
+  model?: string;
+  effort?: string;
+  trigger_modifier: GlossaryTriggerModifier;
+  context_lines: number;
+  default_scope: GlossaryScope;
+  custom_instructions?: string;
+}
+
+export interface GlossaryItem {
+  id: string;
+  mission_id: string | null;
+  term: string;
+  normalized_term: string;
+  status: GlossaryStatus;
+  context_snippet: string;
+  source_node_id: string | null;
+  source_client: string | null;
+  source_workspace: string | null;
+  user_note: string;
+  summary: string;
+  context_meaning: string;
+  example: string;
+  tags: string[];
+  aliases: string[];
+  explained_by_client: string | null;
+  explained_by_model: string | null;
+  error_message: string | null;
+  user_edited: boolean;
+  created_at: number;
+  updated_at: number;
+  explained_at: number | null;
+}
+
+export interface TerminalTermCapture {
+  term: string;
+  contextSnippet: string;
+  sourceNodeId?: string | null;
+  sourceClient?: string | null;
+  sourceWorkspace?: string | null;
+  explainImmediately?: boolean;
+}

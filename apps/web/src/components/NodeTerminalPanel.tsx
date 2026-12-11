@@ -24,7 +24,13 @@ import {
   Bot,
   Cpu,
 } from 'lucide-react';
-import { HarnessClient, MuhoNode, ThemeId } from '../types/muho';
+import {
+  GlossaryTriggerModifier,
+  HarnessClient,
+  MuhoNode,
+  TerminalTermCapture,
+  ThemeId,
+} from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
 import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
@@ -48,6 +54,10 @@ interface NodeTerminalPanelProps {
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
   onJumpToDiff: () => void;
+  glossaryEnabled?: boolean;
+  glossaryTrigger?: GlossaryTriggerModifier;
+  glossaryContextLines?: number;
+  onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
 }
 
 const HARNESS_META: Record<
@@ -105,6 +115,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onDeleteNode,
   onOpenSessionMirror,
   onJumpToDiff,
+  glossaryEnabled = true,
+  glossaryTrigger = 'meta',
+  glossaryContextLines = 8,
+  onCaptureGlossaryTerm,
 }) => {
   const [input, setInput] = useState('');
   const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
@@ -667,6 +681,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             onInterrupt={
               isTerminal ? () => sendLiveOrDemoTerminalCommand('Ctrl+C') : undefined
             }
+            glossaryEnabled={glossaryEnabled}
+            glossaryTrigger={glossaryTrigger}
+            glossaryContextLines={glossaryContextLines}
+            onCaptureGlossaryTerm={onCaptureGlossaryTerm}
           />
 
           {/* Offline / Disconnected minimal alert banner */}

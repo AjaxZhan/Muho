@@ -1,10 +1,17 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { MuhoNode, TerminalLine, ThemeId } from '../types/muho';
+import { BookMarked, Check, Sparkles } from 'lucide-react';
+import {
+  GlossaryTriggerModifier,
+  MuhoNode,
+  TerminalLine,
+  TerminalTermCapture,
+  ThemeId,
+} from '../types/muho';
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -28,6 +35,75 @@ interface XtermCanvasProps {
   onBlockedInput?: () => void;
   onSubmitInput: (text: string) => void;
   onInterrupt?: () => void;
+  /** Muho Glossary: hold-key + drag selection capture & context slicing */
+  glossaryEnabled?: boolean;
+  glossaryTrigger?: GlossaryTriggerModifier;
+  glossaryContextLines?: number;
+  onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+}
+
+function matchesGlossaryModifier(ev: MouseEvent, trigger: GlossaryTriggerModifier): boolean {
+  switch (trigger) {
+    case 'meta':
+      return ev.metaKey;
+    case 'alt':
+      return ev.altKey;
+    case 'shift':
+      return ev.shiftKey;
+    case 'meta+alt':
+      return ev.metaKey && ev.altKey;
+  }
+}
+
+export function formatGlossaryModifierLabel(trigger: GlossaryTriggerModifier): string {
+  switch (trigger) {
+    case 'meta':
+      return '⌘ Cmd';
+    case 'alt':
+      return '⌥ Option';
+    case 'shift':
+      return '⇧ Shift';
+    case 'meta+alt':
+      return '⌘+⌥';
+  }
+}
+
+function extractSelectionContext(term: Terminal, contextLines: number): string {
+  if (contextLines <= 0) return '';
+  const buf = term.buffer?.active;
+  if (!buf) return '';
+  const pos = term.getSelectionPosition();
+  const totalLines = buf.length;
+  if (totalLines <= 0) return '';
+
+  let startRow: number;
+  let endRow: number;
+  if (pos) {
+    const minY = Math.min(pos.start.y, pos.end.y);
+    const maxY = Math.max(pos.start.y, pos.end.y);
+    startRow = Math.max(0, minY - contextLines);
+    endRow = Math.min(totalLines - 1, maxY + contextLines);
+  } else {
+    const cursorAbs = buf.baseY + buf.cursorY;
+    startRow = Math.max(0, cursorAbs - contextLines);
+    endRow = Math.min(totalLines - 1, cursorAbs + contextLines);
+  }
+
+  const merged: string[] = [];
+  for (let row = startRow; row <= endRow; row += 1) {
+    const line = buf.getLine(row);
+    if (!line) continue;
+    const text = line.translateToString(true);
+    if (line.isWrapped && merged.length > 0) {
+      merged[merged.length - 1] += text;
+    } else {
+      merged.push(text);
+    }
+  }
+
+  while (merged.length > 0 && merged[0].trim() === '') merged.shift();
+  while (merged.length > 0 && merged[merged.length - 1].trim() === '') merged.pop();
+  return merged.join('\n').slice(0, 3500);
 }
 
 const XTERM_THEMES: Record<ThemeId, ITheme> = {
@@ -372,11 +448,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   onBlockedInput,
   onSubmitInput,
   onInterrupt,
+  glossaryEnabled = true,
+  glossaryTrigger = 'meta',
+  glossaryContextLines = 8,
+  onCaptureGlossaryTerm,
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const [activeSelectionText, setActiveSelectionText] = useState<string>('');
+  const [capturedToast, setCapturedToast] = useState<string | null>(null);
+  const capturedToastTimerRef = useRef<number | null>(null);
   const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
   const serverObserveRef = useRef<boolean>(false);
@@ -402,7 +485,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     readOnly,
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
+    nodeId: node.id,
+    workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
+    glossaryEnabled,
+    glossaryTrigger,
+    glossaryContextLines,
+    onCaptureGlossaryTerm,
     onModeSync,
     onWsStatusChange,
     onBlockedInput,
@@ -415,12 +504,55 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     readOnly,
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
+    nodeId: node.id,
+    workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
+    glossaryEnabled,
+    glossaryTrigger,
+    glossaryContextLines,
+    onCaptureGlossaryTerm,
     onModeSync,
     onWsStatusChange,
     onBlockedInput,
     onSubmitInput,
     onInterrupt,
+  };
+
+  const flashCapturedToast = (label: string) => {
+    setCapturedToast(label);
+    if (capturedToastTimerRef.current !== null) {
+      window.clearTimeout(capturedToastTimerRef.current);
+    }
+    capturedToastTimerRef.current = window.setTimeout(() => {
+      capturedToastTimerRef.current = null;
+      setCapturedToast(null);
+    }, 1800);
+  };
+
+  const captureCurrentSelection = (explainImmediately = false): boolean => {
+    const term = termRef.current;
+    const {
+      glossaryEnabled: enabled,
+      glossaryContextLines: ctxLines,
+      onCaptureGlossaryTerm: onCapture,
+      nodeId,
+      agentClient,
+      workspacePath,
+    } = latestRef.current;
+    if (!term || !enabled || !onCapture || !term.hasSelection()) return false;
+    const rawSelected = term.getSelection().trim().replace(/\s+/g, ' ');
+    if (!rawSelected || rawSelected.length > 240) return false;
+    const contextSnippet = extractSelectionContext(term, ctxLines);
+    onCapture({
+      term: rawSelected,
+      contextSnippet,
+      sourceNodeId: nodeId,
+      sourceClient: agentClient,
+      sourceWorkspace: workspacePath,
+      explainImmediately,
+    });
+    flashCapturedToast(explainImmediately ? `已发送解释：${rawSelected}` : `已加入术语清单：${rawSelected}`);
+    return true;
   };
 
   useImperativeHandle(
@@ -543,6 +675,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (ev.type !== 'keydown') return true;
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const key = ev.key.toLowerCase();
+        if (key === 'e' && term.hasSelection() && latestRef.current.glossaryEnabled && latestRef.current.onCaptureGlossaryTerm) {
+          ev.preventDefault();
+          captureCurrentSelection(ev.shiftKey);
+          return false;
+        }
         if (key === 'k') {
           ev.preventDefault();
           term.clear();
@@ -688,6 +825,51 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     termRef.current = term;
     fitRef.current = fit;
 
+    // Track active terminal selection for the non-focus-stealing Glossary pill
+    const selectionDisposable = term.onSelectionChange(() => {
+      if (!latestRef.current.glossaryEnabled || !latestRef.current.onCaptureGlossaryTerm) {
+        setActiveSelectionText('');
+        return;
+      }
+      const sel = term.hasSelection() ? term.getSelection().trim().replace(/\s+/g, ' ') : '';
+      setActiveSelectionText(sel.length > 0 && sel.length <= 240 ? sel : '');
+    });
+
+    // Hold-modifier + mouse drag auto-capture (Herdr-style effortless term collection)
+    const dragState = {
+      active: false,
+      startX: 0,
+      startY: 0,
+      modifierHeld: false,
+    };
+    const onMouseDownCapture = (ev: MouseEvent) => {
+      if (ev.button !== 0) return;
+      const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
+        latestRef.current;
+      if (!enabled || !onCapture) return;
+      dragState.active = true;
+      dragState.startX = ev.clientX;
+      dragState.startY = ev.clientY;
+      dragState.modifierHeld = matchesGlossaryModifier(ev, trigger);
+    };
+    const onWindowMouseUp = (ev: MouseEvent) => {
+      if (!dragState.active) return;
+      const dist = Math.hypot(ev.clientX - dragState.startX, ev.clientY - dragState.startY);
+      const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
+        latestRef.current;
+      const triggered = dragState.modifierHeld || matchesGlossaryModifier(ev, trigger);
+      dragState.active = false;
+      dragState.modifierHeld = false;
+      if (!enabled || !onCapture || !triggered || dist < 4) return;
+      requestAnimationFrame(() => {
+        if (captureCurrentSelection(false)) {
+          term.clearSelection();
+        }
+      });
+    };
+    el.addEventListener('mousedown', onMouseDownCapture, true);
+    window.addEventListener('mouseup', onWindowMouseUp);
+
     const dataDisposable = term.onData((data) => {
       recordXtermEmitted(data);
       const {
@@ -761,11 +943,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     return () => {
       cancelAnimationFrame(rafId);
+      if (capturedToastTimerRef.current !== null) {
+        window.clearTimeout(capturedToastTimerRef.current);
+        capturedToastTimerRef.current = null;
+      }
       for (const timerId of pendingImeTimers) {
         window.clearTimeout(timerId);
       }
       pendingImeTimers.clear();
       resizeObserver.disconnect();
+      el.removeEventListener('mousedown', onMouseDownCapture, true);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      selectionDisposable.dispose();
       term.textarea?.removeEventListener('focus', onTextareaFocus);
       term.textarea?.removeEventListener('blur', onTextareaBlur);
       term.textarea?.removeEventListener('compositionstart', onTextareaCompStart);
@@ -1030,9 +1219,58 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   return (
     <div
       onClick={() => termRef.current?.focus()}
-      className="flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
+      className="relative flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
     >
       <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0" />
+      {glossaryEnabled && onCaptureGlossaryTerm && activeSelectionText && (
+        <div
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-4 z-20 flex items-center gap-1.5 rounded-full border border-strong bg-surface/95 px-2.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
+        >
+          <BookMarked className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+          <span className="max-w-[140px] truncate font-mono-code text-primary">
+            {activeSelectionText}
+          </span>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (captureCurrentSelection(false)) {
+                termRef.current?.clearSelection();
+              }
+            }}
+            title={`加入待解释术语清单（⌘E，或按住 ${formatGlossaryModifierLabel(glossaryTrigger)} 拖选自动入篮）`}
+            className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-hairline cursor-pointer"
+          >
+            + 入篮
+            <span className="text-[10px] text-muted">⌘E</span>
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (captureCurrentSelection(true)) {
+                termRef.current?.clearSelection();
+              }
+            }}
+            title="加入并立即调用只读解释 Agent 解答（⌘⇧E）"
+            className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+          >
+            <Sparkles className="h-3 w-3" />
+            秒解
+          </button>
+        </div>
+      )}
+      {capturedToast && (
+        <div className="pointer-events-none absolute top-3 right-4 z-20 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-surface/95 px-3 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 shadow-md backdrop-blur-md">
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span className="max-w-[240px] truncate">{capturedToast}</span>
+        </div>
+      )}
     </div>
   );
 });

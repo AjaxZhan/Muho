@@ -8,6 +8,8 @@ import {
   DiffLine,
   DispatcherDefaults,
   GitInspectResponse,
+  GlossaryDefaults,
+  GlossaryItem,
   GlobalModelProfile,
   HarnessClient,
   HarnessModelDiscoveryResult,
@@ -1627,6 +1629,115 @@ export const daemonApi = {
     return daemonFetch('/api/ui/skills/sync', {
       method: 'POST',
       body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  getGlossaryDefaults(): Promise<{ defaults: GlossaryDefaults; muhoHome: string }> {
+    return daemonFetch('/api/ui/glossary/defaults');
+  },
+
+  updateGlossaryDefaults(
+    patch: Partial<GlossaryDefaults>,
+  ): Promise<{ defaults: GlossaryDefaults; muhoHome: string }> {
+    return daemonFetch('/api/ui/glossary/defaults', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  listGlossary(options?: {
+    missionId?: string | null;
+    scope?: 'all' | 'mission' | 'global';
+    status?: 'all' | 'basket' | 'done' | 'queued' | 'explaining' | 'error';
+    q?: string;
+  }): Promise<{ items: GlossaryItem[]; defaults: GlossaryDefaults }> {
+    const qs = new URLSearchParams();
+    if (options?.missionId !== undefined && options.missionId !== null) {
+      qs.set('mission_id', options.missionId);
+    } else if (options?.missionId === null) {
+      qs.set('mission_id', 'null');
+    }
+    if (options?.scope) qs.set('scope', options.scope);
+    if (options?.status) qs.set('status', options.status);
+    if (options?.q) qs.set('q', options.q);
+    const query = qs.toString();
+    return daemonFetch(`/api/ui/glossary${query ? `?${query}` : ''}`);
+  },
+
+  createGlossaryItem(payload: {
+    term: string;
+    mission_id?: string | null;
+    context_snippet?: string;
+    source_node_id?: string | null;
+    source_client?: string | null;
+    source_workspace?: string | null;
+    user_note?: string;
+    status?: 'queued' | 'done';
+    summary?: string;
+    context_meaning?: string;
+    example?: string;
+    tags?: string[];
+    aliases?: string[];
+  }): Promise<{ item: GlossaryItem; existingMatch: GlossaryItem | null }> {
+    return daemonFetch('/api/ui/glossary', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateGlossaryItem(
+    itemId: string,
+    patch: {
+      term?: string;
+      mission_id?: string | null;
+      context_snippet?: string;
+      user_note?: string;
+      summary?: string;
+      context_meaning?: string;
+      example?: string;
+      tags?: string[];
+      aliases?: string[];
+      status?: 'queued' | 'explaining' | 'done' | 'error';
+      user_edited?: boolean;
+    },
+  ): Promise<{ item: GlossaryItem }> {
+    return daemonFetch(`/api/ui/glossary/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteGlossaryItem(itemId: string): Promise<{ ok: boolean; id: string }> {
+    return daemonFetch(`/api/ui/glossary/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  clearGlossaryBasket(missionId?: string | null): Promise<{ ok: boolean; cleared: number }> {
+    return daemonFetch('/api/ui/glossary/clear-basket', {
+      method: 'POST',
+      body: JSON.stringify({ mission_id: missionId ?? null }),
+    });
+  },
+
+  explainGlossaryBatch(payload: {
+    item_ids?: string[];
+    mission_id?: string | null;
+    client?: HarnessClient;
+    model?: string;
+    effort?: string;
+    custom_instructions?: string;
+  }): Promise<{
+    explained: GlossaryItem[];
+    failed: GlossaryItem[];
+    client: HarnessClient;
+    model?: string;
+    effort?: string;
+    durationMs: number;
+  }> {
+    return daemonFetch('/api/ui/glossary/explain', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };

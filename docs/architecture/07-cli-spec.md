@@ -114,6 +114,15 @@ muho inbox resolve <item_id> <reply | -> [-m <id>]
 ```text
 # 1. 上下文对齐
 muho context [-m <id>]
+muho models ls
+
+# 术语词库（同 Mission 受管节点可只读检索；Operator 另支持 add / explain）
+muho glossary search <query> [-m <id>] [--mission-only] [--limit <n>]
+muho glossary ls [-m <id>] [--scope all|mission|global] [--status done|basket|all]
+muho glossary get <term> [-m <id>]
+muho glossary add <term> [-m <id>] [--global] [--context <text>] [--note <text>] [--summary <s>] [--meaning <m>] [--example <e>] [--tag <t>]...
+muho glossary explain [-m <id>] [--id <item_id>]... [--client <c>] [--model <m>] [--effort <lvl>]
+muho context [-m <id>]
 # 返回: mission.background, knowledge[], nodes[](含 effective_workspace_path 与 hc_status), self{id, parent, role}
 
 # 2. 状态感知发消息（默认不打断：idle/done 直达，working/blocked 排队合并 <muho_inbox>）
