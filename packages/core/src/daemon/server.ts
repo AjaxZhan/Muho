@@ -1032,10 +1032,18 @@ export class MuhoDaemon {
       ? null
       : (nodeCfg.agent?.session_id ?? nodeRow.sessionId ?? null);
 
-    // Fallback session discovery (e.g. Codex state_db / Claude jsonl) when hook hasn't bound session_id yet
+    // Fallback session discovery (e.g. Codex state_db / Claude jsonl) when hook hasn't bound session_id yet.
+    // Skip for brand-new managed hook-enabled OSC-7501 nodes that never ran a turn (prevents hijacking
+    // unrelated sessions in the same workspace when a fresh node exits immediately before chatting).
     if (!options?.forceFresh && nodeCfg.agent && !effectiveSessionId) {
       const adapter = getHarnessAdapter(nodeCfg.agent.client);
-      if (adapter.capabilities.supportsResume) {
+      const neverStartedHookedNode =
+        nodeCfg.ownership !== 'adopted' &&
+        adapter.capabilities.supportsHooks &&
+        adapter.capabilities.emitsOsc7501 &&
+        nodeRow.lastTurn === 0 &&
+        nodeRow.hcStatus !== 'working';
+      if (adapter.capabilities.supportsResume && !neverStartedHookedNode) {
         const resolvedCwd =
           nodeCfg.hc.machine === 'local'
             ? this.resolveLocalWorkspacePath(rawEffectiveWorkspace)
@@ -1053,17 +1061,24 @@ export class MuhoDaemon {
           )
           .catch(() => null);
         if (discovered?.sessionId) {
-          effectiveSessionId = discovered.sessionId;
-          if (discovered.logPath) {
-            this.mirror.bindSession({
-              missionId,
-              nodeId,
-              machine: nodeCfg.hc.machine,
-              sessionId: discovered.sessionId,
-              remotePath: discovered.logPath,
-            });
-          } else {
-            this.store.patchNodeRuntime(missionId, nodeId, { sessionId: discovered.sessionId });
+          const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
+            machine: nodeCfg.hc.machine,
+            excludeMissionId: missionId,
+            excludeNodeId: nodeId,
+          });
+          if (!existingOwner) {
+            effectiveSessionId = discovered.sessionId;
+            if (discovered.logPath) {
+              this.mirror.bindSession({
+                missionId,
+                nodeId,
+                machine: nodeCfg.hc.machine,
+                sessionId: discovered.sessionId,
+                remotePath: discovered.logPath,
+              });
+            } else {
+              this.store.patchNodeRuntime(missionId, nodeId, { sessionId: discovered.sessionId });
+            }
           }
         }
       }
@@ -1129,7 +1144,8 @@ export class MuhoDaemon {
       interruptReason: null,
       interruptedAt: null,
       autoResumeAttempts: 0,
-      ...(options?.forceFresh ? { sessionId: null, rolloutPath: null } : {}),
+      ...(options?.forceFresh ? { sessionId: null, rolloutPath: null, lastTurn: 0 } : {}),
+      ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
     });
     this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
@@ -1250,6 +1266,16 @@ export class MuhoDaemon {
         const missionFile = this.store.readMissionYaml(missionId);
         const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
         if (nodeCfg) {
+          const neverStartedHookedNode =
+            !nodeRow.sessionId &&
+            nodeCfg.ownership !== 'adopted' &&
+            adapter.capabilities.supportsHooks &&
+            adapter.capabilities.emitsOsc7501 &&
+            nodeRow.lastTurn === 0 &&
+            nodeRow.hcStatus !== 'working';
+          if (neverStartedHookedNode) {
+            return;
+          }
           const rawCwd = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
           const resolvedCwd =
             nodeRow.hcMachine === 'local' ? this.resolveLocalWorkspacePath(rawCwd) : rawCwd;
@@ -1267,40 +1293,52 @@ export class MuhoDaemon {
             .catch(() => null);
 
           if (discovered?.sessionId && discovered.logPath) {
-            const sameWorkspacePeers = this.store
-              .listNodeRows(missionId)
-              .filter(
-                (n) =>
-                  n.id !== nodeId &&
-                  n.client === client &&
-                  n.hcMachine === nodeRow.hcMachine &&
-                  (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwd &&
-                  n.reconcileState !== 'stopped',
-              );
+            const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
+              machine: nodeRow.hcMachine,
+              excludeMissionId: missionId,
+              excludeNodeId: nodeId,
+            });
+            if (!existingOwner) {
+              const sameWorkspacePeers = this.store
+                .listAllNodeRows()
+                .filter(
+                  (n) =>
+                    !(n.missionId === missionId && n.id === nodeId) &&
+                    n.client === client &&
+                    n.hcMachine === nodeRow.hcMachine &&
+                    (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwd &&
+                    n.reconcileState !== 'stopped',
+                );
 
-            const isUnbound = !nodeRow.sessionId || !nodeRow.rolloutPath;
-            const isSameSessionNewRollout =
-              discovered.sessionId === nodeRow.sessionId &&
-              discovered.logPath !== nodeRow.rolloutPath;
-            const isSoleNodeSessionShift =
-              sameWorkspacePeers.length === 0 &&
-              (discovered.sessionId !== nodeRow.sessionId ||
-                discovered.logPath !== nodeRow.rolloutPath);
+              const hasUnboundSameWorkspacePeer = sameWorkspacePeers.some((n) => !n.sessionId);
+              const isUnbound =
+                (!nodeRow.sessionId && !hasUnboundSameWorkspacePeer) ||
+                (Boolean(nodeRow.sessionId) &&
+                  !nodeRow.rolloutPath &&
+                  discovered.sessionId === nodeRow.sessionId);
+              const isSameSessionNewRollout =
+                discovered.sessionId === nodeRow.sessionId &&
+                discovered.logPath !== nodeRow.rolloutPath;
+              const isSoleNodeSessionShift =
+                sameWorkspacePeers.length === 0 &&
+                (discovered.sessionId !== nodeRow.sessionId ||
+                  discovered.logPath !== nodeRow.rolloutPath);
 
-            if (isUnbound || isSameSessionNewRollout || isSoleNodeSessionShift) {
-              this.mirror.bindSession({
-                missionId,
-                nodeId,
-                machine: nodeRow.hcMachine,
-                sessionId: discovered.sessionId,
-                remotePath: discovered.logPath,
-              });
-              if (discovered.sessionId !== nodeRow.sessionId) {
-                this.broadcastMissionEvent(missionId, {
-                  type: 'session.bound',
+              if (isUnbound || isSameSessionNewRollout || isSoleNodeSessionShift) {
+                this.mirror.bindSession({
+                  missionId,
                   nodeId,
+                  machine: nodeRow.hcMachine,
                   sessionId: discovered.sessionId,
+                  remotePath: discovered.logPath,
                 });
+                if (discovered.sessionId !== nodeRow.sessionId) {
+                  this.broadcastMissionEvent(missionId, {
+                    type: 'session.bound',
+                    nodeId,
+                    sessionId: discovered.sessionId,
+                  });
+                }
               }
             }
           }

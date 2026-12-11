@@ -434,6 +434,40 @@ export class MissionStore {
     return this.db.select().from(schema.nodes).where(eq(schema.nodes.missionId, missionId)).all();
   }
 
+  listAllNodeRows() {
+    return this.db.select().from(schema.nodes).all();
+  }
+
+  /**
+   * Finds any node (across ALL missions) that already owns `sessionId` on the same machine,
+   * excluding `(excludeMissionId, excludeNodeId)` when provided.
+   */
+  findSessionOwner(
+    sessionId: string,
+    options?: { machine?: string; excludeMissionId?: string; excludeNodeId?: string },
+  ) {
+    const trimmed = sessionId.trim();
+    if (!trimmed) return null;
+    const rows = this.db
+      .select()
+      .from(schema.nodes)
+      .where(eq(schema.nodes.sessionId, trimmed))
+      .all();
+    for (const row of rows) {
+      if (options?.machine && row.hcMachine !== options.machine) continue;
+      if (
+        options?.excludeMissionId &&
+        options?.excludeNodeId &&
+        row.missionId === options.excludeMissionId &&
+        row.id === options.excludeNodeId
+      ) {
+        continue;
+      }
+      return row;
+    }
+    return null;
+  }
+
   getNodeRow(missionId: string, nodeId: string) {
     return this.db
       .select()

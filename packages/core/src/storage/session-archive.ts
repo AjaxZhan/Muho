@@ -169,17 +169,32 @@ export class SessionArchiveService {
         const missionFile = this.store.readMissionYaml(missionId);
         const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
         if (nodeCfg) {
-          const discovered = await adapter.discoverSessionFallback(
-            {
-              missionId,
-              node: nodeCfg,
-              effectiveWorkspacePath: effectiveWs,
-              nodeToken: '',
-              developerInstructions: '',
-            },
-            this.hc,
-          );
-          if (discovered) {
+          const neverStartedHookedNode =
+            nodeCfg.ownership !== 'adopted' &&
+            adapter.capabilities.supportsHooks &&
+            adapter.capabilities.emitsOsc7501 &&
+            nodeRow.lastTurn === 0 &&
+            nodeRow.hcStatus !== 'working';
+          const discovered = neverStartedHookedNode
+            ? null
+            : await adapter.discoverSessionFallback(
+                {
+                  missionId,
+                  node: nodeCfg,
+                  effectiveWorkspacePath: effectiveWs,
+                  nodeToken: '',
+                  developerInstructions: '',
+                },
+                this.hc,
+              );
+          const existingOwner = discovered?.sessionId
+            ? this.store.findSessionOwner(discovered.sessionId, {
+                machine: nodeRow.hcMachine,
+                excludeMissionId: missionId,
+                excludeNodeId: nodeId,
+              })
+            : null;
+          if (discovered && !existingOwner) {
             sessionId = discovered.sessionId;
             rolloutPath = discovered.logPath || null;
             if (discovered.logPath) {

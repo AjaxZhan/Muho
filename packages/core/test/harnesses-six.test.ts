@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MockHcClient } from '@muho/hc-client';
+import { type HcClient, MockHcClient } from '@muho/hc-client';
 import { type HarnessClient, HarnessClientSchema, MissionFileSchema } from '@muho/shared';
 import {
   AgyAdapter,
@@ -912,5 +913,239 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
       .find((l) => l.startsWith('PATH=')) ?? '';
     expect(pathLine).toContain('/custom/tool/bin');
     expect(pathLine.startsWith('PATH=/tmp/muho-test-bin:')).toBe(true);
+  });
+
+  test('discoverAgySession matches workspace_uris/Node Identity strictly and never falls back to another Mission conversation', async () => {
+    const fakeHome = makeTmpDir('muho-agy-disc-home-');
+    const wsMuho = makeTmpDir('muho-agy-ws-muho-');
+    const wsFlux = makeTmpDir('muho-agy-ws-flux-');
+
+    const agyDir = join(fakeHome, '.gemini', 'antigravity-cli');
+    const brainDir = join(agyDir, 'brain');
+    const mkTranscript = (sid: string, content: string, fileName = 'transcript_full.jsonl') => {
+      const logDir = join(brainDir, sid, '.system_generated', 'logs');
+      mkdirSync(logDir, { recursive: true });
+      const p = join(logDir, fileName);
+      writeFileSync(p, content, 'utf8');
+      return p;
+    };
+
+    const muhoLog = mkTranscript(
+      'sess-muho-1',
+      `${JSON.stringify({
+        step_index: 1,
+        type: 'SYSTEM_MESSAGE',
+        content: 'Node Identity: mission=Muho node=dev parent=none role=dev',
+      })}\n`,
+    );
+    // Another conversation in wsMuho whose body mentions wsFlux path (must NOT match wsFlux!)
+    mkTranscript(
+      'sess-muho-mention',
+      `${JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content: `Investigating a bug in ${wsFlux}`,
+      })}\n`,
+    );
+
+    const db = new Database(join(agyDir, 'conversation_summaries.db'));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id text PRIMARY KEY,
+        workspace_uris text NOT NULL,
+        last_modified_time datetime NOT NULL
+      );
+    `);
+    db.run(
+      'INSERT INTO conversation_summaries (conversation_id, workspace_uris, last_modified_time) VALUES (?, ?, ?)',
+      ['sess-muho-1', JSON.stringify([`file://${wsMuho}`]), '2026-12-11 07:31:00+00:00'],
+    );
+    db.run(
+      'INSERT INTO conversation_summaries (conversation_id, workspace_uris, last_modified_time) VALUES (?, ?, ?)',
+      ['sess-muho-mention', JSON.stringify([`file://${wsMuho}`]), '2026-12-11 07:32:00+00:00'],
+    );
+    db.close();
+
+    const localPythonHc = {
+      machineExec: async (params: { argv: string[] }) => {
+        const proc = Bun.spawnSync(params.argv, {
+          env: { ...process.env, HOME: fakeHome },
+        });
+        return {
+          code: proc.exitCode,
+          stdout: Buffer.from(proc.stdout).toString('base64'),
+          stderr: Buffer.from(proc.stderr).toString('base64'),
+        };
+      },
+    } as unknown as HcClient;
+
+    const adapter = new AgyAdapter();
+
+    // 1) flux-lumen/Dev has no conversation in wsFlux -> MUST return null (never hijack Muho's session!)
+    const fluxRes = await adapter.discoverSessionFallback(
+      {
+        ...makeLaunchCtx('agy'),
+        missionId: 'flux-lumen',
+        effectiveWorkspacePath: wsFlux,
+        node: { ...makeLaunchCtx('agy').node, id: 'Dev' },
+      },
+      localPythonHc,
+    );
+    expect(fluxRes).toBeNull();
+
+    // 2) Muho/dev matches its exact Node Identity session
+    const muhoRes = await adapter.discoverSessionFallback(
+      {
+        ...makeLaunchCtx('agy'),
+        missionId: 'Muho',
+        effectiveWorkspacePath: wsMuho,
+        node: { ...makeLaunchCtx('agy').node, id: 'dev' },
+      },
+      localPythonHc,
+    );
+    expect(muhoRes).toEqual({ sessionId: 'sess-muho-1', logPath: muhoLog });
+
+    // 3) Another node Muho/dev2 in the SAME workspace skips sess-muho-1 (conflicting Node Identity)
+    const muhoSiblingRes = await adapter.discoverSessionFallback(
+      {
+        ...makeLaunchCtx('agy'),
+        missionId: 'Muho',
+        effectiveWorkspacePath: wsMuho,
+        node: { ...makeLaunchCtx('agy').node, id: 'dev2' },
+      },
+      localPythonHc,
+    );
+    expect(muhoSiblingRes?.sessionId).not.toBe('sess-muho-1');
+
+    // 4) Even when conversation_summaries.db is absent, unmatched workspace MUST still return null (never cands[0])
+    rmSync(join(agyDir, 'conversation_summaries.db'), { force: true });
+    const unmatchedWs = makeTmpDir('muho-agy-ws-empty-');
+    const legacyUnmatched = await adapter.discoverSessionFallback(
+      {
+        ...makeLaunchCtx('agy'),
+        missionId: 'empty-m',
+        effectiveWorkspacePath: unmatchedWs,
+        node: { ...makeLaunchCtx('agy').node, id: 'Dev' },
+      },
+      localPythonHc,
+    );
+    expect(legacyUnmatched).toBeNull();
+  });
+
+  test('Daemon restartOrResumeNode never hijacks another Mission session or resumes an unstarted hooked node', async () => {
+    const muhoHome = makeTmpDir('muho-cross-mission-');
+    const wsMuho = makeTmpDir('muho-ws-a-');
+    const wsFlux = makeTmpDir('muho-ws-b-');
+
+    const hc = new MockHcClient();
+    // Simulate a buggy/ambiguous fallback discovery that returns Muho/dev's session ID
+    const origMachineExec = hc.machineExec.bind(hc);
+    hc.machineExec = async (params) => {
+      if (params.argv?.[0] === 'python3') {
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from(
+            JSON.stringify({
+              sessionId: 'sess-owned-by-muho',
+              logPath: '/tmp/sess-owned-by-muho.jsonl',
+            }),
+          ).toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        };
+      }
+      return origMachineExec(params);
+    };
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: makeTmpDir('muho-local-home-'),
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Mission 1: Muho with node `dev` owning `sess-owned-by-muho`
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-muho', name: 'Muho', background: 'Muho mission' },
+        nodes: [
+          {
+            id: 'dev',
+            description: 'Muho dev',
+            parent: null,
+            hc: { machine: 'local', space: 'm-muho', tag: 'dev', address: null },
+            workspace: { path: wsMuho, isolation: 'none' },
+            agent: { client: 'agy', session_id: 'sess-owned-by-muho', role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    // Mission 2: flux-lumen with fresh `Dev` (session_id: null, lastTurn: 0)
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-flux', name: 'Flux', background: 'Flux mission' },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Flux Dev',
+            parent: null,
+            hc: { machine: 'local', space: 'm-flux', tag: 'Dev', address: null },
+            workspace: { path: wsFlux, isolation: 'none' },
+            agent: { client: 'agy', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    // Case A: Fresh unstarted managed AGY node exits and user clicks restart -> MUST spawn fresh
+    const resFreshUnstarted = await fetch(`${info.url}/api/ui/missions/m-flux/nodes/Dev/resume`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ fresh: false }),
+    });
+    expect(resFreshUnstarted.status).toBe(200);
+    const jsonA = (await resFreshUnstarted.json()) as {
+      action: string;
+      session_id: string | null;
+      address: string;
+    };
+    expect(jsonA.action).toBe('spawn');
+    expect(jsonA.session_id).toBeNull();
+    expect(daemon.store.getNodeRow('m-flux', 'Dev')?.sessionId).toBeNull();
+
+    // Case B: Even when lastTurn > 0 (fallback runs), Daemon MUST refuse a sessionId already owned by m-muho/dev
+    daemon.store.patchNodeRuntime('m-flux', 'Dev', { lastTurn: 2 });
+    const resCrossOwned = await fetch(`${info.url}/api/ui/missions/m-flux/nodes/Dev/resume`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ fresh: false }),
+    });
+    expect(resCrossOwned.status).toBe(200);
+    const jsonB = (await resCrossOwned.json()) as {
+      action: string;
+      session_id: string | null;
+      address: string;
+    };
+    expect(jsonB.action).toBe('spawn');
+    expect(jsonB.session_id).toBeNull();
+    expect(daemon.store.getNodeRow('m-flux', 'Dev')?.sessionId).toBeNull();
+    const spawnedTerm = (await hc.terminalList({ all: true })).find(
+      (t) => t.address === jsonB.address,
+    );
+    expect(spawnedTerm).toBeDefined();
+    expect(unwrapShellWrappedArgv(spawnedTerm!.argv)).not.toContain('--conversation');
+    expect(unwrapShellWrappedArgv(spawnedTerm!.argv)).not.toContain('sess-owned-by-muho');
   });
 });

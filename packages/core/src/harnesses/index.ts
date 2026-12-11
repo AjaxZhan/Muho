@@ -632,6 +632,8 @@ export class AgyAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      missionId: ctx.missionId,
+      nodeId: ctx.node.id,
     });
   }
 
