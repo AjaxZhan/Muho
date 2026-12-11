@@ -84,6 +84,7 @@ import {
   type MuhoRuntimeMode,
   type SystemInfoResponse,
 } from '../system/runtime-info.ts';
+import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
@@ -112,6 +113,12 @@ export interface MuhoDaemonOptions {
   runtimeMode?: MuhoRuntimeMode;
   /** Optional override for Herdr releases URL (primarily for tests). */
   hcReleasesUrl?: string;
+  /** Optional override for GitHub API base URL (primarily for tests). */
+  githubApiBaseUrl?: string;
+  /** Optional override for binary execPath in self-update tests. */
+  selfUpdateExecPath?: string;
+  /** Optional override for current version in self-update tests. */
+  currentVersionOverride?: string;
   /** Optional custom fetch function for update checks (primarily for tests). */
   updateFetchFn?: typeof fetch;
   /** Callback invoked when Operator requests a graceful Daemon restart. */
@@ -248,6 +255,7 @@ export class MuhoDaemon {
   readonly skillSync: SkillSyncService;
   readonly machines: MachineService;
   readonly hcUpdater: HcUpdateService;
+  readonly updater: MuhoUpdateService;
   readonly glossary: GlossaryService;
   readonly app: Hono;
 
@@ -264,6 +272,7 @@ export class MuhoDaemon {
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
   private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
+  private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastMachineStates = new Map<string, string>();
   private kanbanWatchers = new Map<string, () => void>();
@@ -372,6 +381,17 @@ export class MuhoDaemon {
       machines: this.machines,
       releasesUrl: options.hcReleasesUrl,
       fetchFn: options.updateFetchFn,
+    });
+    this.updater = new MuhoUpdateService({
+      muhoHome: this.muhoHome,
+      runtimeMode: this.runtimeMode,
+      currentVersion: options.currentVersionOverride,
+      execPath: options.selfUpdateExecPath,
+      githubApiBaseUrl: options.githubApiBaseUrl,
+      fetchFn: options.updateFetchFn,
+      onStatusChange: (status) => {
+        this.broadcastGlobalEvent({ type: 'system.update_progress', status });
+      },
     });
     this.glossary = new GlossaryService({
       db: this.dbHandle.db,
@@ -1792,6 +1812,50 @@ export class MuhoDaemon {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return c.json({ error: { kind: 'hc_restart_failed', message } }, 500);
+        }
+      });
+
+      app.get(`${prefix}/system/update/status`, (c) => c.json(this.updater.getStatus()));
+
+      app.post(`${prefix}/system/update/check`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
+        const status = await this.updater.checkForUpdates({ force: body.force === true });
+        return c.json(status);
+      });
+
+      app.put(`${prefix}/system/update/config`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          autoCheck?: unknown;
+          channel?: unknown;
+          skippedVersion?: unknown;
+        };
+        const status = this.updater.updateConfig({
+          ...(typeof body.autoCheck === 'boolean' ? { autoCheck: body.autoCheck } : {}),
+          ...(body.channel === 'stable' || body.channel === 'prerelease'
+            ? { channel: body.channel as UpdateChannel }
+            : {}),
+          ...(body.skippedVersion === null || typeof body.skippedVersion === 'string'
+            ? { skippedVersion: body.skippedVersion }
+            : {}),
+        });
+        return c.json(status);
+      });
+
+      app.post(`${prefix}/system/update/apply`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          version?: unknown;
+          wait?: unknown;
+        };
+        try {
+          const wait = body.wait === true;
+          const status = await this.updater.startApplyUpdate({
+            version: typeof body.version === 'string' ? body.version.trim() : undefined,
+            waitForCompletion: wait,
+          });
+          return c.json(status, wait ? 200 : 202);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return c.json({ error: { kind: 'update_failed', message }, status: this.updater.getStatus() }, 400);
         }
       });
 
@@ -7649,6 +7713,25 @@ export class MuhoDaemon {
       if (typeof this.sleepMonitorTimer.unref === 'function') {
         this.sleepMonitorTimer.unref();
       }
+      // Periodic background update check (notify-only; never auto-restarts)
+      const initialCheckTimer = setTimeout(() => {
+        if (this.updater.getStatus().config.autoCheck) {
+          void this.updater.checkForUpdates({ force: false }).catch(() => {});
+          void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
+        }
+      }, 10_000);
+      if (typeof initialCheckTimer.unref === 'function') initialCheckTimer.unref();
+      this.wakeFollowupTimers.add(initialCheckTimer);
+
+      this.updateCheckTimer = setInterval(() => {
+        if (this.updater.getStatus().config.autoCheck) {
+          void this.updater.checkForUpdates({ force: false }).catch(() => {});
+          void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
+        }
+      }, 6 * 60 * 60 * 1000);
+      if (typeof this.updateCheckTimer.unref === 'function') {
+        this.updateCheckTimer.unref();
+      }
     }
 
     return this.runtimeInfo;
@@ -7959,6 +8042,10 @@ export class MuhoDaemon {
     if (this.sleepMonitorTimer) {
       clearInterval(this.sleepMonitorTimer);
       this.sleepMonitorTimer = null;
+    }
+    if (this.updateCheckTimer) {
+      clearInterval(this.updateCheckTimer);
+      this.updateCheckTimer = null;
     }
     for (const t of this.wakeFollowupTimers) {
       clearTimeout(t);

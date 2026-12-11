@@ -153,6 +153,51 @@ export interface HcUpdateApplyResult {
   }>;
 }
 
+export type MuhoUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'ready_to_restart'
+  | 'error';
+
+export interface MuhoUpdateStatus {
+  phase: MuhoUpdatePhase;
+  progressPercent: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  currentVersion: string;
+  latestVersion: string | null;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  canSelfUpdate: boolean;
+  runtimeMode: MuhoRuntimeMode;
+  repo: string;
+  target: string;
+  checkedAt: number | null;
+  release: {
+    version: string;
+    tagName: string;
+    name: string;
+    body: string;
+    publishedAt: string | null;
+    htmlUrl: string;
+    prerelease: boolean;
+    asset: { name: string; url: string; size: number } | null;
+    checksumAsset: { name: string; url: string; size: number } | null;
+  } | null;
+  config: {
+    autoCheck: boolean;
+    channel: 'stable' | 'prerelease';
+    skippedVersion: string | null;
+  };
+  message: string | null;
+  error: string | null;
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   daemon?: {
@@ -956,6 +1001,35 @@ export const daemonApi = {
     return daemonFetch<{ ok: boolean; version: string | null }>('/api/ui/system/hc/restart', {
       method: 'POST',
       body: JSON.stringify({}),
+    });
+  },
+
+  getMuhoUpdateStatus(): Promise<MuhoUpdateStatus> {
+    return daemonFetch<MuhoUpdateStatus>('/api/ui/system/update/status');
+  },
+
+  checkMuhoUpdate(force = true): Promise<MuhoUpdateStatus> {
+    return daemonFetch<MuhoUpdateStatus>('/api/ui/system/update/check', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    });
+  },
+
+  updateMuhoUpdateConfig(patch: {
+    autoCheck?: boolean;
+    channel?: 'stable' | 'prerelease';
+    skippedVersion?: string | null;
+  }): Promise<MuhoUpdateStatus> {
+    return daemonFetch<MuhoUpdateStatus>('/api/ui/system/update/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  applyMuhoUpdate(version?: string): Promise<MuhoUpdateStatus> {
+    return daemonFetch<MuhoUpdateStatus>('/api/ui/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(version ? { version } : {}),
     });
   },
 

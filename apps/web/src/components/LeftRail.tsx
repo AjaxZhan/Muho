@@ -39,6 +39,7 @@ interface LeftRailProps {
   onArchiveNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
   onOpenSettings: () => void;
+  hasSystemUpdate?: boolean;
   onOpenWizard: () => void;
   onOpenAgentGuide: () => void;
   onOpenCommandPalette: () => void;
@@ -92,6 +93,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onArchiveNode,
   onDeleteNode,
   onOpenSettings,
+  hasSystemUpdate = false,
   onOpenWizard,
   onOpenAgentGuide,
   onOpenCommandPalette,
@@ -174,14 +176,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="设置"
-            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+            title={hasSystemUpdate ? '设置（有可用更新）' : '设置'}
+            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'
                 : 'text-secondary hover:bg-elevated hover:text-primary'
             }`}
           >
             <Settings className="h-[18px] w-[18px]" />
+            {hasSystemUpdate && (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
+            )}
           </button>
         </div>
       </aside>
@@ -479,14 +484,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="设置"
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+            title={hasSystemUpdate ? '设置（有可用更新）' : '设置'}
+            className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'
                 : 'text-secondary hover:bg-elevated hover:text-primary'
             }`}
           >
             <Settings className="h-4 w-4" />
+            {hasSystemUpdate && (
+              <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
+            )}
           </button>
           <ThemePicker
             theme={theme}

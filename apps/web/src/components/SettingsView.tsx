@@ -23,6 +23,7 @@ import {
   Server,
   Download,
   Terminal,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -38,6 +39,7 @@ import {
 import {
   daemonApi,
   HcUpdateCheckResult,
+  MuhoUpdateStatus,
   SystemInfoResult,
 } from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
@@ -178,6 +180,13 @@ function formatUptime(sec: number): string {
   return `${days} 天 ${hours % 24} 小时`;
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function formatRuntimeModeLabel(mode: SystemInfoResult['runtimeMode']): string {
   switch (mode) {
     case 'desktop_sidecar':
@@ -267,6 +276,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [updatingHc, setUpdatingHc] = useState(false);
   const [restartingHc, setRestartingHc] = useState(false);
   const [updatingRemoteHc, setUpdatingRemoteHc] = useState<string | null>(null);
+
+  // Muho GitHub Releases update state
+  const [muhoUpdate, setMuhoUpdate] = useState<MuhoUpdateStatus | null>(null);
+  const [checkingMuhoUpdate, setCheckingMuhoUpdate] = useState(false);
+  const [deferredRestart, setDeferredRestart] = useState(false);
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
 
   // Global AGENTS.md & SKILL.md
   const [globalAgentsMd, setGlobalAgentsMd] = useState('');
@@ -459,6 +474,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const loadMuhoUpdateStatus = async () => {
+    if (!daemonConnected) return;
+    try {
+      const status = await daemonApi.getMuhoUpdateStatus();
+      setMuhoUpdate(status);
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
+  const handleCheckMuhoUpdate = async (force = true) => {
+    if (!daemonConnected || checkingMuhoUpdate) return;
+    setCheckingMuhoUpdate(true);
+    try {
+      const status = await daemonApi.checkMuhoUpdate(force);
+      setMuhoUpdate(status);
+      if (force) {
+        if (status.error) {
+          onNotify?.('检查 Muho 更新失败', status.error, 'warning');
+        } else if (status.updateAvailable) {
+          onNotify?.('发现 Muho 新版本', `v${status.currentVersion} → v${status.latestVersion}`, 'info');
+        } else {
+          onNotify?.('当前已是最新版本', `Muho v${status.currentVersion}`, 'success');
+        }
+      }
+    } catch (err) {
+      if (force) {
+        onNotify?.(
+          '检查 Muho 更新失败',
+          err instanceof Error ? err.message : String(err),
+          'warning',
+        );
+      }
+    } finally {
+      setCheckingMuhoUpdate(false);
+    }
+  };
+
+  const handleStartMuhoUpdate = async () => {
+    if (!daemonConnected) return;
+    setDeferredRestart(false);
+    try {
+      const next = await daemonApi.applyMuhoUpdate(muhoUpdate?.latestVersion ?? undefined);
+      setMuhoUpdate(next);
+    } catch (err) {
+      onNotify?.(
+        '启动 Muho 更新失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!daemonConnected || !muhoUpdate) return;
+    const activePhases = new Set(['downloading', 'verifying', 'installing']);
+    if (!activePhases.has(muhoUpdate.phase)) return;
+    const timer = window.setInterval(() => {
+      void daemonApi
+        .getMuhoUpdateStatus()
+        .then((next) => setMuhoUpdate(next))
+        .catch(() => {});
+    }, 450);
+    return () => window.clearInterval(timer);
+  }, [daemonConnected, muhoUpdate?.phase]);
+
   useEffect(() => {
     void loadSettingsData();
     void loadSystemInfo();
@@ -474,6 +555,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (section === 'system') {
       void loadSystemInfo();
       void loadHcUpdateCheck(false);
+      void loadMuhoUpdateStatus();
     }
   }, [section, daemonConnected]);
 
@@ -1806,7 +1888,275 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                {/* Card 2: hc-core Runtime & Updates */}
+                {/* Card 2: Muho GitHub Releases Self-Update */}
+                <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Download className="h-4 w-4 text-secondary" />
+                        <h2 className="text-[15px] font-semibold text-primary">Muho 自动更新</h2>
+                        {muhoUpdate?.updateAvailable && muhoUpdate.latestVersion && (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            新版本 v{muhoUpdate.latestVersion}
+                          </span>
+                        )}
+                        {muhoUpdate?.phase === 'ready_to_restart' && (
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            待重启生效
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-muted">
+                        基于 GitHub Releases（{muhoUpdate?.repo ?? 'AjaxZhan/muho'}）。仅提醒，更新完成后由你决定立即重启或稍后重启。
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          !daemonConnected ||
+                          checkingMuhoUpdate ||
+                          muhoUpdate?.phase === 'downloading' ||
+                          muhoUpdate?.phase === 'verifying' ||
+                          muhoUpdate?.phase === 'installing'
+                        }
+                        onClick={() => void handleCheckMuhoUpdate(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${checkingMuhoUpdate ? 'animate-spin' : ''}`}
+                        />
+                        <span>检查更新</span>
+                      </button>
+
+                      {muhoUpdate?.updateAvailable &&
+                        muhoUpdate.runtimeMode !== 'dev_source' &&
+                        muhoUpdate.runtimeMode !== 'desktop_sidecar' &&
+                        muhoUpdate.phase !== 'downloading' &&
+                        muhoUpdate.phase !== 'verifying' &&
+                        muhoUpdate.phase !== 'installing' &&
+                        muhoUpdate.phase !== 'ready_to_restart' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleStartMuhoUpdate()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>下载并安装 v{muhoUpdate.latestVersion}</span>
+                          </button>
+                        )}
+                    </div>
+                  </div>
+
+                  {!daemonConnected ? (
+                    <div className="rounded-lg border border-hairline bg-canvas/60 px-4 py-3 text-[12.5px] text-muted">
+                      连接本地 Daemon 后可检查并下载 Muho 新版本。
+                    </div>
+                  ) : muhoUpdate ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono-code text-[12px]">
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">当前版本</div>
+                          <div className="mt-0.5 text-primary font-semibold">
+                            v{muhoUpdate.currentVersion}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">GitHub 最新版本</div>
+                          <div className="mt-0.5 text-primary font-semibold">
+                            {muhoUpdate.latestVersion ? `v${muhoUpdate.latestVersion}` : '尚未检测'}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">目标平台</div>
+                          <div className="mt-0.5 text-primary">{muhoUpdate.target}</div>
+                        </div>
+                      </div>
+
+                      {/* Progress Bar during downloading / verifying / installing / ready_to_restart */}
+                      {(muhoUpdate.phase === 'downloading' ||
+                        muhoUpdate.phase === 'verifying' ||
+                        muhoUpdate.phase === 'installing' ||
+                        muhoUpdate.phase === 'ready_to_restart') && (
+                        <div className="rounded-lg border border-hairline bg-canvas/60 p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between text-[12.5px]">
+                            <span className="font-medium text-primary">
+                              {muhoUpdate.message ??
+                                (muhoUpdate.phase === 'downloading'
+                                  ? '正在下载更新包…'
+                                  : muhoUpdate.phase === 'verifying'
+                                    ? '正在校验 SHA-256…'
+                                    : muhoUpdate.phase === 'installing'
+                                      ? '正在安装更新…'
+                                      : '更新已就绪')}
+                            </span>
+                            <span className="font-mono-code text-[12px] text-secondary">
+                              {muhoUpdate.progressPercent}%
+                              {muhoUpdate.totalBytes > 0 && muhoUpdate.phase === 'downloading'
+                                ? ` · ${formatBytes(muhoUpdate.bytesDownloaded)} / ${formatBytes(muhoUpdate.totalBytes)}`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
+                            <div
+                              className={`h-full transition-all duration-300 ${
+                                muhoUpdate.phase === 'ready_to_restart'
+                                  ? 'bg-emerald-500'
+                                  : 'bg-[var(--accent)]'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(0, muhoUpdate.progressPercent))}%` }}
+                            />
+                          </div>
+
+                          {/* 100% Ready -> Explicit User Choice: Restart Now vs Later */}
+                          {muhoUpdate.phase === 'ready_to_restart' && !deferredRestart && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <span className="text-[12px] text-secondary">
+                                v{muhoUpdate.installedVersion} 已完成校验并就位，运行中的终端不受重启影响。
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDeferredRestart(true)}
+                                  className="h-8 rounded-lg border border-hairline bg-surface px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                                >
+                                  稍后自行重启
+                                </button>
+                                {onRestartDaemon && (
+                                  <button
+                                    type="button"
+                                    disabled={restartingDaemon}
+                                    onClick={async () => {
+                                      await onRestartDaemon();
+                                      await loadSystemInfo();
+                                      await loadMuhoUpdateStatus();
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RotateCcw
+                                      className={`h-3.5 w-3.5 ${restartingDaemon ? 'animate-spin' : ''}`}
+                                    />
+                                    <span>{restartingDaemon ? '正在重启…' : '立即重启'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                          {muhoUpdate.phase === 'ready_to_restart' && deferredRestart && (
+                            <div className="flex items-center justify-between text-[12px] text-muted pt-0.5">
+                              <span>已选择稍后重启，你可以随时点击上方「重启 Daemon」生效新版本。</span>
+                              <button
+                                type="button"
+                                onClick={() => setDeferredRestart(false)}
+                                className="text-accent hover:underline cursor-pointer"
+                              >
+                                立即重启
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {muhoUpdate.runtimeMode === 'dev_source' && (
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2 text-[12px] text-muted">
+                          当前为源码开发模式（Dev Source），仅支持检测与提醒；请通过{' '}
+                          <code className="font-mono-code text-secondary">git pull</code> 更新源码。
+                        </div>
+                      )}
+
+                      {muhoUpdate.runtimeMode === 'desktop_sidecar' && muhoUpdate.updateAvailable && muhoUpdate.release && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5 text-[12px] text-secondary">
+                          <span>桌面端新版本已发布，请从 GitHub Release 获取签名安装包更新应用。</span>
+                          <a
+                            href={muhoUpdate.release.htmlUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                          >
+                            <span>查看 Release</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      )}
+
+                      {muhoUpdate.error && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-600 dark:text-rose-400">
+                          {muhoUpdate.error}
+                        </div>
+                      )}
+
+                      {/* Release notes & preferences */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-hairline text-[12.5px]">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <label className="inline-flex items-center gap-2 text-secondary cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={muhoUpdate.config.autoCheck}
+                              onChange={async (e) => {
+                                const next = await daemonApi
+                                  .updateMuhoUpdateConfig({ autoCheck: e.target.checked })
+                                  .catch(() => null);
+                                if (next) setMuhoUpdate(next);
+                              }}
+                              className="rounded border-hairline"
+                            />
+                            <span>后台自动检查更新（仅提醒）</span>
+                          </label>
+                          <div className="inline-flex items-center gap-1.5 text-secondary">
+                            <span>通道:</span>
+                            <select
+                              value={muhoUpdate.config.channel}
+                              onChange={async (e) => {
+                                const ch = e.target.value === 'prerelease' ? 'prerelease' : 'stable';
+                                const next = await daemonApi
+                                  .updateMuhoUpdateConfig({ channel: ch })
+                                  .catch(() => null);
+                                if (next) setMuhoUpdate(next);
+                              }}
+                              className="rounded-md border border-hairline bg-canvas px-2 py-0.5 text-[12px] text-primary"
+                            >
+                              <option value="stable">Stable</option>
+                              <option value="prerelease">Prerelease</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {muhoUpdate.release && (
+                          <div className="flex items-center gap-3">
+                            {muhoUpdate.release.body && (
+                              <button
+                                type="button"
+                                onClick={() => setShowReleaseNotes((v) => !v)}
+                                className="text-[12px] text-secondary hover:text-primary cursor-pointer"
+                              >
+                                {showReleaseNotes ? '收起更新日志' : '查看更新日志'}
+                              </button>
+                            )}
+                            <a
+                              href={muhoUpdate.release.htmlUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary"
+                            >
+                              <span>GitHub Release</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        )}
+                      </div>
+
+                      {showReleaseNotes && muhoUpdate.release?.body && (
+                        <div className="rounded-lg border border-hairline bg-canvas/60 p-3 font-mono-code text-[11.5px] text-secondary whitespace-pre-wrap max-h-48 overflow-y-auto">
+                          {muhoUpdate.release.body}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px] text-muted">正在加载更新状态…</div>
+                  )}
+                </div>
+
+                {/* Card 3: hc-core Runtime & Updates */}
                 <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>

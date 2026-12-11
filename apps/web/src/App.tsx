@@ -128,6 +128,7 @@ export const App: React.FC = () => {
   // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
   const [daemonConnected, setDaemonConnected] = useState(false);
   const [restartingDaemon, setRestartingDaemon] = useState(false);
+  const [hasSystemUpdate, setHasSystemUpdate] = useState(false);
   const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffRefreshTick, setDiffRefreshTick] = useState(0);
@@ -359,6 +360,36 @@ export const App: React.FC = () => {
     void connectToDaemon(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Quietly check cached update status to light up Settings badge (notify-only)
+  useEffect(() => {
+    if (!daemonConnected) {
+      setHasSystemUpdate(false);
+      return;
+    }
+    let cancelled = false;
+    const probe = async () => {
+      try {
+        const [muhoUpd, hcUpd] = await Promise.all([
+          daemonApi.getMuhoUpdateStatus().catch(() => null),
+          daemonApi.checkHcUpdates(false).catch(() => null),
+        ]);
+        if (cancelled) return;
+        const muhoHas = Boolean(
+          muhoUpd &&
+            (muhoUpd.updateAvailable || muhoUpd.phase === 'ready_to_restart'),
+        );
+        const hcHas = Boolean(hcUpd && hcUpd.updateAvailable);
+        setHasSystemUpdate(muhoHas || hcHas);
+      } catch {
+        // Ignore background probe failures
+      }
+    };
+    void probe();
+    return () => {
+      cancelled = true;
+    };
+  }, [daemonConnected]);
 
   // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
@@ -3393,7 +3424,8 @@ export const App: React.FC = () => {
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
-          onOpenSettings={() => openSettings('models')}
+          onOpenSettings={() => openSettings(hasSystemUpdate ? 'system' : 'models')}
+          hasSystemUpdate={hasSystemUpdate}
           onOpenWizard={() => {
             closeAllOverlays();
             setWizardMode('agent');

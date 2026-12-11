@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import {
   detectRuntimeMode,
+  getPlatformTarget,
   isNewerSemver,
   MuhoDaemon,
 } from '../src/index.ts';
@@ -215,5 +217,134 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     });
     expect(hcRestartRes.status).toBe(200);
     expect(hc.serverRestartCount).toBe(1);
+  });
+
+  test('Phase 3: GitHub Releases self-update verifies SHA-256, swaps binary & web-dist atomically, and stops at 100% ready_to_restart', async () => {
+    const muhoHome = createTempMuhoHome();
+    const binDir = createTempMuhoHome();
+    const fakeExecPath = join(binDir, 'muho');
+    writeFileSync(fakeExecPath, '#!/bin/sh\necho old-1.0.0\n', { mode: 0o755 });
+
+    // Build a real .tar.gz release bundle for the current platform target
+    const target = getPlatformTarget();
+    const assetName = `muho-1.2.0-${target}.tar.gz`;
+    const packDir = createTempMuhoHome();
+    writeFileSync(join(packDir, 'muho'), '#!/bin/sh\necho new-1.2.0\n', { mode: 0o755 });
+    mkdirSync(join(packDir, 'web-dist'), { recursive: true });
+    writeFileSync(join(packDir, 'web-dist', 'index.html'), '<h1>Muho 1.2.0</h1>');
+    const archivePath = join(packDir, assetName);
+    const tar = Bun.spawnSync(['tar', '-czf', archivePath, '-C', packDir, 'muho', 'web-dist']);
+    expect(tar.exitCode).toBe(0);
+
+    const archiveBytes = readFileSync(archivePath);
+    const archiveSha = createHash('sha256').update(archiveBytes).digest('hex');
+    let serveBadHash = false;
+    let restartTriggered = false;
+
+    const mockFetch: typeof fetch = (async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.2.0',
+            name: 'Muho v1.2.0',
+            body: 'Release notes for v1.2.0',
+            published_at: '2026-12-11T00:00:00Z',
+            html_url: 'https://github.com/AjaxZhan/muho/releases/tag/v1.2.0',
+            prerelease: false,
+            assets: [
+              {
+                name: assetName,
+                browser_download_url: `https://downloads.test/${assetName}`,
+                size: archiveBytes.byteLength,
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url: 'https://downloads.test/SHA256SUMS.txt',
+                size: 128,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', etag: '"v120"' } },
+        );
+      }
+      if (url.endsWith(assetName)) {
+        return new Response(archiveBytes, {
+          status: 200,
+          headers: { 'Content-Length': String(archiveBytes.byteLength) },
+        });
+      }
+      if (url.endsWith('SHA256SUMS.txt')) {
+        const hash = serveBadHash ? '0'.repeat(64) : archiveSha;
+        return new Response(`${hash}  ${assetName}\n`, { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      runtimeMode: 'standalone_binary',
+      currentVersionOverride: '1.0.0',
+      selfUpdateExecPath: fakeExecPath,
+      githubApiBaseUrl: 'https://api.github.test',
+      updateFetchFn: mockFetch,
+      onRestartRequested: () => {
+        restartTriggered = true;
+      },
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    // 1. Check update detects v1.2.0
+    const checkRes = await fetch(`${info.url}/api/ui/system/update/check`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    expect(checkRes.status).toBe(200);
+    const checkBody = (await checkRes.json()) as {
+      phase: string;
+      latestVersion: string;
+      updateAvailable: boolean;
+    };
+    expect(checkBody.phase).toBe('available');
+    expect(checkBody.latestVersion).toBe('1.2.0');
+    expect(checkBody.updateAvailable).toBe(true);
+
+    // 2. Bad SHA-256 is rejected without modifying original binary
+    serveBadHash = true;
+    const badRes = await fetch(`${info.url}/api/ui/system/update/apply`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wait: true }),
+    });
+    expect(badRes.status).toBe(400);
+    expect(readFileSync(fakeExecPath, 'utf8')).toContain('old-1.0.0');
+
+    // 3. Valid SHA-256 installs atomically, reaches 100% ready_to_restart, does NOT auto-restart
+    serveBadHash = false;
+    const okRes = await fetch(`${info.url}/api/ui/system/update/apply`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wait: true }),
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as {
+      phase: string;
+      progressPercent: number;
+      installedVersion: string;
+    };
+    expect(okBody.phase).toBe('ready_to_restart');
+    expect(okBody.progressPercent).toBe(100);
+    expect(okBody.installedVersion).toBe('1.2.0');
+    expect(restartTriggered).toBe(false);
+
+    // Verify atomic binary swap + backup + web-dist swap
+    expect(readFileSync(fakeExecPath, 'utf8')).toContain('new-1.2.0');
+    expect(existsSync(`${fakeExecPath}.bak.1.0.0`)).toBe(true);
+    expect(readFileSync(join(muhoHome, 'web-dist', 'index.html'), 'utf8')).toContain('Muho 1.2.0');
   });
 });

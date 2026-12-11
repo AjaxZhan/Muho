@@ -26,5 +26,6 @@ export * from './storage/redact.ts';
 export * from './storage/session-archive.ts';
 export * from './system/hc-update-service.ts';
 export * from './system/runtime-info.ts';
+export * from './system/update-service.ts';
 export * from './tunnel/thin-client.ts';
 export * from './tunnel/tunnel-manager.ts';

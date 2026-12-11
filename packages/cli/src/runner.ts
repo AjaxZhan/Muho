@@ -337,6 +337,7 @@ async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise
 const GROUP_A_COMMANDS = new Set([
   'serve',
   'daemon',
+  'update',
   'mission',
   'machine',
   'skill',
@@ -383,6 +384,7 @@ Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls
 Group A (Operator Mode):
   muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
   muho daemon status | restart
+  muho update [--check] [--force] [--restart]
   muho version
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
@@ -729,6 +731,14 @@ Manage local and remote hc-core runtime without stopping running terminals.
     return `Usage: muho status [-m <id>]
 `;
   }
+  if (cmd === 'update' && !isNodeMode) {
+    return `Usage:
+  muho update --check [--force]       Check GitHub Releases for a newer Muho version
+  muho update [--restart]             Download, verify SHA-256, and stage the latest Muho release
+                                      (pass --restart to restart Daemon immediately after installation)
+`;
+  }
+
   if (cmd === 'daemon' && !isNodeMode) {
     return `Usage:
   muho daemon status    Show running Muho Daemon version, runtime mode, PID, uptime, and hc-core status
@@ -1023,6 +1033,57 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   try {
     // ======================== GROUP A (Operator) ========================
+    if (cmd === 'update') {
+      const checkOnly = boolFlag(parsed.flags, 'check');
+      const force = boolFlag(parsed.flags, 'force');
+      const shouldRestart = boolFlag(parsed.flags, 'restart');
+      const { data: checkData } = await apiRequest(ctx, 'POST', '/api/ui/system/update/check', {
+        force: force || true,
+      });
+      const status = checkData as {
+        currentVersion: string;
+        latestVersion: string | null;
+        updateAvailable: boolean;
+        canSelfUpdate: boolean;
+        runtimeMode: string;
+        release?: { htmlUrl?: string } | null;
+        error?: string | null;
+      };
+      if (checkOnly || !status.updateAvailable) {
+        emitOutput(io, jsonMode, status, () => {
+          if (status.error) return `Update check error: ${status.error}`;
+          if (!status.updateAvailable) {
+            return `Muho is up to date (v${status.currentVersion})`;
+          }
+          return `Update available: v${status.currentVersion} -> v${status.latestVersion}\nRelease: ${status.release?.htmlUrl ?? ''}\nRun \`muho update\` to download & install.`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      const { data: appliedData } = await apiRequest(ctx, 'POST', '/api/ui/system/update/apply', {
+        wait: true,
+      });
+      const applied = appliedData as {
+        phase: string;
+        installedVersion: string | null;
+        message?: string | null;
+      };
+
+      if (shouldRestart && applied.phase === 'ready_to_restart') {
+        await apiRequest(ctx, 'POST', '/api/ui/system/daemon/restart', {
+          reason: 'cli_update_restart',
+        });
+      }
+
+      emitOutput(io, jsonMode, { ...applied, restartTriggered: shouldRestart }, () => {
+        if (shouldRestart) {
+          return `Muho v${applied.installedVersion ?? status.latestVersion} installed and Daemon restart triggered.`;
+        }
+        return `Muho v${applied.installedVersion ?? status.latestVersion} installed (100%). Run \`muho daemon restart\` when ready to switch to the new version.`;
+      });
+      return CLI_EXIT_CODES.OK;
+    }
+
     if (cmd === 'daemon') {
       const sub = parsed.positionals[1];
       if (sub === 'status') {
