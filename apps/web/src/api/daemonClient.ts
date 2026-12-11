@@ -198,6 +198,45 @@ export interface MuhoUpdateStatus {
   error: string | null;
 }
 
+export interface NotificationConfig {
+  enabled: boolean;
+  sound: string;
+  events: {
+    nodeCompleted: boolean;
+    nodeBlocked: boolean;
+    nodeError: boolean;
+    inboxCreated: boolean;
+    operatorCompleted: boolean;
+  };
+}
+
+export interface NotificationHistoryEntry {
+  id: string;
+  ts: number;
+  type:
+    | 'node_completed'
+    | 'node_blocked'
+    | 'node_error'
+    | 'inbox_created'
+    | 'operator_completed'
+    | 'test';
+  title: string;
+  subtitle: string | null;
+  body: string;
+  missionId: string | null;
+  nodeId: string | null;
+  delivered: boolean;
+  error: string | null;
+}
+
+export interface NotificationStatusResult {
+  supported: boolean;
+  platform: string;
+  provider: 'macos_osascript' | 'unsupported';
+  config: NotificationConfig;
+  recent: NotificationHistoryEntry[];
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   daemon?: {
@@ -1030,6 +1069,33 @@ export const daemonApi = {
     return daemonFetch<MuhoUpdateStatus>('/api/ui/system/update/apply', {
       method: 'POST',
       body: JSON.stringify(version ? { version } : {}),
+    });
+  },
+
+  getNotificationSettings(): Promise<NotificationStatusResult> {
+    return daemonFetch<NotificationStatusResult>('/api/ui/system/notifications');
+  },
+
+  updateNotificationSettings(patch: {
+    enabled?: boolean;
+    sound?: string;
+    events?: Partial<NotificationConfig['events']>;
+  }): Promise<NotificationStatusResult> {
+    return daemonFetch<NotificationStatusResult>('/api/ui/system/notifications', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  sendTestNotification(): Promise<{
+    delivered: boolean;
+    skippedReason?: string;
+    error?: string;
+    status: NotificationStatusResult;
+  }> {
+    return daemonFetch('/api/ui/system/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 

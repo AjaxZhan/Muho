@@ -78,6 +78,10 @@ import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
 import { HcUpdateService } from '../system/hc-update-service.ts';
 import {
+  type NotificationSenderFn,
+  SystemNotificationService,
+} from '../system/notification-service.ts';
+import {
   canSelfUpdateForMode,
   detectRuntimeMode,
   getMuhoBuildInfo,
@@ -121,6 +125,10 @@ export interface MuhoDaemonOptions {
   currentVersionOverride?: string;
   /** Optional custom fetch function for update checks (primarily for tests). */
   updateFetchFn?: typeof fetch;
+  /** Optional custom OS notification sender (primarily for tests). */
+  notificationSender?: NotificationSenderFn;
+  /** Optional platform override for notification driver (primarily for tests). */
+  notificationPlatform?: NodeJS.Platform;
   /** Callback invoked when Operator requests a graceful Daemon restart. */
   onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
 }
@@ -256,6 +264,7 @@ export class MuhoDaemon {
   readonly machines: MachineService;
   readonly hcUpdater: HcUpdateService;
   readonly updater: MuhoUpdateService;
+  readonly notifications: SystemNotificationService;
   readonly glossary: GlossaryService;
   readonly app: Hono;
 
@@ -332,6 +341,29 @@ export class MuhoDaemon {
       hc: this.hc,
       onInboxChange: (missionId, item) => {
         this.broadcastMissionEvent(missionId, { type: 'inbox.updated', item });
+        if (item.status === 'open') {
+          const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
+          const subtitle = item.nodeId ? `${missionName} / ${item.nodeId}` : missionName;
+          const body = item.summary ? `${item.title} — ${item.summary}` : item.title;
+          const dedupeKey =
+            item.nodeId && item.kind === 'blocked_dialog'
+              ? `node_blocked:${missionId}:${item.nodeId}`
+              : item.nodeId && item.kind === 'error'
+                ? `node_error:${missionId}:${item.nodeId}`
+                : `inbox:${missionId}:${item.id}`;
+          void this.notifications
+            .notify({
+              type: 'inbox_created',
+              title: 'Muho · 需要人工介入',
+              subtitle,
+              body,
+              missionId,
+              missionName,
+              nodeId: item.nodeId ?? undefined,
+              dedupeKey,
+            })
+            .catch(() => {});
+        }
       },
     });
     this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
@@ -392,6 +424,11 @@ export class MuhoDaemon {
       onStatusChange: (status) => {
         this.broadcastGlobalEvent({ type: 'system.update_progress', status });
       },
+    });
+    this.notifications = new SystemNotificationService({
+      muhoHome: this.muhoHome,
+      platform: options.notificationPlatform,
+      sender: options.notificationSender,
     });
     this.glossary = new GlossaryService({
       db: this.dbHandle.db,
@@ -1895,6 +1932,44 @@ export class MuhoDaemon {
           const message = err instanceof Error ? err.message : String(err);
           return c.json({ error: { kind: 'update_failed', message }, status: this.updater.getStatus() }, 400);
         }
+      });
+
+      app.get(`${prefix}/system/notifications`, (c) => c.json(this.notifications.getStatus()));
+
+      app.put(`${prefix}/system/notifications`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          enabled?: unknown;
+          sound?: unknown;
+          events?: Record<string, unknown>;
+        };
+        const ev = body.events && typeof body.events === 'object' ? body.events : undefined;
+        const status = this.notifications.updateConfig({
+          ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          ...(typeof body.sound === 'string' ? { sound: body.sound } : {}),
+          ...(ev
+            ? {
+                events: {
+                  ...(typeof ev.nodeCompleted === 'boolean'
+                    ? { nodeCompleted: ev.nodeCompleted }
+                    : {}),
+                  ...(typeof ev.nodeBlocked === 'boolean' ? { nodeBlocked: ev.nodeBlocked } : {}),
+                  ...(typeof ev.nodeError === 'boolean' ? { nodeError: ev.nodeError } : {}),
+                  ...(typeof ev.inboxCreated === 'boolean'
+                    ? { inboxCreated: ev.inboxCreated }
+                    : {}),
+                  ...(typeof ev.operatorCompleted === 'boolean'
+                    ? { operatorCompleted: ev.operatorCompleted }
+                    : {}),
+                },
+              }
+            : {}),
+        });
+        return c.json(status);
+      });
+
+      app.post(`${prefix}/system/notifications/test`, async (c) => {
+        const result = await this.notifications.sendTestNotification();
+        return c.json({ ...result, status: this.notifications.getStatus() });
       });
 
       app.post(`${prefix}/system/daemon/restart`, async (c) => {
@@ -7226,6 +7301,101 @@ export class MuhoDaemon {
     return app;
   }
 
+  private maybeNotifyNodeTransition(input: {
+    missionId: string;
+    nodeId: string;
+    previousStatus: string | null;
+    nextStatus: string | null;
+    previousState: 'live' | 'finished';
+    nextState: 'live' | 'finished';
+    statusMsg: string | null;
+  }): void {
+    const missionName = this.store.getMissionRow(input.missionId)?.name ?? input.missionId;
+    const subtitle = `${missionName} / ${input.nodeId}`;
+
+    // 1. Task / turn completion: working -> done|idle, or live -> finished
+    const finishedTurn =
+      input.previousStatus === 'working' &&
+      (input.nextStatus === 'done' || input.nextStatus === 'idle');
+    const processFinished =
+      input.previousState === 'live' && input.nextState === 'finished';
+
+    if (finishedTurn || processFinished) {
+      const body =
+        input.statusMsg?.trim() ||
+        (processFinished
+          ? `节点 ${input.nodeId} 运行已结束`
+          : `节点 ${input.nodeId} 已完成当前任务`);
+      void this.notifications
+        .notify({
+          type: 'node_completed',
+          title: 'Muho · 任务完成',
+          subtitle,
+          body,
+          missionId: input.missionId,
+          missionName,
+          nodeId: input.nodeId,
+          dedupeKey: `node_completed:${input.missionId}:${input.nodeId}`,
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // 2. Node blocked waiting for permission / question / auth
+    if (input.previousStatus !== 'blocked' && input.nextStatus === 'blocked') {
+      void this.notifications
+        .notify({
+          type: 'node_blocked',
+          title: 'Muho · 节点等待确认',
+          subtitle,
+          body: input.statusMsg?.trim() || `节点 ${input.nodeId} 需要人工确认或输入`,
+          missionId: input.missionId,
+          missionName,
+          nodeId: input.nodeId,
+          dedupeKey: `node_blocked:${input.missionId}:${input.nodeId}`,
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // 3. Node entered error state
+    if (input.previousStatus !== 'error' && input.nextStatus === 'error') {
+      void this.notifications
+        .notify({
+          type: 'node_error',
+          title: 'Muho · 节点异常',
+          subtitle,
+          body: input.statusMsg?.trim() || `节点 ${input.nodeId} 执行出现错误，请检查终端`,
+          missionId: input.missionId,
+          missionName,
+          nodeId: input.nodeId,
+          dedupeKey: `node_error:${input.missionId}:${input.nodeId}`,
+        })
+        .catch(() => {});
+    }
+  }
+
+  private maybeNotifyOperatorTransition(
+    operatorId: string,
+    title: string,
+    previousStatus: string | null,
+    nextStatus: string | null,
+    statusMsg: string | null,
+  ): void {
+    if (previousStatus === 'working' && (nextStatus === 'done' || nextStatus === 'idle')) {
+      void this.notifications
+        .notify({
+          type: 'operator_completed',
+          title: 'Muho · 总控台完成',
+          subtitle: `总控台 / ${title || operatorId}`,
+          body: statusMsg?.trim() || '总控台 Agent 已完成当前回合',
+          nodeId: operatorId,
+          dedupeKey: `operator_completed:${operatorId}`,
+        })
+        .catch(() => {});
+    }
+  }
+
   private async startHcEventBridge(): Promise<void> {
     try {
       const sub = await this.hc.eventsSubscribe({ labels: { 'muho.managed': '1' } });
@@ -7305,6 +7475,15 @@ export class MuhoDaemon {
       turn: term.turn,
       state: term.state,
     });
+    this.maybeNotifyNodeTransition({
+      missionId,
+      nodeId,
+      previousStatus: prevNode.hcStatus,
+      nextStatus: nextHcStatus,
+      previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
+      nextState: term.state === 'live' ? 'live' : 'finished',
+      statusMsg: term.status?.msg ?? null,
+    });
   }
 
   private async handleHcEvent(ev: {
@@ -7361,10 +7540,19 @@ export class MuhoDaemon {
     if (ev.type === 'status' && ev.data && 'status' in ev.data) {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
+        const prevOp = this.store.getOperatorSession(cachedOperatorId);
         const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
+        const nextOpStatus = statusObj?.state ?? 'idle';
         this.store.updateOperatorSession(cachedOperatorId, {
-          hcStatus: statusObj?.state ?? 'idle',
+          hcStatus: nextOpStatus,
         });
+        this.maybeNotifyOperatorTransition(
+          cachedOperatorId,
+          prevOp?.title ?? cachedOperatorId,
+          prevOp?.hcStatus ?? null,
+          nextOpStatus,
+          statusObj?.msg ?? null,
+        );
         return;
       }
 
@@ -7389,6 +7577,15 @@ export class MuhoDaemon {
             hcStatusDetail: statusObj,
             turn: prevNode.lastTurn,
             state: 'live',
+          });
+          this.maybeNotifyNodeTransition({
+            missionId: cached.missionId,
+            nodeId: cached.nodeId,
+            previousStatus: prevNode.hcStatus,
+            nextStatus: nextHcStatus,
+            previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
+            nextState: 'live',
+            statusMsg: statusObj?.msg ?? null,
           });
           if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
@@ -7443,11 +7640,19 @@ export class MuhoDaemon {
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       this.terminalAddrToOperator.set(term.address, operatorId);
+      const prevOp = this.store.getOperatorSession(operatorId);
       const nextStatus = term.state === 'live' ? (term.status?.state ?? 'idle') : 'stopped';
       this.store.updateOperatorSession(operatorId, {
         hcAddress: term.address,
         hcStatus: nextStatus,
       });
+      this.maybeNotifyOperatorTransition(
+        operatorId,
+        prevOp?.title ?? operatorId,
+        prevOp?.hcStatus ?? null,
+        nextStatus,
+        term.status?.msg ?? null,
+      );
       return;
     }
 
@@ -7480,6 +7685,15 @@ export class MuhoDaemon {
       hcStatusDetail: term.status,
       turn: term.turn,
       state: term.state,
+    });
+    this.maybeNotifyNodeTransition({
+      missionId,
+      nodeId,
+      previousStatus: prevNode.hcStatus,
+      nextStatus: nextHcStatus,
+      previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
+      nextState: term.state === 'live' ? 'live' : 'finished',
+      statusMsg: term.status?.msg ?? null,
     });
 
     // Trigger state-aware delivery flush when target enters idle or done

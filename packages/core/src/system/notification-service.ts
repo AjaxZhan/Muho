@@ -1,0 +1,386 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export type NotificationEventType =
+  | 'node_completed'
+  | 'node_blocked'
+  | 'node_error'
+  | 'inbox_created'
+  | 'operator_completed'
+  | 'test';
+
+export interface NotificationConfig {
+  enabled: boolean;
+  /** macOS Notification Center sound name (e.g. 'Glass', 'Ping', 'Pop', 'Hero', 'Submarine') or '' for silent. */
+  sound: string;
+  events: {
+    nodeCompleted: boolean;
+    nodeBlocked: boolean;
+    nodeError: boolean;
+    inboxCreated: boolean;
+    operatorCompleted: boolean;
+  };
+}
+
+export interface SystemNotificationPayload {
+  type: NotificationEventType;
+  title: string;
+  subtitle?: string;
+  body: string;
+  missionId?: string;
+  missionName?: string;
+  nodeId?: string;
+  dedupeKey?: string;
+  bypassCooldown?: boolean;
+}
+
+export interface NotificationHistoryEntry {
+  id: string;
+  ts: number;
+  type: NotificationEventType;
+  title: string;
+  subtitle: string | null;
+  body: string;
+  missionId: string | null;
+  nodeId: string | null;
+  delivered: boolean;
+  error: string | null;
+}
+
+export interface NotificationStatusResponse {
+  supported: boolean;
+  platform: string;
+  provider: 'macos_osascript' | 'unsupported';
+  config: NotificationConfig;
+  recent: NotificationHistoryEntry[];
+}
+
+export type NotificationSenderFn = (input: {
+  title: string;
+  subtitle: string;
+  body: string;
+  sound: string;
+}) => Promise<void>;
+
+export interface SystemNotificationServiceOptions {
+  muhoHome: string;
+  platform?: NodeJS.Platform;
+  cooldownMs?: number;
+  sender?: NotificationSenderFn;
+}
+
+export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
+  enabled: true,
+  sound: 'Glass',
+  events: {
+    nodeCompleted: true,
+    nodeBlocked: true,
+    nodeError: true,
+    inboxCreated: true,
+    operatorCompleted: true,
+  },
+};
+
+export const MACOS_NOTIFICATION_SOUNDS = [
+  'Glass',
+  'Ping',
+  'Pop',
+  'Hero',
+  'Submarine',
+  'Basso',
+  'Funk',
+  'Purr',
+  '',
+] as const;
+
+const MACOS_OSASCRIPT = [
+  'on run argv',
+  '  set bodyText to item 1 of argv',
+  '  set titleText to item 2 of argv',
+  '  set subtitleText to item 3 of argv',
+  '  set soundName to item 4 of argv',
+  '  if subtitleText is not "" and soundName is not "" then',
+  '    display notification bodyText with title titleText subtitle subtitleText sound name soundName',
+  '  else if subtitleText is not "" then',
+  '    display notification bodyText with title titleText subtitle subtitleText',
+  '  else if soundName is not "" then',
+  '    display notification bodyText with title titleText sound name soundName',
+  '  else',
+  '    display notification bodyText with title titleText',
+  '  end if',
+  'end run',
+].join('\n');
+
+function sanitizeBannerText(raw: string | undefined | null, maxLen = 180): string {
+  if (!raw) return '';
+  const collapsed = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 1)}…`;
+}
+
+async function sendMacOsNotification(input: {
+  title: string;
+  subtitle: string;
+  body: string;
+  sound: string;
+}): Promise<void> {
+  const proc = Bun.spawn(
+    [
+      'osascript',
+      '-e',
+      MACOS_OSASCRIPT,
+      '--',
+      input.body || input.title,
+      input.title,
+      input.subtitle,
+      input.sound,
+    ],
+    {
+      stdout: 'ignore',
+      stderr: 'pipe',
+    },
+  );
+  const exitCode = await proc.exited;
+  if (exitCode !== 0) {
+    const errText = await new Response(proc.stderr).text().catch(() => '');
+    throw new Error(
+      `osascript exited with code ${exitCode}${errText.trim() ? `: ${errText.trim()}` : ''}`,
+    );
+  }
+}
+
+export class SystemNotificationService {
+  private readonly configPath: string;
+  private readonly platform: NodeJS.Platform;
+  private readonly cooldownMs: number;
+  private readonly sender: NotificationSenderFn | null;
+  private config: NotificationConfig;
+  private readonly lastSentByKey = new Map<string, number>();
+  private readonly recent: NotificationHistoryEntry[] = [];
+  private seq = 0;
+
+  constructor(options: SystemNotificationServiceOptions) {
+    this.configPath = join(options.muhoHome, 'notification-config.json');
+    this.platform = options.platform ?? process.platform;
+    this.cooldownMs = options.cooldownMs ?? 5_000;
+    this.sender =
+      options.sender ?? (this.platform === 'darwin' ? sendMacOsNotification : null);
+    this.config = this.loadConfig();
+  }
+
+  get supported(): boolean {
+    return this.sender !== null;
+  }
+
+  get provider(): 'macos_osascript' | 'unsupported' {
+    return this.platform === 'darwin' && this.sender !== null ? 'macos_osascript' : 'unsupported';
+  }
+
+  private loadConfig(): NotificationConfig {
+    try {
+      if (!existsSync(this.configPath)) {
+        return {
+          ...DEFAULT_NOTIFICATION_CONFIG,
+          events: { ...DEFAULT_NOTIFICATION_CONFIG.events },
+        };
+      }
+      const parsed = JSON.parse(readFileSync(this.configPath, 'utf8')) as Partial<NotificationConfig>;
+      const ev = (parsed.events ?? {}) as Partial<NotificationConfig['events']>;
+      return {
+        enabled:
+          typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_NOTIFICATION_CONFIG.enabled,
+        sound: typeof parsed.sound === 'string' ? parsed.sound : DEFAULT_NOTIFICATION_CONFIG.sound,
+        events: {
+          nodeCompleted:
+            typeof ev.nodeCompleted === 'boolean'
+              ? ev.nodeCompleted
+              : DEFAULT_NOTIFICATION_CONFIG.events.nodeCompleted,
+          nodeBlocked:
+            typeof ev.nodeBlocked === 'boolean'
+              ? ev.nodeBlocked
+              : DEFAULT_NOTIFICATION_CONFIG.events.nodeBlocked,
+          nodeError:
+            typeof ev.nodeError === 'boolean'
+              ? ev.nodeError
+              : DEFAULT_NOTIFICATION_CONFIG.events.nodeError,
+          inboxCreated:
+            typeof ev.inboxCreated === 'boolean'
+              ? ev.inboxCreated
+              : DEFAULT_NOTIFICATION_CONFIG.events.inboxCreated,
+          operatorCompleted:
+            typeof ev.operatorCompleted === 'boolean'
+              ? ev.operatorCompleted
+              : DEFAULT_NOTIFICATION_CONFIG.events.operatorCompleted,
+        },
+      };
+    } catch {
+      return {
+        ...DEFAULT_NOTIFICATION_CONFIG,
+        events: { ...DEFAULT_NOTIFICATION_CONFIG.events },
+      };
+    }
+  }
+
+  private saveConfig(): void {
+    try {
+      mkdirSync(dirname(this.configPath), { recursive: true });
+      writeFileSync(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`, 'utf8');
+    } catch {
+      // Best-effort persistence
+    }
+  }
+
+  getStatus(): NotificationStatusResponse {
+    return {
+      supported: this.supported,
+      platform: this.platform,
+      provider: this.provider,
+      config: {
+        ...this.config,
+        events: { ...this.config.events },
+      },
+      recent: this.recent.slice(0, 20),
+    };
+  }
+
+  updateConfig(patch: {
+    enabled?: boolean;
+    sound?: string;
+    events?: Partial<NotificationConfig['events']>;
+  }): NotificationStatusResponse {
+    this.config = {
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : this.config.enabled,
+      sound: typeof patch.sound === 'string' ? patch.sound.trim() : this.config.sound,
+      events: {
+        nodeCompleted:
+          typeof patch.events?.nodeCompleted === 'boolean'
+            ? patch.events.nodeCompleted
+            : this.config.events.nodeCompleted,
+        nodeBlocked:
+          typeof patch.events?.nodeBlocked === 'boolean'
+            ? patch.events.nodeBlocked
+            : this.config.events.nodeBlocked,
+        nodeError:
+          typeof patch.events?.nodeError === 'boolean'
+            ? patch.events.nodeError
+            : this.config.events.nodeError,
+        inboxCreated:
+          typeof patch.events?.inboxCreated === 'boolean'
+            ? patch.events.inboxCreated
+            : this.config.events.inboxCreated,
+        operatorCompleted:
+          typeof patch.events?.operatorCompleted === 'boolean'
+            ? patch.events.operatorCompleted
+            : this.config.events.operatorCompleted,
+      },
+    };
+    this.saveConfig();
+    return this.getStatus();
+  }
+
+  private isEventEnabled(type: NotificationEventType): boolean {
+    if (type === 'test') return true;
+    if (!this.config.enabled) return false;
+    switch (type) {
+      case 'node_completed':
+        return this.config.events.nodeCompleted;
+      case 'node_blocked':
+        return this.config.events.nodeBlocked;
+      case 'node_error':
+        return this.config.events.nodeError;
+      case 'inbox_created':
+        return this.config.events.inboxCreated;
+      case 'operator_completed':
+        return this.config.events.operatorCompleted;
+    }
+  }
+
+  private recordHistory(entry: NotificationHistoryEntry): void {
+    this.recent.unshift(entry);
+    if (this.recent.length > 30) {
+      this.recent.length = 30;
+    }
+  }
+
+  async notify(payload: SystemNotificationPayload): Promise<{
+    delivered: boolean;
+    skippedReason?: string;
+    error?: string;
+  }> {
+    if (!this.isEventEnabled(payload.type)) {
+      return { delivered: false, skippedReason: 'disabled' };
+    }
+    if (!this.sender) {
+      return { delivered: false, skippedReason: 'unsupported_platform' };
+    }
+
+    const now = Date.now();
+    const dedupeKey =
+      payload.dedupeKey ??
+      `${payload.type}:${payload.missionId ?? '-'}:${payload.nodeId ?? '-'}`;
+    if (!payload.bypassCooldown && this.cooldownMs > 0) {
+      const last = this.lastSentByKey.get(dedupeKey);
+      if (last !== undefined && now - last < this.cooldownMs) {
+        return { delivered: false, skippedReason: 'cooldown' };
+      }
+      this.lastSentByKey.set(dedupeKey, now);
+    }
+
+    const title = sanitizeBannerText(payload.title, 80) || 'Muho';
+    const subtitle = sanitizeBannerText(payload.subtitle, 100);
+    const body = sanitizeBannerText(payload.body, 180) || title;
+    const sound = this.config.sound;
+
+    this.seq += 1;
+    const id = `ntf-${now.toString(36)}-${this.seq}`;
+    try {
+      await this.sender({ title, subtitle, body, sound });
+      this.recordHistory({
+        id,
+        ts: now,
+        type: payload.type,
+        title,
+        subtitle: subtitle || null,
+        body,
+        missionId: payload.missionId ?? null,
+        nodeId: payload.nodeId ?? null,
+        delivered: true,
+        error: null,
+      });
+      return { delivered: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.recordHistory({
+        id,
+        ts: now,
+        type: payload.type,
+        title,
+        subtitle: subtitle || null,
+        body,
+        missionId: payload.missionId ?? null,
+        nodeId: payload.nodeId ?? null,
+        delivered: false,
+        error,
+      });
+      return { delivered: false, error };
+    }
+  }
+
+  async sendTestNotification(): Promise<{
+    delivered: boolean;
+    skippedReason?: string;
+    error?: string;
+  }> {
+    return this.notify({
+      type: 'test',
+      title: 'Muho · 测试通知',
+      subtitle: 'macOS 系统通知已就绪',
+      body: '当任意 Mission 节点完成任务、受阻或需要人工介入时，你将在这里收到实时提醒。',
+      bypassCooldown: true,
+    });
+  }
+}

@@ -347,4 +347,109 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     expect(existsSync(`${fakeExecPath}.bak.1.0.0`)).toBe(true);
     expect(readFileSync(join(muhoHome, 'web-dist', 'index.html'), 'utf8')).toContain('Muho 1.2.0');
   });
+
+  test('macOS system notifications fire on node completion, blocked, error, inbox creation, and respect config/test API', async () => {
+    const muhoHome = createTempMuhoHome();
+    const hc = new MockHcClient();
+    const sent: Array<{ title: string; subtitle: string; body: string; sound: string }> = [];
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: true,
+      notificationPlatform: 'darwin',
+      notificationSender: async (n) => {
+        sent.push(n);
+      },
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    // Create a mission and node
+    const createMissionRes = await fetch(`${info.url}/api/ui/missions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mission: {
+          version: 1,
+          mission: { id: 'exp-alpha', name: 'ICSE 实验', background: '测试通知' },
+          nodes: [],
+          shared: { dir: 'shared' },
+        },
+      }),
+    });
+    expect(createMissionRes.status).toBe(201);
+
+    const addNodeRes = await fetch(`${info.url}/api/ui/missions/exp-alpha/nodes`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'trainer',
+        hc: { machine: 'local', space: 'exp-alpha', tag: 'trainer' },
+        workspace: { path: muhoHome, isolation: 'none' },
+        agent: { client: 'codex', role: '训练节点' },
+        spawn: true,
+      }),
+    });
+    expect(addNodeRes.status).toBe(201);
+    const { node } = (await addNodeRes.json()) as { node: { hcAddress: string } };
+    const addr = node.hcAddress;
+    expect(addr).toBeTruthy();
+
+    // 1. working -> done triggers node_completed notification with Mission name & Node ID
+    hc.setTerminalStatus(addr, { state: 'working', msg: 'Training epoch 1' });
+    await new Promise((r) => setTimeout(r, 40));
+    hc.setTerminalStatus(addr, { state: 'done', msg: 'Epoch 10 finished' });
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Immediate done -> idle must NOT fire a duplicate completion notification
+    hc.setTerminalStatus(addr, { state: 'idle', msg: null });
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(sent.length).toBe(1);
+    expect(sent[0].title).toContain('任务完成');
+    expect(sent[0].subtitle).toBe('ICSE 实验 / trainer');
+    expect(sent[0].body).toContain('Epoch 10 finished');
+    expect(sent[0].sound).toBe('Glass');
+
+    // 2. blocked & error transitions trigger respective notifications
+    hc.setTerminalStatus(addr, { state: 'blocked', msg: 'Approve rm command?' });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sent.length).toBe(2);
+    expect(sent[1].title).toContain('等待确认');
+    expect(sent[1].subtitle).toBe('ICSE 实验 / trainer');
+
+    hc.setTerminalStatus(addr, { state: 'error', msg: 'CUDA OOM' });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sent.length).toBe(3);
+    expect(sent[2].title).toContain('异常');
+
+    // 3. Updating config persists sound & disables nodeError
+    const putRes = await fetch(`${info.url}/api/ui/system/notifications`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sound: 'Ping', events: { nodeError: false } }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = (await putRes.json()) as {
+      supported: boolean;
+      provider: string;
+      config: { sound: string; events: { nodeError: boolean } };
+    };
+    expect(putBody.supported).toBe(true);
+    expect(putBody.provider).toBe('macos_osascript');
+    expect(putBody.config.sound).toBe('Ping');
+    expect(putBody.config.events.nodeError).toBe(false);
+
+    // 4. Test notification endpoint sends immediately using updated sound
+    const testRes = await fetch(`${info.url}/api/ui/system/notifications/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(testRes.status).toBe(200);
+    const testBody = (await testRes.json()) as { delivered: boolean };
+    expect(testBody.delivered).toBe(true);
+    expect(sent[sent.length - 1].title).toContain('测试通知');
+    expect(sent[sent.length - 1].sound).toBe('Ping');
+  });
 });

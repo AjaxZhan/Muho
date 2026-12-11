@@ -24,6 +24,7 @@ import {
   Download,
   Terminal,
   ExternalLink,
+  Bell,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -40,6 +41,8 @@ import {
   daemonApi,
   HcUpdateCheckResult,
   MuhoUpdateStatus,
+  NotificationConfig,
+  NotificationStatusResult,
   SystemInfoResult,
 } from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
@@ -54,6 +57,7 @@ export type SettingsSectionId =
   | 'skills'
   | 'archives'
   | 'appearance'
+  | 'notifications'
   | 'system';
 
 type SettingsGroup = '总控' | 'Dispatch' | 'Agent' | '通用';
@@ -117,6 +121,13 @@ const NAV_ITEMS: SettingsNavItem[] = [
     label: '外观',
     keywords: 'theme dark light appearance 主题 外观 明暗',
     icon: <Palette className="h-4 w-4" />,
+  },
+  {
+    id: 'notifications',
+    group: '通用',
+    label: '系统通知',
+    keywords: 'notification alert macos sound done complete blocked inbox 通知 提醒 声音 完成',
+    icon: <Bell className="h-4 w-4" />,
   },
   {
     id: 'system',
@@ -282,6 +293,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [checkingMuhoUpdate, setCheckingMuhoUpdate] = useState(false);
   const [deferredRestart, setDeferredRestart] = useState(false);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
+
+  // macOS System Notification state
+  const [notifStatus, setNotifStatus] = useState<NotificationStatusResult | null>(null);
+  const [loadingNotif, setLoadingNotif] = useState(false);
+  const [testingNotif, setTestingNotif] = useState(false);
 
   // Global AGENTS.md & SKILL.md
   const [globalAgentsMd, setGlobalAgentsMd] = useState('');
@@ -551,11 +567,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [section, daemonConnected, archiveQuery, archiveClientFilter]);
 
+  const loadNotifStatus = async () => {
+    if (!daemonConnected) return;
+    setLoadingNotif(true);
+    try {
+      const status = await daemonApi.getNotificationSettings();
+      setNotifStatus(status);
+    } catch {
+      // Ignore transient errors
+    } finally {
+      setLoadingNotif(false);
+    }
+  };
+
+  const handlePatchNotif = async (patch: {
+    enabled?: boolean;
+    sound?: string;
+    events?: Partial<NotificationConfig['events']>;
+  }) => {
+    if (!daemonConnected) return;
+    try {
+      const next = await daemonApi.updateNotificationSettings(patch);
+      setNotifStatus(next);
+    } catch (err) {
+      onNotify?.(
+        '保存通知配置失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    }
+  };
+
+  const handleSendTestNotif = async () => {
+    if (!daemonConnected || testingNotif) return;
+    setTestingNotif(true);
+    try {
+      const res = await daemonApi.sendTestNotification();
+      setNotifStatus(res.status);
+      if (res.delivered) {
+        onNotify?.('已发送 macOS 系统测试通知', '请查看屏幕右上角系统通知中心', 'success');
+      } else {
+        onNotify?.(
+          '未能发送系统通知',
+          res.error ?? res.skippedReason ?? '当前平台暂不支持',
+          'warning',
+        );
+      }
+    } catch (err) {
+      onNotify?.(
+        '发送测试通知失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setTestingNotif(false);
+    }
+  };
+
   useEffect(() => {
     if (section === 'system') {
       void loadSystemInfo();
       void loadHcUpdateCheck(false);
       void loadMuhoUpdateStatus();
+    } else if (section === 'notifications') {
+      void loadNotifStatus();
     }
   }, [section, daemonConnected]);
 
@@ -1791,6 +1866,216 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     );
                   })}
                 </div>
+              </>
+            )}
+
+            {/* GENERAL -> SYSTEM NOTIFICATIONS */}
+            {section === 'notifications' && (
+              <>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h1 className="text-[20px] font-semibold text-primary">系统通知</h1>
+                    <p className="mt-1 text-[13px] text-secondary">
+                      对接 macOS 原生通知中心，在任意 Mission 的节点完成任务、受阻等待确认或出现异常时即时提醒你。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!daemonConnected || testingNotif}
+                    onClick={() => void handleSendTestNotif()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>{testingNotif ? '发送中…' : '发送测试通知'}</span>
+                  </button>
+                </div>
+
+                {!daemonConnected ? (
+                  <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
+                    连接本地 Muho Daemon 后可配置并启用系统通知。
+                  </div>
+                ) : notifStatus ? (
+                  <div className="space-y-4">
+                    {/* Master switch + sound */}
+                    <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-[15px] font-semibold text-primary">
+                              启用系统通知
+                            </h2>
+                            <span className="rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
+                              {notifStatus.provider === 'macos_osascript'
+                                ? 'macOS Notification Center'
+                                : `${notifStatus.platform} (暂不支持)`}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[12.5px] text-muted">
+                            通知标题与副标题会自动标明所属 Mission 名称与 Node ID，无需切回窗口即可掌握进展。
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-[13px] font-medium text-primary cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={notifStatus.config.enabled}
+                            onChange={(e) => void handlePatchNotif({ enabled: e.target.checked })}
+                            className="h-4 w-4 rounded border-hairline"
+                          />
+                          <span>{notifStatus.config.enabled ? '已开启' : '已关闭'}</span>
+                        </label>
+                      </div>
+
+                      {!notifStatus.supported && (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300">
+                          当前宿主机平台为 {notifStatus.platform}，目前首期仅对接 macOS 系统通知。
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
+                        <div>
+                          <div className="text-[13px] font-medium text-primary">通知提示音</div>
+                          <div className="text-[12px] text-muted">
+                            选择 macOS 系统提示音或设为静音。
+                          </div>
+                        </div>
+                        <select
+                          value={notifStatus.config.sound}
+                          onChange={(e) => void handlePatchNotif({ sound: e.target.value })}
+                          className="h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary"
+                        >
+                          <option value="Glass">Glass（默认）</option>
+                          <option value="Ping">Ping</option>
+                          <option value="Pop">Pop</option>
+                          <option value="Hero">Hero</option>
+                          <option value="Submarine">Submarine</option>
+                          <option value="Basso">Basso</option>
+                          <option value="Funk">Funk</option>
+                          <option value="Purr">Purr</option>
+                          <option value="">静音（无提示音）</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Granular event toggles */}
+                    <div className="rounded-xl border border-hairline bg-surface divide-y divide-hairline">
+                      {(
+                        [
+                          {
+                            key: 'nodeCompleted',
+                            title: 'Mission 节点完成任务',
+                            desc: '当 Agent 节点从 working 变为 done / idle，或纯终端命令执行结束时提醒',
+                          },
+                          {
+                            key: 'nodeBlocked',
+                            title: 'Mission 节点受阻等待确认',
+                            desc: '当节点进入 blocked 状态（如权限确认、交互提问或登录验证）时提醒',
+                          },
+                          {
+                            key: 'nodeError',
+                            title: 'Mission 节点执行异常',
+                            desc: '当节点进入 error 状态时立即提醒以便及时排查',
+                          },
+                          {
+                            key: 'inboxCreated',
+                            title: 'Priority Inbox 人工介入请求',
+                            desc: '当节点调用 muho ask-human 或上报阻塞事件进入收件箱时提醒',
+                          },
+                          {
+                            key: 'operatorCompleted',
+                            title: '全局总控台回合完成',
+                            desc: '当总控台 Agent 从 working 变为 done / idle 时提醒',
+                          },
+                        ] as const
+                      ).map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-4 px-5 py-3.5 cursor-pointer hover:bg-elevated/30"
+                        >
+                          <div>
+                            <div className="text-[13.5px] font-medium text-primary">
+                              {item.title}
+                            </div>
+                            <div className="mt-0.5 text-[12px] text-muted">{item.desc}</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            disabled={!notifStatus.config.enabled}
+                            checked={notifStatus.config.events[item.key]}
+                            onChange={(e) =>
+                              void handlePatchNotif({
+                                events: { [item.key]: e.target.checked },
+                              })
+                            }
+                            className="h-4 w-4 shrink-0 rounded border-hairline"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Recent delivered notifications */}
+                    <div className="rounded-xl border border-hairline bg-surface p-5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-[13.5px] font-semibold text-primary">
+                          最近通知记录
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => void loadNotifStatus()}
+                          disabled={loadingNotif}
+                          className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${loadingNotif ? 'animate-spin' : ''}`} />
+                          <span>刷新</span>
+                        </button>
+                      </div>
+                      {notifStatus.recent.length === 0 ? (
+                        <div className="text-[12.5px] text-muted py-2">
+                          本次 Daemon 运行期间尚未触发系统通知。可点击右上角「发送测试通知」验证 macOS 通知权限。
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
+                          {notifStatus.recent.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-[12px]"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-primary">{entry.title}</span>
+                                  {entry.subtitle && (
+                                    <span className="font-mono-code text-[11px] text-secondary truncate">
+                                      {entry.subtitle}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-muted break-words">{entry.body}</div>
+                                {entry.error && (
+                                  <div className="text-rose-600 dark:text-rose-400">
+                                    发送失败: {entry.error}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="shrink-0 text-right font-mono-code text-[11px] text-muted">
+                                <div>{new Date(entry.ts).toLocaleTimeString()}</div>
+                                <div
+                                  className={
+                                    entry.delivered
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-500'
+                                  }
+                                >
+                                  {entry.delivered ? '已送达' : '失败'}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[12.5px] text-muted">正在加载通知配置…</div>
+                )}
               </>
             )}
 

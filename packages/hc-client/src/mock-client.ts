@@ -222,6 +222,13 @@ export class MockHcClient implements HcClient {
     if (t) t.screen = text;
   }
 
+  setTerminalStatus(terminal: string, status: HcTerminal['status']): void {
+    const t = this.terminals.get(terminal);
+    if (!t) return;
+    t.status = status;
+    this.emitTerminalEvent('status', t, { status });
+  }
+
   async terminalRead(terminal: string, lines?: number): Promise<string> {
     const t = await this.terminalGet(terminal);
     const raw = t.screen ?? '';
