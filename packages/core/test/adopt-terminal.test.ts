@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -465,6 +465,22 @@ describe('Adopt existing hc-core / Herdr terminals', () => {
       expect((await env.hc.terminalGet(codexLead.address)).labels['muho.mission']).toBeUndefined();
       expect((await env.hc.terminalGet(codexLead.address)).labels['herdr.space']).toBe('sp_muho');
       expect(existsSync(adoptBody.nodeEnvPaths.device_mgr)).toBe(false);
+
+      // Built-in muho skill includes progressive-disclosure pointer and references/adopt-herdr-tabs.md
+      const skillMdPath = join(env.muhoHome, 'skills', 'muho', 'SKILL.md');
+      const adoptRefPath = join(
+        env.muhoHome,
+        'skills',
+        'muho',
+        'references',
+        'adopt-herdr-tabs.md',
+      );
+      expect(existsSync(skillMdPath)).toBe(true);
+      expect(existsSync(adoptRefPath)).toBe(true);
+      expect(readFileSync(skillMdPath, 'utf8')).toContain('references/adopt-herdr-tabs.md');
+      expect(readFileSync(adoptRefPath, 'utf8')).toContain(
+        'muho node adopt -m <mission_id> --plan -',
+      );
     } finally {
       await env.cleanup();
     }

@@ -77,6 +77,70 @@ Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (
 5. **Dependencies (\`--depends-on KB-01,KB-02\`)**: Chain context-dependent tasks via \`depends_on\` so the dispatcher can reuse the same node & worktree; never create dependency cycles.
 6. **Acceptance (\`--acceptance-type dispatcher_quick|review_agent|ask_human\`, \`--acceptance-criteria\`)**: Match risk level and provide verifiable criteria (commands, artifact paths, or metrics).
 7. **Lifecycle (\`--lifecycle ephemeral|normal\`)**: Default one-off tasks to \`ephemeral\` (auto-archived after acceptance if no downstream reuse); use \`normal\` for persistent role nodes.
+
+## References
+- **Adopting Existing Herdr / \`hc\` Tabs (Operator Mode)**: When the user wants to bring already-running Herdr Space/Tab sessions (Agent tabs or plain terminals, e.g. from a Herdr sidebar screenshot) into a Muho Mission with a specified node topology without restarting them, read [\`references/adopt-herdr-tabs.md\`](references/adopt-herdr-tabs.md).
+`;
+
+export const GLOBAL_MUHO_ADOPT_REFERENCE_MD = `# Adopting Existing Herdr / \`hc\` Tabs (Zero-Restart)
+
+> **Scope**: Operator Mode only (no \`MUHO_NODE_TOKEN\`). Use this workflow when the user shares already-running Herdr Space/Tab sessions (e.g. a Herdr sidebar screenshot) and wants to attach them to a Muho Mission with a specified node topology **without quitting or restarting the live sessions**.
+
+## Step 1 · Discover Unmanaged Live Terminals
+List live terminals in the target Herdr Space (or filter by partial tab title/tag) to map screenshot titles to exact \`hc\` addresses, auto-detected Harness clients, and foreground working directories:
+
+\`\`\`sh
+muho hc ls --space <space_name> --unmanaged
+muho hc ls --space <space_name> --tag <title_or_tag_substring> --unmanaged
+\`\`\`
+
+- \`detectedClient\` automatically identifies running \`codex\` / \`claude\` / \`agy\` / \`pi\` / \`opencode\` / \`kimi\` sessions vs plain terminals (\`terminal\`, e.g. \`bun\` / \`uvicorn\` / \`zsh\`).
+- \`effectiveCwd\` uses the foreground process \`cwd\` (the actual repo path), not the outer login shell's initial directory.
+
+## Step 2 · Ensure Target Mission Exists
+\`\`\`sh
+muho mission ls
+# If needed:
+muho mission create <mission_id> --name "<Mission Name>" [--bg "<background>"]
+\`\`\`
+
+## Step 3 · Adopt with Zero Restart
+
+### Option A · Batch Topology Plan (Recommended for Multi-Tab Trees)
+Pass a JSON array via \`--plan -\`. Parents and children can appear in any order—the Daemon validates references, rejects cycles, and applies them in topological order atomically:
+
+\`\`\`sh
+muho node adopt -m <mission_id> --plan - --bootstrap <<'EOF'
+[
+  { "address": "t11y", "node_id": "lead", "role": "Coordinator", "node_role": "dispatcher" },
+  { "address": "t121", "node_id": "worker_a", "parent": "lead", "role": "Feature implementation" },
+  { "address": "t128", "node_id": "dev_server", "parent": "worker_a", "client": "none", "desc": "Bun dev server" }
+]
+EOF
+\`\`\`
+
+- \`client\` defaults to \`auto\` (uses \`detectedClient\`); pass \`"client": "none"\` to force Pure Terminal, or an explicit harness name (\`codex\`, \`claude\`, \`agy\`, \`pi\`, \`opencode\`, \`kimi\`).
+- Omit \`--bootstrap\` if you do not want to inject an immediate notice turn (for example when adopting the currently active conversation tab).
+
+### Option B · Single Tab
+\`\`\`sh
+muho node adopt <hc_address> [node_id] -m <mission_id> \\
+  [--parent <parent_id>] [--client auto|codex|claude|agy|pi|opencode|kimi|none] \\
+  [--role "<role>"] [--node-role normal|dispatcher|review] [--workspace <path>] [--bootstrap]
+\`\`\`
+
+### Option C · Batch by Herdr Space / Tag Filter (Same Parent)
+\`\`\`sh
+muho node adopt --space <space_name> [--tag <q1>] [--tag <q2>] -m <mission_id> [--parent <parent_id>] [--bootstrap]
+\`\`\`
+
+## Step 4 · Post-Adoption Behavior & Topology Edits
+- **Lossless & Non-Destructive**: Adoption only hot-applies \`muho.*\` + \`muho.ownership=adopted\` labels without touching Herdr \`herdr.space\` / \`herdr.tab\` / \`where\`. Removing an adopted node (\`muho node rm <id>\`) or deleting the Mission detaches cleanly while keeping original processes alive.
+- **Zero-Restart Node Identity Bridging**: Because adopted Agent shells started without \`MUHO_NODE_TOKEN\`, Daemon writes \`$MUHO_HOME/node-env/<mission>/<node>.env\` (\`0600\`). Passing \`--bootstrap\` sends a non-interrupting \`<muho_msg>\` telling each adopted Agent to call \`muho --as <mission>/<node> <cmd>\` (starting with \`muho --as <mission>/<node> context\`).
+- **Adjust Topology Later (Zero Restart)**:
+  \`\`\`sh
+  muho node edit <node_id> -m <mission_id> [--parent <new_parent|none>] [--role "<role>"] [--desc "<desc>"]
+  \`\`\`
 `;
 
 /** Previously shipped built-in hashes that are safe to auto-upgrade when unmodified by the user. */
@@ -90,6 +154,8 @@ const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
   '20ada34327ce1989649ecc5a3897bf97d06903f6a3c10b2b32369752b496e717',
   '09bae7ed51ece1d7d2def9454e2e8f6c9d78485bfcf7ffc1e1a6b071784380fd',
   'a16f0f58c4fb4b0bcffba044bb83c7feecfa42fd40e3b8f67883bde14967e136',
+  '2ab1cbb42587f1cbd64df4c4ce7351bf3e3fbbd1fbca305a2503b37721d2c7b9',
+  '577fe29044abb9cbc626673a36832d23e064a61afbf2beb1de2ec1b3331c949c',
 ]);
 
 export function sha256Hex(content: string | Uint8Array): string {
@@ -137,15 +203,16 @@ export class MissionStore {
     mkdirSync(join(this.muhoHome, 'archives'), { recursive: true });
     mkdirSync(join(this.muhoHome, '.trash'), { recursive: true });
     mkdirSync(join(this.muhoHome, 'bin'), { recursive: true });
-    mkdirSync(join(this.muhoHome, 'skills', 'muho'), { recursive: true });
+    mkdirSync(join(this.muhoHome, 'skills', 'muho', 'references'), { recursive: true });
 
     const syncMetaPath = join(this.muhoHome, '.builtin-sync.json');
-    let prevSync: { agentsSha256?: string; skillSha256?: string } = {};
+    let prevSync: { agentsSha256?: string; skillSha256?: string; adoptRefSha256?: string } = {};
     if (existsSync(syncMetaPath)) {
       try {
         prevSync = JSON.parse(readFileSync(syncMetaPath, 'utf8')) as {
           agentsSha256?: string;
           skillSha256?: string;
+          adoptRefSha256?: string;
         };
       } catch {
         prevSync = {};
@@ -191,6 +258,28 @@ export class MissionStore {
         metaDirty = true;
       } else if (currentHash === desiredSkillHash && prevSync.skillSha256 !== desiredSkillHash) {
         nextSync.skillSha256 = desiredSkillHash;
+        metaDirty = true;
+      }
+    }
+
+    const adoptRefPath = join(this.muhoHome, 'skills', 'muho', 'references', 'adopt-herdr-tabs.md');
+    const desiredAdoptRefHash = sha256Hex(GLOBAL_MUHO_ADOPT_REFERENCE_MD);
+    if (!existsSync(adoptRefPath)) {
+      writeAtomicFile(adoptRefPath, GLOBAL_MUHO_ADOPT_REFERENCE_MD);
+      nextSync.adoptRefSha256 = desiredAdoptRefHash;
+      metaDirty = true;
+    } else {
+      const currentHash = sha256Hex(readFileSync(adoptRefPath, 'utf8'));
+      const isUnmodifiedBuiltin = currentHash === prevSync.adoptRefSha256;
+      if (isUnmodifiedBuiltin && currentHash !== desiredAdoptRefHash) {
+        writeAtomicFile(adoptRefPath, GLOBAL_MUHO_ADOPT_REFERENCE_MD);
+        nextSync.adoptRefSha256 = desiredAdoptRefHash;
+        metaDirty = true;
+      } else if (
+        currentHash === desiredAdoptRefHash &&
+        prevSync.adoptRefSha256 !== desiredAdoptRefHash
+      ) {
+        nextSync.adoptRefSha256 = desiredAdoptRefHash;
         metaDirty = true;
       }
     }

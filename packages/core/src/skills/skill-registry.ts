@@ -26,7 +26,11 @@ import {
   SkillRegistryFileSchema,
 } from '@muho/shared';
 import { parse, stringify } from 'yaml';
-import { GLOBAL_MUHO_SKILL_MD, writeAtomicFile } from '../storage/mission-store.ts';
+import {
+  GLOBAL_MUHO_ADOPT_REFERENCE_MD,
+  GLOBAL_MUHO_SKILL_MD,
+  writeAtomicFile,
+} from '../storage/mission-store.ts';
 
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024; // 50 MiB safety cap per skill
 const SKIP_ENTRY_NAMES = new Set(['.git', '.DS_Store', '.muho-meta.json', 'node_modules']);
@@ -395,6 +399,10 @@ export class SkillRegistry {
     const muhoMdPath = join(muhoDir, 'SKILL.md');
     if (!existsSync(muhoMdPath)) {
       writeAtomicFile(muhoMdPath, GLOBAL_MUHO_SKILL_MD);
+    }
+    const adoptRefPath = join(muhoDir, 'references', 'adopt-herdr-tabs.md');
+    if (!existsSync(adoptRefPath)) {
+      writeAtomicFile(adoptRefPath, GLOBAL_MUHO_ADOPT_REFERENCE_MD);
     }
 
     const md = readFileSync(muhoMdPath, 'utf8');
