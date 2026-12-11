@@ -81,7 +81,8 @@ export interface DirectoryListingResult {
   path: string;
   parent: string | null;
   home: string | null;
-  dirs: Array<{ name: string; path: string }>;
+  dirs: Array<{ name: string; path: string; accessible?: boolean }>;
+  fallback_from?: string;
 }
 
 export interface DaemonHealthResult {

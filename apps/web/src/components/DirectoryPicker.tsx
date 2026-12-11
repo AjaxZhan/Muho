@@ -12,6 +12,9 @@ import {
   Loader2,
   Eye,
   EyeOff,
+  Lock,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import { daemonApi, DirectoryListingResult } from '../api/daemonClient';
 
@@ -66,6 +69,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [listing, setListing] = useState<DirectoryListingResult | null>(null);
   const [filterText, setFilterText] = useState('');
   const [showHidden, setShowHidden] = useState(false);
@@ -82,24 +86,46 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   const fetchSeqRef = useRef(0);
 
   const loadDirectory = useCallback(
-    async (targetPath?: string, hidden = showHidden) => {
-      if (!liveMode) return;
+    async (
+      targetPath?: string,
+      hidden = showHidden,
+      options?: { commitOnSuccess?: boolean },
+    ): Promise<DirectoryListingResult | null> => {
+      if (!liveMode) return null;
       const seq = ++fetchSeqRef.current;
       setLoading(true);
       setError(null);
       try {
         const res = await daemonApi.listDirs(machine || 'local', targetPath, hidden);
-        if (seq !== fetchSeqRef.current) return;
+        if (seq !== fetchSeqRef.current) return null;
         setListing(res);
         setFilterText('');
+        if (res.fallback_from && res.fallback_from !== res.path) {
+          setNotice(`路径 ${shortenPath(res.fallback_from)} 不存在，已定位至 ${shortenPath(res.path)}`);
+        } else {
+          setNotice(null);
+        }
+        if (options?.commitOnSuccess) {
+          onChange(res.path);
+        }
+        return res;
       } catch (err) {
-        if (seq !== fetchSeqRef.current) return;
-        setError(err instanceof Error ? err.message : '无法读取目录');
+        if (seq !== fetchSeqRef.current) return null;
+        const typedErr = err as Error & { kind?: string; status?: number };
+        const msg =
+          typedErr.kind === 'permission_denied' || typedErr.status === 403
+            ? typedErr.message || `无权限访问目录 ${targetPath ?? ''}`
+            : typedErr instanceof Error
+              ? typedErr.message
+              : '无法读取目录';
+        setError(msg);
+        setNotice(null);
+        return null;
       } finally {
         if (seq === fetchSeqRef.current) setLoading(false);
       }
     },
-    [liveMode, machine, showHidden]
+    [liveMode, machine, onChange, showHidden]
   );
 
   const updatePosition = useCallback(() => {
@@ -130,6 +156,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   useEffect(() => {
     setListing(null);
     setError(null);
+    setNotice(null);
   }, [machine]);
 
   useEffect(() => {
@@ -312,8 +339,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     e.preventDefault();
                     if (filteredDirs.length === 1) {
                       const next = filteredDirs[0];
-                      onChange(next.path);
-                      void loadDirectory(next.path);
+                      void loadDirectory(next.path, showHidden, { commitOnSuccess: true });
                     } else if (listing?.path) {
                       onChange(listing.path);
                       setOpen(false);
@@ -326,34 +352,97 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted shrink-0" />}
             </div>
 
+            {/* Inline Permission Error / Fallback Notice Banner */}
+            {error && listing && (
+              <div className="flex items-start gap-2 border-b border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span className="flex-1 break-all">{error}</span>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="shrink-0 text-rose-600/80 hover:text-rose-700 dark:text-rose-300 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {!error && notice && (
+              <div className="flex items-start gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-300">
+                <span className="flex-1 break-all">{notice}</span>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             {/* Subdirectory Drill-Down List */}
             <div className="max-h-[208px] min-h-[140px] overflow-y-auto p-1.5">
-              {error ? (
-                <div className="px-3 py-6 text-center text-[12.5px] text-rose-600 dark:text-rose-400">
-                  {error}
+              {error && !listing ? (
+                <div className="px-3 py-6 text-center space-y-2.5">
+                  <div className="inline-flex items-center gap-1.5 text-[12.5px] text-rose-600 dark:text-rose-400 break-all">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{error}</span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => void loadDirectory('~', showHidden)}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-canvas px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                    >
+                      <Home className="h-3.5 w-3.5" />
+                      <span>回到主目录 (~)</span>
+                    </button>
+                  </div>
                 </div>
               ) : filteredDirs.length === 0 && !loading ? (
                 <div className="px-3 py-6 text-center text-[12.5px] text-muted">
                   {filterText.trim() ? '无匹配子目录' : '当前目录下没有子文件夹'}
                 </div>
               ) : (
-                filteredDirs.map((dir) => (
-                  <button
-                    key={dir.path}
-                    type="button"
-                    onClick={() => {
-                      onChange(dir.path);
-                      void loadDirectory(dir.path);
-                    }}
-                    className="group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-primary hover:bg-elevated transition-colors cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Folder className="h-3.5 w-3.5 text-secondary shrink-0" />
-                      <span className="truncate font-mono-code">{dir.name}</span>
-                    </span>
-                    <ChevronRight className="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
-                  </button>
-                ))
+                filteredDirs.map((dir) => {
+                  const locked = dir.accessible === false;
+                  return (
+                    <button
+                      key={dir.path}
+                      type="button"
+                      onClick={() => {
+                        if (locked) {
+                          setNotice(null);
+                          setError(`无权限访问目录 "${dir.path}"`);
+                          return;
+                        }
+                        void loadDirectory(dir.path, showHidden, { commitOnSuccess: true });
+                      }}
+                      title={locked ? `无权限访问 ${dir.path}` : dir.path}
+                      className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors cursor-pointer ${
+                        locked
+                          ? 'text-muted hover:bg-rose-500/8'
+                          : 'text-primary hover:bg-elevated'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Folder
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            locked ? 'text-muted/70' : 'text-secondary'
+                          }`}
+                        />
+                        <span className="truncate font-mono-code">{dir.name}</span>
+                      </span>
+                      {locked ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-muted shrink-0">
+                          <Lock className="h-3 w-3" />
+                          <span>无权限</span>
+                        </span>
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                      )}
+                    </button>
+                  );
+                })
               )}
             </div>
 

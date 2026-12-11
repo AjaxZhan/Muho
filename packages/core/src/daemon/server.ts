@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
   existsSync,
+  constants as fsConstants,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -1555,20 +1557,71 @@ export class MuhoDaemon {
         const showHidden = c.req.query('hidden') === 'true';
 
         if (machine === 'local') {
-          let target = this.resolveLocalWorkspacePath(rawPath || homedir());
-          if (!existsSync(target) || !statSync(target).isDirectory()) {
+          const requestedTarget = this.resolveLocalWorkspacePath(rawPath || homedir());
+          let target = requestedTarget;
+          let fallbackFrom: string | null = null;
+
+          const checkLocalDirAccess = (dirPath: string): 'ok' | 'permission_denied' | 'not_dir' => {
+            try {
+              const st = statSync(dirPath);
+              if (!st.isDirectory()) return 'not_dir';
+              accessSync(dirPath, fsConstants.R_OK | fsConstants.X_OK);
+              return 'ok';
+            } catch (err) {
+              const code = (err as NodeJS.ErrnoException)?.code;
+              if (code === 'EACCES' || code === 'EPERM') return 'permission_denied';
+              return 'not_dir';
+            }
+          };
+
+          const initialStatus = checkLocalDirAccess(target);
+          if (initialStatus === 'permission_denied') {
+            return c.json(
+              {
+                error: {
+                  kind: 'permission_denied',
+                  message: `无权限访问目录 "${target}"`,
+                  path: target,
+                },
+              },
+              403,
+            );
+          }
+
+          if (initialStatus !== 'ok') {
             // Walk up to nearest existing parent directory, falling back to homedir
             let cursor = dirname(target);
-            while (cursor !== target && (!existsSync(cursor) || !statSync(cursor).isDirectory())) {
+            while (cursor !== target) {
+              const st = checkLocalDirAccess(cursor);
+              if (st === 'permission_denied') {
+                return c.json(
+                  {
+                    error: {
+                      kind: 'permission_denied',
+                      message: `无权限访问目录 "${requestedTarget}"（受限于 "${cursor}"）`,
+                      path: requestedTarget,
+                    },
+                  },
+                  403,
+                );
+              }
+              if (st === 'ok') break;
               target = cursor;
               cursor = dirname(cursor);
             }
-            target = existsSync(cursor) && statSync(cursor).isDirectory() ? cursor : homedir();
+            if (cursor === '/' && requestedTarget !== '/') {
+              target = homedir();
+            } else {
+              target = checkLocalDirAccess(cursor) === 'ok' ? cursor : homedir();
+            }
+            if (rawPath && target !== requestedTarget) {
+              fallbackFrom = requestedTarget;
+            }
           }
 
           try {
             const entries = readdirSync(target, { withFileTypes: true });
-            const dirs: Array<{ name: string; path: string }> = [];
+            const dirs: Array<{ name: string; path: string; accessible: boolean }> = [];
             for (const entry of entries) {
               if (!showHidden && entry.name.startsWith('.')) continue;
               const fullPath = join(target, entry.name);
@@ -1581,7 +1634,13 @@ export class MuhoDaemon {
                 }
               }
               if (isDir) {
-                dirs.push({ name: entry.name, path: fullPath });
+                let accessible = true;
+                try {
+                  accessSync(fullPath, fsConstants.R_OK | fsConstants.X_OK);
+                } catch {
+                  accessible = false;
+                }
+                dirs.push({ name: entry.name, path: fullPath, accessible });
               }
             }
             dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
@@ -1592,8 +1651,22 @@ export class MuhoDaemon {
               parent: parentDir !== target ? parentDir : null,
               home: homedir(),
               dirs,
+              ...(fallbackFrom ? { fallback_from: fallbackFrom } : {}),
             });
           } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'EACCES' || code === 'EPERM') {
+              return c.json(
+                {
+                  error: {
+                    kind: 'permission_denied',
+                    message: `无权限访问目录 "${target}"`,
+                    path: target,
+                  },
+                },
+                403,
+              );
+            }
             return c.json(
               {
                 error: {
@@ -1614,18 +1687,46 @@ export class MuhoDaemon {
             't="$1"; h="$2"',
             'case "$t" in "~") t="$HOME";; "~/"*) t="$HOME/$(printf %s "$t" | cut -c3-)";; esac',
             'orig="$t"',
-            'while [ -n "$t" ] && [ "$t" != "/" ] && [ ! -d "$t" ]; do t=$(dirname "$t"); done',
-            'if [ "$t" = "/" ] && [ "$orig" != "/" ]; then t="$HOME"; fi',
-            'if [ ! -d "$t" ]; then t="$HOME"; fi',
-            'cd "$t" 2>/dev/null || cd "$HOME"',
+            'fallback=""',
+            'if [ -d "$orig" ]; then',
+            '  if ! cd "$orig" 2>/dev/null || [ ! -r . ]; then',
+            '    echo "---ERR---"',
+            '    echo "permission_denied"',
+            '    printf "%s\\n" "$orig"',
+            '    exit 0',
+            '  fi',
+            'else',
+            '  cur="$orig"',
+            '  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ ! -d "$cur" ]; do cur=$(dirname "$cur"); done',
+            '  if [ -d "$cur" ] && { [ ! -x "$cur" ] || [ ! -r "$cur" ]; }; then',
+            '    echo "---ERR---"',
+            '    echo "permission_denied"',
+            '    printf "%s\\n" "$orig"',
+            '    printf "%s\\n" "$cur"',
+            '    exit 0',
+            '  fi',
+            '  if [ "$cur" = "/" ] && [ "$orig" != "/" ]; then cur="$HOME"; fi',
+            '  if [ ! -d "$cur" ]; then cur="$HOME"; fi',
+            '  if ! cd "$cur" 2>/dev/null || [ ! -r . ]; then',
+            '    echo "---ERR---"',
+            '    echo "permission_denied"',
+            '    printf "%s\\n" "$cur"',
+            '    exit 0',
+            '  fi',
+            '  fallback="$orig"',
+            'fi',
             'pwd -P',
             'echo "---HOME---"',
             'printf "%s\\n" "$HOME"',
+            'if [ -n "$fallback" ]; then echo "---FALLBACK---"; printf "%s\\n" "$fallback"; fi',
             'echo "---DIRS---"',
             'for d in * .*; do',
             '  [ "$d" = "." ] || [ "$d" = ".." ] && continue',
             '  [ "$h" != "1" ] && case "$d" in .*) continue;; esac',
-            '  [ -d "$d" ] && printf "%s\\n" "$d"',
+            '  if [ -d "$d" ]; then',
+            '    if [ -r "$d" ] && [ -x "$d" ]; then acc=1; else acc=0; fi',
+            '    printf "%s\\t%s\\n" "$acc" "$d"',
+            '  fi',
             'done',
           ].join('\n');
           const execRes = await this.hc.machineExec({
@@ -1639,7 +1740,12 @@ export class MuhoDaemon {
           const decodedStderr = execRes.stderr
             ? Buffer.from(execRes.stderr, 'base64').toString('utf8').trim()
             : '';
-          if (execRes.timed_out || (execRes.code !== 0 && !decodedStdout.includes('---DIRS---'))) {
+          if (
+            execRes.timed_out ||
+            (execRes.code !== 0 &&
+              !decodedStdout.includes('---DIRS---') &&
+              !decodedStdout.includes('---ERR---'))
+          ) {
             return c.json(
               {
                 error: {
@@ -1654,18 +1760,52 @@ export class MuhoDaemon {
             );
           }
           const lines = decodedStdout.split(/\r?\n/);
+          const errIdx = lines.indexOf('---ERR---');
+          if (errIdx !== -1) {
+            const errKind = (lines[errIdx + 1] ?? '').trim() || 'permission_denied';
+            const deniedPath = (lines[errIdx + 2] ?? requested).trim();
+            const blockedParent = (lines[errIdx + 3] ?? '').trim();
+            const msg =
+              blockedParent && blockedParent !== deniedPath
+                ? `无权限访问远端目录 "${deniedPath}"（受限于 "${blockedParent}"）`
+                : `无权限访问远端目录 "${deniedPath}"`;
+            return c.json(
+              {
+                error: {
+                  kind: errKind,
+                  message: msg,
+                  path: deniedPath,
+                },
+              },
+              403,
+            );
+          }
           const homeIdx = lines.indexOf('---HOME---');
+          const fallbackIdx = lines.indexOf('---FALLBACK---');
           const dirsIdx = lines.indexOf('---DIRS---');
           const resolvedPath = (lines[0] ?? '').trim() || '/';
           const remoteHome =
             homeIdx !== -1 && lines[homeIdx + 1] ? lines[homeIdx + 1].trim() : null;
+          const fallbackFrom =
+            fallbackIdx !== -1 && lines[fallbackIdx + 1] ? lines[fallbackIdx + 1].trim() : null;
           const rawDirNames =
             dirsIdx !== -1 ? lines.slice(dirsIdx + 1).filter((l) => l.length > 0) : [];
           const dirs = rawDirNames
-            .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-            .map((name) => ({
+            .map((line) => {
+              const tabIdx = line.indexOf('\t');
+              if (tabIdx !== -1) {
+                const accFlag = line.slice(0, tabIdx);
+                const name = line.slice(tabIdx + 1);
+                return { name, accessible: accFlag !== '0' };
+              }
+              return { name: line, accessible: true };
+            })
+            .filter((entry) => entry.name.length > 0)
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+            .map(({ name, accessible }) => ({
               name,
               path: resolvedPath === '/' ? `/${name}` : `${resolvedPath}/${name}`,
+              accessible,
             }));
           const parentDir =
             resolvedPath === '/'
@@ -1677,6 +1817,9 @@ export class MuhoDaemon {
             parent: parentDir !== resolvedPath ? parentDir : null,
             home: remoteHome,
             dirs,
+            ...(rawPath && fallbackFrom && fallbackFrom !== resolvedPath
+              ? { fallback_from: fallbackFrom }
+              : {}),
           });
         } catch (err) {
           return c.json(

@@ -672,13 +672,27 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         };
       }
       if (params.argv?.[3] === 'muho-dirs') {
+        const requestedPath = params.argv[4] ?? '~';
+        if (requestedPath === '/home/abc') {
+          const deniedOut = ['---ERR---', 'permission_denied', '/home/abc', ''].join('\n');
+          return {
+            code: 0,
+            signal: null,
+            stdout: Buffer.from(deniedOut, 'utf8').toString('base64'),
+            stderr: '',
+            truncated: false,
+            timed_out: false,
+            ms: 2,
+          };
+        }
         const dirOutput = [
           '/data/home/zexunzhan',
           '---HOME---',
           '/data/home/zexunzhan',
           '---DIRS---',
-          'workspace',
-          'models',
+          '1\tworkspace',
+          '1\tmodels',
+          '0\tsecret',
           '',
         ].join('\n');
         return {
@@ -751,11 +765,27 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         machine: string;
         path: string;
         home: string | null;
-        dirs: Array<{ name: string; path: string }>;
+        dirs: Array<{ name: string; path: string; accessible: boolean }>;
       };
       expect(dirsJson.path).toBe('/data/home/zexunzhan');
       expect(dirsJson.home).toBe('/data/home/zexunzhan');
-      expect(dirsJson.dirs.map((d) => d.name)).toEqual(['models', 'workspace']);
+      expect(dirsJson.dirs.map((d) => ({ name: d.name, accessible: d.accessible }))).toEqual([
+        { name: 'models', accessible: true },
+        { name: 'secret', accessible: false },
+        { name: 'workspace', accessible: true },
+      ]);
+
+      // Remote /api/ui/fs/dirs returns 403 permission_denied instead of silently jumping to $HOME
+      const deniedDirRes = await fetch(
+        `${info.url}/api/ui/fs/dirs?machine=gpu-box&path=${encodeURIComponent('/home/abc')}`,
+        { headers: authHeaders },
+      );
+      expect(deniedDirRes.status).toBe(403);
+      const deniedDirJson = (await deniedDirRes.json()) as {
+        error: { kind: string; message: string; path?: string };
+      };
+      expect(deniedDirJson.error.kind).toBe('permission_denied');
+      expect(deniedDirJson.error.path).toBe('/home/abc');
 
       // Reconnect offline machine
       const connRes = await fetch(`${info.url}/api/ui/machines/offline-box/connect`, {
