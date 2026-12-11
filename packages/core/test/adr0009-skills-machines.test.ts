@@ -671,6 +671,26 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
           ms: 5,
         };
       }
+      if (params.argv?.[3] === 'muho-dirs') {
+        const dirOutput = [
+          '/data/home/zexunzhan',
+          '---HOME---',
+          '/data/home/zexunzhan',
+          '---DIRS---',
+          'workspace',
+          'models',
+          '',
+        ].join('\n');
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from(dirOutput, 'utf8').toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 3,
+        };
+      }
       return {
         code: 0,
         signal: null,
@@ -721,6 +741,21 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
       };
       expect(telJson.telemetry.online).toBe(true);
       expect(telJson.telemetry.gpus[0]?.name).toBe('NVIDIA H100 80GB HBM3');
+
+      // Remote /api/ui/fs/dirs decodes base64 stdout from hc machine.exec
+      const dirsRes = await fetch(`${info.url}/api/ui/fs/dirs?machine=gpu-box&path=~`, {
+        headers: authHeaders,
+      });
+      expect(dirsRes.status).toBe(200);
+      const dirsJson = (await dirsRes.json()) as {
+        machine: string;
+        path: string;
+        home: string | null;
+        dirs: Array<{ name: string; path: string }>;
+      };
+      expect(dirsJson.path).toBe('/data/home/zexunzhan');
+      expect(dirsJson.home).toBe('/data/home/zexunzhan');
+      expect(dirsJson.dirs.map((d) => d.name)).toEqual(['models', 'workspace']);
 
       // Reconnect offline machine
       const connRes = await fetch(`${info.url}/api/ui/machines/offline-box/connect`, {

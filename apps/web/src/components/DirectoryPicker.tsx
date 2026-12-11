@@ -128,6 +128,11 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   }, [open, updatePosition]);
 
   useEffect(() => {
+    setListing(null);
+    setError(null);
+  }, [machine]);
+
+  useEffect(() => {
     if (!open) return;
     void loadDirectory(value || undefined, showHidden);
     const raf = requestAnimationFrame(() => filterInputRef.current?.focus());

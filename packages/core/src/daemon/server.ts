@@ -1613,6 +1613,9 @@ export class MuhoDaemon {
           const script = [
             't="$1"; h="$2"',
             'case "$t" in "~") t="$HOME";; "~/"*) t="$HOME/$(printf %s "$t" | cut -c3-)";; esac',
+            'orig="$t"',
+            'while [ -n "$t" ] && [ "$t" != "/" ] && [ ! -d "$t" ]; do t=$(dirname "$t"); done',
+            'if [ "$t" = "/" ] && [ "$orig" != "/" ]; then t="$HOME"; fi',
             'if [ ! -d "$t" ]; then t="$HOME"; fi',
             'cd "$t" 2>/dev/null || cd "$HOME"',
             'pwd -P',
@@ -1628,9 +1631,29 @@ export class MuhoDaemon {
           const execRes = await this.hc.machineExec({
             on: machine,
             argv: ['sh', '-c', script, 'muho-dirs', requested, hiddenFlag],
-            timeout: 6,
+            timeout: 10,
           });
-          const lines = (execRes.stdout ?? '').split(/\r?\n/);
+          const decodedStdout = execRes.stdout
+            ? Buffer.from(execRes.stdout, 'base64').toString('utf8')
+            : '';
+          const decodedStderr = execRes.stderr
+            ? Buffer.from(execRes.stderr, 'base64').toString('utf8').trim()
+            : '';
+          if (execRes.timed_out || (execRes.code !== 0 && !decodedStdout.includes('---DIRS---'))) {
+            return c.json(
+              {
+                error: {
+                  kind: execRes.timed_out ? 'timeout' : 'io',
+                  message: execRes.timed_out
+                    ? `Timed out listing directories on "${machine}"`
+                    : decodedStderr ||
+                      `Failed to list directories on "${machine}" (exit ${String(execRes.code)})`,
+                },
+              },
+              execRes.timed_out ? 504 : 503,
+            );
+          }
+          const lines = decodedStdout.split(/\r?\n/);
           const homeIdx = lines.indexOf('---HOME---');
           const dirsIdx = lines.indexOf('---DIRS---');
           const resolvedPath = (lines[0] ?? '').trim() || '/';
