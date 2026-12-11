@@ -867,6 +867,15 @@ export const daemonApi = {
     return daemonFetch<DirectoryListingResult>(`/api/ui/fs/dirs?${qs.toString()}`);
   },
 
+  async fetchFsImageBlob(path: string, machine = 'local'): Promise<Blob | null> {
+    const qs = new URLSearchParams({ machine: machine || 'local', path });
+    const res = await fetch(`/api/ui/fs/image?${qs.toString()}`, {
+      credentials: 'include',
+    });
+    if (!res.ok) return null;
+    return res.blob();
+  },
+
   async listMissions(existing: Mission[] = []): Promise<Mission[]> {
     const existingMap = new Map(existing.map((m) => [m.id, m]));
     const data = await daemonFetch<{ missions: RawDaemonSnapshot[] }>('/api/ui/missions');

@@ -138,6 +138,60 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+const MAX_FS_IMAGE_BYTES = 16 * 1024 * 1024;
+
+function normalizeDisplayCell(raw: unknown): [number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 2) return undefined;
+  const width = Math.round(Number(raw[0]));
+  const height = Math.round(Number(raw[1]));
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return undefined;
+  }
+  return [Math.max(2, Math.min(256, width)), Math.max(2, Math.min(256, height))];
+}
+
+function parseDisplayCellQuery(url: URL): [number, number] | undefined {
+  const rawW = url.searchParams.get('cellW');
+  const rawH = url.searchParams.get('cellH');
+  if (!rawW || !rawH) return undefined;
+  return normalizeDisplayCell([Number(rawW), Number(rawH)]);
+}
+
+function detectImageMime(bytes: Uint8Array): string | null {
+  if (bytes.length < 12) return null;
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
 function computeTreeDepth(nodes: NodeConfig[], parentId: string | null): number {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   let depth = 1;
@@ -2012,6 +2066,128 @@ export class MuhoDaemon {
         }
       });
 
+      app.get(`${prefix}/fs/image`, async (c) => {
+        const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
+        const rawPath = (c.req.query('path') ?? '').trim();
+        if (!rawPath) {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: 'Missing required `path` query parameter' } },
+            400,
+          );
+        }
+        if (machine === 'local') {
+          if (!isAbsolute(rawPath)) {
+            return c.json(
+              { error: { kind: 'invalid_argument', message: 'Image path must be absolute' } },
+              400,
+            );
+          }
+          try {
+            const st = statSync(rawPath);
+            if (!st.isFile()) {
+              return c.json(
+                { error: { kind: 'not_found', message: 'Target path is not a regular file' } },
+                404,
+              );
+            }
+            if (st.size > MAX_FS_IMAGE_BYTES) {
+              return c.json(
+                { error: { kind: 'payload_too_large', message: 'Image exceeds 16 MiB limit' } },
+                413,
+              );
+            }
+            const bytes = readFileSync(rawPath);
+            const mime = detectImageMime(bytes);
+            if (!mime) {
+              return c.json(
+                { error: { kind: 'unsupported_media_type', message: 'File is not a supported image format' } },
+                415,
+              );
+            }
+            return new Response(bytes, {
+              status: 200,
+              headers: {
+                'Content-Type': mime,
+                'Cache-Control': 'private, max-age=60',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            const status = code === 'ENOENT' ? 404 : code === 'EACCES' || code === 'EPERM' ? 403 : 500;
+            return c.json(
+              {
+                error: {
+                  kind: status === 404 ? 'not_found' : status === 403 ? 'permission_denied' : 'io',
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              },
+              status,
+            );
+          }
+        }
+
+        if (!rawPath.startsWith('/')) {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: 'Remote image path must be absolute' } },
+            400,
+          );
+        }
+        try {
+          const execRes = await this.hc.exec({
+            on: machine,
+            argv: ['cat', rawPath],
+            timeout: 10,
+          });
+          if (execRes.code !== 0) {
+            const stderr = Buffer.from(execRes.stderr ?? '', 'base64').toString('utf8').trim();
+            const status = /permission denied/i.test(stderr) ? 403 : 404;
+            return c.json(
+              {
+                error: {
+                  kind: status === 403 ? 'permission_denied' : 'not_found',
+                  message: stderr || `Failed to read remote image "${rawPath}"`,
+                },
+              },
+              status,
+            );
+          }
+          if (execRes.truncated) {
+            return c.json(
+              { error: { kind: 'payload_too_large', message: 'Remote image exceeds transfer limit' } },
+              413,
+            );
+          }
+          const bytes = Buffer.from(execRes.stdout ?? '', 'base64');
+          if (bytes.length > MAX_FS_IMAGE_BYTES) {
+            return c.json(
+              { error: { kind: 'payload_too_large', message: 'Remote image exceeds 16 MiB limit' } },
+              413,
+            );
+          }
+          const mime = detectImageMime(bytes);
+          if (!mime) {
+            return c.json(
+              { error: { kind: 'unsupported_media_type', message: 'Remote file is not a supported image format' } },
+              415,
+            );
+          }
+          return new Response(bytes, {
+            status: 200,
+            headers: {
+              'Content-Type': mime,
+              'Cache-Control': 'private, max-age=60',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+        } catch (err) {
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            502,
+          );
+        }
+      });
+
       app.get(`${prefix}/missions`, async (c) => {
         const rows = this.store.listMissions();
         const liveTerms = await this.hc.terminalList({ all: true }).catch(() => []);
@@ -2914,6 +3090,7 @@ export class MuhoDaemon {
       // Sync active UI terminal palette so hc-core answers OSC 10/11 color queries consistently
       app.put(`${prefix}/display`, async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as HcDisplayFacts;
+        const nextCell = normalizeDisplayCell(body.cell);
         const next: HcDisplayFacts = {
           fg:
             typeof body.fg === 'string' && body.fg.trim()
@@ -2927,6 +3104,9 @@ export class MuhoDaemon {
             typeof body.cursor === 'string' && body.cursor.trim()
               ? body.cursor.trim()
               : this.activeDisplayFacts.cursor,
+          ...(nextCell || this.activeDisplayFacts.cell
+            ? { cell: nextCell ?? this.activeDisplayFacts.cell }
+            : {}),
         };
         this.activeDisplayFacts = next;
         for (const ws of this.terminalControllers.values()) {
@@ -7150,15 +7330,19 @@ export class MuhoDaemon {
             const fg = url.searchParams.get('fg')?.trim() || undefined;
             const bg = url.searchParams.get('bg')?.trim() || undefined;
             const cursor = url.searchParams.get('cursor')?.trim() || undefined;
+            const cell = parseDisplayCellQuery(url);
             const display: HcDisplayFacts =
-              fg || bg || cursor
+              fg || bg || cursor || cell
                 ? {
                     fg: fg ?? this.activeDisplayFacts.fg,
                     bg: bg ?? this.activeDisplayFacts.bg,
                     cursor: cursor ?? this.activeDisplayFacts.cursor,
+                    ...(cell || this.activeDisplayFacts.cell
+                      ? { cell: cell ?? this.activeDisplayFacts.cell }
+                      : {}),
                   }
                 : { ...this.activeDisplayFacts };
-            if (fg || bg || cursor) {
+            if (fg || bg || cursor || cell) {
               this.activeDisplayFacts = display;
             }
             const upgraded = server.upgrade(req, {
@@ -7186,15 +7370,19 @@ export class MuhoDaemon {
             const fg = url.searchParams.get('fg')?.trim() || undefined;
             const bg = url.searchParams.get('bg')?.trim() || undefined;
             const cursor = url.searchParams.get('cursor')?.trim() || undefined;
+            const cell = parseDisplayCellQuery(url);
             const display: HcDisplayFacts =
-              fg || bg || cursor
+              fg || bg || cursor || cell
                 ? {
                     fg: fg ?? this.activeDisplayFacts.fg,
                     bg: bg ?? this.activeDisplayFacts.bg,
                     cursor: cursor ?? this.activeDisplayFacts.cursor,
+                    ...(cell || this.activeDisplayFacts.cell
+                      ? { cell: cell ?? this.activeDisplayFacts.cell }
+                      : {}),
                   }
                 : { ...this.activeDisplayFacts };
-            if (fg || bg || cursor) {
+            if (fg || bg || cursor || cell) {
               this.activeDisplayFacts = display;
             }
             const upgraded = server.upgrade(req, {
@@ -7414,6 +7602,7 @@ export class MuhoDaemon {
           fg?: string;
           bg?: string;
           cursor?: string;
+          cell?: [number, number];
         };
 
         if (cmd.type === 'takeover') {
@@ -7498,6 +7687,7 @@ export class MuhoDaemon {
         }
 
         if (cmd.type === 'facts') {
+          const nextCell = normalizeDisplayCell(cmd.cell);
           const nextDisplay: HcDisplayFacts = {
             fg:
               typeof cmd.fg === 'string' && cmd.fg.trim()
@@ -7511,6 +7701,9 @@ export class MuhoDaemon {
               typeof cmd.cursor === 'string' && cmd.cursor.trim()
                 ? cmd.cursor.trim()
                 : this.activeDisplayFacts.cursor,
+            ...(nextCell || this.activeDisplayFacts.cell
+              ? { cell: nextCell ?? this.activeDisplayFacts.cell }
+              : {}),
           };
           ws.data.display = nextDisplay;
           this.activeDisplayFacts = nextDisplay;

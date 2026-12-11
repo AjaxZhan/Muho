@@ -286,3 +286,32 @@
   padding: 0 2px;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
 }
+
+/* Kitty Graphics Protocol overlay layer for inline thumbnails (e.g. Codex pasted images) */
+.herdr-xterm-host .xterm-screen {
+  position: relative;
+}
+
+.herdr-xterm-host .muho-kitty-gfx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+
+.herdr-xterm-host .muho-kitty-gfx-item {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.herdr-xterm-host .muho-kitty-gfx-item img {
+  position: absolute;
+  display: block;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

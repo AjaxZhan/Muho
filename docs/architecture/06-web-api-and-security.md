@@ -17,7 +17,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | 端点 | 用途 |
 | :--- | :--- |
 | `GET / POST /api/auth/bootstrap?code=<code>` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie |
-| `GET /api/ui/health`, `POST /api/ui/clipboard`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Operator 剪贴板写入兜底（支撑远端 OSC 52 复制）、Herdr Space 发现、现有活跃 `hc` 终端列表与本机/远端工作目录层级浏览 |
+| `GET /api/ui/health`, `POST /api/ui/clipboard`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/fs/image?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Operator 剪贴板写入兜底（支撑远端 OSC 52 复制）、Herdr Space 发现、现有活跃 `hc` 终端列表、本机/远端工作目录层级浏览与 Kitty Graphics Protocol (`t=f`) 图片代理读取（仅允许 PNG/JPEG/GIF/WEBP 且限 16 MiB） |
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）与安全删除（含 `kill_terminals/archive_sessions/purge_files`） |
 | `GET / POST / PUT / DELETE /api/ui/models`, `GET / PUT /api/ui/dispatch/defaults` & `GET /api/agent/models` | 全局 `$MUHO_HOME/models.yaml` 模型目录与 Dispatcher 默认配置（默认 Harness / `model` / `effort`） |
 | `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、内置 Muho Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |

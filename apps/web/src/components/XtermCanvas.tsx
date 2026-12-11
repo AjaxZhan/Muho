@@ -7,6 +7,10 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { BookMarked, Check, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
 import {
+  KittyApcStreamSplitter,
+  KittyGraphicsController,
+} from '../utils/kittyGraphics';
+import {
   GlossaryTriggerModifier,
   MuhoNode,
   TerminalLine,
@@ -305,6 +309,32 @@ export function getXtermDisplayFacts(theme: ThemeId): {
   };
 }
 
+function measureXtermCellCssSize(term: Terminal): { width: number; height: number } {
+  const screen = term.element?.querySelector('.xterm-screen') as HTMLElement | null;
+  if (screen && term.cols > 0 && term.rows > 0) {
+    const rect = screen.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return {
+        width: rect.width / term.cols,
+        height: rect.height / term.rows,
+      };
+    }
+  }
+  const fontSize = typeof term.options.fontSize === 'number' ? term.options.fontSize : 13.5;
+  const lineHeight = typeof term.options.lineHeight === 'number' ? term.options.lineHeight : 1.45;
+  return {
+    width: fontSize * 0.6,
+    height: fontSize * lineHeight,
+  };
+}
+
+function measureXtermCellDeviceSize(term: Terminal): [number, number] | undefined {
+  const css = measureXtermCellCssSize(term);
+  if (css.width <= 0 || css.height <= 0) return undefined;
+  const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  return [Math.max(2, Math.round(css.width * dpr)), Math.max(2, Math.round(css.height * dpr))];
+}
+
 // ANSI helpers
 const RST = '\x1b[0m';
 const BOLD = '\x1b[1m';
@@ -524,11 +554,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const kittyGfxRef = useRef<KittyGraphicsController | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [activeSelectionText, setActiveSelectionText] = useState<string>('');
   const [capturedToast, setCapturedToast] = useState<string | null>(null);
   const capturedToastTimerRef = useRef<number | null>(null);
   const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+  const lastSentCellRef = useRef<[number, number] | null>(null);
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
   const serverObserveRef = useRef<boolean>(false);
   const kittyStateRef = useRef<{ depth: number; flags: number }>({ depth: 0, flags: 0 });
@@ -555,6 +587,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
     nodeId: node.id,
+    machine: node.hc.machine || 'local',
     workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
     glossaryEnabled,
@@ -574,6 +607,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
     nodeId: node.id,
+    machine: node.hc.machine || 'local',
     workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
     glossaryEnabled,
@@ -716,6 +750,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       ws.send(UTF8_ENCODER.encode(seq));
     };
+
+    // Kitty Graphics Protocol controller (inline thumbnails, e.g. Codex pasted images)
+    const kittyGfx = new KittyGraphicsController({
+      term,
+      sendResponse: (seq) => {
+        const ws = wsRef.current;
+        if (!ws || ws.readyState !== WebSocket.OPEN || serverObserveRef.current) return;
+        ws.send(UTF8_ENCODER.encode(seq));
+      },
+      loadFile: (filePath) => daemonApi.fetchFsImageBlob(filePath, latestRef.current.machine),
+      getCellMetrics: () => measureXtermCellCssSize(term),
+      getDefaultBg: () => getXtermDisplayFacts(latestRef.current.theme).bg,
+    });
+    kittyGfxRef.current = kittyGfx;
 
     let imeComposing = false;
     const clearHelperTextarea = () => {
@@ -944,6 +992,22 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
         }
+        const cell = measureXtermCellDeviceSize(term);
+        if (
+          cell &&
+          latestRef.current.liveMode &&
+          !serverObserveRef.current &&
+          ws &&
+          ws.readyState === WebSocket.OPEN &&
+          (!lastSentCellRef.current ||
+            lastSentCellRef.current[0] !== cell[0] ||
+            lastSentCellRef.current[1] !== cell[1])
+        ) {
+          lastSentCellRef.current = cell;
+          const facts = getXtermDisplayFacts(latestRef.current.theme);
+          ws.send(JSON.stringify({ type: 'facts', ...facts, cell }));
+        }
+        kittyGfx.scheduleRender();
       } catch {
         // ignore if disposed
       }
@@ -1247,6 +1311,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       term.textarea?.removeEventListener('beforeinput', onTextareaBeforeInput);
       term.textarea?.removeEventListener('input', onTextareaInput);
       dataDisposable.dispose();
+      kittyGfx.dispose();
+      kittyGfxRef.current = null;
       webgl?.dispose();
       term.dispose();
       termRef.current = null;
@@ -1296,10 +1362,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     if (term) {
       term.options.theme = XTERM_THEMES[theme];
     }
+    kittyGfxRef.current?.scheduleRender();
     const ws = wsRef.current;
     if (latestRef.current.liveMode && !serverObserveRef.current && ws && ws.readyState === WebSocket.OPEN) {
       const facts = getXtermDisplayFacts(theme);
-      ws.send(JSON.stringify({ type: 'facts', ...facts }));
+      const cell = term ? measureXtermCellDeviceSize(term) : undefined;
+      if (cell) lastSentCellRef.current = cell;
+      ws.send(JSON.stringify({ type: 'facts', ...facts, ...(cell ? { cell } : {}) }));
     }
   }, [theme]);
 
@@ -1332,10 +1401,14 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     lastSentSizeRef.current = { cols, rows };
     const sep = liveWsUrl.includes('?') ? '&' : '?';
     const facts = getXtermDisplayFacts(latestRef.current.theme);
+    const cell = measureXtermCellDeviceSize(term);
+    lastSentCellRef.current = cell ?? null;
+    const cellQuery = cell ? `&cellW=${cell[0]}&cellH=${cell[1]}` : '';
     // Attach directly in interactive mode; daemon automatically falls back to observe=true if another tab holds control
-    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}`;
+    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
 
     term.reset();
+    kittyGfxRef.current?.reset();
     kittyStateRef.current = { depth: 0, flags: 0 };
     latestRef.current.onWsStatusChange?.('connecting');
 
@@ -1343,6 +1416,15 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
     serverObserveRef.current = false;
+    const kittySplitter = new KittyApcStreamSplitter();
+    let prefixFlushTimer: number | null = null;
+
+    const clearPrefixFlushTimer = () => {
+      if (prefixFlushTimer !== null) {
+        window.clearTimeout(prefixFlushTimer);
+        prefixFlushTimer = null;
+      }
+    };
 
     ws.onopen = () => {
       latestRef.current.onWsStatusChange?.('connected');
@@ -1350,7 +1432,30 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data));
+        clearPrefixFlushTimer();
+        const segments = kittySplitter.push(new Uint8Array(ev.data));
+        const kittyGfx = kittyGfxRef.current;
+        for (const seg of segments) {
+          if (seg.type === 'data') {
+            term.write(seg.bytes);
+          } else if (kittyGfx) {
+            // Answer `a=q` capability queries immediately so hc's image answer window never expires;
+            // synchronize all placements/deletes with xterm's write queue so cursor/buffer positions match.
+            if (!kittyGfx.handleQueryIfImmediate(seg.content)) {
+              const payload = seg.content;
+              term.write('', () => {
+                kittyGfx.handleCommand(payload);
+              });
+            }
+          }
+        }
+        if (kittySplitter.hasPendingPrefix()) {
+          prefixFlushTimer = window.setTimeout(() => {
+            prefixFlushTimer = null;
+            const pending = kittySplitter.flushPendingPrefix();
+            if (pending) term.write(pending);
+          }, 16);
+        }
         return;
       }
       if (typeof ev.data === 'string') {
@@ -1365,6 +1470,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           };
           if (msg.type === 'attached') {
             term.reset();
+            kittySplitter.reset();
+            clearPrefixFlushTimer();
+            kittyGfxRef.current?.reset();
             kittyStateRef.current = { depth: 0, flags: 0 };
             if (typeof msg.observe === 'boolean') {
               serverObserveRef.current = msg.observe;
@@ -1381,6 +1489,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                   if (term.cols !== msg.cols || term.rows !== msg.rows) {
                     lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
                     ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                  }
+                  const nextCell = measureXtermCellDeviceSize(term);
+                  if (
+                    nextCell &&
+                    (!lastSentCellRef.current ||
+                      lastSentCellRef.current[0] !== nextCell[0] ||
+                      lastSentCellRef.current[1] !== nextCell[1])
+                  ) {
+                    lastSentCellRef.current = nextCell;
+                    const nextFacts = getXtermDisplayFacts(latestRef.current.theme);
+                    ws.send(JSON.stringify({ type: 'facts', ...nextFacts, cell: nextCell }));
                   }
                 }
               } catch {
@@ -1424,6 +1543,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
 
     return () => {
+      clearPrefixFlushTimer();
+      kittySplitter.reset();
       ws.close();
       if (wsRef.current === ws) wsRef.current = null;
     };

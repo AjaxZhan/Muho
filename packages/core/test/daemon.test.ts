@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -346,6 +346,59 @@ describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
         operators: Array<{ id: string }>;
       };
       expect(afterList.operators.map((o) => o.id)).toEqual([op2.id]);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('GET /api/ui/fs/image serves valid PNG files and rejects non-images, and PUT /api/ui/display accepts cell metrics', async () => {
+    const env = await startTestDaemon();
+    try {
+      const base = `http://127.0.0.1:${env.info.port}`;
+      const headers = {
+        Authorization: `Bearer ${env.info.token}`,
+        'Content-Type': 'application/json',
+      };
+
+      const pngPath = join(env.muhoHome, 'thumb.png');
+      const txtPath = join(env.muhoHome, 'notes.txt');
+      const pngBytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      writeFileSync(pngPath, pngBytes);
+      writeFileSync(txtPath, 'not an image');
+
+      const okRes = await fetch(
+        `${base}/api/ui/fs/image?machine=local&path=${encodeURIComponent(pngPath)}`,
+        { headers: { Authorization: `Bearer ${env.info.token}` } },
+      );
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers.get('content-type')).toBe('image/png');
+      const returnedBytes = new Uint8Array(await okRes.arrayBuffer());
+      expect(Buffer.from(returnedBytes).equals(pngBytes)).toBe(true);
+
+      const badMimeRes = await fetch(
+        `${base}/api/ui/fs/image?machine=local&path=${encodeURIComponent(txtPath)}`,
+        { headers: { Authorization: `Bearer ${env.info.token}` } },
+      );
+      expect(badMimeRes.status).toBe(415);
+
+      const relRes = await fetch(`${base}/api/ui/fs/image?machine=local&path=relative.png`, {
+        headers: { Authorization: `Bearer ${env.info.token}` },
+      });
+      expect(relRes.status).toBe(400);
+
+      const displayRes = await fetch(`${base}/api/ui/display`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ fg: '#111111', bg: '#ffffff', cell: [16, 36] }),
+      });
+      expect(displayRes.status).toBe(200);
+      const displayBody = (await displayRes.json()) as {
+        display: { fg: string; bg: string; cell?: [number, number] };
+      };
+      expect(displayBody.display.cell).toEqual([16, 36]);
     } finally {
       await env.cleanup();
     }
