@@ -648,8 +648,23 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       ws.send(UTF8_ENCODER.encode(seq));
     };
 
+    let imeComposing = false;
+    const clearHelperTextarea = () => {
+      if (!imeComposing && term.textarea && term.textarea.value.length > 0) {
+        term.textarea.value = '';
+      }
+    };
+
     // Native macOS terminal shortcuts (Cmd+K/C/V) + Shift+Enter multiline input for TUI harnesses
+    // + Herdr-aligned macOS navigation/editing shortcuts (Cmd/Option + Arrow/Backspace/Delete).
     term.attachCustomKeyEventHandler((ev) => {
+      // Never intercept keys while an IME composition candidate menu is active
+      if (ev.isComposing || ev.keyCode === 229 || imeComposing) {
+        return true;
+      }
+
+      const { disabled: isDis, liveMode, isTerminal, agentClient } = latestRef.current;
+
       // Shift+Enter: xterm.js ignores Shift on Enter and sends bare `\r` (submitting prompts).
       // Emit Kitty CSI u (`\x1b[13;2u`) for modern TUI harnesses (Codex/Claude/Agy/Pi/OpenCode),
       // and ESC+CR (`\x1b\r`) for Kimi (prompt_toolkit) & Pure Terminal shells (avoids literal `13;2u`).
@@ -661,7 +676,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         !ev.metaKey &&
         !ev.isComposing
       ) {
-        const { disabled: isDis, liveMode, isTerminal, agentClient } = latestRef.current;
         if (liveMode && !isDis) {
           if (ev.type === 'keydown') {
             ev.preventDefault();
@@ -672,7 +686,75 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         }
       }
 
+      // Herdr.app-aligned macOS cursor movement & deletion shortcuts:
+      // xterm.js drops Cmd+Arrow completely (without preventDefault, which moves the hidden
+      // textarea's caret/selection and corrupts subsequent IME commits) and maps Option+Arrow
+      // to CSI 1;3C/D instead of readline/Codex-universal ESC f / ESC b.
+      if (liveMode && !isDis) {
+        if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+          let seq: string | null = null;
+          if (ev.key === 'ArrowLeft') seq = '\x01';
+          else if (ev.key === 'ArrowRight') seq = '\x05';
+          else if (ev.key === 'Backspace') seq = '\x15';
+          if (seq !== null) {
+            if (ev.type === 'keydown') {
+              ev.preventDefault();
+              clearHelperTextarea();
+              sendLiveBytes(seq);
+            }
+            return false;
+          }
+        }
+
+        if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+          let seq: string | null = null;
+          if (ev.key === 'ArrowLeft') seq = '\x1bb';
+          else if (ev.key === 'ArrowRight') seq = '\x1bf';
+          else if (ev.key === 'Backspace') seq = '\x17';
+          else if (ev.key === 'Delete') seq = '\x1bd';
+          if (seq !== null) {
+            if (ev.type === 'keydown') {
+              ev.preventDefault();
+              clearHelperTextarea();
+              sendLiveBytes(seq);
+            }
+            return false;
+          }
+        }
+
+        // Prevent WKWebView from selecting stale text inside the hidden helper textarea on Cmd+Shift+Arrow
+        if (
+          ev.metaKey &&
+          ev.shiftKey &&
+          !ev.ctrlKey &&
+          !ev.altKey &&
+          (ev.key === 'ArrowLeft' ||
+            ev.key === 'ArrowRight' ||
+            ev.key === 'ArrowUp' ||
+            ev.key === 'ArrowDown')
+        ) {
+          if (ev.type === 'keydown') {
+            ev.preventDefault();
+            clearHelperTextarea();
+          }
+          return false;
+        }
+      }
+
       if (ev.type !== 'keydown') return true;
+
+      // Keep hidden helper textarea clean across cursor movements so IME composition never splices stale text
+      if (
+        ev.key === 'ArrowLeft' ||
+        ev.key === 'ArrowRight' ||
+        ev.key === 'ArrowUp' ||
+        ev.key === 'ArrowDown' ||
+        ev.key === 'Home' ||
+        ev.key === 'End'
+      ) {
+        clearHelperTextarea();
+      }
+
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const key = ev.key.toLowerCase();
         if (key === 'e' && term.hasSelection() && latestRef.current.glossaryEnabled && latestRef.current.onCaptureGlossaryTerm) {
@@ -758,10 +840,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       return false;
     };
 
-    let imeComposing = false;
     let lastBeforeInput: { data: string; ts: number } | null = null;
     let lastScheduled: { text: string; ts: number } | null = null;
     const pendingImeTimers = new Set<number>();
+    let textareaClearTimer: number | null = null;
 
     const scheduleImeFallback = (text: string) => {
       if (!text) return;
@@ -784,12 +866,25 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const onTextareaCompStart = () => {
       imeComposing = true;
+      if (textareaClearTimer !== null) {
+        window.clearTimeout(textareaClearTimer);
+        textareaClearTimer = null;
+      }
     };
     const onTextareaCompEnd = (ev: CompositionEvent) => {
       imeComposing = false;
       if (ev.data) {
         scheduleImeFallback(ev.data);
       }
+      // Clear xterm's hidden helper textarea after CompositionHelper & fallback timers finish
+      // so stale Chinese history never accumulates or desyncs caret position when navigating backward.
+      if (textareaClearTimer !== null) {
+        window.clearTimeout(textareaClearTimer);
+      }
+      textareaClearTimer = window.setTimeout(() => {
+        textareaClearTimer = null;
+        clearHelperTextarea();
+      }, 45);
     };
     const isDirectCommitInputType = (inputType: string) =>
       inputType === 'insertText' || inputType === 'insertFromComposition';
@@ -813,6 +908,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         lastBeforeInput = null;
         scheduleImeFallback(text);
       }
+      if (textareaClearTimer !== null) {
+        window.clearTimeout(textareaClearTimer);
+      }
+      textareaClearTimer = window.setTimeout(() => {
+        textareaClearTimer = null;
+        clearHelperTextarea();
+      }, 45);
     };
 
     term.textarea?.addEventListener('focus', onTextareaFocus);
@@ -951,6 +1053,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         window.clearTimeout(timerId);
       }
       pendingImeTimers.clear();
+      if (textareaClearTimer !== null) {
+        window.clearTimeout(textareaClearTimer);
+        textareaClearTimer = null;
+      }
       resizeObserver.disconnect();
       el.removeEventListener('mousedown', onMouseDownCapture, true);
       window.removeEventListener('mouseup', onWindowMouseUp);
