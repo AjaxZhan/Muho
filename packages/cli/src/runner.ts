@@ -396,6 +396,7 @@ Group A (Operator Mode):
   muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe] | archive <id> ...
   muho archive ls [-m <id>|--all] | show <id> | restore <id> ... | rm <id>
   muho hc ls [--machine <m>] [--space <space>] [--tag <query>] [--unmanaged]
+  muho hc check-update | update [--version <v>] [--sync-remotes] | restart
   muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
   muho sync [-m <id>] [--push-cli]
   muho status [-m <id>]
@@ -707,9 +708,13 @@ Options:
 `;
   }
   if (cmd === 'hc' && !isNodeMode) {
-    return `Usage: muho hc ls [--machine <m>] [--space <s>] [--tag <query>] [--unmanaged]
+    return `Usage:
+  muho hc ls [--machine <m>] [--space <s>] [--tag <query>] [--unmanaged]
+  muho hc check-update [--force]
+  muho hc update [--version <X.Y.Z>] [--sync-remotes]
+  muho hc restart
 
-Lists live hc / Herdr terminals with detected Harness client, foreground cwd, space/tab title, and management status.
+Manage local and remote hc-core runtime without stopping running terminals.
 `;
   }
   if (cmd === 'reconcile' && !isNodeMode) {
@@ -3142,11 +3147,74 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         });
         return CLI_EXIT_CODES.OK;
       }
+      if (sub === 'check-update') {
+        const force = boolFlag(parsed.flags, 'force');
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/system/hc/check${force ? '?force=true' : ''}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const r = d as {
+            currentVersion: string | null;
+            latestVersion: string | null;
+            updateAvailable: boolean;
+            remoteMachines: Array<{ name: string; hcVersion: string | null; outdated: boolean }>;
+            error: string | null;
+          };
+          const lines = [
+            `hc-core local: ${r.currentVersion ?? 'unknown'} · latest: ${r.latestVersion ?? 'unknown'}${r.updateAvailable ? ' (update available)' : ' (up to date)'}`,
+          ];
+          if (r.error) lines.push(`warning: ${r.error}`);
+          for (const m of r.remoteMachines ?? []) {
+            lines.push(`  remote ${m.name}: ${m.hcVersion ?? 'unknown'}${m.outdated ? ' [outdated]' : ''}`);
+          }
+          return lines.join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'update') {
+        const version = strFlag(parsed.flags, 'version');
+        const syncRemotes = boolFlag(parsed.flags, 'sync-remotes');
+        const force = boolFlag(parsed.flags, 'force');
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/system/hc/update', {
+          ...(version ? { version } : {}),
+          syncRemotes,
+          force,
+        });
+        emitOutput(io, jsonMode, data, (d) => {
+          const r = d as {
+            previousVersion: string | null;
+            currentVersion: string | null;
+            remoteResults?: Array<{ machine: string; ok: boolean; hcVersion?: string | null; error?: string }>;
+          };
+          const lines = [
+            `hc-core updated: ${r.previousVersion ?? '?'} -> ${r.currentVersion ?? '?'} (running terminals preserved)`,
+          ];
+          for (const rem of r.remoteResults ?? []) {
+            lines.push(
+              rem.ok
+                ? `  remote ${rem.machine}: synced (${rem.hcVersion ?? 'ok'})`
+                : `  remote ${rem.machine}: failed (${rem.error ?? 'unknown'})`,
+            );
+          }
+          return lines.join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'restart') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/system/hc/restart', {});
+        emitOutput(io, jsonMode, data, (d) => {
+          const r = d as { version: string | null };
+          return `hc-core restarted cleanly (version ${r.version ?? 'online'}, running terminals preserved)`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
       emitError(
         io,
         'invalid_args',
         `Unknown hc subcommand: ${sub ?? '(none)'}`,
-        'Use `muho hc ls`',
+        'Use `muho hc ls | check-update | update | restart`',
       );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }

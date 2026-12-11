@@ -1457,6 +1457,21 @@ export class HcConnectClient implements HcClient {
     return this.runHcCliJson<unknown>(['machine', 'update', '--json', machine], 120_000);
   }
 
+  async serverRestart(): Promise<unknown> {
+    return this.runHcCliJson<unknown>(['server', 'restart', '--json'], 60_000);
+  }
+
+  async updateLocal(options?: { version?: string; force?: boolean }): Promise<unknown> {
+    const args = ['update', '--json'];
+    if (options?.version) {
+      args.push('--version', options.version);
+    }
+    if (options?.force) {
+      args.push('--force');
+    }
+    return this.runHcCliJson<unknown>(args, 180_000);
+  }
+
   async machineExec(params: HcExecParams): Promise<HcExecResult> {
     const wire: Record<string, unknown> = {};
     if (params.on && params.on !== 'local') wire.on = params.on;

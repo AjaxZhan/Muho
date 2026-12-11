@@ -136,4 +136,84 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     expect(restartCalls).toBe(1);
     expect(restartReason).toBe('test_restart');
   });
+
+  test('Phase 2: checks hc-core updates, updates local & remote machines, and restarts hc-core', async () => {
+    const muhoHome = createTempMuhoHome();
+    const hc = new MockHcClient();
+    hc.setMockVersion('0.1.20');
+    await hc.machineAdd({ name: 'gpu-1', target: 'user@gpu-1' });
+
+    let fetchCalls = 0;
+    const mockFetch: typeof fetch = (async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify({ version: '0.1.25' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      hcReleasesUrl: 'https://releases.herdr.test',
+      updateFetchFn: mockFetch,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    // 1. Check updates -> detects 0.1.25 > 0.1.20
+    const checkRes = await fetch(`${info.url}/api/ui/system/hc/check`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(checkRes.status).toBe(200);
+    const checkBody = (await checkRes.json()) as {
+      currentVersion: string;
+      latestVersion: string;
+      updateAvailable: boolean;
+      remoteMachines: Array<{ name: string }>;
+    };
+    expect(checkBody.currentVersion).toBe('0.1.20');
+    expect(checkBody.latestVersion).toBe('0.1.25');
+    expect(checkBody.updateAvailable).toBe(true);
+    expect(checkBody.remoteMachines.some((m) => m.name === 'gpu-1')).toBe(true);
+    expect(fetchCalls).toBe(1);
+
+    // Second check without force uses cache
+    const cachedRes = await fetch(`${info.url}/api/ui/system/hc/check`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(cachedRes.status).toBe(200);
+    expect(fetchCalls).toBe(1);
+
+    // 2. Update local hc-core to 0.1.25 and sync remotes
+    const updateRes = await fetch(`${info.url}/api/ui/system/hc/update`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ version: '0.1.25', syncRemotes: true }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updateBody = (await updateRes.json()) as {
+      ok: boolean;
+      previousVersion: string;
+      currentVersion: string;
+      remoteResults: Array<{ machine: string; ok: boolean }>;
+    };
+    expect(updateBody.ok).toBe(true);
+    expect(updateBody.previousVersion).toBe('0.1.20');
+    expect(updateBody.currentVersion).toBe('0.1.25');
+    expect(updateBody.remoteResults.length).toBe(1);
+    expect(updateBody.remoteResults[0]).toMatchObject({ machine: 'gpu-1', ok: true });
+
+    // 3. Restart hc-core
+    const hcRestartRes = await fetch(`${info.url}/api/ui/system/hc/restart`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(hcRestartRes.status).toBe(200);
+    expect(hc.serverRestartCount).toBe(1);
+  });
 });

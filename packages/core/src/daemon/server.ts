@@ -76,6 +76,7 @@ import { SkillSyncService } from '../skills/skill-sync.ts';
 import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
+import { HcUpdateService } from '../system/hc-update-service.ts';
 import {
   canSelfUpdateForMode,
   detectRuntimeMode,
@@ -109,6 +110,10 @@ export interface MuhoDaemonOptions {
   glossaryRunner?: GlossaryExplainRunner;
   /** Optional runtime mode override (primarily for tests). */
   runtimeMode?: MuhoRuntimeMode;
+  /** Optional override for Herdr releases URL (primarily for tests). */
+  hcReleasesUrl?: string;
+  /** Optional custom fetch function for update checks (primarily for tests). */
+  updateFetchFn?: typeof fetch;
   /** Callback invoked when Operator requests a graceful Daemon restart. */
   onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
 }
@@ -242,6 +247,7 @@ export class MuhoDaemon {
   readonly skillRegistry: SkillRegistry;
   readonly skillSync: SkillSyncService;
   readonly machines: MachineService;
+  readonly hcUpdater: HcUpdateService;
   readonly glossary: GlossaryService;
   readonly app: Hono;
 
@@ -359,6 +365,13 @@ export class MuhoDaemon {
       store: this.store,
       registry: this.skillRegistry,
       skillSync: this.skillSync,
+    });
+    this.hcUpdater = new HcUpdateService({
+      muhoHome: this.muhoHome,
+      hc: this.hc,
+      machines: this.machines,
+      releasesUrl: options.hcReleasesUrl,
+      fetchFn: options.updateFetchFn,
     });
     this.glossary = new GlossaryService({
       db: this.dbHandle.db,
@@ -1745,6 +1758,42 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/system/info`, (c) => c.json(this.getSystemInfo()));
+
+      app.get(`${prefix}/system/hc/check`, async (c) => {
+        const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
+        const result = await this.hcUpdater.checkForUpdates({ force });
+        return c.json(result);
+      });
+
+      app.post(`${prefix}/system/hc/update`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          version?: unknown;
+          force?: unknown;
+          syncRemotes?: unknown;
+        };
+        try {
+          const res = await this.hcUpdater.updateLocal({
+            version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : undefined,
+            force: body.force === true,
+            syncRemotes: body.syncRemotes === true,
+          });
+          return c.json(res);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const status = message.includes('already in progress') ? 409 : 500;
+          return c.json({ error: { kind: status === 409 ? 'conflict' : 'hc_update_failed', message } }, status);
+        }
+      });
+
+      app.post(`${prefix}/system/hc/restart`, async (c) => {
+        try {
+          const res = await this.hcUpdater.restartLocal();
+          return c.json(res);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return c.json({ error: { kind: 'hc_restart_failed', message } }, 500);
+        }
+      });
 
       app.post(`${prefix}/system/daemon/restart`, async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown };

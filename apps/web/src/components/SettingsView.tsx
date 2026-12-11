@@ -21,6 +21,8 @@ import {
   Sparkles,
   BookMarked,
   Server,
+  Download,
+  Terminal,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -33,7 +35,11 @@ import {
   OperatorDefaults,
   ThemeId,
 } from '../types/muho';
-import { daemonApi, SystemInfoResult } from '../api/daemonClient';
+import {
+  daemonApi,
+  HcUpdateCheckResult,
+  SystemInfoResult,
+} from '../api/daemonClient';
 import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
@@ -255,6 +261,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [systemInfo, setSystemInfo] = useState<SystemInfoResult | null>(null);
   const [loadingSystemInfo, setLoadingSystemInfo] = useState(false);
 
+  // hc-core update & runtime state
+  const [hcCheck, setHcCheck] = useState<HcUpdateCheckResult | null>(null);
+  const [checkingHc, setCheckingHc] = useState(false);
+  const [updatingHc, setUpdatingHc] = useState(false);
+  const [restartingHc, setRestartingHc] = useState(false);
+  const [updatingRemoteHc, setUpdatingRemoteHc] = useState<string | null>(null);
+
   // Global AGENTS.md & SKILL.md
   const [globalAgentsMd, setGlobalAgentsMd] = useState('');
   const [globalSkillMd, setGlobalSkillMd] = useState('');
@@ -362,6 +375,90 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const loadHcUpdateCheck = async (force = false) => {
+    if (!daemonConnected) return;
+    setCheckingHc(true);
+    try {
+      const res = await daemonApi.checkHcUpdates(force);
+      setHcCheck(res);
+    } catch (err) {
+      if (force) {
+        onNotify?.(
+          '检查 hc-core 更新失败',
+          err instanceof Error ? err.message : String(err),
+          'warning',
+        );
+      }
+    } finally {
+      setCheckingHc(false);
+    }
+  };
+
+  const handleUpdateHcLocal = async (syncRemotes = false) => {
+    if (!daemonConnected || updatingHc) return;
+    setUpdatingHc(true);
+    try {
+      const res = await daemonApi.updateHcLocal({ syncRemotes });
+      await loadHcUpdateCheck(true);
+      const syncedCount = res.remoteResults.filter((r) => r.ok).length;
+      onNotify?.(
+        'hc-core 更新完成',
+        `${res.previousVersion ?? '?'} → ${res.currentVersion ?? '?'}${
+          syncedCount > 0 ? ` · 已同步 ${syncedCount} 台远端机器` : ''
+        }（运行中的终端未中断）`,
+        'success',
+      );
+    } catch (err) {
+      onNotify?.(
+        '更新 hc-core 失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setUpdatingHc(false);
+    }
+  };
+
+  const handleRestartHcLocal = async () => {
+    if (!daemonConnected || restartingHc) return;
+    setRestartingHc(true);
+    try {
+      const res = await daemonApi.restartHcLocal();
+      await loadHcUpdateCheck(false);
+      onNotify?.(
+        'hc-core 已重启',
+        `当前版本 ${res.version ?? 'online'}（运行中的终端已保留）`,
+        'success',
+      );
+    } catch (err) {
+      onNotify?.(
+        '重启 hc-core 失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setRestartingHc(false);
+    }
+  };
+
+  const handleSyncRemoteHc = async (machineName: string) => {
+    if (!daemonConnected || updatingRemoteHc) return;
+    setUpdatingRemoteHc(machineName);
+    try {
+      await daemonApi.updateMachineHc(machineName);
+      await loadHcUpdateCheck(true);
+      onNotify?.('远端 hc-core 已同步更新', machineName, 'success');
+    } catch (err) {
+      onNotify?.(
+        `同步远端 ${machineName} hc-core 失败`,
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setUpdatingRemoteHc(null);
+    }
+  };
+
   useEffect(() => {
     void loadSettingsData();
     void loadSystemInfo();
@@ -376,6 +473,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     if (section === 'system') {
       void loadSystemInfo();
+      void loadHcUpdateCheck(false);
     }
   }, [section, daemonConnected]);
 
@@ -1705,6 +1803,163 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   ) : (
                     <div className="text-[12.5px] text-muted">正在加载运行时信息…</div>
+                  )}
+                </div>
+
+                {/* Card 2: hc-core Runtime & Updates */}
+                <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Terminal className="h-4 w-4 text-secondary" />
+                        <h2 className="text-[15px] font-semibold text-primary">hc-core 终端运行时</h2>
+                        {hcCheck?.updateAvailable && (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            可更新至 {hcCheck.latestVersion}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-muted">
+                        检测并更新本机与远端机器的 Herdr (hc-core) 运行时。更新与重启期间运行中的终端保持存活。
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!daemonConnected || checkingHc}
+                        onClick={() => void loadHcUpdateCheck(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
+                        <span>检查更新</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!daemonConnected || restartingHc || updatingHc}
+                        onClick={() => void handleRestartHcLocal()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw className={`h-3.5 w-3.5 ${restartingHc ? 'animate-spin' : ''}`} />
+                        <span>{restartingHc ? '重启中…' : '重启 hc-core'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!daemonConnected || updatingHc}
+                        onClick={() => void handleUpdateHcLocal(false)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className={`h-3.5 w-3.5 ${updatingHc ? 'animate-bounce' : ''}`} />
+                        <span>
+                          {updatingHc
+                            ? '正在更新 hc-core…'
+                            : hcCheck?.updateAvailable
+                              ? `更新至 ${hcCheck.latestVersion}`
+                              : '更新 hc-core'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!daemonConnected ? (
+                    <div className="rounded-lg border border-hairline bg-canvas/60 px-4 py-3 text-[12.5px] text-muted">
+                      连接本地 Daemon 后可检测和更新 hc-core。
+                    </div>
+                  ) : hcCheck ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono-code text-[12px]">
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">本机 hc-core</div>
+                          <div className="mt-0.5 text-primary font-semibold">
+                            {hcCheck.currentVersion ?? '未检测到'}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">最新可用版本</div>
+                          <div className="mt-0.5 text-primary font-semibold">
+                            {hcCheck.latestVersion ?? '检测失败'}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5">
+                          <div className="text-[11px] text-muted font-sans">托管终端</div>
+                          <div className="mt-0.5 text-primary">
+                            {hcCheck.liveTerminals} 活跃 · {hcCheck.finishedTerminals} 已结束
+                          </div>
+                        </div>
+                      </div>
+
+                      {hcCheck.error && (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300">
+                          版本清单检测告警：{hcCheck.error}
+                        </div>
+                      )}
+
+                      {hcCheck.remoteMachines.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[12px] font-medium text-secondary">
+                              远端机器 hc-core 版本
+                            </span>
+                            {hcCheck.remoteMachines.some(
+                              (m) => m.state === 'connected' && m.outdated,
+                            ) && (
+                              <button
+                                type="button"
+                                disabled={updatingHc}
+                                onClick={() => void handleUpdateHcLocal(true)}
+                                className="text-[12px] font-medium text-accent hover:underline disabled:opacity-50 cursor-pointer"
+                              >
+                                一键更新本机并同步所有落后远端
+                              </button>
+                            )}
+                          </div>
+                          <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
+                            {hcCheck.remoteMachines.map((rm) => (
+                              <div
+                                key={rm.name}
+                                className="flex items-center justify-between gap-3 px-3.5 py-2 text-[12.5px]"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="font-mono-code text-primary truncate">
+                                    {rm.name}
+                                  </span>
+                                  <span
+                                    className={`text-[11px] ${
+                                      rm.state === 'connected'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-muted'
+                                    }`}
+                                  >
+                                    {rm.state}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono-code text-[12px] text-secondary">
+                                    {rm.hcVersion ?? '未知'}
+                                  </span>
+                                  {rm.outdated && (
+                                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                                      落后
+                                    </span>
+                                  )}
+                                  {rm.state === 'connected' && (
+                                    <button
+                                      type="button"
+                                      disabled={updatingRemoteHc === rm.name}
+                                      onClick={() => void handleSyncRemoteHc(rm.name)}
+                                      className="rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {updatingRemoteHc === rm.name ? '同步中…' : '同步更新'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[12.5px] text-muted">正在检测 hc-core 版本…</div>
                   )}
                 </div>
               </>

@@ -324,6 +324,8 @@ export interface HcDocSetResult {
  */
 export interface HcClient {
   serverStatus(): Promise<HcServerStatus>;
+  serverRestart?(): Promise<unknown>;
+  updateLocal?(options?: { version?: string; force?: boolean }): Promise<unknown>;
   terminalList(params?: { all?: boolean; labels?: Record<string, string> }): Promise<HcTerminal[]>;
   terminalGet(terminal: string): Promise<HcTerminal>;
   terminalRun(params: HcRunParams): Promise<HcTerminal>;

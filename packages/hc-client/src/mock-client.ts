@@ -87,6 +87,13 @@ export class MockHcClient implements HcClient {
     }
   }
 
+  private serverVersion = '0.1.23-mock';
+  public serverRestartCount = 0;
+
+  setMockVersion(version: string): void {
+    this.serverVersion = version;
+  }
+
   async serverStatus(): Promise<HcServerStatus> {
     let live = 0;
     let finished = 0;
@@ -96,12 +103,25 @@ export class MockHcClient implements HcClient {
     }
     return {
       core: { id: 'mock-core', name: 'mock-host' },
-      version: '0.1.23-mock',
+      version: this.serverVersion,
       pid: process.pid,
       uptime_ms: 1000,
       live,
       finished,
     };
+  }
+
+  async serverRestart(): Promise<unknown> {
+    this.serverRestartCount += 1;
+    return { restarted: true, version: this.serverVersion };
+  }
+
+  async updateLocal(options?: { version?: string; force?: boolean }): Promise<unknown> {
+    const previous = this.serverVersion;
+    if (options?.version) {
+      this.serverVersion = options.version;
+    }
+    return { updated: true, from: previous, to: this.serverVersion };
   }
 
   async terminalList(params?: {

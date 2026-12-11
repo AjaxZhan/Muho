@@ -121,6 +121,38 @@ export interface DaemonRestartResult {
   oldStartedAt: number;
 }
 
+export interface HcRemoteMachineVersion {
+  name: string;
+  state: 'connecting' | 'connected' | 'needs_login' | 'unreachable';
+  hcVersion: string | null;
+  outdated: boolean;
+}
+
+export interface HcUpdateCheckResult {
+  checkedAt: number;
+  releasesUrl: string;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  liveTerminals: number;
+  finishedTerminals: number;
+  updating: boolean;
+  remoteMachines: HcRemoteMachineVersion[];
+  error: string | null;
+}
+
+export interface HcUpdateApplyResult {
+  ok: boolean;
+  previousVersion: string | null;
+  currentVersion: string | null;
+  remoteResults: Array<{
+    machine: string;
+    ok: boolean;
+    hcVersion?: string | null;
+    error?: string;
+  }>;
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   daemon?: {
@@ -901,6 +933,29 @@ export const daemonApi = {
     return daemonFetch<DaemonRestartResult>('/api/ui/system/daemon/restart', {
       method: 'POST',
       body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
+  checkHcUpdates(force = false): Promise<HcUpdateCheckResult> {
+    return daemonFetch<HcUpdateCheckResult>(
+      `/api/ui/system/hc/check${force ? '?force=true' : ''}`,
+    );
+  },
+
+  updateHcLocal(options?: {
+    version?: string;
+    syncRemotes?: boolean;
+  }): Promise<HcUpdateApplyResult> {
+    return daemonFetch<HcUpdateApplyResult>('/api/ui/system/hc/update', {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  restartHcLocal(): Promise<{ ok: boolean; version: string | null }> {
+    return daemonFetch<{ ok: boolean; version: string | null }>('/api/ui/system/hc/restart', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 
