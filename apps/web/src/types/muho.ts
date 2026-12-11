@@ -476,7 +476,6 @@ export type GlossaryStatus = 'queued' | 'explaining' | 'done' | 'error';
 
 export interface GlossaryDefaults {
   enabled: boolean;
-  profile_id?: string;
   client: HarnessClient;
   model?: string;
   effort?: string;

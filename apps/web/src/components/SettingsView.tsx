@@ -178,7 +178,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Glossary Defaults state
   const [glEnabled, setGlEnabled] = useState<boolean>(glossaryDefaults?.enabled ?? true);
-  const [glProfileId, setGlProfileId] = useState<string>(glossaryDefaults?.profile_id ?? '');
   const [glClient, setGlClient] = useState<HarnessClient>(glossaryDefaults?.client ?? 'codex');
   const [glModel, setGlModel] = useState<string>(glossaryDefaults?.model ?? '');
   const [glEffort, setGlEffort] = useState<string>(glossaryDefaults?.effort ?? '');
@@ -274,7 +273,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       if (glRes?.defaults) {
         setGlEnabled(glRes.defaults.enabled);
-        setGlProfileId(glRes.defaults.profile_id ?? '');
         setGlClient(glRes.defaults.client);
         setGlModel(glRes.defaults.model ?? '');
         setGlEffort(glRes.defaults.effort ?? '');
@@ -1025,7 +1023,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     e.preventDefault();
                     const nextDefaults: GlossaryDefaults = {
                       enabled: glEnabled,
-                      ...(glProfileId.trim() ? { profile_id: glProfileId.trim() } : {}),
                       client: glClient,
                       ...(glModel.trim() ? { model: glModel.trim() } : {}),
                       ...(glEffort.trim() ? { effort: glEffort.trim() } : {}),
@@ -1189,43 +1186,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Model Profile Quick Pick + Harness/Model Selection */}
+                  {/* Independent Harness / Model / Effort Selection */}
                   <div className="space-y-3 pt-3 border-t border-hairline">
-                    <div>
-                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        从「模型管理」套用已配置档位（推荐选轻量/便宜模型）
-                      </label>
-                      <Select
-                        size="sm"
-                        value={glProfileId || '__custom__'}
-                        onChange={(val) => {
-                          if (val === '__custom__') {
-                            setGlProfileId('');
-                            return;
-                          }
-                          const matched = models.find((m) => m.id === val);
-                          if (matched) {
-                            setGlProfileId(matched.id);
-                            setGlClient(matched.client);
-                            setGlModel(matched.model_name);
-                            setGlEffort(matched.effort ?? '');
-                          }
-                        }}
-                        options={[
-                          {
-                            value: '__custom__',
-                            label: '自定义 Harness 与模型组合',
-                            meta: '在下方自由指定',
-                          },
-                          ...models.map((m) => ({
-                            value: m.id,
-                            label: `${m.id} (${m.client} / ${m.model_name}${m.effort ? ` · ${m.effort}` : ''})`,
-                            meta: m.description || undefined,
-                          })),
-                        ]}
-                      />
-                    </div>
-
                     <div>
                       <label className="block text-[12px] font-medium text-secondary mb-1.5">
                         解释 Harness（只读单轮批处理）
@@ -1236,7 +1198,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onChange={(val) => {
                           const next = val as HarnessClient;
                           setGlClient(next);
-                          setGlProfileId('');
                           setGlModel('');
                           setGlEffort('');
                         }}
@@ -1257,14 +1218,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       effort={glEffort}
                       liveMode={daemonConnected}
                       size="sm"
-                      onChangeModel={(val) => {
-                        setGlModel(val);
-                        setGlProfileId('');
-                      }}
-                      onChangeEffort={(val) => {
-                        setGlEffort(val);
-                        setGlProfileId('');
-                      }}
+                      onChangeModel={setGlModel}
+                      onChangeEffort={setGlEffort}
                     />
                   </div>
 

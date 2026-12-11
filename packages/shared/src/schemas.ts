@@ -97,7 +97,6 @@ export type GlossaryStatus = z.infer<typeof GlossaryStatusSchema>;
 
 export const GlossaryDefaultsSchema = z.object({
   enabled: z.boolean().default(true),
-  profile_id: z.string().trim().min(1).optional(),
   client: HarnessClientSchema.default('codex'),
   model: z.string().trim().min(1).optional(),
   effort: EffortLevelSchema.optional(),

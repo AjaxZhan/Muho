@@ -70,7 +70,7 @@ describe('@muho/cli glossary commands', () => {
       },
     });
 
-    const runtime = await daemon.start();
+    const runtime = await daemon.start(0);
     try {
       const opEnv = { MUHO_HOME: muhoHome };
 

@@ -78,7 +78,7 @@ describe('GlossaryService & Daemon Glossary API', () => {
       },
     });
 
-    const runtime = await daemon.start();
+    const runtime = await daemon.start(0);
     try {
       const authHeaders = {
         Authorization: `Bearer ${runtime.token}`,
@@ -125,7 +125,6 @@ describe('GlossaryService & Daemon Glossary API', () => {
         headers: authHeaders,
         body: JSON.stringify({
           enabled: true,
-          profile_id: 'codex-light',
           client: 'codex',
           model: 'gpt-5-mini',
           effort: 'low',
