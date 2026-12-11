@@ -316,7 +316,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                     autoFocus
                     value={missionId}
                     onChange={(e) => setMissionId(e.target.value)}
-                    placeholder="例如：icse27-rebuttal"
+                    placeholder="例如：acl-rebuttal"
                     className={`w-full rounded-lg border bg-canvas px-3 py-2 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:outline-none ${
                       missionIdDuplicate
                         ? 'border-rose-500 focus:border-rose-500'

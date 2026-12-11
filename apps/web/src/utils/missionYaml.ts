@@ -216,7 +216,7 @@ export function generateControlTree(mission: Mission): string {
   lines.push('            ├── kanban/             # 1-Card-1-File 看板 + _schema.yaml');
   lines.push('            │   ├── _schema.yaml');
   lines.push(`            │   └── cards/ (${mission.kanbanCards.length} files)`);
-  if (mission.id === 'icse27-rebuttal') {
+  if (mission.id === 'acl-rebuttal') {
     lines.push('            ├── reviews/            # 审稿意见全文 & R2 核验报告');
     lines.push('            └── artifacts/          # 消融汇总表与实验图表');
   } else {
