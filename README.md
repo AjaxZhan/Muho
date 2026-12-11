@@ -30,6 +30,11 @@ Orchestrate coding agents (**Codex · Claude Code · AGY · Pi**) and pure termi
   <a href="#documentation">Docs</a>
 </p>
 
+<br />
+
+<img src="./docs/assets/screenshot-topology.png" alt="Muho Cross-Machine Mission Workbench" width="100%" />
+<sub><em>Cross-Machine Mission Workbench — interactive Node Tree across <code>local</code> and remote GPU hosts, hybrid Agent &amp; Pure Terminal nodes, and live activity feed.</em></sub>
+
 </div>
 
 ---
@@ -55,27 +60,36 @@ Without a control plane, you end up juggling a dozen SSH tabs, tmux panes, and i
 - **Declarative Reconcile**: Diffs desired state in `mission.yaml` against live `hc-core` terminals (`synced`, `missing`, `stopped`, `drifted`, `machine_offline`, `orphaned`), with `--dry-run` preview, parent-first convergence, hot tag repair, and zero silent kills of orphaned terminals.
 - **Git Worktree Isolation**: Automatically provisions isolated worktrees at `<repo>/.muho-worktrees/<mission>/<node>` for parallel branches, with dirty-state checks before archiving or removal.
 
-### 2. State-Aware Delivery & Adaptive 3-Mode Tunneling
+### 2. State-Aware Delivery, Priority Inbox & 3-Mode Tunneling
 - **Never Interrupts Tool Calls**: Inherits `hc-core`'s native 5-state lifecycle (`idle`, `working`, `done`, `blocked`, `error`). Delivers immediately when `idle`/`done`; queues and coalesces into `<muho_inbox>` when `working`/`blocked`; steers mid-turn only on explicit `--urgent`.
 - **Zero-Dependency Remote Callback**: Auto-pushes a pure POSIX `muho` Thin Client to remote machines and auto-negotiates **Direct**, **SSH Reverse Tunnel**, or **`hc-relay`** back to your local daemon.
-- **Priority Inbox & Audit Ledger**: Blockers and `muho ask-human` escalations route cleanly up the tree or into the Priority Inbox (with native macOS notifications and click-to-jump). All events dual-write to SQLite WAL and redacted `events.jsonl`.
+- **Human-in-the-Loop Priority Inbox**: Blockers and `muho ask-human` escalations route cleanly up the tree into a structured decision drawer (with one-click options, jump-to-node, and native macOS notifications). All events dual-write to SQLite WAL and redacted `events.jsonl`.
+
+<p align="center">
+  <img src="./docs/assets/screenshot-inbox.png" alt="Muho Priority Inbox" width="96%" />
+</p>
 
 ### 3. Shared Space & DAG Kanban Auto-Scheduling
 - **Zero-FUSE Shared Space**: Each Mission gets an isolated `.muho/missions/<id>/shared/` directory with sandboxed read/write, SHA-256 optimistic locking, and cross-machine file staging (`muho shared stage`).
 - **1-Card-1-File DAG Kanban**: Cards live as standalone YAML files (`shared/kanban/cards/<ID>.yaml`) with optimistic version locks, custom schema fields, `complexity`, target machine/workspace, `depends_on` cycle detection, and `ephemeral | normal` lifecycles.
 - **Dispatcher & Three-Mode Acceptance**: Enable `scheduler` for automatic dispatch via a dedicated `dispatcher_node`, matching tasks against your global model catalog (`$MUHO_HOME/models.yaml` — model + effort + description, zero credentials) with `dispatcher_quick`, `review_agent`, or `ask_human` acceptance and rework circuit breakers.
 
-### 4. Independent Recovery Monitor
-- **Decoupled from Scheduling**: Configure `recovery` (`auto_resume`, `max_attempts`) independently in `mission.yaml` so even manual Missions recover automatically.
-- **Seamless Self-Healing**: Detects remote reconnects and host sleep/wake cycles, automatically resuming `error`-interrupted agent nodes and escalating to the Priority Inbox if retries are exhausted.
+<p align="center">
+  <img src="./docs/assets/screenshot-kanban.png" alt="Muho DAG Kanban Board" width="96%" />
+</p>
 
-### 5. Session-Centric Archiving & Native Multi-Harness Resume
-- **Archive Sessions, Free Active Nodes**: Archive completed short-lived tasks in one click — Muho snapshots the full conversation mirror (or redacted terminal output) into the global archive store and frees the PTY without touching your project files.
-- **Native Resume with Automatic Fallback**: Restoring an archived session uses each harness's native resume flags, automatically falling back to **Context-Bootstrap** when switching machines, harnesses, or workspaces.
+### 4. Cross-Machine Turn Diff & Inline Code Review
+- **Last-Turn & Full-Task Diffs**: Inspect structured code changes across every local and remote Agent node — including newly created untracked files — without switching SSH windows.
+- **Inline Review Feedback**: Attach line-level review comments directly on any diff hunk and inject them back into the responsible Agent node's next turn.
 
-### 6. Machines, Global Skill Sync & Native Workbench
-- **Fleet & Skill Management**: Top-level `muho machine` onboarding/monitoring and `muho skill` curated sync across local and remote hosts.
-- **Desktop & Web Workbench**: Interactive React Flow topology graph, live PTY terminals with `Cmd/Ctrl+Click` URL & local path opening, Kanban + Table dual views, Turn Diff with inline review comments, Git ahead/behind badges, `Cmd+K` command palette, and one-click in-app updates.
+<p align="center">
+  <img src="./docs/assets/screenshot-diff.png" alt="Muho Turn Diff & Code Review" width="96%" />
+</p>
+
+### 5. Independent Recovery, Session Archiving & Fleet Sync
+- **Decoupled Self-Healing (`RecoveryMonitor`)**: Configure `recovery` (`auto_resume`, `max_attempts`) independently from the scheduler so even manual Missions auto-resume `error`-interrupted nodes after remote reconnects or host sleep/wake.
+- **Session-Centric Archiving & Native Resume**: Archive completed short-lived tasks in one click to snapshot full conversation mirrors and free PTYs without touching project files; restore natively across **Codex**, **Claude Code**, **AGY**, and **Pi** (with automatic **Context-Bootstrap** fallback when switching machines or harnesses).
+- **Machines, Global Skill Sync & Native Workbench**: Top-level `muho machine` onboarding/monitoring, `muho skill` curated cross-machine sync, live PTY terminals with `Cmd/Ctrl+Click` URL & local path opening, Git ahead/behind badges, `Cmd+K` command palette, and one-click in-app updates.
 
 ---
 

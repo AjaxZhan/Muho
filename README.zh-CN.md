@@ -30,6 +30,11 @@
   <a href="#文档索引">文档索引</a>
 </p>
 
+<br />
+
+<img src="./docs/assets/screenshot-topology.png" alt="Muho 跨机多智能体任务工作台" width="100%" />
+<sub><em>跨机 Mission 工作台 — 横跨 <code>local</code> 与远端 GPU 主机的交互式节点树、混合 Agent 与纯终端节点、实时动态流。</em></sub>
+
 </div>
 
 ---
@@ -55,27 +60,36 @@
 - **声明式对账（Reconcile）**：比对 `mission.yaml` 期望状态与 `hc-core` 实时终端，精准识别 `synced` / `missing` / `stopped` / `drifted` / `machine_offline` / `orphaned`，支持 `--dry-run` 预览、按父先子后拓扑收敛与热修复标签漂移，绝不静默误杀孤儿终端。
 - **Git Worktree 隔离**：为并行开发节点自动在 `<repo>/.muho-worktrees/<mission>/<node>` 创建隔离工作树，归档或删除前自动校验未提交改动。
 
-### 2. 状态感知投递（State-Aware Delivery）与三模式跨机回连
+### 2. 状态感知投递、Priority Inbox 与三模式跨机回连
 - **不打断工具调用**：直接继承 `hc-core` 原生 5 态（`idle` / `working` / `done` / `blocked` / `error`）。目标处于 `idle`/`done` 时立即投递；处于 `working`/`blocked` 时自动排队并在回合结束后合并为 `<muho_inbox>` 送达；仅在显式 `--urgent` 时插队 Steer。
 - **零依赖远端回连**：自动向远端机器下发纯 POSIX `muho` Thin Client，自适应协商 **Direct**、**SSH Reverse Tunnel** 或 **`hc-relay`** 通道回连本地 Daemon。
-- **Priority Inbox 与审计账本**：子节点受阻或执行 `muho ask-human` 时按层级上报或推送至 Priority Inbox（支持 macOS 原生系统通知与点击直达节点）；全部事件双写 SQLite WAL 与脱敏 `events.jsonl`。
+- **人机协同 Priority Inbox**：子节点受阻或执行 `muho ask-human` 时按树层级汇总至结构化决策抽屉（支持预设选项一键拍板、直达节点与 macOS 原生系统通知）；全部事件双写 SQLite WAL 与脱敏 `events.jsonl`。
+
+<p align="center">
+  <img src="./docs/assets/screenshot-inbox.png" alt="Muho Priority Inbox 人工决策收件箱" width="96%" />
+</p>
 
 ### 3. 共享空间（Shared Space）与 DAG 看板自动调度
 - **零 FUSE 共享空间**：每个 Mission 拥有独立的 `.muho/missions/<id>/shared/` 目录，提供沙箱读写、SHA-256 乐观锁并发写入与跨机文件分发（`muho shared stage`）。
 - **1-Card-1-File DAG 看板**：卡片独立存储于 `shared/kanban/cards/<ID>.yaml`，内置乐观版本锁、自定义 Schema 字段、`complexity`、目标机器/工作区、`depends_on` 环检测与 `ephemeral | normal` 生命周期。
 - **常驻 `dispatcher_node` 与三模式验收**：开启 `scheduler` 后自动按依赖与并发上限派发任务，结合全局模型目录（`$MUHO_HOME/models.yaml`，仅标注模型、推理强度与自然语言描述，零凭证存储）匹配模型，支持 `dispatcher_quick` / `review_agent` / `ask_human` 验收与返工熔断。
 
-### 4. 独立断网与休眠自愈（Recovery Monitor）
-- **与调度器解耦**：`mission.yaml` 中的 `recovery`（`auto_resume`、`max_attempts`）独立配置，即使未开启自动看板调度，手动协作的 Mission 同样具备自愈能力。
-- **无痛续跑**：检测到远端重连或宿主休眠唤醒后，自动向中断在 `error` 状态的 Agent 节点发送续跑指令；超出重试上限自动升级至 Priority Inbox。
+<p align="center">
+  <img src="./docs/assets/screenshot-kanban.png" alt="Muho DAG 看板与自动调度" width="96%" />
+</p>
 
-### 5. 会话级归档与多 Harness 原生 Resume
-- **只归档会话，释放活跃节点**：短期任务完成后可一键归档——完整刷新对话镜像（或脱敏终端快照）至全局归档库并释放 PTY，绝不删除用户业务目录。
-- **四端原生恢复 + 自动降级**：恢复为新节点时自动匹配各 Harness 原生恢复参数；当切换机器、切换客户端或切换目录时，自动降级为 **Context-Bootstrap** 注入结构化摘要与近期对话。
+### 4. 跨机 Turn Diff 与行级代码审阅
+- **单回合与全任务视图**：无需切换 SSH 窗口，统一审阅本机与远端所有 Agent 节点的代码变更（含新建 untracked 文件）。
+- **行级批注回注**：直接在 Diff 任意代码行添加审阅意见，一键回注至对应 Agent 节点进入下一轮修订。
 
-### 6. 设备管理、全局 Skill 同步与桌面工作台
-- **顶层设备与 Skill 管理**：内置 `muho machine` 跨机纳管/健康探测与 `muho skill` 全局 Skill 精选同步。
-- **全功能工作台**：React Flow 交互式拓扑图、支持 `Cmd/Ctrl+Click` 打开链接与本地路径的实时 PTY 终端、看板/多维表双视图、支持行级批注的 Turn Diff、侧边栏 Git ahead/behind 徽章、`Cmd+K` 命令面板以及应用内一键无感更新。
+<p align="center">
+  <img src="./docs/assets/screenshot-diff.png" alt="Muho 跨机 Turn Diff 与代码审阅" width="96%" />
+</p>
+
+### 5. 独立断网自愈、会话归档与跨机设备/Skill 同步
+- **与调度解耦的断网/休眠自愈（`RecoveryMonitor`）**：`recovery`（`auto_resume`、`max_attempts`）独立配置，即使未开启自动看板调度，远端重连或宿主唤醒后也能自动续跑中断在 `error` 的 Agent 节点。
+- **会话级归档与四端原生 Resume**：短期任务完成后一键归档对话镜像并释放 PTY，绝不删除业务目录；恢复时自动适配 **Codex / Claude Code / AGY / Pi** 原生恢复参数，跨机或切换 Harness 时自动降级为 **Context-Bootstrap**。
+- **设备管理、全局 Skill 同步与原生工作台**：内置 `muho machine` 跨机纳管与 `muho skill` 全局精选同步、支持 `Cmd/Ctrl+Click` 打开链接与本地路径的实时 PTY 终端、侧边栏 Git ahead/behind 徽章、`Cmd+K` 命令面板与应用内一键无感更新。
 
 ---
 
