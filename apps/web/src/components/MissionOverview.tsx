@@ -79,9 +79,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
     return (
       <div className="flex h-full flex-col items-center justify-center bg-canvas px-8 select-none">
         <div className="flex w-full max-w-md flex-col items-center text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-accent shadow-sm">
-            <Layers className="h-8 w-8 stroke-[1.8]" />
-          </div>
+          <img src="/muho-mark.svg" alt="Muho" className="h-16 w-16 rounded-2xl shadow-sm" draggable={false} />
 
           <h1 className="mt-5 text-[26px] font-bold tracking-[0.08em] text-primary">MUHO</h1>
           <p className="mt-2 text-[14.5px] text-secondary">

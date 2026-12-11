@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="96 96 832 832">
+  <defs>
+    <clipPath id="e3-clip"><path d="M 336 96 L 688 96 C 842 96, 928 182, 928 336 L 928 688 C 928 842, 842 928, 688 928 L 336 928 C 182 928, 96 842, 96 688 L 96 336 C 96 182, 182 96, 336 96 Z" /></clipPath>
+    <filter id="e3-dock" x="-15%" y="-12%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000" flood-opacity="0.30" />
+    </filter>
+    <filter id="e3-drop" x="-20%" y="-10%" width="150%" height="120%">
+      <feDropShadow dx="22" dy="8" stdDeviation="20" flood-color="#0F172A" flood-opacity="0.34" />
+    </filter>
+    <filter id="e3-blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="30" /></filter>
+    <linearGradient id="e3-rim" x1="512" y1="96" x2="512" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF" stop-opacity="0.42" /><stop offset="100%" stop-color="#000" stop-opacity="0.14" />
+    </linearGradient>
+    <linearGradient id="e3-bg" x1="200" y1="96" x2="860" y2="928" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFFDF8" /><stop offset="100%" stop-color="#F1E8DA" /></linearGradient>
+    <linearGradient id="e3-light" x1="600" y1="96" x2="440" y2="928" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FF6A3D" /><stop offset="100%" stop-color="#D93A12" /></linearGradient>
+    <linearGradient id="e3-f1" x1="96" y1="512" x2="264" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14120F" /><stop offset="52%" stop-color="#2B2722" /><stop offset="100%" stop-color="#171512" />
+    </linearGradient>
+    <linearGradient id="e3-f2" x1="230" y1="512" x2="414" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171512" /><stop offset="52%" stop-color="#322D27" /><stop offset="100%" stop-color="#1B1916" />
+    </linearGradient>
+    <linearGradient id="e3-f3" x1="370" y1="512" x2="590" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1814" /><stop offset="52%" stop-color="#38332C" /><stop offset="100%" stop-color="#1F1C18" />
+    </linearGradient>
+
+  </defs>
+  <g><path d="M 336 96 L 688 96 C 842 96, 928 182, 928 336 L 928 688 C 928 842, 842 928, 688 928 L 336 928 C 182 928, 96 842, 96 688 L 96 336 C 96 182, 182 96, 336 96 Z" fill="url(#e3-bg)" /></g>
+  <g clip-path="url(#e3-clip)">
+    <polygon points="596,96 764,96 520,928 300,928" fill="url(#e3-light)" />
+    <g filter="url(#e3-drop)">
+      <path d="M 96 96 L 606 96 C 556 364, 496 636, 326 928 L 96 928 Z" fill="url(#e3-f3)" />
+      <path d="M 96 96 L 444 96 C 414 368, 372 642, 248 928 L 96 928 Z" fill="url(#e3-f2)" />
+      <path d="M 96 96 L 274 96 C 260 374, 236 648, 174 928 L 96 928 Z" fill="url(#e3-f1)" />
+      <path d="M 606 96 C 556 364, 496 636, 326 928" fill="none" stroke="#FFE0CF" stroke-opacity="0.5" stroke-width="4" />
+    </g>
+    <circle cx="672" cy="488" r="54" fill="#FFFDF8" />
+  </g>
+  <path d="M 336 99 L 688 99 C 840 99, 925 184, 925 336 L 925 688 C 925 840, 840 925, 688 925 L 336 925 C 184 925, 99 840, 99 688 L 99 336 C 99 184, 184 99, 336 99 Z" fill="none" stroke="url(#e3-rim)" stroke-width="5" />
+</svg>

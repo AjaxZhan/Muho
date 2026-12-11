@@ -296,9 +296,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           onClick={onSelectOverview}
           className="flex items-center gap-2.5 text-left cursor-pointer"
         >
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent">
-            <Layers className="h-4 w-4 stroke-[2]" />
-          </div>
+          <img src="/muho-mark.svg" alt="Muho" className="h-7 w-7 rounded-lg" draggable={false} />
           <span className="text-[15px] font-semibold tracking-tight text-primary">Muho</span>
         </button>
 
