@@ -8,6 +8,7 @@ import {
   DiffLine,
   DispatcherDefaults,
   GitInspectResponse,
+  GitSyncStatusMap,
   GlossaryDefaults,
   GlossaryItem,
   GlobalModelProfile,
@@ -321,6 +322,7 @@ interface RawDaemonSnapshot {
       role: string;
       config?: { model?: string; effort?: string };
     } | null;
+    running_app?: string | null;
     session_id: string | null;
     reconcile_state: ReconcileState;
     hc_status: string | null;
@@ -733,6 +735,7 @@ export function mapDaemonSnapshotToMission(
             config: n.agent.config,
           }
         : null,
+      runningApp: n.running_app ?? null,
       nodeRole: n.node_role ?? 'normal',
       lifecycle: n.lifecycle ?? 'normal',
       ownership: n.ownership ?? 'managed',
@@ -2090,5 +2093,16 @@ export const daemonApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  getGitSyncStatus(options?: {
+    missionId?: string;
+    fetch?: boolean;
+  }): Promise<GitSyncStatusMap> {
+    const params = new URLSearchParams();
+    if (options?.missionId) params.set('mission', options.missionId);
+    if (options?.fetch) params.set('fetch', '1');
+    const qs = params.toString();
+    return daemonFetch(`/api/ui/git/sync-status${qs ? `?${qs}` : ''}`);
   },
 };

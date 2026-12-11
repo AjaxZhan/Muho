@@ -243,6 +243,226 @@ function computeTreeDepth(nodes: NodeConfig[], parentId: string | null): number 
   return depth;
 }
 
+const SHELL_EXECUTABLES = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'dash',
+  'csh',
+  'tcsh',
+  'ksh',
+  'ash',
+  'login',
+  'tmux',
+  'screen',
+]);
+
+const WRAPPER_EXECUTABLES = new Set([
+  'env',
+  'sudo',
+  'nohup',
+  'time',
+  'caffeinate',
+  'exec',
+  'setsid',
+  'nice',
+  'ionice',
+  'timeout',
+  'stdbuf',
+  'unbuffer',
+  'script',
+  'rlwrap',
+]);
+
+export function normalizeAppExecutable(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed || trimmed.startsWith('-') && !SHELL_EXECUTABLES.has(trimmed.slice(1).toLowerCase())) {
+    return null;
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed)) return null;
+  const baseRaw = trimmed.split('/').pop() ?? trimmed;
+  const base = baseRaw.replace(/^-+/, '').toLowerCase();
+  if (!base || SHELL_EXECUTABLES.has(base) || WRAPPER_EXECUTABLES.has(base)) {
+    return null;
+  }
+  if (base === 'codex') return 'codex';
+  if (base === 'claude' || base === 'claude-code') return 'claude';
+  if (base === 'agy' || base === 'antigravity') return 'agy';
+  if (base === 'pi' || base === 'pi-coding-agent') return 'pi';
+  if (base === 'opencode') return 'opencode';
+  if (base === 'kimi' || base === 'kimi-cli' || base === 'kimi-code') return 'kimi';
+  if (base === 'bun' || base === 'bunx') return 'bun';
+  if (base === 'node' || base === 'nodejs') return 'node';
+  if (base === 'python' || base === 'python2' || base === 'python3' || /^python3\.\d+$/.test(base)) {
+    return 'python';
+  }
+  if (base === 'neovim' || base === 'nvim') return 'nvim';
+  if (base === 'docker-compose') return 'docker';
+  if (base === 'rustc') return 'cargo';
+  return base;
+}
+
+function extractAppFromCommandTokens(tokens: string[]): string | null {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]?.trim();
+    if (!token) continue;
+    const base = (token.split('/').pop() ?? token).replace(/^-+/, '').toLowerCase();
+    // Unwrap `sh -c "..."` / `zsh -lc "..."`
+    if (SHELL_EXECUTABLES.has(base)) {
+      const flag = tokens[i + 1]?.trim();
+      const inner = tokens[i + 2]?.trim();
+      if (flag && /^-[a-z]*c$/i.test(flag) && inner) {
+        return extractAppFromCommandTokens(inner.split(/\s+/));
+      }
+      continue;
+    }
+    if (WRAPPER_EXECUTABLES.has(base)) {
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || token.startsWith('-')) {
+      continue;
+    }
+    const normalized = normalizeAppExecutable(token);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+export function detectNodeRunningApp(options: {
+  live?: HcTerminal;
+  agentClient?: string | null;
+  cmd?: string | null;
+}): string | null {
+  const { live, agentClient, cmd } = options;
+  if (agentClient) {
+    return normalizeAppExecutable(agentClient) ?? agentClient;
+  }
+
+  // Prefer OSC 7501 status.app if reported by a TUI
+  const fromStatus = normalizeAppExecutable(live?.status?.app);
+  if (fromStatus) return fromStatus;
+
+  // Inspect live foreground process (check argv first to catch `node /.../codex` or `env bun ...`)
+  const fgArgv = live?.foreground?.argv ?? [];
+  for (const token of fgArgv.slice(0, 3)) {
+    const base = (token.split('/').pop() ?? token).toLowerCase();
+    if (
+      base === 'codex' ||
+      base === 'claude' ||
+      base === 'claude-code' ||
+      base === 'agy' ||
+      base === 'antigravity' ||
+      base === 'pi' ||
+      base === 'pi-coding-agent' ||
+      base === 'opencode' ||
+      base === 'kimi' ||
+      base === 'kimi-cli' ||
+      base === 'kimi-code'
+    ) {
+      return normalizeAppExecutable(base);
+    }
+  }
+
+  const fromFgName = normalizeAppExecutable(live?.foreground?.name);
+  if (fromFgName) return fromFgName;
+
+  if (fgArgv.length > 0) {
+    const fromFgArgv = extractAppFromCommandTokens(fgArgv);
+    if (fromFgArgv) return fromFgArgv;
+  }
+
+  // If terminal is live and foreground is an idle shell (e.g. zsh/bash), treat as plain Terminal
+  if (live?.state === 'live' && live.foreground?.name) {
+    const fgBase = (live.foreground.name.split('/').pop() ?? live.foreground.name)
+      .replace(/^-+/, '')
+      .toLowerCase();
+    if (SHELL_EXECUTABLES.has(fgBase)) {
+      return null;
+    }
+  }
+
+  // Fallback to configured startup command for pure terminal nodes
+  if (cmd?.trim()) {
+    const fromCmd = extractAppFromCommandTokens(cmd.trim().split(/\s+/));
+    if (fromCmd) return fromCmd;
+  }
+
+  // Fallback to initial terminal argv
+  if (live?.argv && live.argv.length > 0) {
+    const fromArgv = extractAppFromCommandTokens(live.argv);
+    if (fromArgv) return fromArgv;
+  }
+
+  return null;
+}
+
+export interface GitWorkspaceSyncStatus {
+  isGit: boolean;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  fetchedAt: number | null;
+  checkedAt: number;
+}
+
+const GIT_STATUS_CHECK_SCRIPT = [
+  'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
+  '  printf "GIT=1\\n"',
+  '  printf "BRANCH=%s\\n" "$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"',
+  '  UP="$(git rev-parse --abbrev-ref --symbolic-full-name \'@{u}\' 2>/dev/null || true)"',
+  '  printf "UPSTREAM=%s\\n" "$UP"',
+  '  if [ -n "$UP" ]; then',
+  '    printf "AB=%s\\n" "$(git rev-list --left-right --count "HEAD...$UP" 2>/dev/null || true)"',
+  '  fi',
+  'else',
+  '  printf "GIT=0\\n"',
+  'fi',
+].join('\n');
+
+function parseGitStatusScriptOutput(
+  output: string,
+  fetchedAt: number | null,
+  checkedAt: number,
+): GitWorkspaceSyncStatus {
+  let isGit = false;
+  let branch: string | null = null;
+  let upstream: string | null = null;
+  let ahead = 0;
+  let behind = 0;
+
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim();
+    if (line === 'GIT=1') {
+      isGit = true;
+    } else if (line.startsWith('BRANCH=')) {
+      const val = line.slice('BRANCH='.length).trim();
+      branch = val || null;
+    } else if (line.startsWith('UPSTREAM=')) {
+      const val = line.slice('UPSTREAM='.length).trim();
+      upstream = val || null;
+    } else if (line.startsWith('AB=')) {
+      const parts = line.slice('AB='.length).trim().split(/\s+/);
+      const a = Number.parseInt(parts[0] ?? '0', 10);
+      const b = Number.parseInt(parts[1] ?? '0', 10);
+      if (Number.isFinite(a) && a >= 0) ahead = a;
+      if (Number.isFinite(b) && b >= 0) behind = b;
+    }
+  }
+
+  return {
+    isGit,
+    branch,
+    upstream,
+    ahead,
+    behind,
+    fetchedAt,
+    checkedAt,
+  };
+}
+
 /**
  * Central Muho Daemon (docs/architecture/06-web-api-and-security.md):
  * Hosts Hono `/api/ui/*`, `/api/agent/*`, WebSockets (`/ws/missions/:id/events`,
@@ -305,6 +525,12 @@ export class MuhoDaemon {
   private static readonly INTENTIONAL_KILL_TTL_MS = 60_000;
   /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
   private readonly hcEventLocks = new Map<string, Promise<void>>();
+  /** Cached git branch behind/ahead status per unique `(machine, cwd)` workspace. */
+  private readonly gitStatusCache = new Map<string, GitWorkspaceSyncStatus>();
+  private readonly gitFetchTimestamps = new Map<string, number>();
+  private readonly gitFetchInflight = new Map<string, Promise<void>>();
+  private static readonly GIT_STATUS_CACHE_TTL_MS = 25_000;
+  private static readonly GIT_FETCH_COOLDOWN_MS = 5 * 60_000;
   /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
   private activeDisplayFacts: HcDisplayFacts = {
     fg: '#1f2328',
@@ -599,10 +825,17 @@ export class MuhoDaemon {
       }
     }
 
+    const missionNodeById = new Map((missionFile?.nodes ?? []).map((n) => [n.id, n]));
     const nodeRows = this.store.listNodeRows(missionId);
     const nodes = nodeRows.map((n) => {
       const live = (n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined) ?? liveByNode.get(n.id);
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
+      const yamlNode = missionNodeById.get(n.id);
+      const runningApp = detectNodeRunningApp({
+        live,
+        agentClient: parsedAgent?.client ?? n.client ?? null,
+        cmd: yamlNode?.cmd ?? null,
+      });
       return {
         id: n.id,
         name: n.name ?? null,
@@ -622,6 +855,7 @@ export class MuhoDaemon {
           inherit_from: n.inheritFrom,
         },
         agent: parsedAgent,
+        running_app: runningApp,
         node_role: n.nodeRole ?? 'normal',
         lifecycle: n.lifecycle ?? 'normal',
         ownership: (n.ownership as 'managed' | 'adopted') ?? 'managed',
@@ -678,6 +912,267 @@ export class MuhoDaemon {
     if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
     if (!isAbsolute(trimmed)) return resolve(baseDir, trimmed);
     return trimmed;
+  }
+
+  private async runLocalShellWithTimeout(
+    script: string,
+    cwd: string,
+    timeoutMs: number,
+  ): Promise<{ exitCode: number; stdout: string }> {
+    if (!existsSync(cwd)) {
+      return { exitCode: 1, stdout: '' };
+    }
+    const proc = Bun.spawn(['/bin/sh', '-c', script], {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      stdout: 'pipe',
+      stderr: 'ignore',
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill();
+      } catch {
+        // Ignore kill failures on already-exited processes
+      }
+    }, timeoutMs);
+    try {
+      const [stdout, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        proc.exited,
+      ]);
+      return { exitCode: timedOut ? 124 : exitCode, stdout };
+    } catch {
+      return { exitCode: 1, stdout: '' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private triggerWorkspaceGitFetch(machine: string, cwd: string): Promise<void> {
+    const key = `${machine}\0${cwd}`;
+    const existing = this.gitFetchInflight.get(key);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        if (machine === 'local') {
+          await this.runLocalShellWithTimeout('git fetch --no-tags --quiet', cwd, 10_000);
+        } else {
+          await this.hc.machineExec({
+            on: machine,
+            cwd,
+            argv: ['/bin/sh', '-c', 'GIT_TERMINAL_PROMPT=0 git fetch --no-tags --quiet'],
+            timeout: 10,
+          });
+        }
+        this.gitFetchTimestamps.set(key, Date.now());
+        this.gitStatusCache.delete(key);
+      } catch {
+        // Ignore offline / auth-required fetch errors; still record timestamp to avoid tight retry loops
+        this.gitFetchTimestamps.set(key, Date.now());
+      } finally {
+        this.gitFetchInflight.delete(key);
+      }
+    })();
+
+    this.gitFetchInflight.set(key, promise);
+    return promise;
+  }
+
+  private async probeWorkspaceGitSyncStatus(
+    machine: string,
+    cwd: string,
+    options: { forceFetch: boolean; connectedMachines: Set<string> },
+  ): Promise<GitWorkspaceSyncStatus> {
+    const now = Date.now();
+    const key = `${machine}\0${cwd}`;
+    if (machine !== 'local' && !options.connectedMachines.has(machine)) {
+      const cached = this.gitStatusCache.get(key);
+      if (cached) return cached;
+      return {
+        isGit: false,
+        branch: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        fetchedAt: null,
+        checkedAt: now,
+      };
+    }
+
+    if (options.forceFetch) {
+      await this.triggerWorkspaceGitFetch(machine, cwd);
+    } else {
+      const cached = this.gitStatusCache.get(key);
+      if (cached && now - cached.checkedAt < MuhoDaemon.GIT_STATUS_CACHE_TTL_MS) {
+        return cached;
+      }
+    }
+
+    let output = '';
+    try {
+      if (machine === 'local') {
+        const res = await this.runLocalShellWithTimeout(GIT_STATUS_CHECK_SCRIPT, cwd, 8_000);
+        output = res.stdout;
+      } else {
+        const res = await this.hc.machineExec({
+          on: machine,
+          cwd,
+          argv: ['/bin/sh', '-c', GIT_STATUS_CHECK_SCRIPT],
+          timeout: 8,
+        });
+        output = res.stdout ? Buffer.from(res.stdout, 'base64').toString('utf8') : '';
+      }
+    } catch {
+      output = '';
+    }
+
+    const fetchedAt = this.gitFetchTimestamps.get(key) ?? null;
+    const status = parseGitStatusScriptOutput(output, fetchedAt, Date.now());
+    this.gitStatusCache.set(key, status);
+
+    // Opportunistically refresh remote tracking refs in the background (non-blocking, 5-min cooldown)
+    if (
+      !options.forceFetch &&
+      this.enableBackgroundLoops &&
+      status.isGit &&
+      status.upstream &&
+      now - (fetchedAt ?? 0) > MuhoDaemon.GIT_FETCH_COOLDOWN_MS
+    ) {
+      void this.triggerWorkspaceGitFetch(machine, cwd);
+    }
+
+    return status;
+  }
+
+  private async collectGitSyncStatus(options: {
+    missionId?: string;
+    forceFetch: boolean;
+  }): Promise<{
+    byNode: Record<
+      string,
+      GitWorkspaceSyncStatus & { machine: string; workspacePath: string }
+    >;
+    byMission: Record<
+      string,
+      {
+        isGit: boolean;
+        branch: string | null;
+        upstream: string | null;
+        ahead: number;
+        behind: number;
+        fetchedAt: number | null;
+        nodeId: string;
+      }
+    >;
+  }> {
+    const missionRows = options.missionId
+      ? (() => {
+          const r = this.store.getMissionRow(options.missionId);
+          return r ? [r] : [];
+        })()
+      : this.store.listMissions();
+
+    const machines = await this.hc.machineList().catch(() => []);
+    const connectedMachines = new Set<string>(['local']);
+    for (const m of machines) {
+      if (m.state === 'connected') {
+        connectedMachines.add(m.name);
+      }
+    }
+
+    interface NodeWorkspaceRef {
+      missionId: string;
+      nodeId: string;
+      machine: string;
+      cwd: string;
+      key: string;
+    }
+
+    const refs: NodeWorkspaceRef[] = [];
+    const uniqueWorkspaces = new Map<string, { machine: string; cwd: string }>();
+
+    for (const m of missionRows) {
+      const nodeRows = this.store.listNodeRows(m.id);
+      for (const n of nodeRows) {
+        const rawPath = (n.effectiveWorkspacePath || n.workspacePath || '').trim();
+        if (!rawPath) continue;
+        const cwd = n.hcMachine === 'local' ? this.resolveLocalWorkspacePath(rawPath) : rawPath;
+        const key = `${n.hcMachine}\0${cwd}`;
+        refs.push({
+          missionId: m.id,
+          nodeId: n.id,
+          machine: n.hcMachine,
+          cwd,
+          key,
+        });
+        if (!uniqueWorkspaces.has(key)) {
+          uniqueWorkspaces.set(key, { machine: n.hcMachine, cwd });
+        }
+      }
+    }
+
+    const statusByKey = new Map<string, GitWorkspaceSyncStatus>();
+    await Promise.all(
+      Array.from(uniqueWorkspaces.entries()).map(async ([key, target]) => {
+        const status = await this.probeWorkspaceGitSyncStatus(target.machine, target.cwd, {
+          forceFetch: options.forceFetch,
+          connectedMachines,
+        });
+        statusByKey.set(key, status);
+      }),
+    );
+
+    const byNode: Record<
+      string,
+      GitWorkspaceSyncStatus & { machine: string; workspacePath: string }
+    > = {};
+    const byMission: Record<
+      string,
+      {
+        isGit: boolean;
+        branch: string | null;
+        upstream: string | null;
+        ahead: number;
+        behind: number;
+        fetchedAt: number | null;
+        nodeId: string;
+      }
+    > = {};
+
+    for (const ref of refs) {
+      const st = statusByKey.get(ref.key);
+      if (!st?.isGit) continue;
+      const nodeKey = `${ref.missionId}:${ref.nodeId}`;
+      byNode[nodeKey] = {
+        ...st,
+        machine: ref.machine,
+        workspacePath: ref.cwd,
+      };
+      const prev = byMission[ref.missionId];
+      const shouldReplace =
+        !prev ||
+        st.behind > prev.behind ||
+        (st.behind === prev.behind &&
+          ref.machine === 'local' &&
+          byNode[`${ref.missionId}:${prev.nodeId}`]?.machine !== 'local') ||
+        (st.behind === prev.behind && st.ahead > prev.ahead);
+      if (shouldReplace) {
+        byMission[ref.missionId] = {
+          isGit: st.isGit,
+          branch: st.branch,
+          upstream: st.upstream,
+          ahead: st.ahead,
+          behind: st.behind,
+          fetchedAt: st.fetchedAt,
+          nodeId: ref.nodeId,
+        };
+      }
+    }
+
+    return { byNode, byMission };
   }
 
   private discoverHerdrSpaces(terminals: HcTerminal[]): Array<{ id: string; name: string }> {
@@ -2593,6 +3088,16 @@ export class MuhoDaemon {
           .map((r) => this.buildMissionSnapshot(r.id, liveTerms))
           .filter(Boolean);
         return c.json({ missions: snapshots });
+      });
+
+      app.get(`${prefix}/git/sync-status`, async (c) => {
+        const missionFilter = c.req.query('mission')?.trim() || undefined;
+        const forceFetch = c.req.query('fetch') === '1' || c.req.query('fetch') === 'true';
+        const result = await this.collectGitSyncStatus({
+          missionId: missionFilter,
+          forceFetch,
+        });
+        return c.json(result);
       });
 
       app.post(`${prefix}/missions`, async (c) => {

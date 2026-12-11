@@ -5,6 +5,7 @@ import {
   AuditEvent,
   ConsoleTab,
   DiffComment,
+  GitSyncStatusMap,
   GlossaryDefaults,
   GlossaryItem,
   InboxItem,
@@ -141,6 +142,11 @@ export const App: React.FC = () => {
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatusMap>({
+    byNode: {},
+    byMission: {},
+  });
+  const [gitSyncRefreshingMissionId, setGitSyncRefreshingMissionId] = useState<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -402,9 +408,19 @@ export const App: React.FC = () => {
           const prevById = new Map(prev.map((m) => [m.id, m]));
           return latest.map((fresh) => {
             const existing = prevById.get(fresh.id);
-            // Keep active Mission driven by real-time WS; refresh all other Missions from daemon
+            // Keep active Mission driven by real-time WS; still merge live `runningApp` for sidebar icons
             if (existing && fresh.id === activeMissionId) {
-              return existing;
+              const freshAppById = new Map(fresh.nodes.map((n) => [n.id, n.runningApp ?? null]));
+              let changed = false;
+              const nextNodes = existing.nodes.map((n) => {
+                const nextApp = freshAppById.has(n.id) ? freshAppById.get(n.id) ?? null : n.runningApp ?? null;
+                if ((n.runningApp ?? null) !== nextApp) {
+                  changed = true;
+                  return { ...n, runningApp: nextApp };
+                }
+                return n;
+              });
+              return changed ? { ...existing, nodes: nextNodes } : existing;
             }
             return fresh;
           });
@@ -416,6 +432,60 @@ export const App: React.FC = () => {
     const timer = window.setInterval(() => void poll(), 5000);
     return () => window.clearInterval(timer);
   }, [daemonConnected, activeMissionId]);
+
+  // Poll git behind-remote status across Mission workspaces for sidebar indicators
+  const missionNodeFingerprint = missions
+    .map((m) => `${m.id}:${m.nodes.length}`)
+    .join(',');
+
+  useEffect(() => {
+    if (!daemonConnected) return;
+    let cancelled = false;
+    const pollGit = async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const res = await daemonApi.getGitSyncStatus();
+        if (!cancelled) {
+          setGitSyncStatus(res);
+        }
+      } catch {
+        // Ignore transient git polling failures
+      }
+    };
+    void pollGit();
+    const timer = window.setInterval(() => void pollGit(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [daemonConnected, missionNodeFingerprint]);
+
+  const handleRefreshGitSync = useCallback(async (missionId: string) => {
+    if (!daemonConnected) return;
+    setGitSyncRefreshingMissionId(missionId);
+    try {
+      const res = await daemonApi.getGitSyncStatus({ missionId, fetch: true });
+      setGitSyncStatus((prev) => {
+        const nextByNode: GitSyncStatusMap['byNode'] = {};
+        const prefix = `${missionId}:`;
+        for (const [k, v] of Object.entries(prev.byNode)) {
+          if (!k.startsWith(prefix)) nextByNode[k] = v;
+        }
+        Object.assign(nextByNode, res.byNode);
+        const nextByMission = { ...prev.byMission };
+        if (res.byMission[missionId]) {
+          nextByMission[missionId] = res.byMission[missionId];
+        } else {
+          delete nextByMission[missionId];
+        }
+        return { byNode: nextByNode, byMission: nextByMission };
+      });
+    } catch {
+      // Ignore transient fetch errors
+    } finally {
+      setGitSyncRefreshingMissionId((cur) => (cur === missionId ? null : cur));
+    }
+  }, [daemonConnected]);
 
   // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
@@ -3639,11 +3709,18 @@ export const App: React.FC = () => {
           }}
           onSelectMission={handleSelectMission}
           onSelectNode={handleJumpToNode}
+          onAddNode={(mid) => {
+            handleSelectMission(mid);
+            setSpawnParentId(null);
+          }}
           onEditMission={(mid) => setEditMissionId(mid)}
           onDeleteMission={(mid) => setDeleteMissionId(mid)}
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
+          gitSyncStatus={gitSyncStatus}
+          gitSyncRefreshingMissionId={gitSyncRefreshingMissionId}
+          onRefreshGitSync={handleRefreshGitSync}
           onOpenSettings={() => openSettings(hasSystemUpdate ? 'system' : 'models')}
           hasSystemUpdate={hasSystemUpdate}
           onOpenWizard={() => {

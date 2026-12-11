@@ -15,9 +15,18 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronsUpDown,
+  ArrowDown,
 } from 'lucide-react';
-import { ConsoleTab, Mission, MuhoNode, nodeDisplayName, ThemeId } from '../types/muho';
+import {
+  ConsoleTab,
+  GitSyncStatusMap,
+  Mission,
+  MuhoNode,
+  nodeDisplayName,
+  ThemeId,
+} from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
+import { NodeAppIcon } from './NodeAppIcon';
 import { ThemePicker } from './ThemePicker';
 
 interface LeftRailProps {
@@ -36,11 +45,15 @@ interface LeftRailProps {
   onSelectMachines: () => void;
   onSelectMission: (missionId: string) => void;
   onSelectNode: (nodeId: string, missionId?: string) => void;
+  onAddNode?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
   onEditNode?: (nodeId: string) => void;
   onArchiveNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
+  gitSyncStatus?: GitSyncStatusMap;
+  gitSyncRefreshingMissionId?: string | null;
+  onRefreshGitSync?: (missionId: string) => void;
   onOpenSettings: () => void;
   hasSystemUpdate?: boolean;
   onOpenWizard: () => void;
@@ -110,11 +123,15 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectMachines,
   onSelectMission,
   onSelectNode,
+  onAddNode,
   onEditMission,
   onDeleteMission,
   onEditNode,
   onArchiveNode,
   onDeleteNode,
+  gitSyncStatus,
+  gitSyncRefreshingMissionId,
+  onRefreshGitSync,
   onOpenSettings,
   hasSystemUpdate = false,
   onOpenWizard,
@@ -424,12 +441,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               const isExpanded = expandedSet.has(mission.id);
               const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
               const summary = summarizeMissionStatuses(mission);
+              const missionGit = gitSyncStatus?.byMission[mission.id];
+              const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
               const statusTooltipParts = [
                 summary.working > 0 ? `运行中 ${summary.working}` : null,
                 summary.done > 0 ? `已完成 ${summary.done}` : null,
                 summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
                 summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
                 summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
+                missionGit && missionGit.behind > 0
+                  ? `落后远程 ${missionGit.behind} 提交`
+                  : null,
                 `共 ${mission.nodes.length} 个节点`,
               ].filter(Boolean);
 
@@ -476,6 +498,22 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
                     {/* Compact live status summary (always visible, especially helpful when collapsed) */}
                     <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
+                      {missionGit && missionGit.behind > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRefreshGitSync?.(mission.id);
+                          }}
+                          title={`分支 ${missionGit.branch ?? 'HEAD'} 落后 ${missionGit.upstream ?? '远程'} ${missionGit.behind} 个提交${missionGit.ahead > 0 ? `（领先 ${missionGit.ahead}）` : ''} · 点击刷新`}
+                          className="inline-flex h-5 items-center gap-0.5 rounded-md border border-hairline bg-surface/90 px-1.5 font-mono-code text-[11px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
+                        >
+                          <ArrowDown
+                            className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                          />
+                          <span>{missionGit.behind}</span>
+                        </button>
+                      )}
                       {summary.attention > 0 && (
                         <span
                           title={`受阻/待确认 ${summary.attention}`}
@@ -525,8 +563,34 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         )}
                     </span>
 
-                    {(onEditMission || onDeleteMission) && (
+                    {(onAddNode || onEditMission || onDeleteMission) && (
                       <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                        {onAddNode && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!expandedSet.has(mission.id)) {
+                                setExpandedMissionIds((prev) =>
+                                  prev.includes(mission.id) ? prev : [...prev, mission.id],
+                                );
+                              }
+                              onAddNode(mission.id);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onAddNode(mission.id);
+                              }
+                            }}
+                            title={`向 ${mission.id} 添加节点`}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </span>
+                        )}
                         {onEditMission && (
                           <span
                             role="button"
@@ -562,31 +626,65 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   {isExpanded && (
                     <div className="pl-2 pt-0.5 pb-1.5 space-y-0.5">
                       {treeItems.length === 0 ? (
-                        <div className="pl-7 py-1 text-[12px] text-muted">暂无节点</div>
+                        onAddNode ? (
+                          <button
+                            type="button"
+                            onClick={() => onAddNode(mission.id)}
+                            className="ml-5 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted hover:bg-elevated/60 hover:text-primary transition-colors cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>添加节点</span>
+                          </button>
+                        ) : (
+                          <div className="pl-7 py-1 text-[12px] text-muted">暂无节点</div>
+                        )
                       ) : (
                         treeItems.map(({ node, depth }) => {
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
                           const displayName = nodeDisplayName(node);
                           const idHint = displayName !== node.id ? ` (${node.id})` : '';
+                          const nodeGit = gitSyncStatus?.byNode[`${mission.id}:${node.id}`];
+                          const appHint = node.runningApp || node.agent?.client || 'terminal';
                           return (
                             <div
                               key={node.id}
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + depth * 14}px` }}
-                              title={`${mission.id} / ${displayName}${idHint} · ${node.hc.machine} (${node.status})`}
+                              title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${node.hc.machine} (${node.status})${
+                                nodeGit && nodeGit.behind > 0
+                                  ? ` · 落后 ${nodeGit.upstream ?? '远程'} ${nodeGit.behind} 提交`
+                                  : ''
+                              }`}
                               className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                                 activeNode
                                   ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                                   : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                               }`}
                             >
-                              <span className="flex items-center gap-2 min-w-0">
+                              <span className="flex items-center gap-1.5 min-w-0">
                                 <StatusDot status={node.status} size="sm" />
+                                <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
-                              <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
-                                {shortHost(node.hc.machine)}
+                              <span className="flex items-center gap-1.5 shrink-0 group-hover:hidden">
+                                {nodeGit && nodeGit.behind > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onRefreshGitSync?.(mission.id);
+                                    }}
+                                    title={`分支 ${nodeGit.branch ?? 'HEAD'} 落后 ${nodeGit.upstream ?? '远程'} ${nodeGit.behind} 个提交${nodeGit.ahead > 0 ? `（领先 ${nodeGit.ahead}）` : ''} · 点击刷新`}
+                                    className="inline-flex h-[18px] items-center gap-0.5 rounded border border-hairline bg-surface/80 px-1 font-mono-code text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
+                                  >
+                                    <ArrowDown className="h-2.5 w-2.5" />
+                                    <span>{nodeGit.behind}</span>
+                                  </button>
+                                )}
+                                <span className="text-[12px] text-muted">
+                                  {shortHost(node.hc.machine)}
+                                </span>
                               </span>
                               {isSelected && (onEditNode || onArchiveNode || onDeleteNode) ? (
                                 <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">

@@ -112,6 +112,8 @@ export interface MuhoNode {
       effort?: string;
     };
   } | null;
+  /** Detected active application running inside the node (e.g. `agy`, `codex`, `bun`, `python`); null means plain Terminal. */
+  runningApp?: string | null;
   nodeRole?: 'normal' | 'dispatcher' | 'review';
   lifecycle?: 'normal' | 'ephemeral';
   ownership?: 'managed' | 'adopted';
@@ -618,4 +620,31 @@ export interface TerminalTermCapture {
   sourceClient?: string | null;
   sourceWorkspace?: string | null;
   explainImmediately?: boolean;
+}
+
+export interface NodeGitSyncStatus {
+  isGit: boolean;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  fetchedAt: number | null;
+  checkedAt: number;
+  machine: string;
+  workspacePath: string;
+}
+
+export interface MissionGitSyncStatus {
+  isGit: boolean;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  fetchedAt: number | null;
+  nodeId: string;
+}
+
+export interface GitSyncStatusMap {
+  byNode: Record<string, NodeGitSyncStatus>;
+  byMission: Record<string, MissionGitSyncStatus>;
 }
