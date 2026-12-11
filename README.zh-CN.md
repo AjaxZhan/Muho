@@ -115,19 +115,6 @@
   </picture>
 </div>
 
-### 核心架构决策（ADRs）
-
-| ADR | 决策摘要 |
-| :--- | :--- |
-| [ADR-0001](./docs/adr/0001-hc-core-native-no-acp.md) | **No ACP** — 原生复用 `hc-core` 与 CLI Coding Harness，不额外封装 Agent 通信协议层。 |
-| [ADR-0002](./docs/adr/0002-minimal-muho-tree-no-fuse.md) | **No FUSE** — 极简 `.muho/` 本地控制树 + 显式 `shared/` 空间，不做跨机源码挂载投影。 |
-| [ADR-0004](./docs/adr/0004-codex-non-destructive-injection.md) | **零 `CODEX_HOME` 覆盖** — 完整保留用户既有 Provider 配置与登录态。 |
-| [ADR-0006](./docs/adr/0006-unified-cli-over-mcp-in-v1.md) | **v1.0 统一 `muho` CLI** — 内外统一通过 `muho` CLI（远端自动下发零依赖 POSIX Thin Client），v1.0 不内置 MCP Server。 |
-| [ADR-0008](./docs/adr/0008-session-centric-archiving-and-harness-resume.md) | **会话级归档** — 只归档会话、不占用活跃节点，原生适配四端 Harness 恢复。 |
-| [ADR-0009](./docs/adr/0009-device-management-and-global-skill-sync.md) | **设备管理与全局 Skill 同步** — 顶层设备管理域与跨机精选 Skill 分发机制。 |
-
-> 更多可交互 HTML 图表（系统拓扑、Reconcile 状态机、跨机投递时序图、领域 ER 图等）请参阅 [docs/diagrams/](./docs/diagrams/)。
-
 ---
 
 ## 安装方式

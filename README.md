@@ -115,19 +115,6 @@ Without a control plane, you end up juggling a dozen SSH tabs, tmux panes, and i
   </picture>
 </div>
 
-### Key Architectural Decisions
-
-| ADR | Decision |
-| :--- | :--- |
-| [ADR-0001](./docs/adr/0001-hc-core-native-no-acp.md) | **No ACP** — Build directly on `hc-core` and native CLI harnesses instead of wrapping another agent protocol. |
-| [ADR-0002](./docs/adr/0002-minimal-muho-tree-no-fuse.md) | **No FUSE** — Minimal `.muho/` local control tree + explicit `shared/` space; no cross-machine filesystem mounts. |
-| [ADR-0004](./docs/adr/0004-codex-non-destructive-injection.md) | **Zero `CODEX_HOME` Override** — Preserve user provider configs and auth sessions untouched. |
-| [ADR-0006](./docs/adr/0006-unified-cli-over-mcp-in-v1.md) | **Unified `muho` CLI in v1.0** — One CLI for operators and managed nodes (via zero-dep POSIX Thin Client); no built-in MCP server in v1.0. |
-| [ADR-0008](./docs/adr/0008-session-centric-archiving-and-harness-resume.md) | **Session-Centric Archiving** — Archive conversations, not nodes; resume natively across 4 harnesses. |
-| [ADR-0009](./docs/adr/0009-device-management-and-global-skill-sync.md) | **Machines & Global Skill Sync** — Top-level device management and curated cross-machine skill distribution. |
-
-> Interactive HTML diagrams (topology, state machines, sequence flows, ER schema) are available in [docs/diagrams/](./docs/diagrams/).
-
 ---
 
 ## Installation
