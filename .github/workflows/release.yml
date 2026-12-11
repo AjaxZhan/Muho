@@ -23,10 +23,10 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
             bun_target: bun-darwin-arm64
           - target: darwin-x64
-            os: macos-13
+            os: macos-15
             bun_target: bun-darwin-x64
           - target: linux-x64
             os: ubuntu-24.04
@@ -93,11 +93,14 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
+            rust_target: aarch64-apple-darwin
           - target: darwin-x64
-            os: macos-13
+            os: macos-15
+            rust_target: x86_64-apple-darwin
           - target: linux-x64
             os: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
 
     steps:
       - name: Checkout repository
@@ -110,19 +113,23 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Install Linux Tauri system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential \
+            pkg-config \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf \
             libssl-dev \
             libgtk-3-dev \
-            libayatana-appindicator3-dev
+            libfontconfig1-dev \
+            patchelf
 
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
@@ -132,6 +139,8 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           TARGET_ID: ${{ matrix.target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -152,24 +161,37 @@ jobs:
           export MUHO_BUILD_VERSION="${VERSION}"
           export MUHO_BUILD_COMMIT_SHA="${GITHUB_SHA}"
           export MUHO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export MUHO_TAURI_TARGET="${RUST_TARGET}"
 
-          bun run build:desktop
+          bun --cwd apps/desktop run prepare:sidecar
 
+          if [ "$(uname -s)" = "Darwin" ]; then
+            bun --cwd apps/desktop run scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app,dmg
+          else
+            bun --cwd apps/desktop run scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
+          fi
+
+          BUNDLE_ROOT="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
           mkdir -p dist-release
           if [ "$(uname -s)" = "Darwin" ]; then
-            MACOS_BUNDLE_DIR="apps/desktop/src-tauri/target/release/bundle/macos"
-            DMG_DIR="apps/desktop/src-tauri/target/release/bundle/dmg"
+            MACOS_BUNDLE_DIR="${BUNDLE_ROOT}/macos"
+            DMG_DIR="${BUNDLE_ROOT}/dmg"
             tar -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
             DMG_FILE="$(find "${DMG_DIR}" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
             if [ -n "${DMG_FILE}" ]; then
               cp "${DMG_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.dmg"
             fi
           else
-            APPIMAGE_DIR="apps/desktop/src-tauri/target/release/bundle/appimage"
+            APPIMAGE_DIR="${BUNDLE_ROOT}/appimage"
             APPIMAGE_FILE="$(find "${APPIMAGE_DIR}" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
             if [ -n "${APPIMAGE_FILE}" ]; then
               cp "${APPIMAGE_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
               chmod 0755 "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
+            fi
+            DEB_DIR="${BUNDLE_ROOT}/deb"
+            DEB_FILE="$(find "${DEB_DIR}" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
+            if [ -n "${DEB_FILE}" ]; then
+              cp "${DEB_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.deb"
             fi
           fi
 

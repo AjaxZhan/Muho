@@ -10,13 +10,20 @@ const env = {
   PATH: `${cargoBin}:${process.env.PATH ?? ''}`,
 };
 
-// 1. Detect Rust host target triple for Tauri externalBin naming
+// 1. Detect Rust target triple (allow cross-compile override via MUHO_TAURI_TARGET)
 const rustcInfo = (await $`rustc -vV`.env(env).text()).trim();
 const hostMatch = /^host:\s*(\S+)$/m.exec(rustcInfo);
 if (!hostMatch) {
   throw new Error(`Could not determine Rust host triple from rustc -vV:\n${rustcInfo}`);
 }
-const targetTriple = hostMatch[1];
+const targetTriple = process.env.MUHO_TAURI_TARGET?.trim() || hostMatch[1];
+const bunTargetByRustTriple: Record<string, string> = {
+  'aarch64-apple-darwin': 'bun-darwin-arm64',
+  'x86_64-apple-darwin': 'bun-darwin-x64',
+  'x86_64-unknown-linux-gnu': 'bun-linux-x64',
+  'aarch64-unknown-linux-gnu': 'bun-linux-arm64',
+};
+const bunTarget = bunTargetByRustTriple[targetTriple];
 
 // 2. Build latest Web UI bundle
 console.log('[muho-desktop] Building apps/web...');
@@ -46,7 +53,28 @@ const commitSha =
   process.env.MUHO_BUILD_COMMIT_SHA?.trim() ||
   (await $`git rev-parse HEAD`.cwd(repoRoot).text().catch(() => '')).trim();
 const buildTime = process.env.MUHO_BUILD_TIME?.trim() || new Date().toISOString();
-await $`bun build --compile --define __MUHO_VERSION__=${JSON.stringify(version)} --define __MUHO_COMMIT_SHA__=${JSON.stringify(commitSha)} --define __MUHO_BUILD_TIME__=${JSON.stringify(buildTime)} ${cliEntry} --outfile ${sidecarOut}`.env(
+const bunCompileArgs = [
+  'build',
+  '--compile',
+  ...(bunTarget ? [`--target=${bunTarget}`] : []),
+  '--define',
+  `__MUHO_VERSION__=${JSON.stringify(version)}`,
+  '--define',
+  `__MUHO_COMMIT_SHA__=${JSON.stringify(commitSha)}`,
+  '--define',
+  `__MUHO_BUILD_TIME__=${JSON.stringify(buildTime)}`,
+  cliEntry,
+  '--outfile',
+  sidecarOut,
+];
+const compileProc = Bun.spawnSync(['bun', ...bunCompileArgs], {
+  cwd: repoRoot,
   env,
-);
+  stdin: 'inherit',
+  stdout: 'inherit',
+  stderr: 'inherit',
+});
+if (compileProc.exitCode !== 0) {
+  throw new Error(`bun build --compile failed with exit code ${compileProc.exitCode}`);
+}
 console.log('[muho-desktop] Sidecar & web resources ready.');
