@@ -375,7 +375,7 @@ Collaboration & Execution Commands:
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
-Note: Running in Managed Node mode — Operator commands (status, node ls, hc ls, inbox, machine, skill) are unavailable; use \`muho context\` instead.
+Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, machine, skill, daemon, update) are unavailable; use \`muho context\` instead.
 `;
   }
 

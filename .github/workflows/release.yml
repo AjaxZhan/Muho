@@ -1,0 +1,118 @@
+name: Release Muho
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-standalone:
+    name: Build Standalone (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-14
+            bun_target: bun-darwin-arm64
+          - target: darwin-x64
+            os: macos-13
+            bun_target: bun-darwin-x64
+          - target: linux-x64
+            os: ubuntu-24.04
+            bun_target: bun-linux-x64
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            bun_target: bun-linux-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Web UI
+        run: bun run build:web
+
+      - name: Compile standalone muho binary and package archive
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          fi
+          VERSION="${TAG#v}"
+          COMMIT_SHA="${GITHUB_SHA}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ARCHIVE="muho-${VERSION}-${{ matrix.target }}.tar.gz"
+
+          mkdir -p dist-stage/web-dist dist-release
+          cp -R apps/web/dist/. dist-stage/web-dist/
+
+          bun build --compile \
+            --target="${{ matrix.bun_target }}" \
+            --define "__MUHO_VERSION__=\"${VERSION}\"" \
+            --define "__MUHO_COMMIT_SHA__=\"${COMMIT_SHA}\"" \
+            --define "__MUHO_BUILD_TIME__=\"${BUILD_TIME}\"" \
+            packages/cli/src/bin.ts \
+            --outfile dist-stage/muho
+
+          chmod 0755 dist-stage/muho
+          tar -czf "dist-release/${ARCHIVE}" -C dist-stage muho web-dist
+
+      - name: Upload standalone artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.target }}
+          path: dist-release/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-standalone]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          sha256sum muho-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
+          files: |
+            release-artifacts/muho-*.tar.gz
+            release-artifacts/SHA256SUMS.txt

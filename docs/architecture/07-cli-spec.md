@@ -52,8 +52,11 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 ## 3. Group A：Daemon、Mission 与拓扑管理（Operator 模式）
 
 ```text
-# 守护进程
-muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>]
+# 守护进程与系统更新（Operator-Only）
+muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+muho daemon status | restart                     # 查看 Daemon 状态 / 无感重启（不中断 hc 终端）
+muho update [--check] [--force] [--restart]      # 检测或从 AjaxZhan/muho GitHub Releases 校验安装更新
+muho version                                     # 查看 CLI / Daemon / hc-core 版本信息
 
 # Mission 生命周期
 muho mission create <id> [--name <name>] [--bg <text | ->] [--from-file <mission.yaml>]
@@ -105,6 +108,7 @@ muho node rm <node_id> [-m <id>] [--kill-terminal]
 muho node resume <node_id> [-m <id>]              # 原坐标重建并 --resume 复活
 muho node attach <node_id> [-m <id>] [--observe] # 本地终端直连 hc attach
 muho hc ls [--machine <m>] [--space <s>] [--tag <query>] [--unmanaged] # 发现可接入的现有活跃 hc 终端（含自动识别的 Agent 客户端与前景 cwd）
+muho hc check-update [--force] | update [--version <X.Y.Z>] [--sync-remotes] | restart # 检测/更新/重启本机与远端 hc-core（运行中终端不中断）
 
 # 拓扑对齐、同步与全局状态
 muho reconcile [-m <id>] [--dry-run]             # 默认 --dry-run 预览；或 --apply 执行对齐
