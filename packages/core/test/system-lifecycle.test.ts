@@ -9,6 +9,7 @@ import {
   getPlatformTarget,
   isNewerSemver,
   MuhoDaemon,
+  MuhoUpdateService,
 } from '../src/index.ts';
 
 const tempDirs: string[] = [];
@@ -535,5 +536,110 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     } finally {
       ws.close();
     }
+  });
+
+  test('Desktop sidecar self-update selects .app.tar.gz, verifies SHA-256, atomically swaps Muho.app with backup, and waits for explicit relaunch', async () => {
+    const muhoHome = createTempMuhoHome();
+    const fakeAppsDir = join(muhoHome, 'fake-apps');
+    const targetApp = join(fakeAppsDir, 'Muho.app');
+    const oldMacOsDir = join(targetApp, 'Contents', 'MacOS');
+    mkdirSync(oldMacOsDir, { recursive: true });
+    writeFileSync(join(oldMacOsDir, 'muho-desktop'), '#!/bin/sh\necho old-desktop-1.0.0\n');
+    writeFileSync(join(oldMacOsDir, 'muho-daemon'), '#!/bin/sh\necho old-daemon-1.0.0\n');
+
+    // Pack new Muho.app v1.3.0 into muho-desktop-1.3.0-darwin-<arch>.app.tar.gz
+    const packDir = join(muhoHome, 'desktop-pack');
+    const newMacOsDir = join(packDir, 'Muho.app', 'Contents', 'MacOS');
+    mkdirSync(newMacOsDir, { recursive: true });
+    writeFileSync(join(newMacOsDir, 'muho-desktop'), '#!/bin/sh\necho new-desktop-1.3.0\n');
+    writeFileSync(join(newMacOsDir, 'muho-daemon'), '#!/bin/sh\necho new-daemon-1.3.0\n');
+
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const desktopAssetName = `muho-desktop-1.3.0-darwin-${arch}.app.tar.gz`;
+    const standaloneAssetName = `muho-1.3.0-darwin-${arch}.tar.gz`;
+    const archivePath = join(packDir, desktopAssetName);
+    const tar = Bun.spawnSync(['tar', '-czf', archivePath, '-C', packDir, 'Muho.app']);
+    expect(tar.exitCode).toBe(0);
+    const archiveBytes = readFileSync(archivePath);
+    const archiveSha = createHash('sha256').update(archiveBytes).digest('hex');
+
+    let serveBadHash = true;
+    const mockFetch: typeof fetch = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.3.0',
+            name: 'Muho v1.3.0',
+            body: 'Desktop self-update release',
+            html_url: 'https://github.com/AjaxZhan/muho/releases/tag/v1.3.0',
+            assets: [
+              {
+                name: standaloneAssetName,
+                browser_download_url: `https://example.test/dl/${standaloneAssetName}`,
+                size: 123,
+              },
+              {
+                name: desktopAssetName,
+                browser_download_url: `https://example.test/dl/${desktopAssetName}`,
+                size: archiveBytes.byteLength,
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url: 'https://example.test/dl/SHA256SUMS.txt',
+                size: 128,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes(desktopAssetName)) {
+        return new Response(archiveBytes, {
+          status: 200,
+          headers: { 'Content-Length': String(archiveBytes.byteLength) },
+        });
+      }
+      if (u.includes('SHA256SUMS.txt')) {
+        const hash = serveBadHash ? 'f'.repeat(64) : archiveSha;
+        return new Response(`${hash}  ${desktopAssetName}\n`, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const updater = new MuhoUpdateService({
+      muhoHome,
+      runtimeMode: 'desktop_sidecar',
+      currentVersion: '1.0.0',
+      platform: 'darwin',
+      arch,
+      execPath: join(oldMacOsDir, 'muho-daemon'),
+      githubApiBaseUrl: 'https://api.example.test',
+      fetchFn: mockFetch,
+    });
+
+    // 1. Check selects desktop .app.tar.gz (NOT standalone .tar.gz)
+    const checked = await updater.checkForUpdates({ force: true });
+    expect(checked.updateAvailable).toBe(true);
+    expect(checked.release?.asset?.name).toBe(desktopAssetName);
+
+    // 2. Bad SHA-256 is rejected and leaves existing Muho.app untouched
+    await expect(updater.startApplyUpdate({ waitForCompletion: true })).rejects.toThrow(
+      /SHA-256/,
+    );
+    expect(readFileSync(join(oldMacOsDir, 'muho-desktop'), 'utf8')).toContain('old-desktop-1.0.0');
+
+    // 3. Valid SHA-256 atomically swaps Muho.app, preserves backup in $MUHO_HOME/updates/backups, reaches 100%
+    serveBadHash = false;
+    const applied = await updater.startApplyUpdate({ waitForCompletion: true });
+    expect(applied.phase).toBe('ready_to_restart');
+    expect(applied.progressPercent).toBe(100);
+    expect(applied.installedVersion).toBe('1.3.0');
+    expect(readFileSync(join(targetApp, 'Contents', 'MacOS', 'muho-desktop'), 'utf8')).toContain(
+      'new-desktop-1.3.0',
+    );
+    expect(
+      existsSync(join(muhoHome, 'updates', 'backups', 'Muho.app.bak.1.0.0', 'Contents', 'MacOS', 'muho-desktop')),
+    ).toBe(true);
   });
 });

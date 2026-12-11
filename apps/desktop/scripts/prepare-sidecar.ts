@@ -41,9 +41,11 @@ const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'bin.ts');
 
 console.log(`[muho-desktop] Compiling sidecar ${sidecarOut}...`);
 const pkg = (await Bun.file(join(repoRoot, 'package.json')).json()) as { version?: string };
-const version = pkg.version ?? '1.0.0';
-const commitSha = (await $`git rev-parse HEAD`.cwd(repoRoot).text().catch(() => '')).trim();
-const buildTime = new Date().toISOString();
+const version = process.env.MUHO_BUILD_VERSION?.trim() || pkg.version || '1.0.0';
+const commitSha =
+  process.env.MUHO_BUILD_COMMIT_SHA?.trim() ||
+  (await $`git rev-parse HEAD`.cwd(repoRoot).text().catch(() => '')).trim();
+const buildTime = process.env.MUHO_BUILD_TIME?.trim() || new Date().toISOString();
 await $`bun build --compile --define __MUHO_VERSION__=${JSON.stringify(version)} --define __MUHO_COMMIT_SHA__=${JSON.stringify(commitSha)} --define __MUHO_BUILD_TIME__=${JSON.stringify(buildTime)} ${cliEntry} --outfile ${sidecarOut}`.env(
   env,
 );

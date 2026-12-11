@@ -121,6 +121,8 @@ export interface MuhoDaemonOptions {
   githubApiBaseUrl?: string;
   /** Optional override for binary execPath in self-update tests. */
   selfUpdateExecPath?: string;
+  /** Optional override for desktop `.app`/`.AppImage` bundle path in desktop self-update tests. */
+  selfUpdateDesktopAppPath?: string;
   /** Optional override for current version in self-update tests. */
   currentVersionOverride?: string;
   /** Optional custom fetch function for update checks (primarily for tests). */
@@ -424,6 +426,7 @@ export class MuhoDaemon {
       runtimeMode: this.runtimeMode,
       currentVersion: options.currentVersionOverride,
       execPath: options.selfUpdateExecPath,
+      desktopAppPath: options.selfUpdateDesktopAppPath,
       githubApiBaseUrl: options.githubApiBaseUrl,
       fetchFn: options.updateFetchFn,
       onStatusChange: (status) => {

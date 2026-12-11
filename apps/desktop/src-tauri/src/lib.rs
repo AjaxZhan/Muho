@@ -147,6 +147,82 @@ fn mint_fresh_bootstrap_code(info: &DaemonRuntimeInfo) -> String {
     info.bootstrap_code.clone()
 }
 
+fn detect_desktop_app_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let mut cursor = exe.as_path();
+        while let Some(parent) = cursor.parent() {
+            if parent.extension().and_then(|e| e.to_str()) == Some("app") {
+                return Some(parent.to_path_buf());
+            }
+            cursor = parent;
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(appimage) = std::env::var("APPIMAGE") {
+            let trimmed = appimage.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        None
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
+fn relaunch_desktop_app(app: tauri::AppHandle) -> Result<(), String> {
+    let app_path = detect_desktop_app_path()
+        .ok_or_else(|| "当前不是打包桌面端应用，请手动重启".to_string())?;
+
+    if let Some(state) = app.try_state::<ManagedDaemon>() {
+        state.kill_if_owned();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 0.5 && open -n \"$1\"")
+            .arg("_")
+            .arg(&app_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("拉起新版 Muho.app 失败: {e}"))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 0.5 && \"$1\" >/dev/null 2>&1 &")
+            .arg("_")
+            .arg(&app_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("拉起新版 Muho 失败: {e}"))?;
+    }
+
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        handle.exit(0);
+    });
+    Ok(())
+}
+
 fn find_sidecar_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -215,6 +291,9 @@ fn spawn_local_daemon(resource_dir: Option<&Path>) -> Result<Child, String> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if let Some(app_path) = detect_desktop_app_path() {
+            cmd.env("MUHO_DESKTOP_APP_PATH", app_path);
+        }
         return cmd
             .spawn()
             .map_err(|e| format!("无法启动内置 muho-daemon: {e}"));
@@ -360,6 +439,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(managed)
         .invoke_handler(tauri::generate_handler![
+            relaunch_desktop_app,
             notifications::desktop_notification_status,
             notifications::send_desktop_notification,
         ])

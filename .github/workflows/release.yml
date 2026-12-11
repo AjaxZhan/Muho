@@ -85,9 +85,103 @@ jobs:
           name: standalone-${{ matrix.target }}
           path: dist-release/*.tar.gz
 
+  build-desktop:
+    name: Build Desktop (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-14
+          - target: darwin-x64
+            os: macos-13
+          - target: linux-x64
+            os: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Muho Desktop app and package update archive
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          TARGET_ID: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          fi
+          VERSION="${TAG#v}"
+
+          # Stamp release version into Tauri bundle metadata so macOS Info.plist matches
+          VERSION="${VERSION}" bun -e '
+            const fs = require("node:fs");
+            const p = "apps/desktop/src-tauri/tauri.conf.json";
+            const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            cfg.version = process.env.VERSION;
+            fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+          export MUHO_BUILD_VERSION="${VERSION}"
+          export MUHO_BUILD_COMMIT_SHA="${GITHUB_SHA}"
+          export MUHO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          bun run build:desktop
+
+          mkdir -p dist-release
+          if [ "$(uname -s)" = "Darwin" ]; then
+            MACOS_BUNDLE_DIR="apps/desktop/src-tauri/target/release/bundle/macos"
+            DMG_DIR="apps/desktop/src-tauri/target/release/bundle/dmg"
+            tar -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
+            DMG_FILE="$(find "${DMG_DIR}" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+            if [ -n "${DMG_FILE}" ]; then
+              cp "${DMG_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.dmg"
+            fi
+          else
+            APPIMAGE_DIR="apps/desktop/src-tauri/target/release/bundle/appimage"
+            APPIMAGE_FILE="$(find "${APPIMAGE_DIR}" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
+            if [ -n "${APPIMAGE_FILE}" ]; then
+              cp "${APPIMAGE_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
+              chmod 0755 "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
+            fi
+          fi
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist-release/*
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-standalone]
+    needs: [build-standalone, build-desktop]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -104,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
-          sha256sum muho-*.tar.gz > SHA256SUMS.txt
+          sha256sum muho-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -114,5 +208,5 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           files: |
-            release-artifacts/muho-*.tar.gz
+            release-artifacts/muho-*
             release-artifacts/SHA256SUMS.txt

@@ -5,12 +5,13 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   canSelfUpdateForMode,
   DEFAULT_MUHO_UPDATE_REPO,
@@ -81,6 +82,7 @@ export interface MuhoUpdateStatus {
 interface UpdateCacheFile {
   repo: string;
   channel: UpdateChannel;
+  runtimeMode?: MuhoRuntimeMode;
   checkedAt: number;
   etag: string | null;
   release: MuhoReleaseInfo | null;
@@ -109,9 +111,40 @@ export interface MuhoUpdateServiceOptions {
   platform?: string;
   arch?: string;
   execPath?: string;
+  desktopAppPath?: string;
   githubApiBaseUrl?: string;
   fetchFn?: typeof fetch;
   onStatusChange?: (status: MuhoUpdateStatus) => void;
+}
+
+/** Walks up from a sidecar binary path (e.g. `/Applications/Muho.app/Contents/MacOS/muho-daemon`) to find the `.app` bundle. */
+export function detectEnclosingAppBundle(execPath: string): string | null {
+  let cursor = resolve(execPath);
+  for (let i = 0; i < 6; i += 1) {
+    if (cursor.endsWith('.app') && existsSync(cursor)) {
+      return cursor;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return null;
+}
+
+function movePathSafe(src: string, dest: string): void {
+  try {
+    renameSync(src, dest);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EXDEV') throw err;
+  }
+  // Cross-device fallback (e.g. /tmp -> /Applications) preserving symlinks & permissions
+  const mv = Bun.spawnSync(['mv', src, dest], { stdout: 'pipe', stderr: 'pipe' });
+  if (mv.exitCode !== 0) {
+    const errText = Buffer.from(mv.stderr).toString('utf8').trim();
+    throw new Error(`移动更新目录失败 (${src} -> ${dest}): ${errText || `exit ${mv.exitCode}`}`);
+  }
 }
 
 export function getPlatformTarget(platform = process.platform, arch = process.arch): string {
@@ -144,6 +177,7 @@ export class MuhoUpdateService {
   private readonly repo: string;
   private readonly target: string;
   private readonly execPath: string;
+  private readonly desktopAppPath: string | null;
   private readonly githubApiBaseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly onStatusChange?: (status: MuhoUpdateStatus) => void;
@@ -163,6 +197,11 @@ export class MuhoUpdateService {
     this.repo = (options.repo ?? build.repo ?? DEFAULT_MUHO_UPDATE_REPO).trim();
     this.target = getPlatformTarget(options.platform, options.arch);
     this.execPath = options.execPath ?? process.execPath;
+    this.desktopAppPath =
+      options.desktopAppPath?.trim() ||
+      process.env.MUHO_DESKTOP_APP_PATH?.trim() ||
+      process.env.APPIMAGE?.trim() ||
+      detectEnclosingAppBundle(this.execPath);
     this.githubApiBaseUrl = (options.githubApiBaseUrl ?? 'https://api.github.com').replace(
       /\/+$/,
       '',
@@ -234,11 +273,13 @@ export class MuhoUpdateService {
       if (
         parsed.repo === this.repo &&
         parsed.channel === this.config.channel &&
+        parsed.runtimeMode === this.runtimeMode &&
         typeof parsed.checkedAt === 'number'
       ) {
         return {
           repo: parsed.repo,
           channel: parsed.channel,
+          runtimeMode: parsed.runtimeMode,
           checkedAt: parsed.checkedAt,
           etag: typeof parsed.etag === 'string' ? parsed.etag : null,
           release: parsed.release ?? null,
@@ -308,11 +349,28 @@ export class MuhoUpdateService {
         size: typeof a.size === 'number' ? a.size : 0,
       }));
 
-    const expectedPrefix = `muho-`;
-    const targetSuffix = `-${this.target}.tar.gz`;
-    const asset =
-      assets.find((a) => a.name.startsWith(expectedPrefix) && a.name.endsWith(targetSuffix)) ??
-      null;
+    let asset: MuhoReleaseAsset | null = null;
+    if (this.runtimeMode === 'desktop_sidecar') {
+      if (this.target.startsWith('darwin-')) {
+        const suffix = `-${this.target}.app.tar.gz`;
+        asset =
+          assets.find((a) => a.name.startsWith('muho-desktop-') && a.name.endsWith(suffix)) ?? null;
+      } else if (this.target.startsWith('linux-')) {
+        const appImageSuffix = `-${this.target}.AppImage`;
+        asset =
+          assets.find((a) => a.name.startsWith('muho-desktop-') && a.name.endsWith(appImageSuffix)) ??
+          null;
+      }
+    } else {
+      const targetSuffix = `-${this.target}.tar.gz`;
+      asset =
+        assets.find(
+          (a) =>
+            a.name.startsWith('muho-') &&
+            !a.name.startsWith('muho-desktop-') &&
+            a.name.endsWith(targetSuffix),
+        ) ?? null;
+    }
     const checksumAsset =
       assets.find(
         (a) => a.name === 'SHA256SUMS.txt' || a.name.toLowerCase().includes('sha256sums'),
@@ -440,6 +498,7 @@ export class MuhoUpdateService {
       const nextCache: UpdateCacheFile = {
         repo: this.repo,
         channel: this.config.channel,
+        runtimeMode: this.runtimeMode,
         checkedAt: Date.now(),
         etag,
         release,
@@ -480,9 +539,6 @@ export class MuhoUpdateService {
     if (this.runtimeMode === 'dev_source') {
       throw new Error('当前处于源码开发模式，请使用 git pull 更新代码');
     }
-    if (this.runtimeMode === 'desktop_sidecar') {
-      throw new Error('桌面端请通过 Tauri 原生更新通道安装更新');
-    }
     if (this.applyInFlight) {
       if (options?.waitForCompletion) {
         await this.applyInFlight;
@@ -501,7 +557,11 @@ export class MuhoUpdateService {
       throw new Error(`当前发布 v${release.version} 缺少适配 ${this.target} 平台的安装包`);
     }
 
-    const task = this.runStandaloneUpdate(release, release.asset).finally(() => {
+    const runner =
+      this.runtimeMode === 'desktop_sidecar'
+        ? this.runDesktopUpdate(release, release.asset)
+        : this.runStandaloneUpdate(release, release.asset);
+    const task = runner.finally(() => {
       this.applyInFlight = null;
     });
     this.applyInFlight = task;
@@ -510,6 +570,222 @@ export class MuhoUpdateService {
       await task;
     }
     return this.getStatus();
+  }
+
+  private async downloadAndVerifyAsset(
+    release: MuhoReleaseInfo,
+    asset: MuhoReleaseAsset,
+    archivePath: string,
+  ): Promise<void> {
+    // 1. Download archive with streaming progress (5% -> 85%)
+    this.patchState({
+      phase: 'downloading',
+      progressPercent: 5,
+      bytesDownloaded: 0,
+      totalBytes: asset.size || 0,
+      message: `正在下载 ${asset.name}…`,
+      error: null,
+    });
+
+    const headers: Record<string, string> = {
+      'User-Agent': `muho/${this.currentVersion}`,
+    };
+    const token = process.env.GITHUB_TOKEN?.trim() || process.env.MUHO_GITHUB_TOKEN?.trim();
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await this.fetchFn(asset.url, { headers });
+    if (!res.ok || !res.body) {
+      throw new Error(`下载失败: HTTP ${res.status}`);
+    }
+    const headerLen = Number.parseInt(res.headers.get('content-length') ?? '0', 10) || 0;
+    const totalBytes = headerLen > 0 ? headerLen : asset.size || 0;
+
+    const hasher = createHash('sha256');
+    const writer = createWriteStream(archivePath);
+    const reader = res.body.getReader();
+    let downloaded = 0;
+    let lastReportedPct = 5;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      hasher.update(value);
+      await new Promise<void>((resolveWrite, rejectWrite) => {
+        writer.write(value, (err) => (err ? rejectWrite(err) : resolveWrite()));
+      });
+      downloaded += value.byteLength;
+      const pct =
+        totalBytes > 0
+          ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
+          : Math.min(85, lastReportedPct + 2);
+      if (pct > lastReportedPct) {
+        lastReportedPct = pct;
+        this.patchState({
+          phase: 'downloading',
+          progressPercent: pct,
+          bytesDownloaded: downloaded,
+          totalBytes,
+          message: `正在下载 ${asset.name} (${pct}%)…`,
+        });
+      }
+    }
+    await new Promise<void>((resolveEnd, rejectEnd) => {
+      writer.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()));
+    });
+
+    const actualSha256 = hasher.digest('hex').toLowerCase();
+
+    // 2. Verify SHA-256 (85% -> 92%)
+    this.patchState({
+      phase: 'verifying',
+      progressPercent: 88,
+      bytesDownloaded: downloaded,
+      totalBytes: totalBytes || downloaded,
+      message: '正在校验 SHA-256 完整性…',
+    });
+
+    if (!release.checksumAsset) {
+      throw new Error('Release 缺少 SHA256SUMS.txt 校验文件，已拒绝安装未校验的包');
+    }
+    const sumRes = await this.fetchFn(release.checksumAsset.url, { headers });
+    if (!sumRes.ok) {
+      throw new Error(`无法下载校验文件 SHA256SUMS.txt (HTTP ${sumRes.status})`);
+    }
+    const sums = parseSha256Sums(await sumRes.text());
+    const expectedSha256 = sums.get(asset.name);
+    if (!expectedSha256) {
+      throw new Error(`SHA256SUMS.txt 中未找到 ${asset.name} 的校验值`);
+    }
+    if (expectedSha256 !== actualSha256) {
+      throw new Error(
+        `SHA-256 校验不匹配 (expected ${expectedSha256.slice(0, 12)}…, got ${actualSha256.slice(0, 12)}…)`,
+      );
+    }
+  }
+
+  private async runDesktopUpdate(
+    release: MuhoReleaseInfo,
+    asset: MuhoReleaseAsset,
+  ): Promise<void> {
+    const targetAppPath = this.desktopAppPath;
+    if (!targetAppPath || !existsSync(targetAppPath)) {
+      throw new Error(
+        '未定位到当前桌面端应用包路径（请先将 Muho.app 拖入应用程序目录，或从 GitHub Release 手动安装）',
+      );
+    }
+
+    const stagingDir = join(this.muhoHome, 'updates', 'staging', `desktop-${release.version}`);
+    const archivePath = join(stagingDir, asset.name);
+    const extractDir = join(stagingDir, 'extract');
+
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+      mkdirSync(extractDir, { recursive: true });
+
+      await this.downloadAndVerifyAsset(release, asset, archivePath);
+
+      this.patchState({
+        phase: 'installing',
+        progressPercent: 93,
+        message: '校验通过，正在解压并替换 Muho 桌面端应用…',
+      });
+
+      const backupsDir = join(this.muhoHome, 'updates', 'backups');
+      mkdirSync(backupsDir, { recursive: true });
+
+      if (asset.name.endsWith('.app.tar.gz')) {
+        const tarProc = Bun.spawn(['tar', '-xzf', archivePath, '-C', extractDir], {
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        const tarExit = await tarProc.exited;
+        if (tarExit !== 0) {
+          const errText = await new Response(tarProc.stderr).text();
+          throw new Error(`解压桌面端更新包失败 (tar exit ${tarExit}): ${errText.trim()}`);
+        }
+
+        const directCandidate = join(extractDir, 'Muho.app');
+        const extractedApp = existsSync(directCandidate)
+          ? directCandidate
+          : readdirSync(extractDir)
+              .map((entry) => join(extractDir, entry))
+              .find((p) => p.endsWith('.app') && existsSync(p));
+        if (!extractedApp || !existsSync(join(extractedApp, 'Contents', 'MacOS'))) {
+          throw new Error('桌面端更新包内未找到有效的 Muho.app');
+        }
+
+        // Best-effort clear quarantine attribute on macOS so relaunch isn't blocked
+        if (process.platform === 'darwin') {
+          try {
+            Bun.spawnSync(['xattr', '-dr', 'com.apple.quarantine', extractedApp], {
+              stdout: 'ignore',
+              stderr: 'ignore',
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        // Stage inside the same parent directory as targetAppPath (e.g. /Applications) for atomic rename
+        const appParent = dirname(targetAppPath);
+        const stagedApp = join(appParent, `.Muho.update.${release.version}.app`);
+        const backupApp = join(backupsDir, `Muho.app.bak.${this.currentVersion}`);
+        rmSync(stagedApp, { recursive: true, force: true });
+        rmSync(backupApp, { recursive: true, force: true });
+
+        movePathSafe(extractedApp, stagedApp);
+        movePathSafe(targetAppPath, backupApp);
+        try {
+          renameSync(stagedApp, targetAppPath);
+        } catch (swapErr) {
+          if (existsSync(backupApp) && !existsSync(targetAppPath)) {
+            movePathSafe(backupApp, targetAppPath);
+          }
+          rmSync(stagedApp, { recursive: true, force: true });
+          throw swapErr;
+        }
+      } else if (asset.name.endsWith('.AppImage')) {
+        const stagedImg = `${targetAppPath}.new.${release.version}`;
+        const backupImg = join(backupsDir, `Muho.AppImage.bak.${this.currentVersion}`);
+        copyFileSync(archivePath, stagedImg);
+        chmodSync(stagedImg, 0o755);
+        rmSync(backupImg, { force: true });
+        movePathSafe(targetAppPath, backupImg);
+        try {
+          renameSync(stagedImg, targetAppPath);
+        } catch (swapErr) {
+          if (existsSync(backupImg) && !existsSync(targetAppPath)) {
+            movePathSafe(backupImg, targetAppPath);
+          }
+          rmSync(stagedImg, { force: true });
+          throw swapErr;
+        }
+      } else {
+        throw new Error(`不支持的桌面端更新包格式: ${asset.name}`);
+      }
+
+      rmSync(stagingDir, { recursive: true, force: true });
+
+      this.patchState({
+        phase: 'ready_to_restart',
+        progressPercent: 100,
+        installedVersion: release.version,
+        updateAvailable: false,
+        message: `v${release.version} 桌面端已下载并安装完成，请选择立即重启或稍后自行重启`,
+        error: null,
+      });
+    } catch (err) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.patchState({
+        phase: 'error',
+        progressPercent: 0,
+        error: msg,
+        message: null,
+      });
+      throw err;
+    }
   }
 
   private async runStandaloneUpdate(
@@ -524,91 +800,7 @@ export class MuhoUpdateService {
       rmSync(stagingDir, { recursive: true, force: true });
       mkdirSync(extractDir, { recursive: true });
 
-      // 1. Download archive with streaming progress (5% -> 85%)
-      this.patchState({
-        phase: 'downloading',
-        progressPercent: 5,
-        bytesDownloaded: 0,
-        totalBytes: asset.size || 0,
-        message: `正在下载 ${asset.name}…`,
-        error: null,
-      });
-
-      const headers: Record<string, string> = {
-        'User-Agent': `muho/${this.currentVersion}`,
-      };
-      const token = process.env.GITHUB_TOKEN?.trim() || process.env.MUHO_GITHUB_TOKEN?.trim();
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      const res = await this.fetchFn(asset.url, { headers });
-      if (!res.ok || !res.body) {
-        throw new Error(`下载失败: HTTP ${res.status}`);
-      }
-      const headerLen = Number.parseInt(res.headers.get('content-length') ?? '0', 10) || 0;
-      const totalBytes = headerLen > 0 ? headerLen : asset.size || 0;
-
-      const hasher = createHash('sha256');
-      const writer = createWriteStream(archivePath);
-      const reader = res.body.getReader();
-      let downloaded = 0;
-      let lastReportedPct = 5;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        hasher.update(value);
-        await new Promise<void>((resolveWrite, rejectWrite) => {
-          writer.write(value, (err) => (err ? rejectWrite(err) : resolveWrite()));
-        });
-        downloaded += value.byteLength;
-        const pct =
-          totalBytes > 0
-            ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
-            : Math.min(85, lastReportedPct + 2);
-        if (pct > lastReportedPct) {
-          lastReportedPct = pct;
-          this.patchState({
-            phase: 'downloading',
-            progressPercent: pct,
-            bytesDownloaded: downloaded,
-            totalBytes,
-            message: `正在下载 ${asset.name} (${pct}%)…`,
-          });
-        }
-      }
-      await new Promise<void>((resolveEnd, rejectEnd) => {
-        writer.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()));
-      });
-
-      const actualSha256 = hasher.digest('hex').toLowerCase();
-
-      // 2. Verify SHA-256 (85% -> 92%)
-      this.patchState({
-        phase: 'verifying',
-        progressPercent: 88,
-        bytesDownloaded: downloaded,
-        totalBytes: totalBytes || downloaded,
-        message: '正在校验 SHA-256 完整性…',
-      });
-
-      if (!release.checksumAsset) {
-        throw new Error('Release 缺少 SHA256SUMS.txt 校验文件，已拒绝安装未校验的包');
-      }
-      const sumRes = await this.fetchFn(release.checksumAsset.url, { headers });
-      if (!sumRes.ok) {
-        throw new Error(`无法下载校验文件 SHA256SUMS.txt (HTTP ${sumRes.status})`);
-      }
-      const sums = parseSha256Sums(await sumRes.text());
-      const expectedSha256 = sums.get(asset.name);
-      if (!expectedSha256) {
-        throw new Error(`SHA256SUMS.txt 中未找到 ${asset.name} 的校验值`);
-      }
-      if (expectedSha256 !== actualSha256) {
-        throw new Error(
-          `SHA-256 校验不匹配 (expected ${expectedSha256.slice(0, 12)}…, got ${actualSha256.slice(0, 12)}…)`,
-        );
-      }
+      await this.downloadAndVerifyAsset(release, asset, archivePath);
 
       // 3. Extract & atomically install (92% -> 100%)
       this.patchState({

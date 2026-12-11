@@ -2218,7 +2218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                       {muhoUpdate?.updateAvailable &&
                         muhoUpdate.runtimeMode !== 'dev_source' &&
-                        muhoUpdate.runtimeMode !== 'desktop_sidecar' &&
+                        Boolean(muhoUpdate.release?.asset) &&
                         muhoUpdate.phase !== 'downloading' &&
                         muhoUpdate.phase !== 'verifying' &&
                         muhoUpdate.phase !== 'installing' &&
@@ -2309,21 +2309,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 >
                                   稍后自行重启
                                 </button>
-                                {onRestartDaemon && (
+                                {(muhoUpdate.runtimeMode === 'desktop_sidecar' || onRestartDaemon) && (
                                   <button
                                     type="button"
                                     disabled={restartingDaemon}
                                     onClick={async () => {
-                                      await onRestartDaemon();
-                                      await loadSystemInfo();
-                                      await loadMuhoUpdateStatus();
+                                      if (muhoUpdate.runtimeMode === 'desktop_sidecar') {
+                                        const tauriInvoke = (
+                                          window as Window & {
+                                            __TAURI_INTERNALS__?: {
+                                              invoke?: (
+                                                cmd: string,
+                                                args?: Record<string, unknown>,
+                                              ) => Promise<unknown>;
+                                            };
+                                          }
+                                        ).__TAURI_INTERNALS__?.invoke;
+                                        if (tauriInvoke) {
+                                          try {
+                                            await tauriInvoke('relaunch_desktop_app');
+                                            return;
+                                          } catch (err) {
+                                            onNotify?.(
+                                              '重启桌面端失败',
+                                              err instanceof Error ? err.message : String(err),
+                                              'warning',
+                                            );
+                                            return;
+                                          }
+                                        }
+                                      }
+                                      if (onRestartDaemon) {
+                                        await onRestartDaemon();
+                                        await loadSystemInfo();
+                                        await loadMuhoUpdateStatus();
+                                      }
                                     }}
                                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                                   >
                                     <RotateCcw
                                       className={`h-3.5 w-3.5 ${restartingDaemon ? 'animate-spin' : ''}`}
                                     />
-                                    <span>{restartingDaemon ? '正在重启…' : '立即重启'}</span>
+                                    <span>
+                                      {restartingDaemon
+                                        ? '正在重启…'
+                                        : muhoUpdate.runtimeMode === 'desktop_sidecar'
+                                          ? '立即重启 Muho'
+                                          : '立即重启'}
+                                    </span>
                                   </button>
                                 )}
                               </div>
@@ -2331,7 +2364,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           )}
                           {muhoUpdate.phase === 'ready_to_restart' && deferredRestart && (
                             <div className="flex items-center justify-between text-[12px] text-muted pt-0.5">
-                              <span>已选择稍后重启，你可以随时点击上方「重启 Daemon」生效新版本。</span>
+                              <span>
+                                {muhoUpdate.runtimeMode === 'desktop_sidecar'
+                                  ? '已选择稍后重启，下次重新打开 Muho 或点击右侧即可立即切换至新版本。'
+                                  : '已选择稍后重启，你可以随时点击上方「重启 Daemon」生效新版本。'}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() => setDeferredRestart(false)}
@@ -2351,20 +2388,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </div>
                       )}
 
-                      {muhoUpdate.runtimeMode === 'desktop_sidecar' && muhoUpdate.updateAvailable && muhoUpdate.release && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5 text-[12px] text-secondary">
-                          <span>桌面端新版本已发布，请从 GitHub Release 获取签名安装包更新应用。</span>
-                          <a
-                            href={muhoUpdate.release.htmlUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-                          >
-                            <span>查看 Release</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        </div>
-                      )}
+                      {muhoUpdate.runtimeMode === 'desktop_sidecar' &&
+                        muhoUpdate.updateAvailable &&
+                        muhoUpdate.release &&
+                        !muhoUpdate.release.asset && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5 text-[12px] text-secondary">
+                            <span>
+                              桌面端新版本已发布，当前 Release 未附带适配 {muhoUpdate.target} 的一键更新包，可前往 GitHub Release 手动下载。
+                            </span>
+                            <a
+                              href={muhoUpdate.release.htmlUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                            >
+                              <span>查看 Release</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        )}
 
                       {muhoUpdate.error && (
                         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-600 dark:text-rose-400">
