@@ -6860,14 +6860,15 @@ export class MuhoDaemon {
         }
         if (nodeRow?.client === 'kimi' && devInstructions) {
           return c.json({
-            ok: true,
             hookSpecificOutput: {
               hookEventName: 'SessionStart',
               additionalContext: devInstructions,
             },
           });
         }
-        return c.json({ ok: true });
+        // Codex / Claude / Kimi hook output schemas set `additionalProperties: false`;
+        // return an empty object `{}` rather than `{ ok: true }`.
+        return c.json({});
       }
 
       if (hookKind === 'pre-tool-use') {
@@ -6878,28 +6879,46 @@ export class MuhoDaemon {
             ? body.command
             : typeof toolInput?.command === 'string'
               ? toolInput.command
-              : typeof toolCall?.args?.CommandLine === 'string'
-                ? toolCall.args.CommandLine
-                : typeof toolCall?.args?.command === 'string'
-                  ? toolCall.args.command
-                  : '';
+              : typeof toolInput?.cmd === 'string'
+                ? toolInput.cmd
+                : typeof toolCall?.args?.CommandLine === 'string'
+                  ? toolCall.args.CommandLine
+                  : typeof toolCall?.args?.command === 'string'
+                    ? toolCall.args.command
+                    : '';
         const decision = evaluatePreToolUseCommand(command);
+        const blockReason = [decision.reason, decision.suggestion].filter(Boolean).join(' ');
         if (isAgyPayload) {
           if (decision.allowed) {
             return c.json({ decision: 'allow' });
           }
           return c.json({
             decision: 'deny',
-            reason: [decision.reason, decision.suggestion].filter(Boolean).join(' '),
+            reason: blockReason,
           });
         }
-        return c.json(decision, decision.allowed ? 200 : 403);
+        if (decision.allowed) {
+          // Codex `pre-tool-use.command.output` sets `additionalProperties: false`; `{}` is a valid allow/no-op.
+          return c.json({}, 200);
+        }
+        return c.json(
+          {
+            decision: 'block',
+            reason: blockReason,
+            error: {
+              kind: 'forbidden',
+              message: blockReason || 'Command blocked by Muho PreToolUse guard.',
+              ...(decision.suggestion ? { hint: decision.suggestion } : {}),
+            },
+          },
+          403,
+        );
       }
 
       if (isAgyPayload) {
         return c.json({});
       }
-      return c.json({ ok: true });
+      return c.json({});
     });
 
     // Always support `/?bootstrap=<code>` login redirect (even when webDistDir is omitted)

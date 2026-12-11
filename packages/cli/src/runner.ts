@@ -2209,12 +2209,51 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           payload = { raw: rawStdin };
         }
       }
-      const { data } = await apiRequest(
-        ctx,
-        'POST',
-        `/api/agent/hook/${encodeURIComponent(hookKind)}`,
-        payload,
-      );
+      const isAgyPayload =
+        typeof payload.conversationId === 'string' ||
+        typeof payload.hookEventName === 'string' ||
+        (payload.toolCall !== undefined && typeof payload.toolCall === 'object');
+      let data: Record<string, unknown>;
+      try {
+        ({ data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/agent/hook/${encodeURIComponent(hookKind)}`,
+          payload,
+        ));
+      } catch (err) {
+        const apiErr = err as Error & { httpStatus?: number; kind?: string };
+        if (hookKind === 'pre-tool-use' && (apiErr.httpStatus === 403 || apiErr.kind === 'forbidden')) {
+          io.stderr(`${apiErr.message || 'Blocked by Muho PreToolUse guard.'}\n`);
+          return CLI_EXIT_CODES.FORBIDDEN;
+        }
+        throw err;
+      }
+      if (!isAgyPayload) {
+        // Enforce strict Codex/Claude/Kimi hook output schemas (`additionalProperties: false`)
+        // even when talking to an older un-restarted daemon that still returns `ok` / `allowed`.
+        const allowedKeys =
+          hookKind === 'session-start'
+            ? new Set(['continue', 'hookSpecificOutput', 'stopReason', 'suppressOutput', 'systemMessage'])
+            : hookKind === 'pre-tool-use'
+              ? new Set([
+                  'continue',
+                  'decision',
+                  'hookSpecificOutput',
+                  'reason',
+                  'stopReason',
+                  'suppressOutput',
+                  'systemMessage',
+                ])
+              : new Set(['continue', 'decision', 'reason', 'stopReason', 'suppressOutput', 'systemMessage']);
+        const sanitized: Record<string, unknown> = {};
+        for (const [key, val] of Object.entries(data)) {
+          if (allowedKeys.has(key)) {
+            sanitized[key] = val;
+          }
+        }
+        data = sanitized;
+      }
       emitOutput(io, jsonMode, data);
       return CLI_EXIT_CODES.OK;
     }

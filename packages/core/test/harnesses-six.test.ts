@@ -718,8 +718,10 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     });
     expect(kimiStartRes.status).toBe(200);
     const kimiStartJson = (await kimiStartRes.json()) as {
+      ok?: unknown;
       hookSpecificOutput?: { additionalContext?: string };
     };
+    expect(kimiStartJson.ok).toBeUndefined();
     expect(kimiStartJson.hookSpecificOutput?.additionalContext).toContain('node=n_kimi');
     expect(daemon.store.getNodeRow('six-test', 'n_kimi')?.sessionId).toBe('session_kimi_999');
 

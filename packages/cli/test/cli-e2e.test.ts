@@ -206,19 +206,60 @@ describe('@muho/cli end-to-end Group A & Group B', () => {
       expect(sendRes.code).toBe(CLI_EXIT_CODES.OK);
 
       // Local Codex PreToolUse hook blocks mutating `hc send` (exit 4) and allows `hc ls` (exit 0)
+      // and emits strict Codex hook schema JSON (`additionalProperties: false`: no `ok` / `allowed`).
+      const hookSessionStart = await execCli(['_hook', 'session-start'], {
+        cwd: '/tmp',
+        env: nodeEnv,
+        stdin: JSON.stringify({
+          hook_event_name: 'SessionStart',
+          session_id: 'sess-e2e-codex',
+          transcript_path: '/tmp/codex-e2e.jsonl',
+        }),
+      });
+      expect(hookSessionStart.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(hookSessionStart.stdout)).toEqual({});
+
       const hookBlock = await execCli(['_hook', 'pre-tool-use'], {
         cwd: '/tmp',
         env: nodeEnv,
         stdin: JSON.stringify({ command: 'hc send t1 "bypass"' }),
       });
       expect(hookBlock.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+      expect(hookBlock.stdout.trim()).toBe('');
+      expect(hookBlock.stderr).toContain('muho send');
+
+      const hookExecCmdBlock = await execCli(['_hook', 'pre-tool-use'], {
+        cwd: '/tmp',
+        env: nodeEnv,
+        stdin: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'exec_command',
+          tool_input: { cmd: 'hc kill t2' },
+        }),
+      });
+      expect(hookExecCmdBlock.code).toBe(CLI_EXIT_CODES.FORBIDDEN);
+      expect(hookExecCmdBlock.stdout.trim()).toBe('');
+      expect(hookExecCmdBlock.stderr).toContain('hc kill');
 
       const hookAllow = await execCli(['_hook', 'pre-tool-use'], {
         cwd: '/tmp',
         env: nodeEnv,
-        stdin: JSON.stringify({ command: 'hc ls --json' }),
+        stdin: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'exec_command',
+          tool_input: { cmd: 'hc ls --json' },
+        }),
       });
       expect(hookAllow.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(hookAllow.stdout)).toEqual({});
+
+      const hookStop = await execCli(['_hook', 'stop'], {
+        cwd: '/tmp',
+        env: nodeEnv,
+        stdin: JSON.stringify({ hook_event_name: 'Stop' }),
+      });
+      expect(hookStop.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(hookStop.stdout)).toEqual({});
     } finally {
       await daemon.stop();
       rmSync(muhoHome, { recursive: true, force: true });
