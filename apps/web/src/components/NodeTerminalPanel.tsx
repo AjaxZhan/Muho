@@ -28,6 +28,7 @@ import {
   GlossaryTriggerModifier,
   HarnessClient,
   MuhoNode,
+  nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
 } from '../types/muho';
@@ -615,7 +616,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         {/* Collapsible Node Inspector Strip */}
         {showMeta && (
           <div className="shrink-0 border-b border-hairline bg-elevated/45 px-4 py-2.5 text-[11.5px] space-y-1.5">
-            <div className="text-primary font-medium">{node.description}</div>
+            <div className="flex items-center gap-2 text-primary font-medium">
+              <span>{nodeDisplayName(node)}</span>
+              {node.name && node.name !== node.id && (
+                <code className="font-mono-code text-[10.5px] font-normal text-muted">
+                  id: {node.id}
+                </code>
+              )}
+              {node.description && (
+                <span className="text-secondary font-normal">· {node.description}</span>
+              )}
+            </div>
             <div className="grid grid-cols-[92px_1fr] gap-y-1 font-mono-code text-[11px]">
               <span className="text-muted">hc 坐标</span>
               <span className="text-secondary break-all">{fullCoord}</span>
@@ -818,8 +829,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   !liveWsUrl && observeOnly
                     ? '只读观察中，切换「输入」可在终端直接打字或在此执行命令…'
                     : liveWsUrl && observeOnly
-                    ? `快捷发送命令至 ${node.id}（回车将自动接管并执行）…`
-                    : `输入命令至 ${node.id}（或直接点击上方终端键入）…`
+                    ? `快捷发送命令至 ${nodeDisplayName(node)}（回车将自动接管并执行）…`
+                    : `输入命令至 ${nodeDisplayName(node)}（或直接点击上方终端键入）…`
                 }
                 className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />
@@ -901,10 +912,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     : isDisconnected
                     ? '窗口已关闭，点击上方「恢复」重建…'
                     : deliveryMode === 'steer'
-                    ? `紧急 Steer：跳过队列直接注入 ${node.id}…`
+                    ? `紧急 Steer：跳过队列直接注入 ${nodeDisplayName(node)}…`
                     : node.status === 'working' || node.status === 'blocked'
-                    ? `${node.id} 忙碌中：发送后将自动排队，待空闲/完工合并投递…`
-                    : `${node.id} 就绪：发送后将立即直达（不打断）…`
+                    ? `${nodeDisplayName(node)} 忙碌中：发送后将自动排队，待空闲/完工合并投递…`
+                    : `${nodeDisplayName(node)} 就绪：发送后将立即直达（不打断）…`
                 }
                 className="flex-1 min-w-0 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />

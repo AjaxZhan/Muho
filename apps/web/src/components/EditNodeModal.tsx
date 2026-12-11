@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { X, Save, Bot, Terminal } from 'lucide-react';
-import { HarnessClient, MuhoNode } from '../types/muho';
+import { HarnessClient, MuhoNode, nodeDisplayName } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface NodeUpdatePayload {
+  name?: string | null;
   description: string;
   parent: string | null;
   hc: { machine: string; space: string; tag: string };
@@ -65,6 +66,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   onSave,
 }) => {
   const isTerminal = node.agent === null;
+  const [name, setName] = useState(node.name ?? '');
   const [description, setDescription] = useState(node.description);
   const [parent, setParent] = useState(node.parent ?? '');
   const [machine, setMachine] = useState(node.hc.machine);
@@ -91,11 +93,14 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
       { value: '', label: '无（独立根节点）' },
       ...existingNodes
         .filter((n) => !blockedParents.has(n.id))
-        .map((n) => ({
-          value: n.id,
-          label: n.id,
-          meta: n.hc.machine,
-        })),
+        .map((n) => {
+          const displayName = nodeDisplayName(n);
+          return {
+            value: n.id,
+            label: displayName !== n.id ? `${displayName} (${n.id})` : n.id,
+            meta: n.hc.machine,
+          };
+        }),
     ],
     [existingNodes, blockedParents]
   );
@@ -170,6 +175,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
     setSaving(true);
     try {
       await onSave(node.id, {
+        name: name.trim() || null,
         description: description.trim() || (isTerminal ? '受管纯终端' : '智能体节点'),
         parent: parent || null,
         hc: {
@@ -230,6 +236,21 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
         </div>
 
         <div className="p-6 space-y-4 text-[13.5px] max-h-[75vh] overflow-y-auto">
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[11px] text-muted">节点名称（显示名）</label>
+              <span className="text-[10.5px] text-muted">
+                ID <code className="font-mono-code">{node.id}</code> 不可变
+              </span>
+            </div>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={node.id}
+              className="h-9 w-full rounded-lg border border-hairline bg-canvas px-3 text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+            />
+          </div>
+
           <div>
             <label className="block text-[11px] text-muted mb-1">职责简述</label>
             <input

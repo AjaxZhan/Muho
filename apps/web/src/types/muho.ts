@@ -86,6 +86,8 @@ export interface DiffComment {
 
 export interface MuhoNode {
   id: string;
+  /** Optional editable display name shown in UI; falls back to `id` when unset. */
+  name?: string;
   description: string;
   parent: string | null;
   hc: {
@@ -294,6 +296,10 @@ export interface InboxItem {
 export interface KnowledgeLink {
   name: string;
   location: string;
+}
+
+export function nodeDisplayName(node: { id: string; name?: string | null }): string {
+  return node.name?.trim() || node.id;
 }
 
 export interface Mission {

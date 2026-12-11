@@ -95,12 +95,12 @@ muho archive restore <archive_id> [--mission <id>] [--node-id <new_id>] [--paren
 # 动态节点树管理（所有变更原子写回 mission.yaml 并保留注释）
 muho node add <node_id> [-m <id>] \
   --machine <hc_machine> --workspace <path> \
-  [--parent <parent_node_id>] [--space <hc_space>] [--tag <hc_tag>] \
+  [--name <display_name>] [--parent <parent_node_id>] [--space <hc_space>] [--tag <hc_tag>] \
   [--client codex|claude|pi|agy|none] [--model <model>] [--effort low|medium|high] \
   [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
 
 muho node ls [-m <id>]
-muho node edit <node_id> [-m <id>] [--parent <pid|none>] [--role <role>] [--desc <desc>] [--space <s>] [--tag <t>] [--workspace <path>] [--restart]
+muho node edit <node_id> [-m <id>] [--name <display_name|none>] [--parent <pid|none>] [--role <role>] [--desc <desc>] [--space <s>] [--tag <t>] [--workspace <path>] [--restart]
 muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--client auto|codex|claude|agy|pi|opencode|kimi|none] [--role <role>] [--node-role normal|dispatcher|review] [--workspace <path>] [--space <s>] [--tag <t>] [--desc <desc>] [--bootstrap]
 muho node adopt --plan <file | -> [-m <id>] [--bootstrap]             # 按 JSON 拓扑规划原子批量无损接入多个 Herdr/hc 终端（自动拓扑排序父子节点）
 muho node adopt --space <space> [--machine <m>] [--tag <query>]... [-m <id>] [--parent <pid>] [--client auto|...|none] [--bootstrap]

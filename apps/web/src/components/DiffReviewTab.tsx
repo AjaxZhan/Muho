@@ -10,7 +10,7 @@ import {
   RefreshCw,
   CheckCircle2,
 } from 'lucide-react';
-import { DiffComment, Mission } from '../types/muho';
+import { DiffComment, Mission, nodeDisplayName } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 
 interface DiffReviewTabProps {
@@ -147,9 +147,14 @@ export const DiffReviewTab: React.FC<DiffReviewTabProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 font-mono-code text-[12px] font-medium text-primary truncate">
+                  <span
+                    title={
+                      node.name && node.name !== node.id ? `${node.name} (${node.id})` : node.id
+                    }
+                    className="flex items-center gap-1.5 font-mono-code text-[12px] font-medium text-primary truncate"
+                  >
                     <StatusDot status={node.status} size="sm" />
-                    <span className="truncate">{node.id}</span>
+                    <span className="truncate">{nodeDisplayName(node)}</span>
                   </span>
                   {node.diffs === undefined ? (
                     <span className="font-mono-code text-[10px] text-muted shrink-0">—</span>

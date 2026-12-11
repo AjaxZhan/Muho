@@ -666,6 +666,7 @@ Options:
 Updates node topology or metadata in mission.yaml and hot-updates hc labels.
 
 Options:
+  --name <text|none>                     Updated display name (use \`none\` to clear and fall back to node ID)
   --parent <pid|none>                    New parent node ID (use \`none\` to promote to root)
   --role <text>                          Updated agent role
   --desc <text>                          Updated description
@@ -677,8 +678,8 @@ Options:
     }
     return `Usage:
   muho node ls [-m <id>]
-  muho node add <id> --machine <m> --workspace <path> [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
-  muho node edit <id> [-m <id>] [--parent <p|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
+  muho node add <id> --machine <m> --workspace <path> [--name <text>] [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
+  muho node edit <id> [-m <id>] [--name <text|none>] [--parent <p|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
   muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node rm <id> [-m <id>] [--kill-terminal]
   muho node resume <id> [-m <id>]
@@ -1773,16 +1774,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         emitOutput(io, jsonMode, { nodes: data.nodes }, (d) => {
           const nodes = (d.nodes ?? []) as Array<{
             id: string;
+            name?: string | null;
             parent: string | null;
             hc: { machine: string; tag: string; address: string | null };
             hc_status: string | null;
             reconcile_state: string;
           }>;
           return nodes
-            .map(
-              (n) =>
-                `${n.id}\tparent=${n.parent ?? '-'}\t${n.hc.machine}/${n.hc.tag}\taddr=${n.hc.address ?? '-'}\tstatus=${n.hc_status ?? '-'}\treconcile=${n.reconcile_state}`,
-            )
+            .map((n) => {
+              const label = n.name && n.name !== n.id ? `${n.id} (${n.name})` : n.id;
+              return `${label}\tparent=${n.parent ?? '-'}\t${n.hc.machine}/${n.hc.tag}\taddr=${n.hc.address ?? '-'}\tstatus=${n.hc_status ?? '-'}\treconcile=${n.reconcile_state}`;
+            })
             .join('\n');
         });
         return CLI_EXIT_CODES.OK;
@@ -1817,8 +1819,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
                       }
                     : undefined,
               };
+        const nameFlag = strFlag(parsed.flags, 'name')?.trim();
         const node = {
           id: nodeId,
+          ...(nameFlag ? { name: nameFlag } : {}),
           description: strFlag(parsed.flags, 'desc') ?? '',
           parent,
           hc: {
@@ -2052,11 +2056,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           emitError(
             io,
             'invalid_args',
-            'Usage: muho node edit <node_id> [-m <id>] [--parent <pid|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]',
+            'Usage: muho node edit <node_id> [-m <id>] [--name <text|none>] [--parent <pid|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]',
           );
           return CLI_EXIT_CODES.INVALID_ARGS;
         }
         const patch: Record<string, unknown> = {};
+        const nameVal = strFlag(parsed.flags, 'name');
+        if (nameVal !== undefined) {
+          patch.name = nameVal === 'none' || nameVal.trim() === '' ? null : nameVal.trim();
+        }
         const parentVal = strFlag(parsed.flags, 'parent');
         if (parentVal !== undefined) {
           patch.parent = parentVal === 'none' || parentVal === '' ? null : parentVal;

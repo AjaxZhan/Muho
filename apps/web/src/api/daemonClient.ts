@@ -300,6 +300,7 @@ interface RawDaemonSnapshot {
   };
   nodes: Array<{
     id: string;
+    name?: string | null;
     parent: string | null;
     description: string;
     node_role?: 'normal' | 'dispatcher' | 'review';
@@ -708,6 +709,7 @@ export function mapDaemonSnapshotToMission(
 
     return {
       id: n.id,
+      ...(n.name?.trim() ? { name: n.name.trim() } : {}),
       description: n.description || n.agent?.role || 'Managed hc node',
       parent: n.parent,
       hc: {
@@ -1235,6 +1237,7 @@ export const daemonApi = {
         ...(command ? { command } : {}),
         node: {
           id: node.id,
+          ...(node.name?.trim() ? { name: node.name.trim() } : {}),
           description: node.description,
           parent: node.parent,
           hc: {
@@ -1616,6 +1619,7 @@ export const daemonApi = {
     missionId: string,
     nodeId: string,
     patch: {
+      name?: string | null;
       description?: string;
       parent?: string | null;
       hc?: { machine?: string; space?: string; tag?: string };

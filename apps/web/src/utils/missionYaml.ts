@@ -90,6 +90,9 @@ export function generateMissionYaml(mission: Mission): string {
 function formatNodeYaml(node: MuhoNode): string[] {
   const out: string[] = [];
   out.push(`  - id: ${node.id}`);
+  if (node.name?.trim()) {
+    out.push(`    name: "${node.name.trim().replace(/"/g, '\\"')}"`);
+  }
   out.push(`    description: "${node.description}"`);
   out.push(`    parent: ${node.parent ?? 'null'}`);
   out.push('    hc:');

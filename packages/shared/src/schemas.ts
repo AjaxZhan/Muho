@@ -214,6 +214,8 @@ export const NodeConfigSchema = z.object({
       /^[a-zA-Z0-9_-]+$/,
       'Node ID must contain only letters, digits, underscores, or hyphens',
     ),
+  /** Optional human-readable display name shown in Web UI (falls back to `id` when unset). */
+  name: z.string().min(1).optional(),
   description: z.string().default(''),
   parent: z.string().nullable().default(null),
   node_role: NodeRoleSchema.optional(),

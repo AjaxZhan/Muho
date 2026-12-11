@@ -36,6 +36,7 @@ import {
   HarnessClient,
   Mission,
   MuhoNode,
+  nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
 } from '../types/muho';
@@ -104,12 +105,19 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       <Handle id="left-src" type="source" position={Position.Left} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
       <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
 
-      {/* Row 1: Status dot + node.id + indicators */}
+      {/* Row 1: Status dot + node display name + indicators */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot status={muhoNode.status} />
-          <span className="truncate text-[14px] font-semibold text-primary">
-            {muhoNode.id}
+          <span
+            title={
+              muhoNode.name && muhoNode.name !== muhoNode.id
+                ? `${muhoNode.name} (${muhoNode.id})`
+                : muhoNode.id
+            }
+            className="truncate text-[14px] font-semibold text-primary"
+          >
+            {nodeDisplayName(muhoNode)}
           </span>
         </div>
 
@@ -720,7 +728,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     e.stopPropagation();
                     setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
                   }}
-                  title={`${node.id} · ${node.hc.machine} (${node.status}) — 右键打开操作菜单`}
+                  title={`${nodeDisplayName(node)}${node.name && node.name !== node.id ? ` (${node.id})` : ''} · ${node.hc.machine} (${node.status}) — 右键打开操作菜单`}
                   className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
@@ -734,7 +742,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     <Terminal className="h-3 w-3 text-violet-500 shrink-0" />
                   )}
                   <span className="truncate font-mono-code text-[11.5px]">
-                    {node.id}
+                    {nodeDisplayName(node)}
                   </span>
                   {node.queuedMessages.length > 0 && (
                     <span className="rounded-full bg-violet-500/15 px-1 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300 shrink-0">

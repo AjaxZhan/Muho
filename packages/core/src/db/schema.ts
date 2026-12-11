@@ -42,6 +42,7 @@ export const nodes = sqliteTable(
     missionId: text('mission_id')
       .notNull()
       .references(() => missions.id, { onDelete: 'cascade' }),
+    name: text('name'),
     parentId: text('parent_id'),
     description: text('description').notNull().default(''),
     hcMachine: text('hc_machine').notNull(),

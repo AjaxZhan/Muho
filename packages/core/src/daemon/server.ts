@@ -564,6 +564,7 @@ export class MuhoDaemon {
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
       return {
         id: n.id,
+        name: n.name ?? null,
         missionId: n.missionId,
         parent: n.parentId,
         description: n.description,
@@ -816,10 +817,28 @@ export class MuhoDaemon {
     term: ReturnType<MuhoDaemon['parseHcTerminalView']>,
     takenIds: Set<string>,
   ): string {
+    const sanitizeCandidate = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      const tokens = raw
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t && !t.startsWith('-'));
+      if (tokens.length === 0) return null;
+      const firstBase = tokens[0]?.split('/').pop() ?? '';
+      if (
+        tokens.length === 1 &&
+        /^(zsh|bash|sh|fish|codex|claude|agy|pi|opencode|kimi|node|bun|python3?)$/i.test(firstBase)
+      ) {
+        return null;
+      }
+      return tokens.join('_');
+    };
+    const cwdName = term.cwd ? term.cwd.split('/').filter(Boolean).pop() : null;
     const candidates = [
       term.herdrTag,
-      term.name,
-      term.cwd ? term.cwd.split('/').filter(Boolean).pop() : null,
+      sanitizeCandidate(term.name),
+      cwdName && term.detectedClient ? `${cwdName}-${term.detectedClient}` : cwdName,
+      term.detectedClient,
       `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
     ];
     let base = '';
@@ -1509,7 +1528,7 @@ export class MuhoDaemon {
       'You sit ABOVE all Missions and can manage every Mission, Node Tree, Kanban board, Archive, and Model Catalog using the `muho` CLI:',
       '- Inspect: `muho mission ls`, `muho status -m <mission>`, `muho node ls -m <mission>`, `muho hc ls`, `muho models ls`',
       '- Create/Edit Mission: `muho mission create <id> --name "<name>" [--bg "..."]`, `muho mission edit -m <id> ...`',
-      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node edit <id> -m <mission> [--parent <pid|none>] [--role "..."] [--desc "..."]`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
+      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--name "<display>"] [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node edit <id> -m <mission> [--name "<display|none>"] [--parent <pid|none>] [--role "..."] [--desc "..."]`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
       '- Adopt Existing Herdr/hc Tabs (zero-restart, auto-detects running Codex/Claude/Agy/Pi/OpenCode/Kimi or Pure Terminal): first run `muho hc ls --space <space> [--tag <query>] --unmanaged`, then `muho node adopt <hc_addr> [id] -m <mission> [--parent <pid>] [--client auto|codex|claude|...|none] [--role "..."] [--node-role normal|dispatcher|review] [--bootstrap]` OR batch topology `muho node adopt -m <mission> --plan - [--bootstrap]` OR `muho node adopt --space <space> -m <mission> [--tag <query>] [--parent <pid>] [--bootstrap]`',
       '- Coordinate & Reconcile: `muho send <node_id> "<msg>" -m <mission>`, `muho kanban ... -m <mission>`, `muho reconcile -m <mission> --apply`, `muho sync -m <mission>`',
       'Always use `muho` CLI commands for Mission/Node mutations so mission.yaml, SQLite, and the Web UI Topology update immediately.',
@@ -5169,6 +5188,7 @@ export class MuhoDaemon {
         }
         try {
           const body = (await c.req.json()) as {
+            name?: string | null;
             description?: string;
             parent?: string | null;
             hc?: { machine?: string; space?: string; tag?: string };

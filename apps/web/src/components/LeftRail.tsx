@@ -16,7 +16,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
 } from 'lucide-react';
-import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
+import { ConsoleTab, Mission, MuhoNode, nodeDisplayName, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { ThemePicker } from './ThemePicker';
 
@@ -171,7 +171,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
   if (collapsed) {
     return (
-      <aside className="flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none">
+      <aside
+        data-tauri-drag-region
+        className="muho-left-rail-collapsed flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none"
+      >
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
@@ -266,7 +269,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   return (
     <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-hairline bg-rail select-none">
       {/* Brand Header (48px aligned with ConsoleHeader) */}
-      <div className="flex h-12 shrink-0 items-center justify-between px-4">
+      <div
+        data-tauri-drag-region
+        className="muho-left-rail-header flex h-12 shrink-0 items-center justify-between px-4"
+      >
         <button
           type="button"
           onClick={onSelectOverview}
@@ -561,12 +567,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         treeItems.map(({ node, depth }) => {
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
+                          const displayName = nodeDisplayName(node);
+                          const idHint = displayName !== node.id ? ` (${node.id})` : '';
                           return (
                             <div
                               key={node.id}
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + depth * 14}px` }}
-                              title={`${mission.id} / ${node.id} · ${node.hc.machine} (${node.status})`}
+                              title={`${mission.id} / ${displayName}${idHint} · ${node.hc.machine} (${node.status})`}
                               className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                                 activeNode
                                   ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
@@ -575,7 +583,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             >
                               <span className="flex items-center gap-2 min-w-0">
                                 <StatusDot status={node.status} size="sm" />
-                                <span className="truncate text-[13.5px]">{node.id}</span>
+                                <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
                               <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
                                 {shortHost(node.hc.machine)}
@@ -589,7 +597,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onEditNode(node.id);
                                       }}
-                                      title={`编辑节点 ${node.id}`}
+                                      title={`编辑节点 ${displayName}`}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                     >
                                       <Pencil className="h-3 w-3" />
@@ -602,7 +610,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onArchiveNode(node.id);
                                       }}
-                                      title={`归档会话 ${node.id}`}
+                                      title={`归档会话 ${displayName}`}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                     >
                                       <Archive className="h-3 w-3" />
@@ -615,7 +623,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onDeleteNode(node.id);
                                       }}
-                                      title={`删除节点 ${node.id}`}
+                                      title={`删除节点 ${displayName}`}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />

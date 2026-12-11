@@ -1148,4 +1148,81 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     expect(unwrapShellWrappedArgv(spawnedTerm!.argv)).not.toContain('--conversation');
     expect(unwrapShellWrappedArgv(spawnedTerm!.argv)).not.toContain('sess-owned-by-muho');
   });
+
+  test('Node display name persists across mission.yaml, SQLite, PATCH API, and mission snapshot, and adopt strips raw CLI flags from suggested ID', async () => {
+    const muhoHome = makeTmpDir('muho-node-name-');
+    const ws = makeTmpDir('muho-node-name-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: makeTmpDir('muho-node-name-home-'),
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'name-m', name: 'Name Test', background: 'Test node display names' },
+        nodes: [
+          {
+            id: 'node_1',
+            description: 'Dev node',
+            parent: null,
+            hc: { machine: 'local', space: 'name-m', tag: 'node_1', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'agy', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    // 1) Set display name via PATCH
+    const patchRes = await fetch(`${info.url}/api/ui/missions/name-m/nodes/node_1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ name: '日常开发节点' }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('name-m', 'node_1')?.name).toBe('日常开发节点');
+    expect(daemon.store.readMissionYaml('name-m').nodes[0]?.name).toBe('日常开发节点');
+
+    // Snapshot exposes `name`
+    const snapRes = await fetch(`${info.url}/api/ui/missions/name-m`, { headers });
+    expect(snapRes.status).toBe(200);
+    const snapJson = (await snapRes.json()) as { nodes: Array<{ id: string; name?: string | null }> };
+    expect(snapJson.nodes.find((n) => n.id === 'node_1')?.name).toBe('日常开发节点');
+
+    // 2) Clear display name via PATCH `name: null`
+    const clearRes = await fetch(`${info.url}/api/ui/missions/name-m/nodes/node_1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ name: null }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('name-m', 'node_1')?.name).toBeNull();
+    expect(daemon.store.readMissionYaml('name-m').nodes[0]?.name).toBeUndefined();
+
+    // 3) Adopting a live terminal whose name is `agy --dangerously-skip-permissions` strips CLI flags from suggested ID
+    const liveTerm = await hc.terminalRun({
+      cwd: ws,
+      argv: ['agy', '--dangerously-skip-permissions'],
+      labels: {},
+    });
+    const adoptRes = await fetch(`${info.url}/api/ui/missions/name-m/nodes/adopt`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ terminals: [{ address: liveTerm.address }] }),
+    });
+    expect(adoptRes.status).toBe(201);
+    const adoptJson = (await adoptRes.json()) as { adopted: Array<{ id: string }> };
+    expect(adoptJson.adopted[0]?.id).toBeDefined();
+    expect(adoptJson.adopted[0]?.id).not.toContain('--dangerously');
+  });
 });

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS missions (
 CREATE TABLE IF NOT EXISTS nodes (
   id TEXT NOT NULL,
   mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  name TEXT,
   parent_id TEXT,
   description TEXT NOT NULL DEFAULT '',
   hc_machine TEXT NOT NULL,
@@ -233,6 +234,7 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'kanban_cards', column: 'acceptance_criteria', definition: 'TEXT' },
   { table: 'kanban_cards', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'ephemeral'" },
   { table: 'kanban_cards', column: 'rework_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'nodes', column: 'name', definition: 'TEXT' },
 ];
 
 function applyColumnMigrations(sqlite: Database): void {

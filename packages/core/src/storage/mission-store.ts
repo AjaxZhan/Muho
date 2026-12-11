@@ -139,7 +139,7 @@ muho node adopt --space <space_name> [--tag <q1>] [--tag <q2>] -m <mission_id> [
 - **Zero-Restart Node Identity Bridging**: Because adopted Agent shells started without \`MUHO_NODE_TOKEN\`, Daemon writes \`$MUHO_HOME/node-env/<mission>/<node>.env\` (\`0600\`). Passing \`--bootstrap\` sends a non-interrupting \`<muho_msg>\` telling each adopted Agent to call \`muho --as <mission>/<node> <cmd>\` (starting with \`muho --as <mission>/<node> context\`).
 - **Adjust Topology Later (Zero Restart)**:
   \`\`\`sh
-  muho node edit <node_id> -m <mission_id> [--parent <new_parent|none>] [--role "<role>"] [--desc "<desc>"]
+  muho node edit <node_id> -m <mission_id> [--name "<display_name|none>"] [--parent <new_parent|none>] [--role "<role>"] [--desc "<desc>"]
   \`\`\`
 `;
 
@@ -491,11 +491,13 @@ export class MissionStore {
         ? (node.agent?.session_id ?? null)
         : (node.agent?.session_id ?? prev?.sessionId ?? null);
       const rolloutPath = clientChanged ? null : (prev?.rolloutPath ?? null);
+      const nodeName = node.name?.trim() || null;
       this.db
         .insert(schema.nodes)
         .values({
           id: node.id,
           missionId,
+          name: nodeName,
           parentId: node.parent,
           description: node.description,
           hcMachine: node.hc.machine,
@@ -525,6 +527,7 @@ export class MissionStore {
         .onConflictDoUpdate({
           target: [schema.nodes.missionId, schema.nodes.id],
           set: {
+            name: nodeName,
             parentId: node.parent,
             description: node.description,
             hcMachine: node.hc.machine,
@@ -646,6 +649,7 @@ export class MissionStore {
     missionId: string,
     nodeId: string,
     patch: {
+      name?: string | null;
       description?: string;
       parent?: string | null;
       hc?: Partial<Pick<NodeConfig['hc'], 'machine' | 'space' | 'tag'>>;
@@ -748,6 +752,14 @@ export class MissionStore {
     if (merged.agent && !mergedConfig) {
       delete merged.agent.config;
     }
+    if (patch.name !== undefined) {
+      const trimmedName = patch.name?.trim() ?? '';
+      if (trimmedName) {
+        merged.name = trimmedName;
+      } else {
+        delete merged.name;
+      }
+    }
     if (patch.cmd !== undefined) {
       const trimmedCmd = patch.cmd?.trim() ?? '';
       if (trimmedCmd) {
@@ -772,12 +784,27 @@ export class MissionStore {
       throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
     }
 
+    if (patch.name !== undefined) {
+      if (merged.name) {
+        item.set('name', merged.name);
+      } else {
+        item.delete?.('name');
+      }
+    }
     item.set('description', merged.description);
     item.set('parent', merged.parent);
     item.set('hc', doc.createNode(merged.hc));
     item.set('workspace', doc.createNode(merged.workspace));
     if (merged.agent) {
       item.set('agent', doc.createNode(merged.agent));
+    }
+    if (patch.name !== undefined) {
+      const trimmedName = patch.name?.trim() ?? '';
+      if (trimmedName) {
+        merged.name = trimmedName;
+      } else {
+        delete merged.name;
+      }
     }
     if (patch.cmd !== undefined) {
       if (merged.cmd) {

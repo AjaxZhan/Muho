@@ -1636,6 +1636,7 @@ export const App: React.FC = () => {
         n.id === nodeId
           ? {
               ...n,
+              ...(patch.name !== undefined ? { name: patch.name?.trim() || undefined } : {}),
               description: patch.description,
               parent: patch.parent,
               hc: { ...n.hc, ...patch.hc },

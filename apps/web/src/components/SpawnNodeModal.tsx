@@ -52,11 +52,32 @@ const HARNESS_OPTIONS: SelectOption[] = [
 ];
 
 function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>): string {
+  const sanitizeCandidate = (raw?: string | null): string | null => {
+    if (!raw) return null;
+    const tokens = raw
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t && !t.startsWith('-'));
+    if (tokens.length === 0) return null;
+    const firstBase = tokens[0]?.split('/').pop() ?? '';
+    if (
+      tokens.length === 1 &&
+      /^(zsh|bash|sh|fish|codex|claude|agy|pi|opencode|kimi|node|bun|python3?)$/i.test(firstBase)
+    ) {
+      return null;
+    }
+    return tokens.join('_');
+  };
   const cwdBase = term.cwd ? term.cwd.split('/').filter(Boolean).pop() : undefined;
+  const firstArgBase = term.argv[0]?.split('/').pop()?.toLowerCase() ?? '';
+  const clientHint = /^(codex|claude|agy|pi|opencode|kimi)$/.test(firstArgBase)
+    ? firstArgBase
+    : undefined;
   const candidates = [
     term.herdrTag,
-    term.name,
-    cwdBase,
+    sanitizeCandidate(term.name),
+    cwdBase && clientHint ? `${cwdBase}-${clientHint}` : cwdBase,
+    clientHint,
     `term_${term.address.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
   ];
   let base = '';
