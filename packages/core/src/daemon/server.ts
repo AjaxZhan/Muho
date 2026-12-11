@@ -87,6 +87,12 @@ import {
   SystemNotificationService,
 } from '../system/notification-service.ts';
 import {
+  type ExternalTargetOpener,
+  OpenTargetError,
+  openExternalTarget,
+  resolveOpenTarget,
+} from '../system/open-target.ts';
+import {
   canSelfUpdateForMode,
   detectRuntimeMode,
   getMuhoBuildInfo,
@@ -136,6 +142,8 @@ export interface MuhoDaemonOptions {
   notificationSender?: NotificationSenderFn;
   /** Optional platform override for notification driver (primarily for tests). */
   notificationPlatform?: NodeJS.Platform;
+  /** Optional custom external URL/path opener (primarily for tests). */
+  externalOpener?: ExternalTargetOpener;
   /** Callback invoked when Operator requests a graceful Daemon restart. */
   onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
 }
@@ -503,6 +511,7 @@ export class MuhoDaemon {
   private readonly syncHerdrApp: boolean;
   private readonly localHomeDir?: string;
   private readonly runtimeMode: MuhoRuntimeMode;
+  private readonly externalOpener?: ExternalTargetOpener;
   private readonly onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
   private restartScheduled = false;
 
@@ -550,6 +559,7 @@ export class MuhoDaemon {
     this.syncHerdrApp = options.syncHerdrApp ?? false;
     this.localHomeDir = options.localHomeDir;
     this.runtimeMode = options.runtimeMode ?? detectRuntimeMode();
+    this.externalOpener = options.externalOpener;
     this.onRestartRequested = options.onRestartRequested;
 
     const initialPort = options.port ?? 3721;
@@ -2675,6 +2685,61 @@ export class MuhoDaemon {
           }
         }
         return c.json({ error: { kind: 'io', message: lastError } }, 500);
+      });
+
+      app.post(`${prefix}/open`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          target?: unknown;
+          fallbackTarget?: unknown;
+          cwd?: unknown;
+          machine?: unknown;
+        };
+        if (typeof body.target !== 'string') {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: 'target must be a string' } },
+            400,
+          );
+        }
+        try {
+          const resolved = resolveOpenTarget(
+            {
+              target: body.target,
+              fallbackTarget:
+                typeof body.fallbackTarget === 'string' ? body.fallbackTarget : undefined,
+              cwd: typeof body.cwd === 'string' ? body.cwd : undefined,
+              machine: typeof body.machine === 'string' ? body.machine : undefined,
+            },
+            {
+              homeDir: this.localHomeDir,
+              defaultBaseDir:
+                process.cwd() === '/' ? (this.localHomeDir ?? homedir()) : process.cwd(),
+            },
+          );
+          if (this.externalOpener) {
+            await this.externalOpener(resolved);
+          } else {
+            await openExternalTarget(resolved);
+          }
+          return c.json({
+            ok: true,
+            kind: resolved.kind,
+            opened: resolved.display,
+            ...(resolved.kind === 'path' && resolved.line !== undefined
+              ? { line: resolved.line }
+              : {}),
+            ...(resolved.kind === 'path' && resolved.column !== undefined
+              ? { column: resolved.column }
+              : {}),
+          });
+        } catch (err) {
+          if (err instanceof OpenTargetError) {
+            return c.json({ error: { kind: err.kind, message: err.message } }, err.status);
+          }
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
+        }
       });
 
       app.get(`${prefix}/fs/dirs`, async (c) => {

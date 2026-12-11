@@ -2,14 +2,21 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { BookMarked, Check, Sparkles } from 'lucide-react';
+import { AlertCircle, BookMarked, Check, ExternalLink, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
 import {
   KittyApcStreamSplitter,
   KittyGraphicsController,
 } from '../utils/kittyGraphics';
+import {
+  ActiveHoverLinkInfo,
+  createTerminalLinkProvider,
+  formatLinkDisplay,
+  isAllowedOsc8Uri,
+  isLinkOpenModifier,
+  isMacPlatform,
+} from '../utils/terminalLinks';
 import {
   GlossaryTriggerModifier,
   MuhoNode,
@@ -557,7 +564,15 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const kittyGfxRef = useRef<KittyGraphicsController | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [activeSelectionText, setActiveSelectionText] = useState<string>('');
-  const [capturedToast, setCapturedToast] = useState<string | null>(null);
+  const [capturedToast, setCapturedToast] = useState<{
+    label: string;
+    tone: 'success' | 'error';
+  } | null>(null);
+  const [hoveredLink, setHoveredLink] = useState<{
+    display: string;
+    kind: 'url' | 'path';
+    modifierHeld: boolean;
+  } | null>(null);
   const capturedToastTimerRef = useRef<number | null>(null);
   const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   const lastSentCellRef = useRef<[number, number] | null>(null);
@@ -621,15 +636,72 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onInterrupt,
   };
 
-  const flashCapturedToast = (label: string) => {
-    setCapturedToast(label);
+  const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success') => {
+    setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
       window.clearTimeout(capturedToastTimerRef.current);
     }
     capturedToastTimerRef.current = window.setTimeout(() => {
       capturedToastTimerRef.current = null;
       setCapturedToast(null);
-    }, 1800);
+    }, tone === 'error' ? 2800 : 1800);
+  };
+
+  const openTerminalLink = async (info: {
+    kind: 'url' | 'path';
+    target: string;
+    fallbackTarget?: string;
+  }) => {
+    const { machine, workspacePath } = latestRef.current;
+    const displayTarget = formatLinkDisplay(info.target);
+    const shortLabel =
+      info.kind === 'path'
+        ? displayTarget.split('/').filter(Boolean).pop() || displayTarget
+        : displayTarget.replace(/^https?:\/\//i, '');
+    const isHttpUrl = /^https?:\/\//i.test(info.target);
+    const isTauriDesktop =
+      typeof window !== 'undefined' &&
+      '__TAURI_INTERNALS__' in window &&
+      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+    if (isHttpUrl && !isTauriDesktop) {
+      const openedWin = window.open(info.target, '_blank', 'noopener,noreferrer');
+      if (openedWin) {
+        flashCapturedToast(`已打开链接：${shortLabel}`);
+        return;
+      }
+    }
+
+    try {
+      const res = await daemonApi.openExternalTarget({
+        target: info.target,
+        fallbackTarget: info.fallbackTarget,
+        cwd: workspacePath,
+        machine,
+      });
+      const openedLabel =
+        res.kind === 'path'
+          ? res.opened.split('/').filter(Boolean).pop() || res.opened
+          : res.opened.replace(/^https?:\/\//i, '');
+      flashCapturedToast(`已打开：${openedLabel}`);
+    } catch (err) {
+      const typedErr = err as Error & { kind?: string };
+      if (typedErr.kind === 'remote_path') {
+        const copied = await copyTextToClipboard(displayTarget, { allowDaemonFallback: true });
+        flashCapturedToast(
+          copied
+            ? `远端路径 (${machine}) 已复制：${shortLabel}`
+            : `远端路径 (${machine}) 无法直接本地打开`,
+          copied ? 'success' : 'error',
+        );
+        return;
+      }
+      if (typedErr.kind === 'not_found') {
+        flashCapturedToast(`路径不存在：${shortLabel}`, 'error');
+        return;
+      }
+      flashCapturedToast(`打开失败：${typedErr.message || shortLabel}`, 'error');
+    }
   };
 
   const captureCurrentSelection = (explainImmediately = false): boolean => {
@@ -692,6 +764,41 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const el = containerRef.current;
     if (!el) return;
 
+    const isMac = isMacPlatform();
+    let linkModifierHeld = false;
+    let activeHoverLink: ActiveHoverLinkInfo | null = null;
+    let lastMouseDownPos: { x: number; y: number } | null = null;
+    let pendingInterceptedLink: {
+      kind: 'url' | 'path';
+      target: string;
+      fallbackTarget?: string;
+      x: number;
+      y: number;
+    } | null = null;
+
+    const syncHoverDecorations = () => {
+      if (!activeHoverLink) return;
+      if (activeHoverLink.link?.decorations) {
+        activeHoverLink.link.decorations.underline = linkModifierHeld;
+        activeHoverLink.link.decorations.pointerCursor = linkModifierHeld;
+      }
+      setHoveredLink({
+        display: activeHoverLink.display,
+        kind: activeHoverLink.kind,
+        modifierHeld: linkModifierHeld,
+      });
+    };
+
+    const clearHoveredLink = () => {
+      activeHoverLink = null;
+      setHoveredLink(null);
+    };
+
+    const wasClickNotDrag = (ev: MouseEvent) => {
+      if (!lastMouseDownPos) return true;
+      return Math.hypot(ev.clientX - lastMouseDownPos.x, ev.clientY - lastMouseDownPos.y) < 4;
+    };
+
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
@@ -709,16 +816,69 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       macOptionClickForcesSelection: true,
       convertEol: true,
       theme: XTERM_THEMES[theme],
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate(ev, uri) {
+          if (!isAllowedOsc8Uri(uri)) return;
+          if (!isLinkOpenModifier(ev, isMac)) return;
+          if (!wasClickNotDrag(ev)) return;
+          void openTerminalLink({
+            kind: /^file:/i.test(uri) ? 'path' : 'url',
+            target: uri,
+          });
+        },
+        hover(ev, uri) {
+          if (!isAllowedOsc8Uri(uri)) return;
+          linkModifierHeld = isLinkOpenModifier(ev, isMac);
+          activeHoverLink = {
+            kind: /^file:/i.test(uri) ? 'path' : 'url',
+            target: uri,
+            display: formatLinkDisplay(uri),
+            isOsc8: true,
+          };
+          setHoveredLink({
+            display: activeHoverLink.display,
+            kind: activeHoverLink.kind,
+            modifierHeld: linkModifierHeld,
+          });
+        },
+        leave(_ev, uri) {
+          if (activeHoverLink?.target === uri) {
+            clearHoveredLink();
+          }
+        },
+      },
     });
 
     const fit = new FitAddon();
-    const webLinks = new WebLinksAddon();
     const unicode11 = new Unicode11Addon();
     term.loadAddon(fit);
-    term.loadAddon(webLinks);
     term.loadAddon(unicode11);
     term.unicode.activeVersion = '11';
     term.open(el);
+
+    const terminalLinkProviderDisposable = term.registerLinkProvider(
+      createTerminalLinkProvider({
+        getBuffer: () => term.buffer.active,
+        getCols: () => term.cols,
+        isModifierHeld: () => linkModifierHeld,
+        onActivate: (ev, info) => {
+          if (!isLinkOpenModifier(ev, isMac)) return;
+          if (!wasClickNotDrag(ev)) return;
+          void openTerminalLink(info);
+        },
+        onHover: (ev, info) => {
+          linkModifierHeld = isLinkOpenModifier(ev, isMac);
+          activeHoverLink = info;
+          syncHoverDecorations();
+        },
+        onLeave: (_ev, target) => {
+          if (activeHoverLink?.target === target) {
+            clearHoveredLink();
+          }
+        },
+      }),
+    );
 
     // GPU-accelerated WebGL renderer for Herdr / Orca-level 60-120fps smoothness (graceful fallback on context loss)
     let webgl: WebglAddon | null = null;
@@ -1161,6 +1321,21 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
     const onMouseDownCapture = (ev: MouseEvent) => {
       if (ev.button !== 0) return;
+      lastMouseDownPos = { x: ev.clientX, y: ev.clientY };
+      linkModifierHeld = isLinkOpenModifier(ev, isMac);
+      if (linkModifierHeld && activeHoverLink && term.modes.mouseTrackingMode !== 'none') {
+        pendingInterceptedLink = {
+          kind: activeHoverLink.kind,
+          target: activeHoverLink.target,
+          fallbackTarget: activeHoverLink.fallbackTarget,
+          x: ev.clientX,
+          y: ev.clientY,
+        };
+        ev.preventDefault();
+        ev.stopPropagation();
+        term.focus();
+        return;
+      }
       const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
         latestRef.current;
       if (!enabled || !onCapture) return;
@@ -1170,6 +1345,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       dragState.modifierHeld = matchesGlossaryModifier(ev, trigger);
     };
     const onWindowMouseUp = (ev: MouseEvent) => {
+      if (pendingInterceptedLink) {
+        const pending = pendingInterceptedLink;
+        pendingInterceptedLink = null;
+        if (Math.hypot(ev.clientX - pending.x, ev.clientY - pending.y) < 4) {
+          void openTerminalLink({
+            kind: pending.kind,
+            target: pending.target,
+            fallbackTarget: pending.fallbackTarget,
+          });
+        }
+      }
       if (!dragState.active) return;
       const dist = Math.hypot(ev.clientX - dragState.startX, ev.clientY - dragState.startY);
       const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
@@ -1184,8 +1370,25 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         }
       });
     };
+    const onModifierKeyChange = (ev: KeyboardEvent) => {
+      const nextHeld = isLinkOpenModifier(ev, isMac);
+      if (nextHeld !== linkModifierHeld) {
+        linkModifierHeld = nextHeld;
+        syncHoverDecorations();
+      }
+    };
+    const onWindowBlur = () => {
+      if (linkModifierHeld) {
+        linkModifierHeld = false;
+        syncHoverDecorations();
+      }
+    };
     el.addEventListener('mousedown', onMouseDownCapture, true);
+    el.addEventListener('mouseleave', clearHoveredLink);
     window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('keydown', onModifierKeyChange);
+    window.addEventListener('keyup', onModifierKeyChange);
+    window.addEventListener('blur', onWindowBlur);
 
     // macOS Tauri WKWebView Edit -> Copy menu (Cmd+C) may dispatch a DOM `copy` event directly
     // without firing `keydown`. Handle both xterm selections and TUI-owned selections cleanly here.
@@ -1297,8 +1500,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       resizeObserver.disconnect();
       el.removeEventListener('mousedown', onMouseDownCapture, true);
+      el.removeEventListener('mouseleave', clearHoveredLink);
       window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('keydown', onModifierKeyChange);
+      window.removeEventListener('keyup', onModifierKeyChange);
+      window.removeEventListener('blur', onWindowBlur);
       el.removeEventListener('copy', onContainerCopy, true);
+      terminalLinkProviderDisposable.dispose();
       selectionDisposable.dispose();
       osc52Disposable.dispose();
       kittyPushDisposable.dispose();
@@ -1673,10 +1881,39 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           </button>
         </div>
       )}
+      {hoveredLink && (
+        <div className="pointer-events-none absolute bottom-2.5 left-3.5 z-20 flex max-w-[min(82%,560px)] items-center gap-1.5 rounded-lg border border-strong bg-surface/95 px-2.5 py-1 text-[11px] shadow-md backdrop-blur-md">
+          <ExternalLink
+            className={`h-3 w-3 shrink-0 ${
+              hoveredLink.modifierHeld ? 'text-accent' : 'text-muted'
+            }`}
+          />
+          <span
+            className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium ${
+              hoveredLink.modifierHeld
+                ? 'bg-accent/15 text-accent'
+                : 'bg-elevated text-secondary'
+            }`}
+          >
+            {isMacPlatform() ? '⌘ 点击打开' : 'Ctrl 点击打开'}
+          </span>
+          <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
+        </div>
+      )}
       {capturedToast && (
-        <div className="pointer-events-none absolute top-3 right-4 z-20 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-surface/95 px-3 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 shadow-md backdrop-blur-md">
-          <Check className="h-3.5 w-3.5 shrink-0" />
-          <span className="max-w-[240px] truncate">{capturedToast}</span>
+        <div
+          className={`pointer-events-none absolute top-3 right-4 z-20 flex items-center gap-1.5 rounded-full border bg-surface/95 px-3 py-1 text-[11px] font-medium shadow-md backdrop-blur-md ${
+            capturedToast.tone === 'error'
+              ? 'border-rose-500/35 text-rose-700 dark:text-rose-300'
+              : 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+          }`}
+        >
+          {capturedToast.tone === 'error' ? (
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Check className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="max-w-[280px] truncate">{capturedToast.label}</span>
         </div>
       )}
     </div>

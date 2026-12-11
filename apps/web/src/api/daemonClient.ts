@@ -1111,6 +1111,24 @@ export const daemonApi = {
     });
   },
 
+  openExternalTarget(params: {
+    target: string;
+    fallbackTarget?: string;
+    cwd?: string;
+    machine?: string;
+  }): Promise<{
+    ok: boolean;
+    kind: 'url' | 'path';
+    opened: string;
+    line?: number;
+    column?: number;
+  }> {
+    return daemonFetch('/api/ui/open', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
   listDirs(
     machine: string,
     path?: string,
