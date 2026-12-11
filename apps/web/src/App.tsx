@@ -391,6 +391,32 @@ export const App: React.FC = () => {
     };
   }, [daemonConnected]);
 
+  // Keep non-active Missions' node statuses & inbox counts live in LeftRail (both expanded & collapsed)
+  useEffect(() => {
+    if (!daemonConnected) return;
+    const poll = async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const latest = await daemonApi.listMissions(missionsRef.current);
+        setMissions((prev) => {
+          const prevById = new Map(prev.map((m) => [m.id, m]));
+          return latest.map((fresh) => {
+            const existing = prevById.get(fresh.id);
+            // Keep active Mission driven by real-time WS; refresh all other Missions from daemon
+            if (existing && fresh.id === activeMissionId) {
+              return existing;
+            }
+            return fresh;
+          });
+        });
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 5000);
+    return () => window.clearInterval(timer);
+  }, [daemonConnected, activeMissionId]);
+
   // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
     if (!daemonConnected || !activeMission?.id) return;
@@ -779,10 +805,34 @@ export const App: React.FC = () => {
   }, []);
 
   const handleJumpToNode = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, missionId?: string) => {
+      if (missionId && missionId !== activeMissionId) {
+        const target = missions.find((m) => m.id === missionId);
+        if (target) {
+          closeAllOverlays();
+          setActiveMissionId(missionId);
+          setActiveView('console');
+          setActiveTab('topology');
+          setOpenNodeTabs([nodeId]);
+          setActivePane(nodeId);
+          setSelectedNodeId(nodeId);
+          setDiffNodeId(nodeId);
+          if (daemonConnected) {
+            void refreshActiveMissionFromDaemon(missionId);
+          }
+          return;
+        }
+      }
       handleOpenNodeTab(nodeId);
     },
-    [handleOpenNodeTab]
+    [
+      activeMissionId,
+      missions,
+      closeAllOverlays,
+      daemonConnected,
+      refreshActiveMissionFromDaemon,
+      handleOpenNodeTab,
+    ]
   );
 
   const handleJumpToDiff = useCallback(

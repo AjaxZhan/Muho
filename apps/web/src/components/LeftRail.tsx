@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Layers,
   BookOpen,
@@ -12,6 +12,9 @@ import {
   Settings,
   Archive,
   Server,
+  ChevronRight,
+  ChevronDown,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { ConsoleTab, Mission, MuhoNode, ThemeId } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
@@ -32,7 +35,7 @@ interface LeftRailProps {
   onSelectOperator: () => void;
   onSelectMachines: () => void;
   onSelectMission: (missionId: string) => void;
-  onSelectNode: (nodeId: string) => void;
+  onSelectNode: (nodeId: string, missionId?: string) => void;
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
   onEditNode?: (nodeId: string) => void;
@@ -71,6 +74,26 @@ function missionInitials(id: string): string {
   return (clean.slice(0, 2) || 'MU').toUpperCase();
 }
 
+const EXPANDED_MISSIONS_STORAGE_KEY = 'muho_expanded_missions_v1';
+
+function summarizeMissionStatuses(mission: Mission) {
+  let working = 0;
+  let blocked = 0;
+  let done = 0;
+  let disconnected = 0;
+  let idle = 0;
+  for (const n of mission.nodes) {
+    if (n.status === 'working') working += 1;
+    else if (n.status === 'blocked' || n.status === 'need_human') blocked += 1;
+    else if (n.status === 'done') done += 1;
+    else if (n.status === 'disconnected') disconnected += 1;
+    else idle += 1;
+  }
+  const openInbox = mission.inboxItems.filter((i) => !i.resolved).length;
+  const attention = blocked + openInbox;
+  return { working, blocked, done, disconnected, idle, openInbox, attention };
+}
+
 export const LeftRail: React.FC<LeftRailProps> = ({
   missions,
   activeView,
@@ -99,6 +122,53 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onOpenCommandPalette,
   onChangeTheme,
 }) => {
+  const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(EXPANDED_MISSIONS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((x): x is string => typeof x === 'string');
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return activeMissionId ? [activeMissionId] : [];
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        EXPANDED_MISSIONS_STORAGE_KEY,
+        JSON.stringify(expandedMissionIds),
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [expandedMissionIds]);
+
+  const expandedSet = new Set(expandedMissionIds);
+
+  const toggleMissionExpanded = (missionId: string) => {
+    setExpandedMissionIds((prev) =>
+      prev.includes(missionId)
+        ? prev.filter((id) => id !== missionId)
+        : [...prev, missionId],
+    );
+  };
+
+  const allExpanded =
+    missions.length > 0 && missions.every((m) => expandedSet.has(m.id));
+
+  const toggleExpandAllMissions = () => {
+    if (allExpanded) {
+      setExpandedMissionIds([]);
+    } else {
+      setExpandedMissionIds(missions.map((m) => m.id));
+    }
+  };
+
   if (collapsed) {
     return (
       <aside className="flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none">
@@ -310,14 +380,26 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       <div className="flex-1 overflow-y-auto px-2.5 py-1.5">
         <div className="flex items-center justify-between px-2.5 pb-1.5">
           <span className="text-[12.5px] font-medium text-muted">Missions</span>
-          <button
-            type="button"
-            onClick={onOpenWizard}
-            title="新建 Mission (⌘N)"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-0.5">
+            {missions.length > 1 && (
+              <button
+                type="button"
+                onClick={toggleExpandAllMissions}
+                title={allExpanded ? '全部收起' : '全部展开'}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenWizard}
+              title="新建 Mission (⌘N)"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {missions.length === 0 ? (
@@ -333,34 +415,110 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <div className="space-y-1">
             {missions.map((mission) => {
               const isSelected = activeView === 'console' && activeMissionId === mission.id;
-              const treeItems = isSelected ? flattenTreeWithDepth(mission.nodes) : [];
-              const pendingCount = mission.inboxItems.filter((i) => !i.resolved).length;
+              const isExpanded = expandedSet.has(mission.id);
+              const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
+              const summary = summarizeMissionStatuses(mission);
+              const statusTooltipParts = [
+                summary.working > 0 ? `运行中 ${summary.working}` : null,
+                summary.done > 0 ? `已完成 ${summary.done}` : null,
+                summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
+                summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
+                summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
+                `共 ${mission.nodes.length} 个节点`,
+              ].filter(Boolean);
 
               return (
                 <div key={mission.id} className="space-y-0.5">
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectMission(mission.id)}
-                    className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectMission(mission.id);
+                      }
+                    }}
+                    title={`${mission.name || mission.id} · ${statusTooltipParts.join(' · ')}`}
+                    className={`group flex w-full items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-elevated text-primary font-medium'
                         : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMissionExpanded(mission.id);
+                        }}
+                        title={isExpanded ? '收起节点列表' : '展开节点列表'}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary">
                         {missionInitials(mission.id)}
                       </span>
-                      <span className="truncate text-[14px]">{mission.id}</span>
+                      <span className="truncate text-[13.5px]">{mission.id}</span>
                     </span>
 
-                    {pendingCount > 0 ? (
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[11.5px] font-semibold text-amber-700 dark:text-amber-300 group-hover:hidden">
-                        {pendingCount}
-                      </span>
-                    ) : (
-                      <span className="text-[12px] text-muted group-hover:hidden">{mission.nodes.length}</span>
-                    )}
+                    {/* Compact live status summary (always visible, especially helpful when collapsed) */}
+                    <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
+                      {summary.attention > 0 && (
+                        <span
+                          title={`受阻/待确认 ${summary.attention}`}
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-amber-500/18 px-1.5 font-mono-code text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                        >
+                          <StatusDot status="blocked" size="sm" />
+                          <span>{summary.attention}</span>
+                        </span>
+                      )}
+                      {summary.working > 0 && (
+                        <span
+                          title={`运行中 ${summary.working}`}
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-sky-500/14 px-1.5 font-mono-code text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                        >
+                          <StatusDot status="working" size="sm" />
+                          <span>{summary.working}</span>
+                        </span>
+                      )}
+                      {summary.done > 0 && (
+                        <span
+                          title={`已完成 ${summary.done}`}
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-emerald-500/14 px-1.5 font-mono-code text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                        >
+                          <StatusDot status="done" size="sm" />
+                          <span>{summary.done}</span>
+                        </span>
+                      )}
+                      {summary.attention === 0 &&
+                        summary.working === 0 &&
+                        summary.done === 0 &&
+                        summary.disconnected > 0 && (
+                          <span
+                            title={`离线 ${summary.disconnected}`}
+                            className="inline-flex h-5 items-center gap-1 rounded-full bg-rose-500/12 px-1.5 font-mono-code text-[11px] text-rose-600 dark:text-rose-400"
+                          >
+                            <StatusDot status="disconnected" size="sm" />
+                            <span>{summary.disconnected}</span>
+                          </span>
+                        )}
+                      {summary.attention === 0 &&
+                        summary.working === 0 &&
+                        summary.done === 0 &&
+                        summary.disconnected === 0 && (
+                          <span className="pr-1 text-[12px] text-muted">
+                            {mission.nodes.length}
+                          </span>
+                        )}
+                    </span>
+
                     {(onEditMission || onDeleteMission) && (
                       <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
                         {onEditMission && (
@@ -393,82 +551,86 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         )}
                       </span>
                     )}
-                  </button>
+                  </div>
 
-                  {isSelected && (
+                  {isExpanded && (
                     <div className="pl-2 pt-0.5 pb-1.5 space-y-0.5">
-                      {treeItems.map(({ node, depth }) => {
-                        const activeNode =
-                          activeTab === 'topology' && activePane === node.id;
-                        return (
-                          <div
-                            key={node.id}
-                            onClick={() => onSelectNode(node.id)}
-                            style={{ paddingLeft: `${12 + depth * 14}px` }}
-                            title={`${node.id} · ${node.hc.machine} (${node.status})`}
-                            className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
-                              activeNode
-                                ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
-                                : 'text-secondary hover:bg-elevated/60 hover:text-primary'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <StatusDot status={node.status} size="sm" />
-                              <span className="truncate text-[13.5px]">{node.id}</span>
-                            </span>
-                            <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
-                              {shortHost(node.hc.machine)}
-                            </span>
-                            {onEditNode || onArchiveNode || onDeleteNode ? (
-                              <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                {onEditNode && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onEditNode(node.id);
-                                    }}
-                                    title={`编辑节点 ${node.id}`}
-                                    className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </button>
-                                )}
-                                {onArchiveNode && node.agent !== null && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onArchiveNode(node.id);
-                                    }}
-                                    title={`归档会话 ${node.id}`}
-                                    className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                                  >
-                                    <Archive className="h-3 w-3" />
-                                  </button>
-                                )}
-                                {onDeleteNode && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onDeleteNode(node.id);
-                                    }}
-                                    title={`删除节点 ${node.id}`}
-                                    className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                      {treeItems.length === 0 ? (
+                        <div className="pl-7 py-1 text-[12px] text-muted">暂无节点</div>
+                      ) : (
+                        treeItems.map(({ node, depth }) => {
+                          const activeNode =
+                            isSelected && activeTab === 'topology' && activePane === node.id;
+                          return (
+                            <div
+                              key={node.id}
+                              onClick={() => onSelectNode(node.id, mission.id)}
+                              style={{ paddingLeft: `${12 + depth * 14}px` }}
+                              title={`${mission.id} / ${node.id} · ${node.hc.machine} (${node.status})`}
+                              className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
+                                activeNode
+                                  ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                                  : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <StatusDot status={node.status} size="sm" />
+                                <span className="truncate text-[13.5px]">{node.id}</span>
                               </span>
-                            ) : (
-                              <span className="hidden group-hover:inline text-[12px] text-muted shrink-0">
+                              <span className="text-[12px] text-muted shrink-0 group-hover:hidden">
                                 {shortHost(node.hc.machine)}
                               </span>
-                            )}
-                          </div>
-                        );
-                      })}
+                              {isSelected && (onEditNode || onArchiveNode || onDeleteNode) ? (
+                                <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                  {onEditNode && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onEditNode(node.id);
+                                      }}
+                                      title={`编辑节点 ${node.id}`}
+                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {onArchiveNode && node.agent !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onArchiveNode(node.id);
+                                      }}
+                                      title={`归档会话 ${node.id}`}
+                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                    >
+                                      <Archive className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {onDeleteNode && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onDeleteNode(node.id);
+                                      }}
+                                      title={`删除节点 ${node.id}`}
+                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="hidden group-hover:inline text-[12px] text-muted shrink-0">
+                                  {shortHost(node.hc.machine)}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   )}
                 </div>
