@@ -179,6 +179,14 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
 .text-accent { color: var(--accent); }
 .border-accent { border-color: var(--accent-border); }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* macOS keycap styling (like Orca empty screen) */
 .kbd-cap {
   display: inline-flex;

@@ -33,7 +33,7 @@ import {
   ThemeId,
 } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
-import { ReconcileStateBadge, shortHost, StatusBadge } from './StatusBadge';
+import { ReconcileStateBadge, shortHost, StatusBadge, StatusDot } from './StatusBadge';
 import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
 
 interface NodeTerminalPanelProps {
@@ -286,32 +286,32 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       {/* Herdr-style crisp framed session card */}
       <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-hairline bg-herdr-pane shadow-2xs overflow-hidden">
         {/* Herdr Session Bar: "A Antigravity ~/tools/muho/apps/web" */}
-        <div className="relative flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 bg-surface">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="@container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface">
+          <div className="flex flex-1 items-center gap-1.5 @[420px]/term-bar:gap-2 min-w-0 overflow-hidden">
             {harness ? (
               onEditNode ? (
                 <button
                   type="button"
                   onClick={onEditNode}
                   title="点击切换 Harness / 模型 / Effort"
-                  className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-semibold shrink-0 hover:bg-elevated transition-colors cursor-pointer ${harness.color}`}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[12px] font-semibold shrink-0 hover:bg-elevated transition-colors cursor-pointer ${harness.color}`}
                 >
                   {harness.icon}
                   <span>{harness.label}</span>
                   {node.agent?.config?.model && (
-                    <span className="hidden lg:inline font-mono-code text-[10.5px] font-normal text-muted">
+                    <span className="hidden @[640px]/term-bar:inline font-mono-code text-[10.5px] font-normal text-muted">
                       {node.agent.config.model}
                     </span>
                   )}
                 </button>
               ) : (
-                <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 ${harness.color}`}>
+                <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] font-semibold shrink-0 ${harness.color}`}>
                   {harness.icon}
                   <span>{harness.label}</span>
                 </span>
               )
             ) : (
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0 text-violet-600 dark:text-violet-400">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] font-semibold shrink-0 text-violet-600 dark:text-violet-400">
                 <TerminalIcon className="h-3.5 w-3.5" />
                 <span>Shell PTY</span>
               </span>
@@ -319,7 +319,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
             <span
               title={effectiveCwd}
-              className="truncate font-mono-code text-[11.5px] text-secondary"
+              className="hidden @[380px]/term-bar:block truncate min-w-0 font-mono-code text-[11.5px] text-secondary"
             >
               {node.hc.machine !== 'local' ? `${shortHost(node.hc.machine)}:` : ''}
               {effectiveCwd}
@@ -328,7 +328,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <button
               onClick={copyCoord}
               title={`点击复制 hc 坐标：${fullCoord}`}
-              className="hidden md:inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
+              className="hidden @[540px]/term-bar:inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
             >
               <span>
                 {node.hc.tag}/{node.hc.paneId ?? '—'}
@@ -336,10 +336,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
             </button>
 
-            <StatusBadge status={node.status} compact />
+            <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
+              <StatusBadge status={node.status} compact />
+            </span>
+            <span className="inline-flex @[300px]/term-bar:hidden shrink-0">
+              <StatusDot status={node.status} size="sm" />
+            </span>
 
             {node.reconcileState !== 'synced' && (
-              <ReconcileStateBadge state={node.reconcileState} />
+              <span className="hidden @[460px]/term-bar:inline-flex shrink-0">
+                <ReconcileStateBadge state={node.reconcileState} />
+              </span>
             )}
           </div>
 
@@ -347,7 +354,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             {/* Only show a quiet control pill if connecting or another tab currently owns PTY control */}
             {liveWsUrl && wsStatus === 'connecting' && (
-              <span className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] text-muted">
+              <span className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] text-muted">
                 连接中…
               </span>
             )}
@@ -359,10 +366,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   xtermRef.current?.focus();
                 }}
                 title="另一个标签页正在控制终端，直接打字或点击即可接管"
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
-                <Eye className="h-3 w-3" />
-                <span>多端同步 · 接管</span>
+                <Eye className="h-3 w-3 shrink-0" />
+                <span className="hidden @[460px]/term-bar:inline">多端同步 · 接管</span>
+                <span className="inline @[460px]/term-bar:hidden">接管</span>
               </button>
             )}
 
@@ -418,10 +426,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 onClick={onJumpToDiff}
                 title="查看该节点改动 (Changes)"
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FileDiff className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">Changes</span>
+                <span className="hidden @[600px]/term-bar:inline">Changes</span>
                 <span className="font-mono-code text-[10px] text-muted">{diffCount}</span>
               </button>
             )}
@@ -430,10 +438,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 onClick={onOpenSessionMirror}
                 title="查看 sessions/*.jsonl 镜像"
-                className="hidden sm:inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                className="hidden @[420px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FileJson className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">Session</span>
+                <span className="hidden @[600px]/term-bar:inline">Session</span>
               </button>
             )}
 

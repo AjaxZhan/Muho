@@ -1064,22 +1064,26 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
       {/* Clean 40px Header */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3.5 select-none">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="@container/log-header flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline px-3 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
-            className={`h-1.5 w-1.5 rounded-full ${
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               counts.openInbox > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
             }`}
           />
-          <span className="text-[13px] font-semibold text-primary">动态</span>
+          <span className="whitespace-nowrap shrink-0 text-[13px] font-semibold text-primary">动态</span>
           {counts.openInbox > 0 && (
-            <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 dark:text-amber-300">
-              {counts.openInbox} 待拍板
+            <span
+              title={`${counts.openInbox} 项待拍板`}
+              className="whitespace-nowrap shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 dark:text-amber-300"
+            >
+              <span>{counts.openInbox}</span>
+              <span className="hidden @[265px]/log-header:inline"> 待拍板</span>
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 text-[11.5px]">
+        <div className="flex items-center gap-0.5 shrink-0 text-[11.5px]">
           {(
             [
               { id: 'all', label: '全部', count: 0 },
@@ -1090,7 +1094,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
             <button
               key={tab.id}
               onClick={() => setFilter(tab.id)}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 @[280px]/log-header:px-2 py-0.5 font-medium transition-colors cursor-pointer ${
                 filter === tab.id
                   ? 'bg-elevated text-primary'
                   : 'text-muted hover:text-secondary'

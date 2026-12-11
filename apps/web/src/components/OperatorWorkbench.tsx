@@ -493,13 +493,13 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
 
       {/* Active Operator Session Control Strip */}
       {activeOperator && activeMeta && (
-        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-3 text-[12px] select-none">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="@container/op-bar flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-3 text-[12px] select-none">
+          <div className="flex flex-1 items-center gap-2 min-w-0 overflow-hidden">
             <button
               type="button"
               onClick={() => openSessionConfigModal(activeOperator)}
               title="点击调整当前会话的 Harness / 模型 / Effort 或目录"
-              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-elevated transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 hover:bg-elevated transition-colors cursor-pointer shrink-0"
             >
               <span className={activeMeta.color}>{activeMeta.icon}</span>
               <span className="font-medium text-primary">{activeMeta.label}</span>
@@ -509,14 +509,14 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 </span>
               )}
               {activeOperator.effort && (
-                <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-muted">
+                <span className="hidden @[400px]/op-bar:inline rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-muted">
                   {activeOperator.effort}
                 </span>
               )}
             </button>
 
             <span
-              className="hidden sm:inline-flex items-center gap-1 text-[11px] text-muted font-mono-code truncate"
+              className="hidden @[460px]/op-bar:inline-flex items-center gap-1 text-[11px] text-muted font-mono-code truncate min-w-0"
               title={activeOperator.cwd}
             >
               <FolderOpen className="h-3 w-3 shrink-0" />
@@ -530,7 +530,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 type="button"
                 onClick={handleInjectMissionContext}
                 title={`将当前 Mission (${activeMission.id}) 前缀填入输入框，不自动回车`}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:text-primary hover:bg-elevated transition-colors cursor-pointer"
+                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:text-primary hover:bg-elevated transition-colors cursor-pointer"
               >
                 {injectedHint ? (
                   <>

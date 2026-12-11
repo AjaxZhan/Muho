@@ -2949,10 +2949,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (operatorDrawerDraggingRef.current) {
-        const next = Math.min(860, Math.max(360, window.innerWidth - e.clientX));
+        const maxDrawer = Math.min(860, Math.max(360, Math.floor(window.innerWidth * 0.52)));
+        const next = Math.min(maxDrawer, Math.max(320, window.innerWidth - e.clientX));
         setOperatorDrawerWidth(next);
       } else if (glossaryDrawerDraggingRef.current) {
-        const next = Math.min(720, Math.max(340, window.innerWidth - e.clientX));
+        const maxDrawer = Math.min(720, Math.max(320, Math.floor(window.innerWidth * 0.48)));
+        const next = Math.min(maxDrawer, Math.max(300, window.innerWidth - e.clientX));
         setGlossaryDrawerWidth(next);
       }
     };
@@ -3929,7 +3931,7 @@ export const App: React.FC = () => {
               effectiveView === 'operator'
                 ? 'flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden'
                 : operatorDrawerOpen
-                  ? 'flex shrink-0 min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
+                  ? 'flex shrink-0 max-w-[46vw] min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
                   : 'hidden'
             }
           >
@@ -3974,7 +3976,7 @@ export const App: React.FC = () => {
             />
             <section
               style={{ width: glossaryDrawerWidth }}
-              className="flex shrink-0 min-h-0 flex-col overflow-hidden border-l border-hairline bg-surface"
+              className="flex shrink-0 max-w-[42vw] min-h-0 flex-col overflow-hidden border-l border-hairline bg-surface"
             >
               <GlossaryDrawer
                 visible={glossaryDrawerOpen}

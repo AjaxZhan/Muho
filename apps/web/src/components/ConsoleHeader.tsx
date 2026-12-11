@@ -126,14 +126,14 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none"
+      className="@container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
     >
       {/* Left: Mission ID + generous 14px navigation tabs */}
-      <div className="flex items-center gap-4 min-w-0 h-full">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
+        <div className="flex items-center gap-1 @[820px]/header:gap-1.5 min-w-0 shrink-0">
           <span
             title={mission.name}
-            className="truncate text-[15px] font-semibold text-primary max-w-[220px]"
+            className="hidden @[520px]/header:inline truncate text-[15px] font-semibold text-primary max-w-[96px] @[780px]/header:max-w-[150px] @[1040px]/header:max-w-[220px]"
           >
             {mission.id}
           </span>
@@ -151,7 +151,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
 
         <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
 
-        <nav className="flex items-center h-full gap-1">
+        <nav className="flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -159,11 +159,17 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 key={tab.id}
                 onClick={() => onChangeTab(tab.id)}
                 title={`${tab.label} (${tab.shortcut})`}
-                className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                   active ? 'text-primary' : 'text-secondary hover:text-primary'
                 }`}
               >
-                <span className={active ? 'text-primary' : 'text-muted'}>{tab.icon}</span>
+                <span
+                  className={`hidden @[680px]/header:inline-flex shrink-0 ${
+                    active ? 'text-primary' : 'text-muted'
+                  }`}
+                >
+                  {tab.icon}
+                </span>
                 <span>{tab.label}</span>
                 {tab.count > 0 && (
                   <span className="text-[12px] text-muted">{tab.count}</span>
@@ -171,7 +177,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 {active && (
                   <span
                     style={{ backgroundColor: 'var(--accent)' }}
-                    className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                    className="absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
                   />
                 )}
               </button>
@@ -181,7 +187,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
       </div>
 
       {/* Right: clean spacious actions */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1 @[880px]/header:gap-1.5 shrink-0">
         {onToggleScheduler &&
           (mission.scheduler?.enabled || mission.schedulerStatus?.dispatcherExists) && (
             <button
@@ -193,7 +199,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                   ? '自动调度运行中 — 点击立即暂停并取消待投递的调度唤醒消息'
                   : '自动调度已暂停 — 点击恢复看板自动调度'
               }
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[12.5px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
                 mission.scheduler?.enabled
                   ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
                   : 'border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary'
@@ -201,13 +207,13 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             >
               {mission.scheduler?.enabled ? (
                 <>
-                  <Pause className="h-3.5 w-3.5" />
-                  <span>调度中</span>
+                  <Pause className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden @[860px]/header:inline">调度中</span>
                 </>
               ) : (
                 <>
-                  <Play className="h-3.5 w-3.5" />
-                  <span>调度已暂停</span>
+                  <Play className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden @[860px]/header:inline">调度已暂停</span>
                 </>
               )}
             </button>
@@ -224,7 +230,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                   ? '存在已退出节点（点击查看：可按需单独重启或移除）'
                   : '存在拓扑漂移/缺失项（点击查看并执行 Reconcile 对齐）'
               }
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
                 hasOffline
                   ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
                   : onlyStopped
@@ -233,14 +239,17 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
               }`}
             >
               {onlyStopped ? (
-                <PowerOff className="h-3.5 w-3.5 text-muted" />
+                <PowerOff className="h-3.5 w-3.5 shrink-0 text-muted" />
               ) : (
-                <AlertTriangle className="h-4 w-4" />
+                <AlertTriangle className="h-4 w-4 shrink-0" />
               )}
-              <span>
+              <span className="hidden @[820px]/header:inline">
                 {onlyStopped
                   ? `${reconcileIssues.length} 个已退出`
                   : `${reconcileIssues.length} 项待对齐`}
+              </span>
+              <span className="inline @[820px]/header:hidden font-mono-code text-[11.5px]">
+                {reconcileIssues.length}
               </span>
             </button>
           );
@@ -251,10 +260,12 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             <button
               type="button"
               onClick={() => setSimMenuOpen((v) => !v)}
-              className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              title="模拟异常"
+              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
-              <span>模拟异常</span>
-              <ChevronDown className="h-3.5 w-3.5 text-muted" />
+              <span className="hidden @[880px]/header:inline">模拟异常</span>
+              <span className="inline @[880px]/header:hidden">模拟</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
             </button>
 
             {simMenuOpen && (
@@ -299,14 +310,14 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             type="button"
             onClick={onOpenInbox}
             title="Priority Inbox (I)"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               openInboxCount > 0
                 ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
                 : 'text-secondary hover:bg-elevated hover:text-primary'
             }`}
           >
-            <Inbox className="h-4 w-4" />
-            <span>Inbox</span>
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span className="hidden @[740px]/header:inline">Inbox</span>
             {openInboxCount > 0 && (
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11.5px] font-semibold text-zinc-950">
                 {openInboxCount}
@@ -320,10 +331,10 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             type="button"
             onClick={onOpenArchives}
             title="会话归档"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[960px]/header:px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
-            <Archive className="h-4 w-4" />
-            <span>归档</span>
+            <Archive className="h-4 w-4 shrink-0" />
+            <span className="hidden @[960px]/header:inline">归档</span>
           </button>
         )}
 
@@ -331,10 +342,10 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           type="button"
           onClick={onOpenMissionTree}
           title=".muho 控制树与 AGENTS.md (M)"
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-mono-code text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[960px]/header:px-2.5 font-mono-code text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
         >
-          <FileCode2 className="h-4 w-4" />
-          <span>.muho</span>
+          <FileCode2 className="h-4 w-4 shrink-0" />
+          <span className="hidden @[960px]/header:inline">.muho</span>
         </button>
 
         {onToggleOperatorDrawer && (
@@ -342,16 +353,16 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             type="button"
             onClick={onToggleOperatorDrawer}
             title="打开/收起右侧全局总控台分屏抽屉 (⌘J)"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               operatorDrawerOpen
                 ? 'bg-accent-soft border border-accent text-primary'
                 : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
             }`}
           >
             <Sparkles
-              className={`h-3.5 w-3.5 ${operatorDrawerOpen ? 'text-accent' : 'text-accent/80'}`}
+              className={`h-3.5 w-3.5 shrink-0 ${operatorDrawerOpen ? 'text-accent' : 'text-accent/80'}`}
             />
-            <span>总控台</span>
+            <span className="hidden @[600px]/header:inline">总控台</span>
           </button>
         )}
 
@@ -360,7 +371,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             type="button"
             onClick={onToggleGlossaryDrawer}
             title="打开/收起术语清单与词库抽屉 (⌘⇧L)"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               glossaryDrawerOpen
                 ? 'bg-amber-500/15 border border-amber-500/50 text-amber-800 dark:text-amber-200'
                 : glossaryBasketCount > 0
@@ -369,9 +380,9 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             }`}
           >
             <BookMarked
-              className={`h-3.5 w-3.5 ${glossaryExplaining ? 'animate-pulse text-amber-500' : 'text-amber-500'}`}
+              className={`h-3.5 w-3.5 shrink-0 ${glossaryExplaining ? 'animate-pulse text-amber-500' : 'text-amber-500'}`}
             />
-            <span>术语</span>
+            <span className="hidden @[740px]/header:inline">术语</span>
             {glossaryBasketCount > 0 && (
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-zinc-950">
                 {glossaryBasketCount}

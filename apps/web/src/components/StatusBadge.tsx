@@ -69,7 +69,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, compact }) => 
   const meta = STATUS_DOT_META[status];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-mono-code font-medium tracking-tight ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border font-mono-code font-medium tracking-tight ${
         compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
       } ${STATUS_PILL_CLASS[status]}`}
     >
@@ -86,7 +86,7 @@ export const MachinePill: React.FC<{ machine: string; offline?: boolean }> = ({
   const isLocal = machine === 'local';
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono-code text-[10px] font-medium border ${
+      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10px] font-medium border ${
         offline
           ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30'
           : isLocal
@@ -135,7 +135,7 @@ export const ReconcileStateBadge: React.FC<{ state: ReconcileState }> = ({ state
   const m = RECONCILE_META[state];
   return (
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium ${m.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium ${m.cls}`}
     >
       {m.label}
     </span>

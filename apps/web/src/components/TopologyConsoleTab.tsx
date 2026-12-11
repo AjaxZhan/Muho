@@ -627,8 +627,44 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [tabMenu, setTabMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const tabStripRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const logPanelOpenRef = useRef(logPanelOpen);
+  const autoCollapsedLogRef = useRef(false);
+  const manualNarrowLogRef = useRef(false);
+  logPanelOpenRef.current = logPanelOpen;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const NARROW_THRESHOLD = 740;
+    const applyWidth = (width: number) => {
+      setContainerWidth(width);
+      if (width > 0 && width < NARROW_THRESHOLD) {
+        if (logPanelOpenRef.current && !manualNarrowLogRef.current) {
+          autoCollapsedLogRef.current = true;
+          setLogPanelOpen(false);
+        }
+      } else if (width >= NARROW_THRESHOLD) {
+        manualNarrowLogRef.current = false;
+        if (autoCollapsedLogRef.current) {
+          autoCollapsedLogRef.current = false;
+          setLogPanelOpen(true);
+        }
+      }
+    };
+    applyWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        applyWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!tabMenu) return;
@@ -662,9 +698,21 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
       : undefined;
 
   useEffect(() => {
+    const strip = tabStripRef.current;
+    if (!strip) return;
+    const activeEl = strip.querySelector<HTMLElement>('[data-active-tab="true"]');
+    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [activePane, validOpenTabs.length]);
+
+  useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
-      const next = Math.min(480, Math.max(260, window.innerWidth - e.clientX));
+      const rect = containerRef.current?.getBoundingClientRect();
+      const rightEdge = rect ? rect.right : window.innerWidth;
+      const maxWidth = rect
+        ? Math.min(480, Math.max(240, Math.floor(rect.width * 0.5)))
+        : 480;
+      const next = Math.min(maxWidth, Math.max(220, rightEdge - e.clientX));
       setRightWidth(next);
     };
     const onUp = () => {
@@ -688,17 +736,37 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
     document.body.style.userSelect = 'none';
   };
 
+  const handleToggleLogPanel = () => {
+    setLogPanelOpen((prev) => {
+      const next = !prev;
+      autoCollapsedLogRef.current = false;
+      if (containerWidth > 0 && containerWidth < 740) {
+        manualNarrowLogRef.current = next;
+      }
+      return next;
+    });
+  };
+
+  const effectiveRightWidth =
+    containerWidth > 0
+      ? Math.min(rightWidth, Math.max(220, Math.floor(containerWidth * 0.42)))
+      : rightWidth;
+
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-1 overflow-hidden">
       {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Open Node Terminals) */}
       <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
         {/* Herdr-style Top Tab Strip (40px) */}
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
-          <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        <div className="@container/tab-strip flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
+          <div
+            ref={tabStripRef}
+            className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+          >
             {/* Pinned Topology Tab */}
             <button
+              data-active-tab={activePane === 'topology' ? 'true' : undefined}
               onClick={onActivateTopology}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
                 activePane === 'topology'
                   ? 'bg-surface text-primary border border-hairline shadow-2xs'
                   : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
@@ -722,6 +790,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               return (
                 <div
                   key={nodeId}
+                  data-active-tab={isActive ? 'true' : undefined}
                   onClick={() => onOpenNodeTab(nodeId)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -729,7 +798,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
                   }}
                   title={`${nodeDisplayName(node)}${node.name && node.name !== node.id ? ` (${node.id})` : ''} · ${node.hc.machine} (${node.status}) — 右键打开操作菜单`}
-                  className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
+                  className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
                       : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
@@ -779,16 +848,16 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           {/* Right side: Toggle right Live Activity Stream panel */}
           <div className="flex items-center gap-1 shrink-0">
             <button
-              onClick={() => setLogPanelOpen((v) => !v)}
+              onClick={handleToggleLogPanel}
               title={logPanelOpen ? '收起右侧动态流' : '展开右侧动态流'}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
                 logPanelOpen
                   ? 'bg-surface border border-hairline text-primary shadow-2xs'
                   : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
               }`}
             >
-              <PanelRight className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">动态</span>
+              <PanelRight className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @[340px]/tab-strip:inline">动态</span>
             </button>
           </div>
         </div>
@@ -944,7 +1013,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           />
 
           <div
-            style={{ width: rightWidth }}
+            style={{ width: effectiveRightWidth }}
             className="shrink-0 bg-surface flex flex-col min-h-0"
           >
             <MissionLogPanel
