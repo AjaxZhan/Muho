@@ -1551,6 +1551,58 @@ export class MuhoDaemon {
         return c.json({ ok: true, code });
       });
 
+      app.post(`${prefix}/clipboard`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { text?: unknown };
+        if (typeof body.text !== 'string') {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: 'text must be a string' } },
+            400,
+          );
+        }
+        const payload = Buffer.from(body.text, 'utf8');
+        if (payload.byteLength > 2 * 1024 * 1024) {
+          return c.json(
+            {
+              error: { kind: 'invalid_argument', message: 'clipboard payload exceeds 2 MiB limit' },
+            },
+            413,
+          );
+        }
+
+        const commands: string[][] =
+          process.platform === 'darwin'
+            ? [['pbcopy']]
+            : process.platform === 'win32'
+              ? [['clip']]
+              : [
+                  ['wl-copy'],
+                  ['xclip', '-selection', 'clipboard'],
+                  ['xsel', '--clipboard', '--input'],
+                ];
+
+        let lastError = 'No clipboard utility available';
+        for (const cmd of commands) {
+          try {
+            const proc = Bun.spawn(cmd, {
+              stdin: new Blob([payload]),
+              stdout: 'ignore',
+              stderr: 'pipe',
+            });
+            const [exitCode, stderrText] = await Promise.all([
+              proc.exited,
+              new Response(proc.stderr).text(),
+            ]);
+            if (exitCode === 0) {
+              return c.json({ ok: true, bytes: payload.byteLength });
+            }
+            lastError = stderrText.trim() || `${cmd[0]} exited with code ${exitCode}`;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+          }
+        }
+        return c.json({ error: { kind: 'io', message: lastError } }, 500);
+      });
+
       app.get(`${prefix}/fs/dirs`, async (c) => {
         const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
         const rawPath = (c.req.query('path') ?? '').trim();

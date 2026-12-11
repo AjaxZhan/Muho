@@ -5,6 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { BookMarked, Check, Sparkles } from 'lucide-react';
+import { daemonApi } from '../api/daemonClient';
 import {
   GlossaryTriggerModifier,
   MuhoNode,
@@ -14,6 +15,73 @@ import {
 } from '../types/muho';
 
 const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+
+function decodeBase64ToUtf8(b64: string): string | null {
+  try {
+    const cleaned = b64.replace(/\s+/g, '');
+    const bin = atob(cleaned);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function execCommandCopyFallback(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+  const activeEl = document.activeElement as HTMLElement | null;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '0';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus({ preventScroll: true });
+  ta.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  document.body.removeChild(ta);
+  if (activeEl && typeof activeEl.focus === 'function') {
+    activeEl.focus({ preventScroll: true });
+  }
+  return copied;
+}
+
+async function copyTextToClipboard(
+  text: string,
+  options?: { allowDaemonFallback?: boolean; allowExecCommandFallback?: boolean },
+): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand / daemon pbcopy (common on WKWebView http://127.0.0.1 or async OSC 52)
+    }
+  }
+  if (options?.allowExecCommandFallback !== false && execCommandCopyFallback(text)) {
+    return true;
+  }
+  if (options?.allowDaemonFallback) {
+    try {
+      await daemonApi.writeClipboard(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 export interface XtermCanvasHandle {
   /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
@@ -463,6 +531,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
   const serverObserveRef = useRef<boolean>(false);
+  const kittyStateRef = useRef<{ depth: number; flags: number }>({ depth: 0, flags: 0 });
   const inputBufferRef = useRef<string>('');
   const renderStateRef = useRef<{
     nodeId: string;
@@ -655,6 +724,74 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     };
 
+    // Track Kitty keyboard protocol activation so Cmd+C can be forwarded as Super+C (`\x1b[99;9u`)
+    // to TUIs like Codex that own mouse selection inside the terminal.
+    const kittyPushDisposable = term.parser.registerCsiHandler(
+      { prefix: '>', final: 'u' },
+      (params) => {
+        kittyStateRef.current.depth += 1;
+        const flags = typeof params[0] === 'number' ? params[0] : 0;
+        kittyStateRef.current.flags = flags;
+        return false;
+      },
+    );
+    const kittyPopDisposable = term.parser.registerCsiHandler(
+      { prefix: '<', final: 'u' },
+      (params) => {
+        const count = typeof params[0] === 'number' && params[0] > 0 ? params[0] : 1;
+        kittyStateRef.current.depth = Math.max(0, kittyStateRef.current.depth - count);
+        if (kittyStateRef.current.depth === 0) kittyStateRef.current.flags = 0;
+        return false;
+      },
+    );
+    const kittySetDisposable = term.parser.registerCsiHandler(
+      { prefix: '=', final: 'u' },
+      (params) => {
+        const flags = typeof params[0] === 'number' ? params[0] : 0;
+        kittyStateRef.current.flags = flags;
+        if (flags === 0) kittyStateRef.current.depth = 0;
+        return false;
+      },
+    );
+
+    let lastTuiCopySentTs = 0;
+    const tryForwardTuiCopy = (): boolean => {
+      const { disabled: isDis, liveMode } = latestRef.current;
+      if (!liveMode || isDis) return false;
+      const hasTuiCopySupport =
+        term.modes.mouseTrackingMode !== 'none' ||
+        kittyStateRef.current.depth > 0 ||
+        kittyStateRef.current.flags > 0;
+      if (!hasTuiCopySupport) return false;
+      const now = performance.now();
+      if (now - lastTuiCopySentTs < 80) return true;
+      lastTuiCopySentTs = now;
+      clearHelperTextarea();
+      sendLiveBytes('\x1b[99;9u');
+      return true;
+    };
+
+    // Handle OSC 52 clipboard writes (`\x1b]52;c;<base64>\x07`) from local & remote TUIs (Codex, tmux, vim)
+    const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+      const semiIdx = data.indexOf(';');
+      if (semiIdx === -1) return true;
+      const payload = data.slice(semiIdx + 1);
+      // Reject clipboard read queries (`?`) for security
+      if (!payload || payload === '?') return true;
+      const decoded = decodeBase64ToUtf8(payload);
+      if (decoded !== null) {
+        void copyTextToClipboard(decoded, {
+          allowDaemonFallback: latestRef.current.liveMode,
+          allowExecCommandFallback: false,
+        }).then((ok) => {
+          if (ok) {
+            flashCapturedToast(`已复制 ${decoded.length} 个字符`);
+          }
+        });
+      }
+      return true;
+    });
+
     // Native macOS terminal shortcuts (Cmd+K/C/V) + Shift+Enter multiline input for TUI harnesses
     // + Herdr-aligned macOS navigation/editing shortcuts (Cmd/Option + Arrow/Backspace/Delete).
     term.attachCustomKeyEventHandler((ev) => {
@@ -767,9 +904,23 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           term.clear();
           return false;
         }
-        if (key === 'c' && term.hasSelection()) {
-          void navigator.clipboard?.writeText(term.getSelection());
-          return false;
+        if (key === 'c' && !ev.shiftKey) {
+          if (term.hasSelection()) {
+            ev.preventDefault();
+            const selected = term.getSelection();
+            void copyTextToClipboard(selected, {
+              allowDaemonFallback: latestRef.current.liveMode,
+            }).then((ok) => {
+              if (ok) flashCapturedToast('已复制到剪贴板');
+            });
+            return false;
+          }
+          // No xterm selection: if the running TUI (e.g. Codex) owns mouse selection or Kitty keyboard protocol,
+          // forward Super+C (`\x1b[99;9u`) so it copies its internal highlighted selection (via host clipboard / OSC 52).
+          if (tryForwardTuiCopy()) {
+            ev.preventDefault();
+            return false;
+          }
         }
         if (key === 'v') {
           return false;
@@ -972,6 +1123,29 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     el.addEventListener('mousedown', onMouseDownCapture, true);
     window.addEventListener('mouseup', onWindowMouseUp);
 
+    // macOS Tauri WKWebView Edit -> Copy menu (Cmd+C) may dispatch a DOM `copy` event directly
+    // without firing `keydown`. Handle both xterm selections and TUI-owned selections cleanly here.
+    const onContainerCopy = (ev: ClipboardEvent) => {
+      if (term.hasSelection()) {
+        const selected = term.getSelection();
+        if (selected) {
+          ev.preventDefault();
+          ev.clipboardData?.setData('text/plain', selected);
+          void copyTextToClipboard(selected, {
+            allowDaemonFallback: latestRef.current.liveMode,
+            allowExecCommandFallback: false,
+          });
+          flashCapturedToast('已复制到剪贴板');
+        }
+        return;
+      }
+      const domSelection = window.getSelection()?.toString() ?? '';
+      if (!domSelection && tryForwardTuiCopy()) {
+        ev.preventDefault();
+      }
+    };
+    el.addEventListener('copy', onContainerCopy, true);
+
     const dataDisposable = term.onData((data) => {
       recordXtermEmitted(data);
       const {
@@ -1060,7 +1234,12 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       resizeObserver.disconnect();
       el.removeEventListener('mousedown', onMouseDownCapture, true);
       window.removeEventListener('mouseup', onWindowMouseUp);
+      el.removeEventListener('copy', onContainerCopy, true);
       selectionDisposable.dispose();
+      osc52Disposable.dispose();
+      kittyPushDisposable.dispose();
+      kittyPopDisposable.dispose();
+      kittySetDisposable.dispose();
       term.textarea?.removeEventListener('focus', onTextareaFocus);
       term.textarea?.removeEventListener('blur', onTextareaBlur);
       term.textarea?.removeEventListener('compositionstart', onTextareaCompStart);
@@ -1157,6 +1336,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}`;
 
     term.reset();
+    kittyStateRef.current = { depth: 0, flags: 0 };
     latestRef.current.onWsStatusChange?.('connecting');
 
     const ws = new WebSocket(fullUrl);
@@ -1185,6 +1365,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           };
           if (msg.type === 'attached') {
             term.reset();
+            kittyStateRef.current = { depth: 0, flags: 0 };
             if (typeof msg.observe === 'boolean') {
               serverObserveRef.current = msg.observe;
               latestRef.current.onModeSync?.(msg.observe);

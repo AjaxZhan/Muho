@@ -849,6 +849,13 @@ export const daemonApi = {
     return daemonFetch<DaemonHealthResult>('/api/ui/health');
   },
 
+  writeClipboard(text: string): Promise<{ ok: boolean; bytes: number }> {
+    return daemonFetch<{ ok: boolean; bytes: number }>('/api/ui/clipboard', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
   listDirs(
     machine: string,
     path?: string,
