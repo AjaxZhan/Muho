@@ -1155,10 +1155,11 @@ export class MuhoDaemon {
       const shouldReplace =
         !prev ||
         st.behind > prev.behind ||
+        (st.behind === prev.behind && st.ahead > prev.ahead) ||
         (st.behind === prev.behind &&
+          st.ahead === prev.ahead &&
           ref.machine === 'local' &&
-          byNode[`${ref.missionId}:${prev.nodeId}`]?.machine !== 'local') ||
-        (st.behind === prev.behind && st.ahead > prev.ahead);
+          byNode[`${ref.missionId}:${prev.nodeId}`]?.machine !== 'local');
       if (shouldReplace) {
         byMission[ref.missionId] = {
           isGit: st.isGit,

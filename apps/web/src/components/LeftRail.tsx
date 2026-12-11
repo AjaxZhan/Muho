@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import {
   ConsoleTab,
@@ -449,8 +450,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
                 summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
                 summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
-                missionGit && missionGit.behind > 0
-                  ? `落后远程 ${missionGit.behind} 提交`
+                missionGit && (missionGit.behind > 0 || missionGit.ahead > 0)
+                  ? [
+                      missionGit.ahead > 0 ? `领先远程 ${missionGit.ahead} 提交` : null,
+                      missionGit.behind > 0 ? `落后远程 ${missionGit.behind} 提交` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : null,
                 `共 ${mission.nodes.length} 个节点`,
               ].filter(Boolean);
@@ -498,20 +504,37 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
                     {/* Compact live status summary (always visible, especially helpful when collapsed) */}
                     <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
-                      {missionGit && missionGit.behind > 0 && (
+                      {missionGit && (missionGit.behind > 0 || missionGit.ahead > 0) && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onRefreshGitSync?.(mission.id);
                           }}
-                          title={`分支 ${missionGit.branch ?? 'HEAD'} 落后 ${missionGit.upstream ?? '远程'} ${missionGit.behind} 个提交${missionGit.ahead > 0 ? `（领先 ${missionGit.ahead}）` : ''} · 点击刷新`}
-                          className="inline-flex h-5 items-center gap-0.5 rounded-md border border-hairline bg-surface/90 px-1.5 font-mono-code text-[11px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
+                          title={`分支 ${missionGit.branch ?? 'HEAD'} 相对 ${missionGit.upstream ?? '远程'}：${[
+                            missionGit.ahead > 0 ? `领先 ${missionGit.ahead}` : null,
+                            missionGit.behind > 0 ? `落后 ${missionGit.behind}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join('，')} 个提交 · 点击刷新`}
+                          className="inline-flex h-5 items-center gap-1 rounded-md border border-hairline bg-surface/90 px-1.5 font-mono-code text-[11px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
                         >
-                          <ArrowDown
-                            className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
-                          />
-                          <span>{missionGit.behind}</span>
+                          {missionGit.ahead > 0 && (
+                            <span className="inline-flex items-center gap-0.5">
+                              <ArrowUp
+                                className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                              />
+                              <span>{missionGit.ahead}</span>
+                            </span>
+                          )}
+                          {missionGit.behind > 0 && (
+                            <span className="inline-flex items-center gap-0.5">
+                              <ArrowDown
+                                className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                              />
+                              <span>{missionGit.behind}</span>
+                            </span>
+                          )}
                         </button>
                       )}
                       {summary.attention > 0 && (
@@ -652,8 +675,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + depth * 14}px` }}
                               title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${node.hc.machine} (${node.status})${
-                                nodeGit && nodeGit.behind > 0
-                                  ? ` · 落后 ${nodeGit.upstream ?? '远程'} ${nodeGit.behind} 提交`
+                                nodeGit && (nodeGit.behind > 0 || nodeGit.ahead > 0)
+                                  ? ` · ${[
+                                      nodeGit.ahead > 0 ? `领先 ${nodeGit.ahead}` : null,
+                                      nodeGit.behind > 0 ? `落后 ${nodeGit.behind}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' / ')} (${nodeGit.upstream ?? '远程'})`
                                   : ''
                               }`}
                               className={`group flex w-full items-center justify-between gap-2 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
@@ -668,18 +696,33 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
                               <span className="flex items-center gap-1.5 shrink-0 group-hover:hidden">
-                                {nodeGit && nodeGit.behind > 0 && (
+                                {nodeGit && (nodeGit.behind > 0 || nodeGit.ahead > 0) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       onRefreshGitSync?.(mission.id);
                                     }}
-                                    title={`分支 ${nodeGit.branch ?? 'HEAD'} 落后 ${nodeGit.upstream ?? '远程'} ${nodeGit.behind} 个提交${nodeGit.ahead > 0 ? `（领先 ${nodeGit.ahead}）` : ''} · 点击刷新`}
-                                    className="inline-flex h-[18px] items-center gap-0.5 rounded border border-hairline bg-surface/80 px-1 font-mono-code text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
+                                    title={`分支 ${nodeGit.branch ?? 'HEAD'} 相对 ${nodeGit.upstream ?? '远程'}：${[
+                                      nodeGit.ahead > 0 ? `领先 ${nodeGit.ahead}` : null,
+                                      nodeGit.behind > 0 ? `落后 ${nodeGit.behind}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join('，')} 个提交 · 点击刷新`}
+                                    className="inline-flex h-[18px] items-center gap-1 rounded border border-hairline bg-surface/80 px-1 font-mono-code text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
                                   >
-                                    <ArrowDown className="h-2.5 w-2.5" />
-                                    <span>{nodeGit.behind}</span>
+                                    {nodeGit.ahead > 0 && (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <ArrowUp className="h-2.5 w-2.5" />
+                                        <span>{nodeGit.ahead}</span>
+                                      </span>
+                                    )}
+                                    {nodeGit.behind > 0 && (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <ArrowDown className="h-2.5 w-2.5" />
+                                        <span>{nodeGit.behind}</span>
+                                      </span>
+                                    )}
                                   </button>
                                 )}
                                 <span className="text-[12px] text-muted">
