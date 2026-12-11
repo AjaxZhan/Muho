@@ -163,12 +163,12 @@ jobs:
           export MUHO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export MUHO_TAURI_TARGET="${RUST_TARGET}"
 
-          bun --cwd apps/desktop run prepare:sidecar
+          bun run --cwd apps/desktop prepare:sidecar
 
           if [ "$(uname -s)" = "Darwin" ]; then
-            bun --cwd apps/desktop run scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app,dmg
+            bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app,dmg
           else
-            bun --cwd apps/desktop run scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
+            bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
           fi
 
           BUNDLE_ROOT="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
