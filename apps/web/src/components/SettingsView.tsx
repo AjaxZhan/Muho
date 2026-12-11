@@ -780,7 +780,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="flex h-full w-full bg-canvas text-primary select-none">
       {/* Left Settings Navigation */}
       <aside className="flex h-full w-[232px] shrink-0 flex-col border-r border-hairline bg-rail">
-        <div className="flex h-12 items-center px-3">
+        <div data-tauri-drag-region className="flex h-12 items-center px-3">
           <button
             type="button"
             onClick={onClose}
@@ -876,7 +876,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Right Settings Detail Canvas */}
       <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-surface">
         {/* Top Breadcrumb Header */}
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6">
+        <header
+          data-tauri-drag-region
+          className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6"
+        >
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <span>设置</span>
             <span>/</span>

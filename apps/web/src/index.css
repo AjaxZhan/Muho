@@ -4,6 +4,16 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* macOS Tauri Overlay Titlebar: seamlessly merge traffic lights into the 48px app header */
+html.muho-macos-overlay .muho-left-rail-header {
+  padding-left: 78px;
+}
+
+html.muho-macos-overlay .muho-left-rail-collapsed {
+  width: 78px;
+  padding-top: 44px;
+}
+
 /* 1. Porcelain — Orca / Linear Clean Daylight Monochrome (Default) */
 :root,
 [data-theme="porcelain"] {

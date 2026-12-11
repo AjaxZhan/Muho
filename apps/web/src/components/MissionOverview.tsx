@@ -164,7 +164,10 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-canvas">
       {/* 48px header aligned with ConsoleHeader */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-6 select-none">
+      <div
+        data-tauri-drag-region
+        className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-6 select-none"
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-[15px] font-semibold text-primary">全部 Missions</span>
           <span className="rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[11.5px] text-secondary">

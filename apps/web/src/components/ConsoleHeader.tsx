@@ -124,7 +124,10 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   ];
 
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none">
+    <header
+      data-tauri-drag-region
+      className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none"
+    >
       {/* Left: Mission ID + generous 14px navigation tabs */}
       <div className="flex items-center gap-4 min-w-0 h-full">
         <div className="flex items-center gap-1.5 min-w-0">

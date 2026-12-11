@@ -791,7 +791,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   return (
     <div className="flex h-full w-full flex-col bg-canvas text-primary overflow-hidden">
       {/* 48px Header aligned with ConsoleHeader */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none">
+      <header
+        data-tauri-drag-region
+        className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none"
+      >
         <div className="flex items-center gap-4 min-w-0 h-full">
           <div className="flex items-center gap-2 min-w-0">
             <Server className="h-4 w-4 text-accent shrink-0" />

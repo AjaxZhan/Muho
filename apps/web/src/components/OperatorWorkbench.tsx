@@ -321,7 +321,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
       {/* Top Tab Strip (40px, aligned with Herdr / Topology tab strip) */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
+      <div
+        data-tauri-drag-region
+        className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none"
+      >
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold text-primary">
             <Sparkles className="h-3.5 w-3.5 text-accent" />
