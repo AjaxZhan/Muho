@@ -13,7 +13,14 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { type HcExecParams, type HcExecResult, MockHcClient } from '@muho/hc-client';
-import { computeSkillDirStats, MuhoDaemon, SkillRegistry, SkillSyncService } from '../src/index.ts';
+import {
+  computeSkillDirStats,
+  MuhoDaemon,
+  parseSshConfigHosts,
+  parseTelemetryOutput,
+  SkillRegistry,
+  SkillSyncService,
+} from '../src/index.ts';
 
 const cleanupDirs: string[] = [];
 
@@ -494,6 +501,290 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         headers: { Authorization: `Bearer ${nodeToken}` },
       });
       expect(deniedSkills.status).toBe(403);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('supports adding, reconnecting, renaming (with node ref sync), updating hc, safely deleting machines, and parsing telemetry', async () => {
+    // 1. Parse ~/.ssh/config host suggestions
+    const sshSuggestions = parseSshConfigHosts(
+      [
+        '# Comment line',
+        'Host *',
+        '  ServerAliveInterval 60',
+        'Host gpu-a100 gpu-backup',
+        '  HostName 10.20.30.40',
+        '  User trainer',
+        '  Port 2222',
+        'Host devcloud',
+        '  HostName 21.91.64.94',
+      ].join('\n'),
+      new Set(['local', 'devcloud']),
+    );
+    expect(sshSuggestions).toHaveLength(3);
+    expect(sshSuggestions[0]).toEqual({
+      alias: 'gpu-a100',
+      hostname: '10.20.30.40',
+      user: 'trainer',
+      port: 2222,
+      already_added: false,
+    });
+    expect(sshSuggestions.find((h) => h.alias === 'devcloud')?.already_added).toBe(true);
+
+    // 2. Parse Linux + NVIDIA GPU telemetry output
+    const linuxSample = [
+      '===MUHO_SEC:OS===',
+      'uname_s=Linux',
+      'uname_r=6.8.0-45-generic',
+      'uname_m=x86_64',
+      'hostname=gpu-box-01',
+      'whoami=researcher',
+      '===MUHO_SEC:LINUX_OS_RELEASE===',
+      'PRETTY_NAME="Ubuntu 24.04.1 LTS"',
+      '===MUHO_SEC:LINUX_DMI===',
+      'vendor=Dell Inc.',
+      'product=PowerEdge XE9680',
+      '===MUHO_SEC:LINUX_UPTIME===',
+      '86400.50 12345.00',
+      '===MUHO_SEC:LINUX_LOADAVG===',
+      '4.25 3.80 2.95 2/812 1024',
+      '===MUHO_SEC:LINUX_CPU_INFO===',
+      'nproc=64',
+      'Model name: AMD EPYC 9554 64-Core Processor',
+      'Core(s) per socket: 32',
+      'Socket(s): 1',
+      '===MUHO_SEC:LINUX_CPU_STAT===',
+      'cpu  1000 0 200 8800 0 0 0 0 0 0',
+      'cpu  1250 0 250 9500 0 0 0 0 0 0',
+      '===MUHO_SEC:LINUX_MEMINFO===',
+      'MemTotal:       268435456 kB',
+      'MemAvailable:   134217728 kB',
+      'SwapTotal:       8388608 kB',
+      'SwapFree:        6291456 kB',
+      '===MUHO_SEC:IPS===',
+      '10.0.1.55',
+      '===MUHO_SEC:NVIDIA_SMI===',
+      '0, GPU-uuid-0, NVIDIA H100 80GB HBM3, 550.90.07, 84, 61440, 81920, 66, 480.5, 700.0',
+      '===MUHO_SEC:NVIDIA_APPS===',
+      'GPU-uuid-0, 4210, /usr/bin/python3, 59392',
+      '===MUHO_SEC:PROC_COUNT===',
+      '241',
+      '===MUHO_SEC:PROCS_CPU===',
+      '4210 researcher 185.4 22.1 58982400 R 02:14:33 python3 train.py --epochs 10',
+      '===MUHO_SEC:PROCS_MEM===',
+      '4210 researcher 185.4 22.1 58982400 R 02:14:33 python3 train.py --epochs 10',
+      '===MUHO_SEC:DISKS===',
+      'Filesystem 1024-blocks Used Available Capacity Mounted on',
+      '/dev/nvme0n1p1 1048576000 524288000 524288000 50% /',
+    ].join('\n');
+
+    const parsedLinux = parseTelemetryOutput(linuxSample, 'gpu-box');
+    expect(parsedLinux.telemetry.online).toBe(true);
+    expect(parsedLinux.telemetry.system.model).toBe('Dell Inc. PowerEdge XE9680');
+    expect(parsedLinux.telemetry.system.os_name).toBe('Ubuntu 24.04.1 LTS');
+    expect(parsedLinux.telemetry.cpu.cores_logical).toBe(64);
+    expect(parsedLinux.telemetry.cpu.usage_percent).toBe(30);
+    expect(parsedLinux.telemetry.memory.usage_percent).toBe(50);
+    expect(parsedLinux.telemetry.gpus).toHaveLength(1);
+    expect(parsedLinux.telemetry.gpus[0]?.name).toBe('NVIDIA H100 80GB HBM3');
+    expect(parsedLinux.telemetry.gpus[0]?.temperature_c).toBe(66);
+    expect(parsedLinux.telemetry.gpus[0]?.processes[0]?.pid).toBe(4210);
+    expect(parsedLinux.telemetry.processes[0]?.name).toBe('python3');
+    expect(parsedLinux.telemetry.disks[0]?.mount).toBe('/');
+
+    // 3. Parse Darwin telemetry output
+    const darwinSample = [
+      '===MUHO_SEC:OS===',
+      'uname_s=Darwin',
+      'uname_r=25.6.0',
+      'uname_m=arm64',
+      'hostname=MacBook.local',
+      'whoami=alice',
+      '===MUHO_SEC:DARWIN_SW===',
+      'ProductName:\tmacOS',
+      'ProductVersion:\t26.0',
+      '===MUHO_SEC:DARWIN_SYSCTL===',
+      'hw.model=Mac17,4',
+      'cpu.brand=Apple M5',
+      'hw.ncpu=10',
+      'hw.physicalcpu=10',
+      'hw.memsize=34359738368',
+      'vm.loadavg={ 1.50 1.25 1.10 }',
+      'kern.boottime={ sec = 1700000000, usec = 0 }',
+      'vm.swapusage=total = 2048.00M  used = 512.00M  free = 1536.00M',
+      'now_epoch=1700010000',
+      '===MUHO_SEC:DARWIN_VMSTAT===',
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages active: 500000.',
+      'Pages wired down: 200000.',
+      'Pages occupied by compressor: 100000.',
+      '===MUHO_SEC:DARWIN_TOP===',
+      'CPU usage: 15.5% user, 4.5% sys, 80.0% idle',
+      '===MUHO_SEC:DARWIN_STATIC===',
+      '      Model Name: MacBook Pro',
+      '      Model Identifier: Mac17,4',
+      '      Chip: Apple M5',
+      '      Chipset Model: Apple M5',
+      '      Total Number of Cores: 10',
+      '      Metal Support: Metal 4',
+      '===MUHO_SEC:PROC_COUNT===',
+      '180',
+      '===MUHO_SEC:PROCS_CPU===',
+      '901 alice 22.5 1.8 524288 S 01:02:03 /usr/local/bin/bun run dev',
+      '===MUHO_SEC:DISKS===',
+      'Filesystem 1024-blocks Used Available Capacity Mounted on',
+      '/dev/disk3s5 976562500 390625000 585937500 40% /System/Volumes/Data',
+    ].join('\n');
+
+    const parsedDarwin = parseTelemetryOutput(darwinSample, 'local');
+    expect(parsedDarwin.telemetry.system.model).toBe('MacBook Pro (Mac17,4)');
+    expect(parsedDarwin.telemetry.cpu.usage_percent).toBe(20);
+    expect(parsedDarwin.telemetry.gpus[0]?.vendor).toBe('apple');
+    expect(parsedDarwin.telemetry.gpus[0]?.cores).toBe(10);
+    expect(parsedDarwin.telemetry.disks[0]?.mount).toBe('/');
+
+    // 4. End-to-end Daemon HTTP API lifecycle for devices
+    const muhoHome = makeTmp('muho-home-device-mgmt-');
+    const localHome = makeTmp('muho-local-home-device-mgmt-');
+    const hc = new MockHcClient({
+      machines: [
+        {
+          name: 'offline-box',
+          state: 'unreachable',
+          target: 'ssh://user@10.0.0.9',
+          host: 'offline-box',
+          version: '0.1.22',
+        },
+      ],
+    });
+    hc.execHandler = (params) => {
+      const line = params.line ?? '';
+      if (line.includes('===MUHO_SEC:OS===')) {
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from(linuxSample, 'utf8').toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 5,
+        };
+      }
+      return {
+        code: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        timed_out: false,
+        ms: 1,
+      };
+    };
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      localHomeDir: localHome,
+      hc,
+      enableBackgroundLoops: false,
+    });
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    try {
+      // Add a new remote machine
+      const addRes = await fetch(`${info.url}/api/ui/machines`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          target: 'trainer@10.0.1.55',
+          name: 'gpu-box',
+          install: true,
+          sync_skills: false,
+        }),
+      });
+      expect(addRes.status).toBe(201);
+      const addJson = (await addRes.json()) as { ok: boolean; machine: { name: string } };
+      expect(addJson.ok).toBe(true);
+      expect(addJson.machine.name).toBe('gpu-box');
+
+      // Fetch live telemetry
+      const telRes = await fetch(`${info.url}/api/ui/machines/gpu-box/telemetry?refresh=true`, {
+        headers: authHeaders,
+      });
+      expect(telRes.status).toBe(200);
+      const telJson = (await telRes.json()) as {
+        telemetry: { online: boolean; gpus: Array<{ name: string }> };
+      };
+      expect(telJson.telemetry.online).toBe(true);
+      expect(telJson.telemetry.gpus[0]?.name).toBe('NVIDIA H100 80GB HBM3');
+
+      // Reconnect offline machine
+      const connRes = await fetch(`${info.url}/api/ui/machines/offline-box/connect`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(connRes.status).toBe(200);
+      const connJson = (await connRes.json()) as { machine: { state: string } };
+      expect(connJson.machine.state).toBe('connected');
+
+      // Update remote hc
+      const updRes = await fetch(`${info.url}/api/ui/machines/gpu-box/update-hc`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(updRes.status).toBe(200);
+
+      // Create a mission node referencing gpu-box to verify rename sync & safe delete guard
+      daemon.store.createMission({
+        version: 1,
+        mission: { id: 'dev-m1', name: 'Device Test', background: '' },
+        nodes: [
+          {
+            id: 'trainer',
+            description: 'GPU training runner',
+            parent: null,
+            hc: { machine: 'gpu-box', space: 'dev', tag: 'train', address: null },
+            workspace: { path: '/workspace', isolation: 'none' },
+            agent: null,
+          },
+        ],
+      });
+
+      // Delete without force is blocked with 409 when Mission nodes reference it
+      const blockedDel = await fetch(`${info.url}/api/ui/machines/gpu-box`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(blockedDel.status).toBe(409);
+
+      // Rename updates both hc and mission node references
+      const renameRes = await fetch(`${info.url}/api/ui/machines/gpu-box`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ new_name: 'gpu-h100', update_references: true }),
+      });
+      expect(renameRes.status).toBe(200);
+      const renameJson = (await renameRes.json()) as { updated_nodes: number };
+      expect(renameJson.updated_nodes).toBe(1);
+      expect(daemon.store.readMissionYaml('dev-m1').nodes[0]?.hc.machine).toBe('gpu-h100');
+
+      // Force delete succeeds
+      const forceDel = await fetch(`${info.url}/api/ui/machines/gpu-h100?force=true`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(forceDel.status).toBe(200);
+
+      // Hub `local` cannot be deleted
+      const localDel = await fetch(`${info.url}/api/ui/machines/local`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      expect(localDel.status).toBe(400);
     } finally {
       await daemon.stop();
     }

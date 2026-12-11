@@ -70,6 +70,12 @@ muho models rm <id>
 
 # 顶层设备管理与全局 Skill 精选同步（ADR-0009）
 muho machine ls [--refresh]                      # 查看所有 hc 设备在线态、已安装 Harness 与 Skill 同步摘要
+muho machine add [target] [--via <cmd>] [--name <n>] [--session <s>] [--temp] [--install] [--no-sync]
+muho machine connect <machine>                   # 重连远端 hc 设备
+muho machine rename <machine> <new_name> [--no-update-refs]
+muho machine update-hc <machine>                 # 将本机 hc 推送并重启远端 hc（已有终端不断开）
+muho machine rm <machine> [--force]              # 从 hc 清单移除设备（不终止远端终端；有节点引用时需 --force）
+muho machine info <machine> [--refresh] [--limit <n>] # 查看设备实时硬件、GPU 与进程遥测
 muho skill ls [--refresh]                        # 列出托管全局 Skill 与各设备同步状态
 muho skill add <git-url-or-local-path> [--subpath <dir>] [--ref <branch>] [--name <id>] [--overwrite] [--no-sync]
 muho skill update [skill_id] [--no-sync]         # 从上游 Git 拉取更新并增量重推

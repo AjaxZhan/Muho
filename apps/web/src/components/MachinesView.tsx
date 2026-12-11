@@ -1,21 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   Clock,
+  Cpu,
   Eye,
   FileCode2,
   FolderOpen,
   GitBranch,
-  HardDrive,
   Laptop,
+  Pencil,
+  PlugZap,
   Plus,
   RefreshCw,
   Save,
   Search,
   Server,
   ShieldCheck,
+  Terminal,
   Trash2,
   WifiOff,
   X,
@@ -29,7 +33,9 @@ import {
   MachineSkillStatus,
   ManagedSkill,
   SkillDetailResponse,
+  SshHostSuggestion,
 } from '../types/muho';
+import { DeviceDetailView } from './DeviceDetailView';
 
 export type MachinesTabId = 'overview' | 'skills';
 
@@ -37,6 +43,7 @@ interface MachinesViewProps {
   daemonConnected: boolean;
   initialTab?: MachinesTabId;
   onMachinesLoaded?: (stats: { online: number; total: number }) => void;
+  onMachinesChanged?: () => void;
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -176,6 +183,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   daemonConnected,
   initialTab = 'overview',
   onMachinesLoaded,
+  onMachinesChanged,
   onNotify,
 }) => {
   const [tab, setTab] = useState<MachinesTabId>(initialTab);
@@ -198,6 +206,35 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const [skillMdDraft, setSkillMdDraft] = useState('');
   const [savingSkillMd, setSavingSkillMd] = useState(false);
   const [showFilesList, setShowFilesList] = useState(false);
+
+  // Machine management modals & action states
+  const [addMachineOpen, setAddMachineOpen] = useState(false);
+  const [addMachineMode, setAddMachineMode] = useState<'ssh' | 'via'>('ssh');
+  const [sshHosts, setSshHosts] = useState<SshHostSuggestion[]>([]);
+  const [loadingSshHosts, setLoadingSshHosts] = useState(false);
+  const [newMachineTarget, setNewMachineTarget] = useState('');
+  const [newMachineVia, setNewMachineVia] = useState('');
+  const [newMachineName, setNewMachineName] = useState('');
+  const [newMachineSession, setNewMachineSession] = useState('');
+  const [newMachineInstall, setNewMachineInstall] = useState(true);
+  const [newMachineTemp, setNewMachineTemp] = useState(false);
+  const [newMachineSyncSkills, setNewMachineSyncSkills] = useState(true);
+  const [addingMachine, setAddingMachine] = useState(false);
+  const [addMachineError, setAddMachineError] = useState<string | null>(null);
+
+  const [connectingMachine, setConnectingMachine] = useState<string | null>(null);
+  const [updatingHcMachine, setUpdatingHcMachine] = useState<string | null>(null);
+
+  const [renameTargetMachine, setRenameTargetMachine] = useState<MachineOverview | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameUpdateRefs, setRenameUpdateRefs] = useState(true);
+  const [renamingMachine, setRenamingMachine] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+
+  const [deleteTargetMachine, setDeleteTargetMachine] = useState<MachineOverview | null>(null);
+  const [deleteForce, setDeleteForce] = useState(false);
+  const [deletingMachine, setDeletingMachine] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Add Skill modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -286,6 +323,180 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       void loadLocalCandidates();
     }
   }, [addModalOpen, addTab, loadLocalCandidates]);
+
+  const loadSshHostSuggestions = useCallback(async () => {
+    if (!daemonConnected) {
+      setSshHosts([]);
+      return;
+    }
+    setLoadingSshHosts(true);
+    try {
+      const res = await daemonApi.listSshHostSuggestions();
+      setSshHosts(res.hosts);
+    } catch {
+      setSshHosts([]);
+    } finally {
+      setLoadingSshHosts(false);
+    }
+  }, [daemonConnected]);
+
+  useEffect(() => {
+    if (addMachineOpen) {
+      void loadSshHostSuggestions();
+    }
+  }, [addMachineOpen, loadSshHostSuggestions]);
+
+  const resetAddMachineModal = () => {
+    setAddMachineOpen(false);
+    setAddMachineMode('ssh');
+    setNewMachineTarget('');
+    setNewMachineVia('');
+    setNewMachineName('');
+    setNewMachineSession('');
+    setNewMachineInstall(true);
+    setNewMachineTemp(false);
+    setNewMachineSyncSkills(true);
+    setAddMachineError(null);
+  };
+
+  const handleAddMachine = async () => {
+    if (!daemonConnected) {
+      onNotify?.('演示模式', '连接真实 Muho Daemon 后可添加远端设备', 'info');
+      return;
+    }
+    setAddingMachine(true);
+    setAddMachineError(null);
+    try {
+      const res = await daemonApi.addMachine({
+        ...(addMachineMode === 'ssh'
+          ? { target: newMachineTarget.trim() }
+          : { via: newMachineVia.trim() }),
+        ...(newMachineName.trim() ? { name: newMachineName.trim() } : {}),
+        ...(newMachineSession.trim() ? { session: newMachineSession.trim() } : {}),
+        temporary: newMachineTemp,
+        install: newMachineInstall,
+        sync_skills: newMachineSyncSkills,
+      });
+      const addedName = res.machine.name;
+      resetAddMachineModal();
+      await loadData(true);
+      onMachinesChanged?.();
+      onNotify?.(
+        `已添加设备 ${addedName}`,
+        res.synced_skills ? '已建立 hc 连接并同步全局 Skill' : '已加入 hc 设备清单',
+        'success',
+      );
+    } catch (err) {
+      setAddMachineError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAddingMachine(false);
+    }
+  };
+
+  const handleConnectMachine = async (name: string) => {
+    if (!daemonConnected) {
+      onNotify?.('演示模式', '连接真实 Muho Daemon 后可重连设备', 'info');
+      return;
+    }
+    setConnectingMachine(name);
+    try {
+      const res = await daemonApi.connectMachine(name);
+      await loadData(true);
+      onMachinesChanged?.();
+      onNotify?.(
+        `设备 ${name} 状态已更新`,
+        res.machine.state === 'connected'
+          ? '已恢复在线连接'
+          : res.machine.why || `当前状态：${res.machine.state}`,
+        res.machine.state === 'connected' ? 'success' : 'warning',
+      );
+    } catch (err) {
+      onNotify?.('重连失败', err instanceof Error ? err.message : String(err), 'warning');
+    } finally {
+      setConnectingMachine(null);
+    }
+  };
+
+  const openRenameModal = (machine: MachineOverview) => {
+    setRenameTargetMachine(machine);
+    setRenameDraft(machine.name);
+    setRenameUpdateRefs(true);
+    setRenameError(null);
+  };
+
+  const handleConfirmRename = async () => {
+    if (!renameTargetMachine || !daemonConnected) return;
+    const nextName = renameDraft.trim();
+    if (!nextName || nextName === renameTargetMachine.name) return;
+    setRenamingMachine(true);
+    setRenameError(null);
+    try {
+      const oldName = renameTargetMachine.name;
+      const res = await daemonApi.renameMachine(oldName, nextName, renameUpdateRefs);
+      setRenameTargetMachine(null);
+      if (selectedMachineName === oldName) {
+        setSelectedMachineName(nextName);
+      }
+      await loadData(true);
+      onMachinesChanged?.();
+      onNotify?.(
+        `已将设备重命名为 ${nextName}`,
+        res.updated_nodes > 0 || res.updated_skills > 0
+          ? `已同步更新 ${res.updated_nodes} 个 Mission 节点与 ${res.updated_skills} 个 Skill 目标`
+          : '设备名称已更新',
+        'success',
+      );
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenamingMachine(false);
+    }
+  };
+
+  const handleUpdateMachineHc = async (name: string) => {
+    if (!daemonConnected) {
+      onNotify?.('演示模式', '连接真实 Muho Daemon 后可更新远端 hc', 'info');
+      return;
+    }
+    setUpdatingHcMachine(name);
+    try {
+      await daemonApi.updateMachineHc(name);
+      await loadData(true);
+      onMachinesChanged?.();
+      onNotify?.(`已更新远端设备 ${name} 的 hc`, '远端 hc 已重启，已有终端保持运行', 'success');
+    } catch (err) {
+      onNotify?.('更新远端 hc 失败', err instanceof Error ? err.message : String(err), 'warning');
+    } finally {
+      setUpdatingHcMachine(null);
+    }
+  };
+
+  const openDeleteModal = (machine: MachineOverview) => {
+    setDeleteTargetMachine(machine);
+    setDeleteForce(false);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDeleteMachine = async () => {
+    if (!deleteTargetMachine || !daemonConnected) return;
+    setDeletingMachine(true);
+    setDeleteError(null);
+    try {
+      const name = deleteTargetMachine.name;
+      await daemonApi.removeMachine(name, deleteForce);
+      setDeleteTargetMachine(null);
+      if (selectedMachineName === name) {
+        setSelectedMachineName(null);
+      }
+      await loadData(true);
+      onMachinesChanged?.();
+      onNotify?.(`已移除设备 ${name}`, '已从本机 hc 清单移除，远端终端进程不受影响', 'info');
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingMachine(false);
+    }
+  };
 
   const openSkillDetail = async (id: string) => {
     setSelectedMachineName(null);
@@ -592,7 +803,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           <nav className="flex items-center h-full gap-1">
             <button
               type="button"
-              onClick={() => setTab('overview')}
+              onClick={() => {
+                setTab('overview');
+                setSelectedMachineName(null);
+              }}
               className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                 tab === 'overview' ? 'text-primary' : 'text-secondary hover:text-primary'
               }`}
@@ -610,7 +824,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setTab('skills')}
+              onClick={() => {
+                setTab('skills');
+                setSelectedMachineName(null);
+              }}
               className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                 tab === 'skills' ? 'text-primary' : 'text-secondary hover:text-primary'
               }`}
@@ -649,22 +866,55 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             <span>{syncingAll ? '同步中…' : '同步全部'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setAddTab('git');
-              setAddModalOpen(true);
-            }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>添加 Skill</span>
-          </button>
+          {tab === 'overview' ? (
+            <button
+              type="button"
+              onClick={() => setAddMachineOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>添加设备</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setAddTab('git');
+                setAddModalOpen(true);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>添加 Skill</span>
+            </button>
+          )}
         </div>
       </header>
 
       {/* Main Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
+        {selectedMachine ? (
+          <DeviceDetailView
+            machine={selectedMachine}
+            daemonConnected={daemonConnected}
+            syncing={syncingMachine === selectedMachine.name}
+            connecting={connectingMachine === selectedMachine.name}
+            updatingHc={updatingHcMachine === selectedMachine.name}
+            onBack={() => setSelectedMachineName(null)}
+            onSyncSkills={(opts) =>
+              handleSyncAll({
+                machine: selectedMachine.name,
+                ...(opts?.skill_id ? { skill_id: opts.skill_id } : {}),
+                ...(opts?.force ? { force: true } : {}),
+              })
+            }
+            onConnect={() => handleConnectMachine(selectedMachine.name)}
+            onRename={() => openRenameModal(selectedMachine)}
+            onUpdateHc={() => handleUpdateMachineHc(selectedMachine.name)}
+            onDelete={() => openDeleteModal(selectedMachine)}
+            onNotify={onNotify}
+          />
+        ) : (
         <div className="mx-auto max-w-5xl space-y-5">
           {/* TAB 1: DEVICES OVERVIEW */}
           {tab === 'overview' && (
@@ -673,7 +923,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <div>
                   <h1 className="text-[19px] font-semibold text-primary">设备概览</h1>
                   <p className="mt-0.5 text-[13px] text-secondary">
-                    统一查看主节点与远端 `hc` 设备的在线状态、已安装 Harness 与全局 Skill 同步健康度。
+                    管理主节点与远端 `hc` 设备，查看实时硬件/进程监控、已安装 Harness 与全局 Skill 同步健康度。
                   </p>
                 </div>
                 <div className="text-[12px] text-muted shrink-0">
@@ -703,18 +953,32 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                     : 'bg-zinc-400 dark:bg-zinc-600'
                               }`}
                             />
-                            <span className="text-[15px] font-semibold text-primary font-mono-code">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedSkillDetail(null);
+                                setSelectedMachineName(m.name);
+                              }}
+                              className="text-[15px] font-semibold text-primary font-mono-code hover:underline cursor-pointer"
+                            >
                               {m.name}
-                            </span>
+                            </button>
                             {m.is_hub && (
                               <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
                                 主节点 · Hub
+                              </span>
+                            )}
+                            {m.temporary && (
+                              <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                                临时沙箱
                               </span>
                             )}
                             <span
                               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                 isOnline
                                   ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                  : m.state === 'needs_login'
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                                   : 'bg-subtle text-muted'
                               }`}
                             >
@@ -731,6 +995,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                 {m.platform}
                               </span>
                             )}
+                            {m.hc_version && (
+                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
+                                hc {m.hc_version}
+                              </span>
+                            )}
                             <span className="text-[12px] text-muted">
                               活跃节点 {m.active_node_count}
                               {m.total_node_count > m.active_node_count
@@ -738,6 +1007,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                 : ''}
                             </span>
                           </div>
+
+                          {!m.is_hub && m.target && (
+                            <div className="text-[11.5px] font-mono-code text-muted truncate max-w-xl">
+                              {m.via ? `via ${m.target}` : m.target}
+                            </div>
+                          )}
 
                           {/* Detected Harnesses */}
                           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -808,8 +1083,19 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                           >
                             <Eye className="h-3.5 w-3.5" />
-                            <span>明细</span>
+                            <span>详情</span>
                           </button>
+                          {!m.is_hub && !isOnline && (
+                            <button
+                              type="button"
+                              disabled={connectingMachine === m.name}
+                              onClick={() => void handleConnectMachine(m.name)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
+                            >
+                              <PlugZap className="h-3.5 w-3.5" />
+                              <span>{connectingMachine === m.name ? '重连中…' : '重连'}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={!isOnline || isSyncingThis || syncingAll}
@@ -821,6 +1107,39 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             />
                             <span>{isSyncingThis ? '同步中…' : '立即同步'}</span>
                           </button>
+                          {!m.is_hub && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openRenameModal(m)}
+                                title="重命名设备"
+                                className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              {isOnline && (
+                                <button
+                                  type="button"
+                                  disabled={updatingHcMachine === m.name}
+                                  onClick={() => void handleUpdateMachineHc(m.name)}
+                                  title="同步并重启远端 hc"
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
+                                >
+                                  <ArrowUpCircle
+                                    className={`h-3.5 w-3.5 ${updatingHcMachine === m.name ? 'animate-spin' : ''}`}
+                                  />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openDeleteModal(m)}
+                                title="删除设备（远端终端继续运行）"
+                                className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -829,9 +1148,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               </div>
 
               <div className="rounded-xl border border-dashed border-hairline bg-surface/50 px-4 py-3 text-[12px] text-muted flex items-center gap-2">
-                <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                <Cpu className="h-3.5 w-3.5 shrink-0" />
                 <span>
-                  设备管理域已独立于 Mission（ADR-0009）：后续将在此平滑扩展多机目录文件同步，以及各设备的 GPU 显卡、内存与温度监控。
+                  点击任意设备名称或「详情」即可查看实时 CPU、内存、GPU 显卡/显存、磁盘与运行进程监控。
                 </span>
               </div>
             </>
@@ -1090,6 +1409,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             </>
           )}
         </div>
+        )}
       </div>
 
       {/* RIGHT SLIDE-OVER DETAIL DRAWER: SKILL */}
@@ -1315,126 +1635,372 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       )}
 
       {/* RIGHT SLIDE-OVER DETAIL DRAWER: MACHINE */}
-      {selectedMachine && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
-          <div className="flex h-full w-full max-w-xl flex-col border-l border-strong bg-surface shadow-2xl">
+      {/* ADD MACHINE MODAL */}
+      {addMachineOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+          <div className="flex w-full max-w-xl flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="font-mono-code text-[15.5px] font-semibold text-primary">
-                    {selectedMachine.name}
-                  </h2>
-                  {selectedMachine.is_hub && (
-                    <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                      Hub
-                    </span>
-                  )}
-                </div>
-                <p className="text-[12px] text-muted mt-0.5 font-mono-code">
-                  {selectedMachine.platform ?? 'unknown'} · {selectedMachine.home_dir ?? '~'}
+                <h2 className="text-[15.5px] font-semibold text-primary">添加远端设备</h2>
+                <p className="text-[12px] text-muted mt-0.5">
+                  通过 SSH 或自定义命令将远端开发机 / GPU 服务器接入本机 `hc` 集群
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                {selectedMachine.state === 'connected' && (
-                  <button
-                    type="button"
-                    disabled={syncingMachine === selectedMachine.name}
-                    onClick={() => void handleSyncAll({ machine: selectedMachine.name })}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${syncingMachine === selectedMachine.name ? 'animate-spin' : ''}`}
-                    />
-                    <span>立即同步</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedMachineName(null)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={resetAddMachineModal}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-              <div className="rounded-xl border border-hairline bg-canvas/50 p-3.5 space-y-2 text-[12.5px]">
-                <div className="flex justify-between">
-                  <span className="text-muted">连接状态</span>
-                  <span className="font-medium text-primary">{selectedMachine.state}</span>
+            <div className="flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
+              {(
+                [
+                  { id: 'ssh', label: 'SSH 主机 / 地址', icon: <Server className="h-3.5 w-3.5" /> },
+                  { id: 'via', label: '自定义命令 (--via)', icon: <Terminal className="h-3.5 w-3.5" /> },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setAddMachineMode(t.id);
+                    setAddMachineError(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+                    addMachineMode === t.id
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-muted hover:text-primary'
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="max-h-[70vh] overflow-y-auto px-5 py-4 space-y-4">
+              {addMachineMode === 'ssh' ? (
+                <>
+                  <div>
+                    <label className="block text-[12px] font-medium text-secondary mb-1">
+                      SSH 目标 *
+                    </label>
+                    <input
+                      value={newMachineTarget}
+                      onChange={(e) => setNewMachineTarget(e.target.value)}
+                      placeholder="gpu-box 或 user@10.0.0.7 或 user@host:2222"
+                      className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                    />
+                    <p className="mt-1 text-[11.5px] text-muted">
+                      直接支持 <code className="font-mono-code">~/.ssh/config</code> 中的 Host 别名，或标准 SSH 目标。
+                    </p>
+                  </div>
+
+                  {sshHosts.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11.5px] text-muted">
+                        <span>从 ~/.ssh/config 快速填入</span>
+                        {loadingSshHosts && <span>扫描中…</span>}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {sshHosts.map((host) => (
+                          <button
+                            key={host.alias}
+                            type="button"
+                            disabled={host.already_added}
+                            onClick={() => {
+                              setNewMachineTarget(host.alias);
+                              if (!newMachineName.trim()) setNewMachineName(host.alias);
+                            }}
+                            title={
+                              host.hostname
+                                ? `${host.user ? `${host.user}@` : ''}${host.hostname}${host.port ? `:${host.port}` : ''}`
+                                : host.alias
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono-code text-[11.5px] transition-colors ${
+                              host.already_added
+                                ? 'border-hairline bg-subtle/60 text-muted opacity-55 cursor-not-allowed'
+                                : newMachineTarget === host.alias
+                                  ? 'border-accent bg-accent/10 text-primary cursor-pointer'
+                                  : 'border-hairline bg-canvas/50 text-secondary hover:border-strong hover:text-primary cursor-pointer'
+                            }`}
+                          >
+                            <span>{host.alias}</span>
+                            {host.already_added && <span className="text-[10px]">已添加</span>}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div>
+                  <label className="block text-[12px] font-medium text-secondary mb-1">
+                    传输命令 (--via) *
+                  </label>
+                  <input
+                    value={newMachineVia}
+                    onChange={(e) => setNewMachineVia(e.target.value)}
+                    placeholder="如 ssh -p 2222 -i ~/.ssh/id_ed25519 user@ip 或 fly ssh console -a app --pty=false -C"
+                    className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11.5px] text-muted">
+                    命令需以远端 Shell 指令作为最后一个参数并保持双向原样透传；使用 --via 时必须填写设备名称。
+                  </p>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted">活跃 Muho 节点</span>
-                  <span className="text-primary">
-                    {selectedMachine.active_node_count} / {selectedMachine.total_node_count}
-                  </span>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-medium text-secondary mb-1">
+                    设备名称 {addMachineMode === 'via' ? '*' : '(可选)'}
+                  </label>
+                  <input
+                    value={newMachineName}
+                    onChange={(e) => setNewMachineName(e.target.value)}
+                    placeholder={addMachineMode === 'ssh' ? '留空默认使用主机名' : '如 sandbox-gpu'}
+                    className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                  />
                 </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted shrink-0">已探测 Harness</span>
-                  <span className="font-mono-code text-secondary text-right">
-                    {selectedMachine.installed_harnesses.join(', ') || '仅 ~/.agents/skills'}
-                  </span>
+                <div>
+                  <label className="block text-[12px] font-medium text-secondary mb-1">
+                    hc Session (可选)
+                  </label>
+                  <input
+                    value={newMachineSession}
+                    onChange={(e) => setNewMachineSession(e.target.value)}
+                    placeholder="留空使用远端默认 session"
+                    className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="text-[13px] font-semibold text-primary">Skill 同步明细</div>
-                <div className="rounded-xl border border-hairline divide-y divide-[var(--border-hairline)]">
-                  {selectedMachine.skill_states.map((st) => {
-                    const badge = skillStatusLabel(st.status);
-                    return (
-                      <div key={st.skill_id} className="p-3.5 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono-code text-[13px] font-semibold text-primary">
-                              {st.skill_id}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          </div>
-                          {st.status === 'conflict' && selectedMachine.state === 'connected' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleSyncAll({
-                                  machine: selectedMachine.name,
-                                  skill_id: st.skill_id,
-                                  force: true,
-                                })
-                              }
-                              className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-                            >
-                              覆盖接管
-                            </button>
-                          )}
-                        </div>
-                        {st.harnesses.length > 0 && (
-                          <div className="space-y-0.5 pl-2">
-                            {st.harnesses.map((h) => {
-                              const hl = harnessLinkLabel(h);
-                              return (
-                                <div
-                                  key={`${st.skill_id}-${h.harness}`}
-                                  className="flex items-center justify-between gap-2 text-[11.5px]"
-                                >
-                                  <span className="font-mono-code text-muted truncate">
-                                    {h.harness}: {h.target_path}
-                                  </span>
-                                  <span className={`shrink-0 ${hl.className}`}>{hl.label}</span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+              <div className="rounded-xl border border-hairline bg-canvas/40 p-3.5 space-y-2.5 text-[12.5px]">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newMachineInstall}
+                    onChange={(e) => setNewMachineInstall(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <span>
+                    <span className="font-medium text-primary">自动安装 / 升级远端 hc (--install)</span>
+                    <span className="block text-[11.5px] text-muted">
+                      当远端尚未安装 hc 或版本过旧时，自动将本机 hc 推送到远端。
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newMachineSyncSkills}
+                    onChange={(e) => setNewMachineSyncSkills(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <span>
+                    <span className="font-medium text-primary">连接后自动同步全局 Skill</span>
+                    <span className="block text-[11.5px] text-muted">
+                      将已启用的全局 Skill 差量同步至新设备的 Harness 目录。
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newMachineTemp}
+                    onChange={(e) => setNewMachineTemp(e.target.checked)}
+                    className="mt-0.5 accent-[var(--accent)]"
+                  />
+                  <span>
+                    <span className="font-medium text-primary">标记为临时沙箱设备 (--temp)</span>
+                    <span className="block text-[11.5px] text-muted">
+                      用于短期实验/容器节点，界面将以「临时沙箱」徽章区分。
+                    </span>
+                  </span>
+                </label>
               </div>
+
+              {addMachineError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[12.5px] text-rose-700 dark:text-rose-300">
+                  {addMachineError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
+              <button
+                type="button"
+                onClick={resetAddMachineModal}
+                className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={
+                  addingMachine ||
+                  (addMachineMode === 'ssh' && !newMachineTarget.trim()) ||
+                  (addMachineMode === 'via' && (!newMachineVia.trim() || !newMachineName.trim()))
+                }
+                onClick={() => void handleAddMachine()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${addingMachine ? 'animate-spin' : ''}`} />
+                <span>{addingMachine ? '连接中…' : '添加并连接'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RENAME MACHINE MODAL */}
+      {renameTargetMachine && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+          <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <h2 className="text-[15px] font-semibold text-primary">重命名设备</h2>
+              <button
+                type="button"
+                onClick={() => setRenameTargetMachine(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3.5">
+              <div className="text-[12.5px] text-secondary">
+                当前名称：
+                <code className="ml-1 font-mono-code font-semibold text-primary">
+                  {renameTargetMachine.name}
+                </code>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-secondary mb-1">
+                  新设备名称 *
+                </label>
+                <input
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleConfirmRename();
+                  }}
+                  placeholder="仅支持字母、数字、.、_、-"
+                  className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary focus:border-strong focus:outline-none"
+                />
+              </div>
+              <label className="flex items-start gap-2 text-[12px] text-secondary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={renameUpdateRefs}
+                  onChange={(e) => setRenameUpdateRefs(e.target.checked)}
+                  className="mt-0.5 accent-[var(--accent)]"
+                />
+                <span>同步更新 Mission 节点配置与全局 Skill 目标设备中的旧名称引用</span>
+              </label>
+              {renameError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                  {renameError}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setRenameTargetMachine(null)}
+                className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={
+                  renamingMachine ||
+                  !renameDraft.trim() ||
+                  renameDraft.trim() === renameTargetMachine.name
+                }
+                onClick={() => void handleConfirmRename()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <span>{renamingMachine ? '重命名中…' : '确认重命名'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE MACHINE MODAL */}
+      {deleteTargetMachine && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+          <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <h2 className="text-[15px] font-semibold text-primary">移除远端设备</h2>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetMachine(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <p className="text-[13px] text-secondary">
+                确定从本机 <code className="font-mono-code">hc</code> 清单中移除设备{' '}
+                <code className="font-mono-code font-semibold text-primary">
+                  {deleteTargetMachine.name}
+                </code>{' '}
+                吗？
+              </p>
+              <p className="text-[12px] text-muted">
+                该操作仅解除连接记录，<strong>不会终止</strong>远端设备上正在运行的终端或进程，之后随时可以重新添加。
+              </p>
+
+              {deleteTargetMachine.total_node_count > 0 && (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 space-y-2 text-[12px]">
+                  <div className="font-medium text-amber-800 dark:text-amber-300">
+                    注意：当前仍有 {deleteTargetMachine.total_node_count} 个 Mission 节点引用了该设备。
+                  </div>
+                  <label className="flex items-center gap-2 text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteForce}
+                      onChange={(e) => setDeleteForce(e.target.checked)}
+                      className="accent-rose-600"
+                    />
+                    <span>我已了解，仍然强制移除此设备</span>
+                  </label>
+                </div>
+              )}
+
+              {deleteError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                  {deleteError}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetMachine(null)}
+                className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={
+                  deletingMachine ||
+                  (deleteTargetMachine.total_node_count > 0 && !deleteForce)
+                }
+                onClick={() => void handleConfirmDeleteMachine()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-[12.5px] font-medium text-white hover:bg-rose-700 disabled:opacity-40 cursor-pointer"
+              >
+                <span>{deletingMachine ? '移除中…' : '确认移除'}</span>
+              </button>
             </div>
           </div>
         </div>

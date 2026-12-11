@@ -447,6 +447,21 @@ export class SkillSyncService {
     return this.probeCache.get(machine) ?? null;
   }
 
+  clearCachedProbe(machine: string): void {
+    this.probeCache.delete(machine);
+  }
+
+  renameCachedProbe(oldName: string, newName: string): void {
+    const existing = this.probeCache.get(oldName);
+    if (!existing) return;
+    this.probeCache.delete(oldName);
+    this.probeCache.set(newName, {
+      ...existing,
+      machine: newName,
+      skill_states: existing.skill_states.map((st) => ({ ...st, machine: newName })),
+    });
+  }
+
   /** Probes a machine (local or remote) for installed harnesses and current skill sync states. */
   async probeMachine(machine: string): Promise<MachineProbeSnapshot> {
     const snap =

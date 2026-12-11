@@ -19,6 +19,7 @@ import {
   KanbanStatus,
   LocalSkillCandidate,
   MachineOverview,
+  MachineTelemetry,
   ManagedSkill,
   Mission,
   MissionRecoveryConfig,
@@ -32,6 +33,7 @@ import {
   ReconcileState,
   SessionMirrorEvent,
   SkillDetailResponse,
+  SshHostSuggestion,
 } from '../types/muho';
 
 export interface DaemonMachineInfo {
@@ -1534,6 +1536,84 @@ export const daemonApi = {
 
   listMachines(refresh = false): Promise<{ machines: MachineOverview[] }> {
     return daemonFetch(`/api/ui/machines${refresh ? '?refresh=true' : ''}`);
+  },
+
+  listSshHostSuggestions(): Promise<{ hosts: SshHostSuggestion[] }> {
+    return daemonFetch('/api/ui/machines/ssh-hosts');
+  },
+
+  addMachine(payload: {
+    target?: string;
+    via?: string;
+    name?: string;
+    session?: string;
+    temporary?: boolean;
+    install?: boolean;
+    sync_skills?: boolean;
+  }): Promise<{
+    ok: boolean;
+    machine: DaemonMachineInfo;
+    overview: MachineOverview | null;
+    synced_skills: boolean;
+  }> {
+    return daemonFetch('/api/ui/machines', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  connectMachine(
+    machineName: string,
+  ): Promise<{ ok: boolean; machine: DaemonMachineInfo; overview: MachineOverview | null }> {
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}/connect`, {
+      method: 'POST',
+    });
+  },
+
+  renameMachine(
+    machineName: string,
+    newName: string,
+    updateReferences = true,
+  ): Promise<{
+    ok: boolean;
+    machine: DaemonMachineInfo;
+    overview: MachineOverview | null;
+    updated_nodes: number;
+    updated_skills: number;
+  }> {
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ new_name: newName, update_references: updateReferences }),
+    });
+  },
+
+  updateMachineHc(
+    machineName: string,
+  ): Promise<{ ok: boolean; result: unknown; overview: MachineOverview | null }> {
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}/update-hc`, {
+      method: 'POST',
+    });
+  },
+
+  removeMachine(
+    machineName: string,
+    force = false,
+  ): Promise<{ ok: boolean; removed: string; referenced_nodes: number }> {
+    return daemonFetch(
+      `/api/ui/machines/${encodeURIComponent(machineName)}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  getMachineTelemetry(
+    machineName: string,
+    options?: { refresh?: boolean; limit?: number },
+  ): Promise<{ telemetry: MachineTelemetry }> {
+    const qs = new URLSearchParams();
+    if (options?.refresh) qs.set('refresh', 'true');
+    if (options?.limit) qs.set('limit', String(options.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}/telemetry${suffix}`);
   },
 
   syncMachineSkills(

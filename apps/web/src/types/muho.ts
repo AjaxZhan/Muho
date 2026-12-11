@@ -396,6 +396,13 @@ export interface MachineOverview {
   is_hub: boolean;
   state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
   target?: string | null;
+  host?: string | null;
+  hc_version?: string | null;
+  via?: boolean;
+  temporary?: boolean;
+  session?: string | null;
+  since_ms?: number | null;
+  keeps_running_after_logout?: boolean | null;
   why?: string | null;
   platform?: string | null;
   home_dir?: string | null;
@@ -405,6 +412,94 @@ export interface MachineOverview {
   skills_summary: MachineSkillsSummary;
   skill_states: MachineSkillSyncState[];
   last_probed_at: string | null;
+}
+
+export interface SshHostSuggestion {
+  alias: string;
+  hostname: string | null;
+  user: string | null;
+  port: number | null;
+  already_added: boolean;
+}
+
+export interface MachineGpuProcess {
+  pid: number;
+  name: string;
+  memory_bytes: number | null;
+}
+
+export interface MachineGpuInfo {
+  index: number;
+  name: string;
+  vendor: 'nvidia' | 'amd' | 'apple' | 'intel' | 'other';
+  driver_version: string | null;
+  utilization_percent: number | null;
+  memory_used_bytes: number | null;
+  memory_total_bytes: number | null;
+  temperature_c: number | null;
+  power_draw_w: number | null;
+  power_limit_w: number | null;
+  cores: number | null;
+  processes: MachineGpuProcess[];
+}
+
+export interface MachineDiskInfo {
+  mount: string;
+  filesystem: string;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  usage_percent: number;
+}
+
+export interface MachineProcessInfo {
+  pid: number;
+  user: string;
+  cpu_percent: number;
+  mem_percent: number;
+  rss_bytes: number;
+  state: string | null;
+  elapsed: string | null;
+  name: string;
+  command: string;
+}
+
+export interface MachineTelemetry {
+  machine: string;
+  collected_at: string;
+  online: boolean;
+  error?: string | null;
+  system: {
+    hostname: string | null;
+    model: string | null;
+    os_name: string | null;
+    kernel: string | null;
+    arch: string | null;
+    uptime_seconds: number | null;
+    ip_addresses: string[];
+    username: string | null;
+  };
+  cpu: {
+    model: string | null;
+    cores_logical: number | null;
+    cores_physical: number | null;
+    usage_percent: number | null;
+    user_percent: number | null;
+    system_percent: number | null;
+    load_avg: [number, number, number] | null;
+  };
+  memory: {
+    total_bytes: number | null;
+    used_bytes: number | null;
+    available_bytes: number | null;
+    usage_percent: number | null;
+    swap_total_bytes: number | null;
+    swap_used_bytes: number | null;
+  };
+  gpus: MachineGpuInfo[];
+  disks: MachineDiskInfo[];
+  processes: MachineProcessInfo[];
+  process_count: number | null;
 }
 
 export interface SkillSource {

@@ -1,15 +1,109 @@
-import type { HcClient, HcMachine } from '@muho/hc-client';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { HcClient, HcMachine, HcMachineAddParams } from '@muho/hc-client';
 import type {
   MachineOverview,
   MachineSkillSyncState,
   MachineSkillsSummary,
+  MachineTelemetry,
   ManagedSkill,
+  SshHostSuggestion,
 } from '@muho/shared';
 import * as dbSchema from '../db/schema.ts';
 import type { SkillRegistry } from '../skills/skill-registry.ts';
 import { skillAppliesToMachine } from '../skills/skill-registry.ts';
 import type { MachineProbeSnapshot, SkillSyncService } from '../skills/skill-sync.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
+import { MachineTelemetryService } from './telemetry.ts';
+
+export class MachineOperationError extends Error {
+  readonly status: number;
+  readonly kind: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(options: {
+    status: number;
+    kind: string;
+    message: string;
+    details?: Record<string, unknown>;
+  }) {
+    super(options.message);
+    this.name = 'MachineOperationError';
+    this.status = options.status;
+    this.kind = options.kind;
+    this.details = options.details;
+  }
+}
+
+const VALID_MACHINE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export function parseSshConfigHosts(
+  content: string,
+  existingMachineNames: Set<string>,
+): SshHostSuggestion[] {
+  const results: SshHostSuggestion[] = [];
+  const seen = new Set<string>();
+
+  interface PendingBlock {
+    aliases: string[];
+    hostname: string | null;
+    user: string | null;
+    port: number | null;
+  }
+
+  let current: PendingBlock | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    for (const alias of current.aliases) {
+      if (!alias || alias === 'local' || seen.has(alias)) continue;
+      seen.add(alias);
+      results.push({
+        alias,
+        hostname: current.hostname,
+        user: current.user,
+        port: current.port,
+        already_added: existingMachineNames.has(alias),
+      });
+    }
+    current = null;
+  };
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const stripped = rawLine.replace(/#.*$/, '').trim();
+    if (!stripped) continue;
+    const match = stripped.match(/^(\S+)[\s=]+(.+)$/);
+    if (!match) continue;
+    const directive = (match[1] ?? '').toLowerCase();
+    const value = (match[2] ?? '').trim();
+
+    if (directive === 'host') {
+      flush();
+      const aliases = value
+        .split(/\s+/)
+        .map((a) => a.trim())
+        .filter((a) => Boolean(a) && !a.includes('*') && !a.includes('?') && !a.startsWith('!'));
+      current = aliases.length > 0 ? { aliases, hostname: null, user: null, port: null } : null;
+    } else if (directive === 'match') {
+      flush();
+    } else if (current) {
+      if (directive === 'hostname' && !current.hostname) {
+        current.hostname = value;
+      } else if (directive === 'user' && !current.user) {
+        current.user = value;
+      } else if (directive === 'port' && current.port === null) {
+        const parsedPort = Number.parseInt(value, 10);
+        if (Number.isFinite(parsedPort) && parsedPort > 0) {
+          current.port = parsedPort;
+        }
+      }
+    }
+  }
+  flush();
+
+  return results;
+}
 
 function computeSummary(
   skills: ManagedSkill[],
@@ -52,17 +146,23 @@ export class MachineService {
   readonly store: MissionStore;
   readonly registry: SkillRegistry;
   readonly skillSync: SkillSyncService;
+  readonly telemetry: MachineTelemetryService;
+  private readonly sshConfigPath?: string;
 
   constructor(options: {
     hc: HcClient;
     store: MissionStore;
     registry: SkillRegistry;
     skillSync: SkillSyncService;
+    telemetry?: MachineTelemetryService;
+    sshConfigPath?: string;
   }) {
     this.hc = options.hc;
     this.store = options.store;
     this.registry = options.registry;
     this.skillSync = options.skillSync;
+    this.telemetry = options.telemetry ?? new MachineTelemetryService({ hc: options.hc });
+    this.sshConfigPath = options.sshConfigPath;
   }
 
   /**
@@ -103,15 +203,31 @@ export class MachineService {
         isHub: boolean;
         state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
         target?: string | null;
+        host?: string | null;
+        hcVersion?: string | null;
+        via?: boolean;
+        temporary?: boolean;
+        session?: string | null;
+        sinceMs?: number | null;
+        keepsRunningAfterLogout?: boolean | null;
         why?: string | null;
       }
     >();
+
+    const localServerStatus = await this.hc.serverStatus().catch(() => null);
 
     machineMap.set('local', {
       name: 'local',
       isHub: true,
       state: 'connected',
       target: 'localhost (Hub)',
+      host: localServerStatus?.core?.name ?? null,
+      hcVersion: localServerStatus?.version ?? null,
+      via: false,
+      temporary: false,
+      session: null,
+      sinceMs: null,
+      keepsRunningAfterLogout: null,
       why: null,
     });
 
@@ -122,6 +238,13 @@ export class MachineService {
           isHub: true,
           state: m.state,
           target: m.target ?? 'localhost (Hub)',
+          host: m.host ?? localServerStatus?.core?.name ?? null,
+          hcVersion: m.version ?? localServerStatus?.version ?? null,
+          via: Boolean(m.via),
+          temporary: Boolean(m.temporary),
+          session: m.session ?? null,
+          sinceMs: m.since_ms ?? null,
+          keepsRunningAfterLogout: m.keeps_running_after_logout ?? null,
           why: m.why ?? null,
         });
         continue;
@@ -131,6 +254,13 @@ export class MachineService {
         isHub: false,
         state: m.state,
         target: m.target ?? m.host ?? null,
+        host: m.host ?? null,
+        hcVersion: m.version ?? null,
+        via: Boolean(m.via),
+        temporary: Boolean(m.temporary),
+        session: m.session ?? null,
+        sinceMs: m.since_ms ?? null,
+        keepsRunningAfterLogout: m.keeps_running_after_logout ?? null,
         why: m.why ?? null,
       });
     }
@@ -178,6 +308,13 @@ export class MachineService {
             is_hub: m.isHub,
             state: m.state,
             target: m.target ?? null,
+            host: m.host ?? null,
+            hc_version: m.hcVersion ?? null,
+            via: Boolean(m.via),
+            temporary: Boolean(m.temporary),
+            session: m.session ?? null,
+            since_ms: m.sinceMs ?? null,
+            keeps_running_after_logout: m.keepsRunningAfterLogout ?? null,
             why: m.why ?? null,
             platform: probe?.platform ?? null,
             home_dir: probe?.home_dir ?? null,
@@ -196,6 +333,13 @@ export class MachineService {
           is_hub: m.isHub,
           state: probe.online ? m.state : 'unreachable',
           target: m.target ?? null,
+          host: m.host ?? null,
+          hc_version: m.hcVersion ?? null,
+          via: Boolean(m.via),
+          temporary: Boolean(m.temporary),
+          session: m.session ?? null,
+          since_ms: m.sinceMs ?? null,
+          keeps_running_after_logout: m.keepsRunningAfterLogout ?? null,
           why: probe.error ?? m.why ?? null,
           platform: probe.platform,
           home_dir: probe.home_dir,
@@ -210,6 +354,279 @@ export class MachineService {
     );
 
     return overviews;
+  }
+
+  async listSshHostSuggestions(): Promise<SshHostSuggestion[]> {
+    const configPath = this.sshConfigPath ?? join(homedir(), '.ssh', 'config');
+    if (!existsSync(configPath)) return [];
+    let content = '';
+    try {
+      content = readFileSync(configPath, 'utf8');
+    } catch {
+      return [];
+    }
+    const hcMachines = await this.hc.machineList().catch(() => [] as HcMachine[]);
+    const existingNames = new Set<string>(['local', ...hcMachines.map((m) => m.name)]);
+    return parseSshConfigHosts(content, existingNames);
+  }
+
+  async addMachine(
+    params: HcMachineAddParams & { sync_skills?: boolean },
+  ): Promise<{ machine: HcMachine; overview: MachineOverview | null; synced_skills: boolean }> {
+    if (!this.hc.machineAdd) {
+      throw new MachineOperationError({
+        status: 501,
+        kind: 'unsupported',
+        message: 'Current hc client does not support adding machines',
+      });
+    }
+    const target = params.target?.trim() || undefined;
+    const via = params.via?.trim() || undefined;
+    const name = params.name?.trim() || undefined;
+    const session = params.session?.trim() || undefined;
+
+    if (!target && !via) {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Please provide an SSH target or a --via command',
+      });
+    }
+    if (via && !name) {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'A machine name is required when using --via',
+      });
+    }
+    if (name) {
+      if (name === 'local') {
+        throw new MachineOperationError({
+          status: 400,
+          kind: 'invalid_argument',
+          message: 'Machine name "local" is reserved for the hub',
+        });
+      }
+      if (!VALID_MACHINE_NAME_RE.test(name)) {
+        throw new MachineOperationError({
+          status: 400,
+          kind: 'invalid_argument',
+          message: `Invalid machine name "${name}". Use letters, numbers, ".", "_", or "-".`,
+        });
+      }
+    }
+
+    const added = await this.hc.machineAdd({
+      ...(target ? { target } : {}),
+      ...(via ? { via } : {}),
+      ...(name ? { name } : {}),
+      ...(session ? { session } : {}),
+      ...(params.temporary ? { temporary: true } : {}),
+      ...(params.install ? { install: true } : {}),
+    });
+
+    let syncedSkills = false;
+    if (params.sync_skills !== false && added.state === 'connected') {
+      try {
+        await this.skillSync.syncMachine(added.name);
+        syncedSkills = true;
+      } catch {
+        // Non-fatal: device was added successfully even if initial skill sync fails
+      }
+    }
+
+    const all = await this.listMachines({ refresh: true });
+    const overview = all.find((m) => m.name === added.name) ?? null;
+    return { machine: added, overview, synced_skills: syncedSkills };
+  }
+
+  async connectMachine(
+    name: string,
+  ): Promise<{ machine: HcMachine; overview: MachineOverview | null }> {
+    if (name === 'local') {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Hub machine "local" is always connected',
+      });
+    }
+    if (!this.hc.machineConnect) {
+      throw new MachineOperationError({
+        status: 501,
+        kind: 'unsupported',
+        message: 'Current hc client does not support reconnecting machines',
+      });
+    }
+    const connected = await this.hc.machineConnect(name);
+    this.skillSync.clearCachedProbe(name);
+    this.telemetry.clearCache(name);
+    const all = await this.listMachines({ refresh: true });
+    const overview = all.find((m) => m.name === name) ?? null;
+    return { machine: connected, overview };
+  }
+
+  async renameMachine(
+    name: string,
+    newNameRaw: string,
+    options?: { updateReferences?: boolean },
+  ): Promise<{
+    machine: HcMachine;
+    overview: MachineOverview | null;
+    updated_nodes: number;
+    updated_skills: number;
+  }> {
+    const newName = newNameRaw.trim();
+    if (name === 'local') {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Hub machine "local" cannot be renamed',
+      });
+    }
+    if (!newName || newName === 'local' || !VALID_MACHINE_NAME_RE.test(newName)) {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: `Invalid new machine name "${newName}"`,
+      });
+    }
+    if (name === newName) {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'New machine name must be different from the current name',
+      });
+    }
+    if (!this.hc.machineRename) {
+      throw new MachineOperationError({
+        status: 501,
+        kind: 'unsupported',
+        message: 'Current hc client does not support renaming machines',
+      });
+    }
+
+    const renamed = await this.hc.machineRename(name, newName);
+    this.skillSync.renameCachedProbe(name, newName);
+    this.telemetry.renameCache(name, newName);
+
+    let updatedNodes = 0;
+    let updatedSkills = 0;
+
+    if (options?.updateReferences !== false) {
+      const nodesOnMachine = this.store.db
+        .select()
+        .from(dbSchema.nodes)
+        .all()
+        .filter((n) => n.hcMachine === name);
+
+      for (const node of nodesOnMachine) {
+        try {
+          this.store.updateNodeInMission(node.missionId, node.id, {
+            hc: { machine: newName },
+          });
+          if (node.hcAddress?.startsWith(`${name}/`)) {
+            const nextAddr = `${newName}/${node.hcAddress.slice(name.length + 1)}`;
+            this.store.patchNodeRuntime(node.missionId, node.id, { address: nextAddr });
+          }
+          updatedNodes += 1;
+        } catch {
+          // Continue best-effort for other nodes
+        }
+      }
+
+      for (const skill of this.registry.listSkills()) {
+        if (Array.isArray(skill.target_machines) && skill.target_machines.includes(name)) {
+          const nextTargets = Array.from(
+            new Set(skill.target_machines.map((m) => (m === name ? newName : m))),
+          );
+          this.registry.updateSkill(skill.id, { target_machines: nextTargets });
+          updatedSkills += 1;
+        }
+      }
+    }
+
+    const all = await this.listMachines({ refresh: true });
+    const overview = all.find((m) => m.name === newName) ?? null;
+    return {
+      machine: renamed,
+      overview,
+      updated_nodes: updatedNodes,
+      updated_skills: updatedSkills,
+    };
+  }
+
+  async updateMachineHc(
+    name: string,
+  ): Promise<{ ok: boolean; result: unknown; overview: MachineOverview | null }> {
+    if (name === 'local') {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Hub machine "local" already runs the local hc binary',
+      });
+    }
+    if (!this.hc.machineUpdate) {
+      throw new MachineOperationError({
+        status: 501,
+        kind: 'unsupported',
+        message: 'Current hc client does not support updating remote hc',
+      });
+    }
+    const result = await this.hc.machineUpdate(name);
+    this.skillSync.clearCachedProbe(name);
+    const all = await this.listMachines({ refresh: true });
+    const overview = all.find((m) => m.name === name) ?? null;
+    return { ok: true, result, overview };
+  }
+
+  async removeMachine(
+    name: string,
+    options?: { force?: boolean },
+  ): Promise<{ removed: string; referenced_nodes: number }> {
+    if (name === 'local') {
+      throw new MachineOperationError({
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Hub machine "local" cannot be removed',
+      });
+    }
+    if (!this.hc.machineRm) {
+      throw new MachineOperationError({
+        status: 501,
+        kind: 'unsupported',
+        message: 'Current hc client does not support removing machines',
+      });
+    }
+
+    const referencedNodes = this.store.db
+      .select()
+      .from(dbSchema.nodes)
+      .all()
+      .filter((n) => n.hcMachine === name);
+
+    if (referencedNodes.length > 0 && !options?.force) {
+      throw new MachineOperationError({
+        status: 409,
+        kind: 'machine_in_use',
+        message: `Machine "${name}" is still referenced by ${referencedNodes.length} Mission node(s). Pass force=true to forget it anyway.`,
+        details: {
+          referenced_nodes: referencedNodes.length,
+          nodes: referencedNodes.map((n) => ({ mission_id: n.missionId, node_id: n.id })),
+        },
+      });
+    }
+
+    const res = await this.hc.machineRm(name);
+    this.skillSync.clearCachedProbe(name);
+    this.telemetry.clearCache(name);
+    return { removed: res.removed, referenced_nodes: referencedNodes.length };
+  }
+
+  async getMachineTelemetry(
+    name: string,
+    options?: { refresh?: boolean; processLimit?: number },
+  ): Promise<MachineTelemetry> {
+    return this.telemetry.collect(name, options);
   }
 
   private reconcileCachedProbeWithRegistry(

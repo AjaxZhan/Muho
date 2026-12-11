@@ -19,6 +19,7 @@ import {
   type HcFileWriteResult,
   type HcHeartbeatPayload,
   type HcMachine,
+  type HcMachineAddParams,
   type HcMissedPayload,
   HcRpcError,
   type HcRunParams,
@@ -369,6 +370,119 @@ export class MockHcClient implements HcClient {
 
   async machineList(): Promise<HcMachine[]> {
     return Array.from(this.machines.values());
+  }
+
+  async machineAdd(params: HcMachineAddParams): Promise<HcMachine> {
+    if (!params.target && !params.via) {
+      throw new HcRpcError({
+        code: -32602,
+        kind: 'invalid_argument',
+        message: 'Either target or via is required',
+      });
+    }
+    if (params.via && !params.name) {
+      throw new HcRpcError({
+        code: -32602,
+        kind: 'invalid_argument',
+        message: 'name is required when using via',
+      });
+    }
+    const inferredName =
+      params.name?.trim() ||
+      (params.target ?? '')
+        .replace(/^ssh:\/\//, '')
+        .replace(/^[^@]+@/, '')
+        .replace(/:\d+$/, '')
+        .trim();
+    if (!inferredName || inferredName === 'local') {
+      throw new HcRpcError({
+        code: -32602,
+        kind: 'invalid_argument',
+        message: `Invalid machine name: ${inferredName || '(empty)'}`,
+      });
+    }
+    if (this.machines.has(inferredName)) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'already_exists',
+        message: `Machine "${inferredName}" already exists`,
+      });
+    }
+    const machine: HcMachine = {
+      name: inferredName,
+      state: 'connected',
+      target: params.via ?? params.target ?? inferredName,
+      via: Boolean(params.via),
+      host: inferredName,
+      id: `mock-machine-${inferredName}`,
+      version: '0.1.23',
+      session: params.session ?? null,
+      temporary: Boolean(params.temporary),
+      since_ms: null,
+      why: null,
+    };
+    this.machines.set(inferredName, machine);
+    return machine;
+  }
+
+  async machineConnect(machine: string): Promise<HcMachine> {
+    const existing = this.machines.get(machine);
+    if (!existing) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'not_found',
+        message: `Machine "${machine}" not found`,
+      });
+    }
+    const updated: HcMachine = { ...existing, state: 'connected', why: null, since_ms: null };
+    this.machines.set(machine, updated);
+    return updated;
+  }
+
+  async machineRename(machine: string, newName: string): Promise<HcMachine> {
+    const existing = this.machines.get(machine);
+    if (!existing) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'not_found',
+        message: `Machine "${machine}" not found`,
+      });
+    }
+    if (this.machines.has(newName)) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'already_exists',
+        message: `Machine "${newName}" already exists`,
+      });
+    }
+    const renamed: HcMachine = { ...existing, name: newName };
+    this.machines.delete(machine);
+    this.machines.set(newName, renamed);
+    return renamed;
+  }
+
+  async machineRm(machine: string): Promise<{ removed: string }> {
+    if (!this.machines.has(machine)) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'not_found',
+        message: `Machine "${machine}" not found`,
+      });
+    }
+    this.machines.delete(machine);
+    return { removed: machine };
+  }
+
+  async machineUpdate(machine: string): Promise<unknown> {
+    const existing = this.machines.get(machine);
+    if (!existing) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'not_found',
+        message: `Machine "${machine}" not found`,
+      });
+    }
+    return { ok: true, machine, version: existing.version ?? '0.1.23' };
   }
 
   async machineExec(params: HcExecParams): Promise<HcExecResult> {

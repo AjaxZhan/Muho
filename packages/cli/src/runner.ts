@@ -354,7 +354,7 @@ Group A (Operator Mode):
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
   muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
-  muho machine ls [--refresh]
+  muho machine ls [--refresh] | add [target] [--via <cmd>] [--name <n>] [--install] | connect <m> | rename <m> <new> | rm <m> [--force] | info <m>
   muho skill ls [--refresh] | add <git-url|local-path> [--subpath <dir>] [--name <id>] [--no-sync]
   muho skill update [skill_id] [--no-sync] | sync [--machine <m>] [--skill <id>] [--force] | rm <id>
   muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
@@ -571,8 +571,14 @@ Manages the Muho Glossary basket and user-revisable Mission/Global terminology k
   if (cmd === 'machine' && !isNodeMode) {
     return `Usage:
   muho machine ls [--refresh] [--json]
+  muho machine add [target] [--via <cmd>] [--name <name>] [--session <s>] [--temp] [--install] [--no-sync] [--json]
+  muho machine connect <machine> [--json]
+  muho machine rename <machine> <new_name> [--no-update-refs] [--json]
+  muho machine update-hc <machine> [--json]
+  muho machine rm <machine> [--force] [--json]
+  muho machine info <machine> [--refresh] [--limit <n>] [--json]
 
-Lists all hc machines (hub + remotes), online state, detected Harnesses, active Muho nodes, and global Skill sync health (Operator-only).
+Manages hc machines (hub + remotes): list, add, reconnect, rename, update remote hc, remove, and inspect hardware/process telemetry (Operator-only).
 `;
   }
   if (cmd === 'skill' && !isNodeMode) {
@@ -957,11 +963,193 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
 
+      if (sub === 'add') {
+        const target = parsed.positionals[2];
+        const via = strFlag(parsed.flags, 'via');
+        const name = strFlag(parsed.flags, 'name');
+        const session = strFlag(parsed.flags, 'session');
+        const temporary = boolFlag(parsed.flags, 'temp') || boolFlag(parsed.flags, 'temporary');
+        const install = boolFlag(parsed.flags, 'install');
+        const syncSkills = !boolFlag(parsed.flags, 'no-sync');
+        if (!target && !via) {
+          emitError(
+            io,
+            'invalid_args',
+            'Missing SSH target or --via command',
+            'Usage: muho machine add <target> [--name <name>] [--install] or --via <cmd> --name <name>',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/machines', {
+          ...(target ? { target } : {}),
+          ...(via ? { via } : {}),
+          ...(name ? { name } : {}),
+          ...(session ? { session } : {}),
+          ...(temporary ? { temporary: true } : {}),
+          ...(install ? { install: true } : {}),
+          sync_skills: syncSkills,
+        });
+        emitOutput(io, jsonMode, data, (d) => {
+          const machine = d.machine as
+            | { name?: string; state?: string; target?: string }
+            | undefined;
+          return `Added machine "${machine?.name ?? name ?? target}" (${machine?.state ?? 'connected'})${d.synced_skills ? ' and synced global skills' : ''}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'connect') {
+        const name = parsed.positionals[2];
+        if (!name) {
+          emitError(io, 'invalid_args', 'Usage: muho machine connect <machine>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/machines/${encodeURIComponent(name)}/connect`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const machine = d.machine as { name?: string; state?: string } | undefined;
+          return `Machine "${machine?.name ?? name}": ${machine?.state ?? 'connected'}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rename') {
+        const name = parsed.positionals[2];
+        const newName = parsed.positionals[3];
+        if (!name || !newName) {
+          emitError(io, 'invalid_args', 'Usage: muho machine rename <machine> <new_name>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const updateRefs = !boolFlag(parsed.flags, 'no-update-refs');
+        const { data } = await apiRequest(
+          ctx,
+          'PATCH',
+          `/api/ui/machines/${encodeURIComponent(name)}`,
+          { new_name: newName, update_references: updateRefs },
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const updatedNodes = Number(d.updated_nodes ?? 0);
+          const updatedSkills = Number(d.updated_skills ?? 0);
+          return `Renamed machine "${name}" -> "${newName}" (updated ${updatedNodes} node(s), ${updatedSkills} skill target(s))`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'update-hc') {
+        const name = parsed.positionals[2];
+        if (!name) {
+          emitError(io, 'invalid_args', 'Usage: muho machine update-hc <machine>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/machines/${encodeURIComponent(name)}/update-hc`,
+        );
+        emitOutput(io, jsonMode, data, () => `Updated remote hc on "${name}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const name = parsed.positionals[2];
+        if (!name) {
+          emitError(io, 'invalid_args', 'Usage: muho machine rm <machine> [--force]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const force = boolFlag(parsed.flags, 'force') ? '?force=true' : '';
+        const { data } = await apiRequest(
+          ctx,
+          'DELETE',
+          `/api/ui/machines/${encodeURIComponent(name)}${force}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => `Removed machine "${String(d.removed ?? name)}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'info') {
+        const name = parsed.positionals[2] || 'local';
+        const qs = new URLSearchParams();
+        if (boolFlag(parsed.flags, 'refresh')) qs.set('refresh', 'true');
+        const limit = strFlag(parsed.flags, 'limit');
+        if (limit) qs.set('limit', limit);
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/machines/${encodeURIComponent(name)}/telemetry${suffix}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const t = d.telemetry as {
+            machine: string;
+            online: boolean;
+            error?: string | null;
+            system: {
+              model?: string | null;
+              os_name?: string | null;
+              hostname?: string | null;
+              arch?: string | null;
+            };
+            cpu: {
+              model?: string | null;
+              cores_logical?: number | null;
+              usage_percent?: number | null;
+            };
+            memory: {
+              used_bytes?: number | null;
+              total_bytes?: number | null;
+              usage_percent?: number | null;
+            };
+            gpus: Array<{
+              index: number;
+              name: string;
+              utilization_percent?: number | null;
+              temperature_c?: number | null;
+            }>;
+            processes: Array<{
+              pid: number;
+              name: string;
+              cpu_percent: number;
+              mem_percent: number;
+            }>;
+          };
+          if (!t?.online) {
+            return `${name}: offline (${t?.error ?? 'unreachable'})`;
+          }
+          const fmtGb = (b: number | null | undefined) =>
+            b ? `${(b / 1024 ** 3).toFixed(1)} GB` : '-';
+          const lines = [
+            `Machine: ${t.machine} (${t.system.hostname ?? '-'})`,
+            `Model:   ${t.system.model ?? '-'}`,
+            `OS:      ${t.system.os_name ?? '-'} (${t.system.arch ?? '-'})`,
+            `CPU:     ${t.cpu.model ?? '-'} · ${t.cpu.cores_logical ?? '-'} cores · ${t.cpu.usage_percent ?? '-'}%`,
+            `Memory:  ${fmtGb(t.memory.used_bytes)} / ${fmtGb(t.memory.total_bytes)} (${t.memory.usage_percent ?? '-'}%)`,
+          ];
+          if (t.gpus.length > 0) {
+            lines.push(
+              `GPUs:    ${t.gpus.map((g) => `[${g.index}] ${g.name}${g.utilization_percent !== null && g.utilization_percent !== undefined ? ` ${g.utilization_percent}%` : ''}${g.temperature_c !== null && g.temperature_c !== undefined ? ` ${g.temperature_c}°C` : ''}`).join(' | ')}`,
+            );
+          }
+          if (t.processes.length > 0) {
+            lines.push(
+              `Top:     ${t.processes
+                .slice(0, 5)
+                .map((p) => `${p.name}(${p.pid}) ${p.cpu_percent}% CPU / ${p.mem_percent}% MEM`)
+                .join(', ')}`,
+            );
+          }
+          return lines.join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
       emitError(
         io,
         'invalid_args',
         `Unknown machine subcommand: ${sub ?? '(none)'}`,
-        'Use `muho machine ls`',
+        'Use `muho machine ls | add | connect | rename | update-hc | rm | info`',
       );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }

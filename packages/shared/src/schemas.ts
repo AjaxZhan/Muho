@@ -414,6 +414,13 @@ export const MachineOverviewSchema = z.object({
   is_hub: z.boolean().default(false),
   state: z.enum(['connected', 'connecting', 'needs_login', 'unreachable']),
   target: z.string().nullable().optional(),
+  host: z.string().nullable().optional(),
+  hc_version: z.string().nullable().optional(),
+  via: z.boolean().default(false),
+  temporary: z.boolean().default(false),
+  session: z.string().nullable().optional(),
+  since_ms: z.number().nullable().optional(),
+  keeps_running_after_logout: z.boolean().nullable().optional(),
   why: z.string().nullable().optional(),
   platform: z.string().nullable().optional(),
   home_dir: z.string().nullable().optional(),
@@ -425,6 +432,100 @@ export const MachineOverviewSchema = z.object({
   last_probed_at: z.string().nullable().default(null),
 });
 export type MachineOverview = z.infer<typeof MachineOverviewSchema>;
+
+export const SshHostSuggestionSchema = z.object({
+  alias: z.string().min(1),
+  hostname: z.string().nullable().default(null),
+  user: z.string().nullable().default(null),
+  port: z.number().int().positive().nullable().default(null),
+  already_added: z.boolean().default(false),
+});
+export type SshHostSuggestion = z.infer<typeof SshHostSuggestionSchema>;
+
+export const MachineGpuProcessSchema = z.object({
+  pid: z.number().int().nonnegative(),
+  name: z.string(),
+  memory_bytes: z.number().nonnegative().nullable().default(null),
+});
+export type MachineGpuProcess = z.infer<typeof MachineGpuProcessSchema>;
+
+export const MachineGpuInfoSchema = z.object({
+  index: z.number().int().nonnegative(),
+  name: z.string(),
+  vendor: z.enum(['nvidia', 'amd', 'apple', 'intel', 'other']).default('other'),
+  driver_version: z.string().nullable().default(null),
+  utilization_percent: z.number().min(0).max(100).nullable().default(null),
+  memory_used_bytes: z.number().nonnegative().nullable().default(null),
+  memory_total_bytes: z.number().nonnegative().nullable().default(null),
+  temperature_c: z.number().nullable().default(null),
+  power_draw_w: z.number().nonnegative().nullable().default(null),
+  power_limit_w: z.number().nonnegative().nullable().default(null),
+  cores: z.number().int().positive().nullable().default(null),
+  processes: z.array(MachineGpuProcessSchema).default([]),
+});
+export type MachineGpuInfo = z.infer<typeof MachineGpuInfoSchema>;
+
+export const MachineDiskInfoSchema = z.object({
+  mount: z.string(),
+  filesystem: z.string(),
+  total_bytes: z.number().nonnegative(),
+  used_bytes: z.number().nonnegative(),
+  available_bytes: z.number().nonnegative(),
+  usage_percent: z.number().min(0).max(100),
+});
+export type MachineDiskInfo = z.infer<typeof MachineDiskInfoSchema>;
+
+export const MachineProcessInfoSchema = z.object({
+  pid: z.number().int().nonnegative(),
+  user: z.string(),
+  cpu_percent: z.number().nonnegative(),
+  mem_percent: z.number().nonnegative(),
+  rss_bytes: z.number().nonnegative(),
+  state: z.string().nullable().default(null),
+  elapsed: z.string().nullable().default(null),
+  name: z.string(),
+  command: z.string(),
+});
+export type MachineProcessInfo = z.infer<typeof MachineProcessInfoSchema>;
+
+export const MachineTelemetrySchema = z.object({
+  machine: z.string().min(1),
+  collected_at: z.string(),
+  online: z.boolean(),
+  error: z.string().nullable().optional(),
+  system: z.object({
+    hostname: z.string().nullable().default(null),
+    model: z.string().nullable().default(null),
+    os_name: z.string().nullable().default(null),
+    kernel: z.string().nullable().default(null),
+    arch: z.string().nullable().default(null),
+    uptime_seconds: z.number().nonnegative().nullable().default(null),
+    ip_addresses: z.array(z.string()).default([]),
+    username: z.string().nullable().default(null),
+  }),
+  cpu: z.object({
+    model: z.string().nullable().default(null),
+    cores_logical: z.number().int().positive().nullable().default(null),
+    cores_physical: z.number().int().positive().nullable().default(null),
+    usage_percent: z.number().min(0).max(100).nullable().default(null),
+    user_percent: z.number().min(0).max(100).nullable().default(null),
+    system_percent: z.number().min(0).max(100).nullable().default(null),
+    load_avg: z.tuple([z.number(), z.number(), z.number()]).nullable().default(null),
+  }),
+  memory: z.object({
+    total_bytes: z.number().nonnegative().nullable().default(null),
+    used_bytes: z.number().nonnegative().nullable().default(null),
+    available_bytes: z.number().nonnegative().nullable().default(null),
+    usage_percent: z.number().min(0).max(100).nullable().default(null),
+    swap_total_bytes: z.number().nonnegative().nullable().default(null),
+    swap_used_bytes: z.number().nonnegative().nullable().default(null),
+  }),
+  gpus: z.array(MachineGpuInfoSchema).default([]),
+  disks: z.array(MachineDiskInfoSchema).default([]),
+  processes: z.array(MachineProcessInfoSchema).default([]),
+  process_count: z.number().int().nonnegative().nullable().default(null),
+});
+export type MachineTelemetry = z.infer<typeof MachineTelemetrySchema>;
 
 export const GitInspectedSkillSchema = z.object({
   id: z.string().min(1),

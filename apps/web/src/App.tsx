@@ -3391,6 +3391,14 @@ export const App: React.FC = () => {
                   prev && prev.online === next.online && prev.total === next.total ? prev : next,
                 )
               }
+              onMachinesChanged={() => {
+                void daemonApi
+                  .checkHealth()
+                  .then((health) => {
+                    if (health.ok) setDaemonHealth(health);
+                  })
+                  .catch(() => {});
+              }}
               onNotify={(title, description, tone = 'info') =>
                 pushToast({ title, description, tone })
               }

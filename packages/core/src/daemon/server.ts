@@ -38,7 +38,7 @@ import {
   parseMissionYaml,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { DeliveryEngine, RateLimitedError, type SendMessageReceipt } from '../comm/delivery.ts';
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
@@ -61,7 +61,7 @@ import {
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
-import { MachineService } from '../machines/machine-service.ts';
+import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
 import { buildManagedLabels, reconcileMission, stripMuhoLabels } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
@@ -2063,6 +2063,132 @@ export class MuhoDaemon {
         const refresh = c.req.query('refresh') === 'true' || c.req.query('refresh') === '1';
         const machines = await this.machines.listMachines({ refresh });
         return c.json({ machines });
+      });
+
+      app.get(`${prefix}/machines/ssh-hosts`, async (c) => {
+        const hosts = await this.machines.listSshHostSuggestions();
+        return c.json({ hosts });
+      });
+
+      const respondMachineError = (c: Context, err: unknown) => {
+        if (err instanceof MachineOperationError) {
+          return c.json(
+            {
+              error: {
+                kind: err.kind,
+                message: err.message,
+                ...(err.details ? { details: err.details } : {}),
+              },
+            },
+            err.status as 400 | 404 | 409 | 501 | 502,
+          );
+        }
+        if (err instanceof HcRpcError) {
+          const status =
+            err.kind === 'not_found' || err.kind === 'machine_unknown'
+              ? 404
+              : err.kind === 'already_exists'
+                ? 409
+                : err.kind === 'invalid_argument' || err.kind === 'usage'
+                  ? 400
+                  : err.kind === 'unavailable'
+                    ? 503
+                    : 502;
+          return c.json(
+            {
+              error: {
+                kind: err.kind ?? 'hc_error',
+                message: err.message,
+              },
+            },
+            status,
+          );
+        }
+        return c.json(
+          { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+          500,
+        );
+      };
+
+      app.post(`${prefix}/machines`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          target?: string;
+          via?: string;
+          name?: string;
+          session?: string;
+          temporary?: boolean;
+          install?: boolean;
+          sync_skills?: boolean;
+        };
+        try {
+          const result = await this.machines.addMachine(body);
+          return c.json({ ok: true, ...result }, 201);
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.get(`${prefix}/machines/:name/telemetry`, async (c) => {
+        const name = c.req.param('name');
+        const refresh = c.req.query('refresh') === 'true' || c.req.query('refresh') === '1';
+        const limitRaw = c.req.query('limit');
+        const processLimit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined;
+        try {
+          const telemetry = await this.machines.getMachineTelemetry(name, {
+            refresh,
+            ...(processLimit && Number.isFinite(processLimit) ? { processLimit } : {}),
+          });
+          return c.json({ telemetry });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.post(`${prefix}/machines/:name/connect`, async (c) => {
+        const name = c.req.param('name');
+        try {
+          const result = await this.machines.connectMachine(name);
+          return c.json({ ok: true, ...result });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.patch(`${prefix}/machines/:name`, async (c) => {
+        const name = c.req.param('name');
+        const body = (await c.req.json().catch(() => ({}))) as {
+          new_name?: string;
+          update_references?: boolean;
+        };
+        try {
+          const result = await this.machines.renameMachine(name, body.new_name ?? '', {
+            updateReferences: body.update_references !== false,
+          });
+          return c.json({ ok: true, ...result });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.post(`${prefix}/machines/:name/update-hc`, async (c) => {
+        const name = c.req.param('name');
+        try {
+          const result = await this.machines.updateMachineHc(name);
+          return c.json(result);
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.delete(`${prefix}/machines/:name`, async (c) => {
+        const name = c.req.param('name');
+        const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
+        try {
+          const result = await this.machines.removeMachine(name, { force });
+          return c.json({ ok: true, ...result });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
       });
 
       app.post(`${prefix}/machines/:name/sync-skills`, async (c) => {

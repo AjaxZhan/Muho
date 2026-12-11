@@ -63,6 +63,18 @@ export interface HcMachine {
   temporary?: boolean;
   since_ms?: number | null;
   why?: string | null;
+  keeps_running_after_logout?: boolean | null;
+  logout_linger_user?: string | null;
+}
+
+export interface HcMachineAddParams {
+  target?: string;
+  via?: string;
+  name?: string;
+  session?: string;
+  temporary?: boolean;
+  /** When true, invokes `hc machine add --install --json` to auto-install/upgrade `hc` on the remote machine. */
+  install?: boolean;
 }
 
 export interface HcCoreInfo {
@@ -315,6 +327,11 @@ export interface HcClient {
   terminalAttach(params: HcAttachParams): Promise<HcAttachStream>;
   eventsSubscribe(params?: HcSubscribeParams): Promise<HcEventSubscription>;
   machineList(): Promise<HcMachine[]>;
+  machineAdd?(params: HcMachineAddParams): Promise<HcMachine>;
+  machineConnect?(machine: string): Promise<HcMachine>;
+  machineRename?(machine: string, newName: string): Promise<HcMachine>;
+  machineRm?(machine: string): Promise<{ removed: string }>;
+  machineUpdate?(machine: string): Promise<unknown>;
   machineExec(params: HcExecParams): Promise<HcExecResult>;
   fileRead(params: HcFileReadParams): Promise<HcFileReadResult>;
   fileWrite(params: HcFileWriteParams): Promise<HcFileWriteResult>;

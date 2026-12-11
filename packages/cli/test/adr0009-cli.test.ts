@@ -124,6 +124,34 @@ describe('@muho/cli ADR-0009 commands: machine ls & skill ls/add/sync/rm', () =>
       expect(await runCli(['skill', '--help'], nodeHelpSkill.io)).toBe(0);
       expect(nodeHelpSkill.getStdout()).not.toContain('muho skill add');
       expect(nodeHelpSkill.getStdout()).toContain('Managed Node CLI');
+
+      // 8. Operator machine add / rename / info / rm CLI commands
+      const mAdd = createTestIo({ cwd: muhoHome, env: opEnv });
+      expect(
+        await runCli(
+          ['machine', 'add', 'user@10.0.0.8', '--name', 'gpu8', '--no-sync', '--json'],
+          mAdd.io,
+        ),
+      ).toBe(0);
+      expect(JSON.parse(mAdd.getStdout()).machine.name).toBe('gpu8');
+
+      const mRename = createTestIo({ cwd: muhoHome, env: opEnv });
+      expect(await runCli(['machine', 'rename', 'gpu8', 'gpu8-h100', '--json'], mRename.io)).toBe(
+        0,
+      );
+      expect(JSON.parse(mRename.getStdout()).machine.name).toBe('gpu8-h100');
+
+      const mInfo = createTestIo({ cwd: muhoHome, env: opEnv });
+      expect(await runCli(['machine', 'info', 'gpu8-h100', '--json'], mInfo.io)).toBe(0);
+      expect(JSON.parse(mInfo.getStdout()).telemetry.machine).toBe('gpu8-h100');
+
+      const mRm = createTestIo({ cwd: muhoHome, env: opEnv });
+      expect(await runCli(['machine', 'rm', 'gpu8-h100', '--json'], mRm.io)).toBe(0);
+      expect(JSON.parse(mRm.getStdout()).removed).toBe('gpu8-h100');
+
+      const helpMachine = createTestIo({ cwd: muhoHome, env: opEnv, isTty: true });
+      expect(await runCli(['machine', '--help'], helpMachine.io)).toBe(0);
+      expect(helpMachine.getStdout()).toContain('muho machine add');
     } finally {
       await daemon.stop();
     }

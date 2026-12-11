@@ -34,6 +34,7 @@ import {
   type HcHeartbeatPayload,
   type HcHelloResult,
   type HcMachine,
+  type HcMachineAddParams,
   type HcMissedPayload,
   HcRpcError,
   type HcRunParams,
@@ -1324,6 +1325,136 @@ export class HcConnectClient implements HcClient {
   async machineList(): Promise<HcMachine[]> {
     const res = await this.rpc<{ machines: HcMachine[] }>('machine.list', {});
     return res.machines;
+  }
+
+  private async runHcCliJson<T>(args: string[], timeoutMs = 120_000): Promise<T> {
+    const cmd = [this.binary, ...args];
+    const proc = Bun.spawn(cmd, {
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: this.env ? { ...process.env, ...this.env } : undefined,
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+
+    const combined = stdoutText.trim() || stderrText.trim();
+    if (timedOut) {
+      throw new HcRpcError({
+        code: -32000,
+        kind: 'timeout',
+        message: `hc ${args.slice(0, 2).join(' ')} timed out after ${Math.round(timeoutMs / 1000)}s`,
+      });
+    }
+
+    let parsed: Record<string, unknown> | null = null;
+    if (combined) {
+      try {
+        parsed = JSON.parse(combined) as Record<string, unknown>;
+      } catch {
+        const lines = combined.split(/\r?\n/).filter((line) => line.trim().startsWith('{'));
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try {
+            parsed = JSON.parse(lines[i] ?? '') as Record<string, unknown>;
+            break;
+          } catch {
+            // continue
+          }
+        }
+      }
+    }
+
+    if (exitCode !== 0) {
+      const errObj =
+        parsed && typeof parsed.error === 'object' && parsed.error !== null
+          ? (parsed.error as { kind?: string; message?: string; hint?: string })
+          : null;
+      const detail = errObj?.message
+        ? errObj.hint
+          ? `${errObj.message} (${errObj.hint})`
+          : errObj.message
+        : stderrText.trim() || stdoutText.trim() || `hc exited with code ${exitCode}`;
+      throw new HcRpcError({
+        code: -32000,
+        kind: errObj?.kind ?? 'cli_error',
+        message: detail,
+        data: errObj ?? undefined,
+      });
+    }
+
+    return (parsed ?? {}) as T;
+  }
+
+  async machineAdd(params: HcMachineAddParams): Promise<HcMachine> {
+    if (params.install) {
+      const args = ['machine', 'add', '--install', '--json'];
+      if (params.via) args.push('--via', params.via);
+      if (params.name) args.push('--name', params.name);
+      if (params.session) args.push('--session', params.session);
+      if (params.temporary) args.push('--temp');
+      if (params.target) args.push(params.target);
+      const res = await this.runHcCliJson<HcMachine & { state?: HcMachine['state'] }>(
+        args,
+        120_000,
+      );
+      return {
+        ...res,
+        state: res.state ?? 'connected',
+      };
+    }
+    const wire: Record<string, unknown> = {};
+    if (params.target) wire.target = params.target;
+    if (params.via) wire.via = params.via;
+    if (params.name) wire.name = params.name;
+    if (params.session) wire.session = params.session;
+    if (params.temporary) wire.temporary = true;
+    const res = await this.rpc<HcMachine & { state?: HcMachine['state'] }>(
+      'machine.add',
+      wire,
+      60_000,
+    );
+    return {
+      ...res,
+      state: res.state ?? 'connected',
+    };
+  }
+
+  async machineConnect(machine: string): Promise<HcMachine> {
+    return this.rpc<HcMachine>('machine.connect', { machine }, 60_000);
+  }
+
+  async machineRename(machine: string, newName: string): Promise<HcMachine> {
+    const res = await this.rpc<HcMachine & { state?: HcMachine['state'] }>('machine.rename', {
+      machine,
+      new_name: newName,
+    });
+    return {
+      ...res,
+      state: res.state ?? 'connected',
+    };
+  }
+
+  async machineRm(machine: string): Promise<{ removed: string }> {
+    return this.rpc<{ removed: string }>('machine.rm', { machine });
+  }
+
+  async machineUpdate(machine: string): Promise<unknown> {
+    return this.runHcCliJson<unknown>(['machine', 'update', '--json', machine], 120_000);
   }
 
   async machineExec(params: HcExecParams): Promise<HcExecResult> {
