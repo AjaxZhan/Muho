@@ -1905,9 +1905,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               启用系统通知
                             </h2>
                             <span className="rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
-                              {notifStatus.provider === 'macos_osascript'
-                                ? 'macOS Notification Center'
-                                : `${notifStatus.platform} (暂不支持)`}
+                              {notifStatus.provider === 'desktop_native'
+                                ? 'Muho 桌面端原生通知（点击直达）'
+                                : notifStatus.provider === 'macos_osascript'
+                                  ? 'macOS 系统通知（后台兜底）'
+                                  : `${notifStatus.platform} (暂不支持)`}
                             </span>
                           </div>
                           <p className="mt-0.5 text-[12.5px] text-muted">

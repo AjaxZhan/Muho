@@ -1,3 +1,5 @@
+mod notifications;
+
 use serde::Deserialize;
 use std::fs;
 use std::io::{Read, Write};
@@ -357,8 +359,13 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(managed)
+        .invoke_handler(tauri::generate_handler![
+            notifications::desktop_notification_status,
+            notifications::send_desktop_notification,
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            notifications::setup_notifications(&handle);
             let resource_dir = app.path().resource_dir().ok();
             let child_ref = child_arc.clone();
             let shutting_down_ref = shutting_down_arc.clone();

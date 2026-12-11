@@ -232,7 +232,7 @@ export interface NotificationHistoryEntry {
 export interface NotificationStatusResult {
   supported: boolean;
   platform: string;
-  provider: 'macos_osascript' | 'unsupported';
+  provider: 'desktop_native' | 'macos_osascript' | 'unsupported';
   config: NotificationConfig;
   recent: NotificationHistoryEntry[];
 }

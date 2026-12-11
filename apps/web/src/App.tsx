@@ -515,6 +515,105 @@ export const App: React.FC = () => {
     };
   }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon]);
 
+  // Persistent `/ws/system/events` bridge for native Tauri Desktop notifications (click-to-jump to Mission/Node)
+  const [desktopNativeNotifReady, setDesktopNativeNotifReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const tauriInvoke = (
+      window as Window & {
+        __TAURI_INTERNALS__?: {
+          invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+        };
+      }
+    ).__TAURI_INTERNALS__?.invoke;
+    if (!tauriInvoke) {
+      setDesktopNativeNotifReady(false);
+      return;
+    }
+    void tauriInvoke<{ available?: boolean }>('desktop_notification_status')
+      .then((res) => {
+        if (!cancelled) setDesktopNativeNotifReady(Boolean(res?.available));
+      })
+      .catch(() => {
+        if (!cancelled) setDesktopNativeNotifReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!daemonConnected || desktopNativeNotifReady === null) return;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let retryCount = 0;
+
+    const openSystemWs = () => {
+      if (closed) return;
+      const query = desktopNativeNotifReady ? '?desktop_notify=1' : '';
+      ws = new WebSocket(buildWebSocketUrl(`/ws/system/events${query}`));
+      ws.onopen = () => {
+        retryCount = 0;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as {
+            type?: string;
+            notification?: {
+              id?: string;
+              type?: string;
+              title: string;
+              subtitle?: string;
+              body: string;
+              sound?: string;
+              missionId?: string | null;
+              nodeId?: string | null;
+            };
+          };
+          if (parsed.type === 'system.notification' && parsed.notification && desktopNativeNotifReady) {
+            const tauriInvoke = (
+              window as Window & {
+                __TAURI_INTERNALS__?: {
+                  invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+                };
+              }
+            ).__TAURI_INTERNALS__?.invoke;
+            if (tauriInvoke) {
+              void tauriInvoke('send_desktop_notification', {
+                payload: {
+                  id: parsed.notification.id,
+                  type: parsed.notification.type,
+                  title: parsed.notification.title,
+                  subtitle: parsed.notification.subtitle ?? '',
+                  body: parsed.notification.body,
+                  sound: parsed.notification.sound ?? '',
+                  missionId: parsed.notification.missionId ?? null,
+                  nodeId: parsed.notification.nodeId ?? null,
+                },
+              }).catch(() => {});
+            }
+          }
+        } catch {
+          // Ignore malformed WS payload
+        }
+      };
+      ws.onclose = () => {
+        if (closed) return;
+        retryCount += 1;
+        const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
+        reconnectTimer = window.setTimeout(openSystemWs, delayMs);
+      };
+    };
+    openSystemWs();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [daemonConnected, desktopNativeNotifReady]);
+
   // Live Diff fetch when viewing Diff tab in Daemon mode — batch-scan all mission nodes in parallel!
   const activeMissionNodeIdsKey = activeMission?.nodes.map((n) => n.id).join(',') ?? '';
   useEffect(() => {
@@ -834,6 +933,76 @@ export const App: React.FC = () => {
       handleOpenNodeTab,
     ]
   );
+
+  // Register global native desktop notification click handler (invoked by Tauri UNUserNotificationCenterDelegate)
+  useEffect(() => {
+    type NotificationTarget = {
+      type?: string | null;
+      missionId?: string | null;
+      nodeId?: string | null;
+    };
+    const w = window as Window & {
+      __muhoHandleNotificationClick?: (target: NotificationTarget) => void;
+      __muhoPendingNotificationTarget?: NotificationTarget | null;
+    };
+
+    const handleNotificationTarget = (target: NotificationTarget | null | undefined) => {
+      if (!target) return;
+      w.__muhoPendingNotificationTarget = null;
+      const missionId = target.missionId?.trim() || '';
+      const nodeId = target.nodeId?.trim() || '';
+
+      if (target.type === 'operator_completed' && !missionId) {
+        closeAllOverlays();
+        setActiveView('operator');
+        return;
+      }
+
+      if (missionId) {
+        const existsLocally = missions.some((m) => m.id === missionId);
+        if (nodeId) {
+          if (existsLocally) {
+            handleJumpToNode(nodeId, missionId);
+          } else {
+            closeAllOverlays();
+            setActiveMissionId(missionId);
+            setActiveView('console');
+            setActiveTab('topology');
+            setOpenNodeTabs([nodeId]);
+            setActivePane(nodeId);
+            setSelectedNodeId(nodeId);
+            setDiffNodeId(nodeId);
+            if (daemonConnected) {
+              void refreshActiveMissionFromDaemon(missionId);
+            }
+          }
+          return;
+        }
+        handleSelectMission(missionId);
+        if (target.type === 'inbox_created') {
+          setShowInbox(true);
+        }
+      }
+    };
+
+    w.__muhoHandleNotificationClick = handleNotificationTarget;
+    if (w.__muhoPendingNotificationTarget) {
+      handleNotificationTarget(w.__muhoPendingNotificationTarget);
+    }
+
+    return () => {
+      if (w.__muhoHandleNotificationClick === handleNotificationTarget) {
+        delete w.__muhoHandleNotificationClick;
+      }
+    };
+  }, [
+    missions,
+    daemonConnected,
+    closeAllOverlays,
+    handleJumpToNode,
+    handleSelectMission,
+    refreshActiveMissionFromDaemon,
+  ]);
 
   const handleJumpToDiff = useCallback(
     (nodeId: string) => {

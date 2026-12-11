@@ -135,6 +135,7 @@ export interface MuhoDaemonOptions {
 
 type WsData =
   | { kind: 'mission_events'; missionId: string }
+  | { kind: 'system_events'; desktopNotify: boolean }
   | {
       kind: 'node_terminal';
       missionId: string;
@@ -286,6 +287,8 @@ export class MuhoDaemon {
   private lastMachineStates = new Map<string, string>();
   private kanbanWatchers = new Map<string, () => void>();
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
+  private readonly desktopNotifySockets = new Set<ServerWebSocket<WsData>>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
@@ -343,7 +346,9 @@ export class MuhoDaemon {
         this.broadcastMissionEvent(missionId, { type: 'inbox.updated', item });
         if (item.status === 'open') {
           const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
-          const subtitle = item.nodeId ? `${missionName} / ${item.nodeId}` : missionName;
+          const nodeRow = item.nodeId ? this.store.getNodeRow(missionId, item.nodeId) : null;
+          const nodeLabel = nodeRow?.name?.trim() || item.nodeId;
+          const subtitle = nodeLabel ? `${missionName} / ${nodeLabel}` : missionName;
           const body = item.summary ? `${item.title} — ${item.summary}` : item.title;
           const dedupeKey =
             item.nodeId && item.kind === 'blocked_dialog'
@@ -429,6 +434,27 @@ export class MuhoDaemon {
       muhoHome: this.muhoHome,
       platform: options.notificationPlatform,
       sender: options.notificationSender,
+      desktopDispatcher: {
+        hasClients: () => this.desktopNotifySockets.size > 0,
+        dispatch: (notification) => {
+          if (this.desktopNotifySockets.size === 0) return false;
+          const text = JSON.stringify({
+            ts: Date.now(),
+            type: 'system.notification',
+            notification,
+          });
+          let sent = 0;
+          for (const ws of this.desktopNotifySockets) {
+            try {
+              ws.send(text);
+              sent += 1;
+            } catch {
+              // Ignore broken sockets
+            }
+          }
+          return sent > 0;
+        },
+      },
     });
     this.glossary = new GlossaryService({
       db: this.dbHandle.db,
@@ -488,6 +514,13 @@ export class MuhoDaemon {
         } catch {
           // Ignore broken sockets
         }
+      }
+    }
+    for (const ws of this.systemEventSockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Ignore broken sockets
       }
     }
   }
@@ -7331,7 +7364,8 @@ export class MuhoDaemon {
     statusMsg: string | null;
   }): void {
     const missionName = this.store.getMissionRow(input.missionId)?.name ?? input.missionId;
-    const subtitle = `${missionName} / ${input.nodeId}`;
+    const nodeLabel = this.store.getNodeRow(input.missionId, input.nodeId)?.name?.trim() || input.nodeId;
+    const subtitle = `${missionName} / ${nodeLabel}`;
 
     // 1. Task / turn completion: working -> done|idle, or live -> finished
     const finishedTurn =
@@ -7824,6 +7858,15 @@ export class MuhoDaemon {
             return new Response('Forbidden Origin', { status: 403 });
           }
 
+          if (url.pathname === '/ws/system/events') {
+            const desktopNotifyParam = url.searchParams.get('desktop_notify');
+            const desktopNotify = desktopNotifyParam === '1' || desktopNotifyParam === 'true';
+            const upgraded = server.upgrade(req, {
+              data: { kind: 'system_events', desktopNotify },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
           const missionMatch = /^\/ws\/missions\/([^/]+)\/events$/.exec(url.pathname);
           if (missionMatch) {
             const upgraded = server.upgrade(req, {
@@ -7920,6 +7963,20 @@ export class MuhoDaemon {
       },
       websocket: {
         open: (ws) => {
+          if (ws.data.kind === 'system_events') {
+            this.systemEventSockets.add(ws);
+            if (ws.data.desktopNotify) {
+              this.desktopNotifySockets.add(ws);
+            }
+            ws.send(
+              JSON.stringify({
+                type: 'connected',
+                channel: 'system',
+                desktopNotify: ws.data.desktopNotify,
+              }),
+            );
+            return;
+          }
           if (ws.data.kind === 'mission_events') {
             const set = this.missionEventSockets.get(ws.data.missionId) ?? new Set();
             set.add(ws);
@@ -7937,6 +7994,11 @@ export class MuhoDaemon {
             .catch(() => {});
         },
         close: (ws) => {
+          if (ws.data.kind === 'system_events') {
+            this.systemEventSockets.delete(ws);
+            this.desktopNotifySockets.delete(ws);
+            return;
+          }
           if (ws.data.kind === 'mission_events') {
             this.missionEventSockets.get(ws.data.missionId)?.delete(ws);
             return;

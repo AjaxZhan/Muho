@@ -452,4 +452,88 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     expect(sent[sent.length - 1].title).toContain('测试通知');
     expect(sent[sent.length - 1].sound).toBe('Ping');
   });
+
+  test('Desktop native notification WS subscriber receives missionId/nodeId payload and suppresses osascript fallback', async () => {
+    const muhoHome = createTempMuhoHome();
+    const hc = new MockHcClient();
+    const osascriptFallbackSent: Array<{ title: string; subtitle: string; body: string }> = [];
+
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: true,
+      notificationPlatform: 'darwin',
+      notificationSender: async (n) => {
+        osascriptFallbackSent.push(n);
+      },
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    // Connect a simulated Tauri Desktop client with desktop_notify=1
+    const wsUrl = `${info.url.replace(/^http/, 'ws')}/ws/system/events?desktop_notify=1`;
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(wsUrl, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    } as unknown as string[]);
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('WS connect timeout')), 3000);
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        received.push(msg);
+        if (msg.type === 'connected') {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('WS error'));
+      };
+    });
+
+    try {
+      // Provider switches to desktop_native while desktop client is connected
+      const statusRes = await fetch(`${info.url}/api/ui/system/notifications`, {
+        headers: { Authorization: `Bearer ${info.token}` },
+      });
+      expect(statusRes.status).toBe(200);
+      const statusJson = (await statusRes.json()) as { provider: string; supported: boolean };
+      expect(statusJson.supported).toBe(true);
+      expect(statusJson.provider).toBe('desktop_native');
+
+      // Fire a notification carrying missionId & nodeId
+      const notifRes = await daemon.notifications.notify({
+        type: 'node_completed',
+        title: 'Muho · 任务完成',
+        subtitle: 'Flux运营平台开发 / Dev-node',
+        body: '已完成构建',
+        missionId: 'flux-lumen',
+        nodeId: 'dev_1',
+        bypassCooldown: true,
+      });
+      expect(notifRes.delivered).toBe(true);
+
+      await new Promise((r) => setTimeout(r, 50));
+
+      // Desktop WS client received the structured notification; osascript fallback was NOT invoked!
+      const pushed = received.find((m) => m.type === 'system.notification') as
+        | {
+            notification?: {
+              missionId?: string | null;
+              nodeId?: string | null;
+              title?: string;
+              subtitle?: string;
+            };
+          }
+        | undefined;
+      expect(pushed?.notification?.missionId).toBe('flux-lumen');
+      expect(pushed?.notification?.nodeId).toBe('dev_1');
+      expect(pushed?.notification?.subtitle).toBe('Flux运营平台开发 / Dev-node');
+      expect(osascriptFallbackSent.length).toBe(0);
+    } finally {
+      ws.close();
+    }
+  });
 });

@@ -50,9 +50,26 @@ export interface NotificationHistoryEntry {
 export interface NotificationStatusResponse {
   supported: boolean;
   platform: string;
-  provider: 'macos_osascript' | 'unsupported';
+  provider: 'desktop_native' | 'macos_osascript' | 'unsupported';
   config: NotificationConfig;
   recent: NotificationHistoryEntry[];
+}
+
+export interface DesktopNotificationWirePayload {
+  id: string;
+  ts: number;
+  type: NotificationEventType;
+  title: string;
+  subtitle: string;
+  body: string;
+  sound: string;
+  missionId: string | null;
+  nodeId: string | null;
+}
+
+export interface DesktopNotificationDispatcher {
+  hasClients: () => boolean;
+  dispatch: (payload: DesktopNotificationWirePayload) => boolean;
 }
 
 export type NotificationSenderFn = (input: {
@@ -67,6 +84,7 @@ export interface SystemNotificationServiceOptions {
   platform?: NodeJS.Platform;
   cooldownMs?: number;
   sender?: NotificationSenderFn;
+  desktopDispatcher?: DesktopNotificationDispatcher;
 }
 
 export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
@@ -153,11 +171,27 @@ async function sendMacOsNotification(input: {
   }
 }
 
+function isTestRuntime(): boolean {
+  if (
+    process.env.NODE_ENV === 'test' ||
+    process.env.BUN_ENV === 'test' ||
+    process.env.MUHO_DISABLE_OS_NOTIFICATIONS === '1'
+  ) {
+    return true;
+  }
+  return process.argv.some(
+    (arg) => arg === 'test' || arg.endsWith('.test.ts') || arg.endsWith('.spec.ts'),
+  );
+}
+
+async function sendNoopNotification(): Promise<void> {}
+
 export class SystemNotificationService {
   private readonly configPath: string;
   private readonly platform: NodeJS.Platform;
   private readonly cooldownMs: number;
   private readonly sender: NotificationSenderFn | null;
+  private readonly desktopDispatcher?: DesktopNotificationDispatcher;
   private config: NotificationConfig;
   private readonly lastSentByKey = new Map<string, number>();
   private readonly recent: NotificationHistoryEntry[] = [];
@@ -167,16 +201,25 @@ export class SystemNotificationService {
     this.configPath = join(options.muhoHome, 'notification-config.json');
     this.platform = options.platform ?? process.platform;
     this.cooldownMs = options.cooldownMs ?? 5_000;
+    this.desktopDispatcher = options.desktopDispatcher;
     this.sender =
-      options.sender ?? (this.platform === 'darwin' ? sendMacOsNotification : null);
+      options.sender ??
+      (this.platform === 'darwin'
+        ? isTestRuntime()
+          ? sendNoopNotification
+          : sendMacOsNotification
+        : null);
     this.config = this.loadConfig();
   }
 
   get supported(): boolean {
-    return this.sender !== null;
+    return Boolean(this.desktopDispatcher?.hasClients()) || this.sender !== null;
   }
 
-  get provider(): 'macos_osascript' | 'unsupported' {
+  get provider(): 'desktop_native' | 'macos_osascript' | 'unsupported' {
+    if (this.desktopDispatcher?.hasClients()) {
+      return 'desktop_native';
+    }
     return this.platform === 'darwin' && this.sender !== null ? 'macos_osascript' : 'unsupported';
   }
 
@@ -314,7 +357,7 @@ export class SystemNotificationService {
     if (!this.isEventEnabled(payload.type)) {
       return { delivered: false, skippedReason: 'disabled' };
     }
-    if (!this.sender) {
+    if (!this.supported) {
       return { delivered: false, skippedReason: 'unsupported_platform' };
     }
 
@@ -338,7 +381,25 @@ export class SystemNotificationService {
     this.seq += 1;
     const id = `ntf-${now.toString(36)}-${this.seq}`;
     try {
-      await this.sender({ title, subtitle, body, sound });
+      const dispatchedToDesktop =
+        this.desktopDispatcher?.hasClients() &&
+        this.desktopDispatcher.dispatch({
+          id,
+          ts: now,
+          type: payload.type,
+          title,
+          subtitle,
+          body,
+          sound,
+          missionId: payload.missionId ?? null,
+          nodeId: payload.nodeId ?? null,
+        });
+      if (!dispatchedToDesktop) {
+        if (!this.sender) {
+          return { delivered: false, skippedReason: 'unsupported_platform' };
+        }
+        await this.sender({ title, subtitle, body, sound });
+      }
       this.recordHistory({
         id,
         ts: now,
