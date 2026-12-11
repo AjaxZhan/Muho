@@ -442,7 +442,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               const isExpanded = expandedSet.has(mission.id);
               const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
               const summary = summarizeMissionStatuses(mission);
-              const missionGit = gitSyncStatus?.byMission[mission.id];
               const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
               const statusTooltipParts = [
                 summary.working > 0 ? `运行中 ${summary.working}` : null,
@@ -450,14 +449,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
                 summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
                 summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
-                missionGit && (missionGit.behind > 0 || missionGit.ahead > 0)
-                  ? [
-                      missionGit.ahead > 0 ? `领先远程 ${missionGit.ahead} 提交` : null,
-                      missionGit.behind > 0 ? `落后远程 ${missionGit.behind} 提交` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : null,
                 `共 ${mission.nodes.length} 个节点`,
               ].filter(Boolean);
 
@@ -504,39 +495,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
                     {/* Compact live status summary (always visible, especially helpful when collapsed) */}
                     <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
-                      {missionGit && (missionGit.behind > 0 || missionGit.ahead > 0) && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRefreshGitSync?.(mission.id);
-                          }}
-                          title={`分支 ${missionGit.branch ?? 'HEAD'} 相对 ${missionGit.upstream ?? '远程'}：${[
-                            missionGit.ahead > 0 ? `领先 ${missionGit.ahead}` : null,
-                            missionGit.behind > 0 ? `落后 ${missionGit.behind}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join('，')} 个提交 · 点击刷新`}
-                          className="inline-flex h-5 items-center gap-1 rounded-md border border-hairline bg-surface/90 px-1.5 font-mono-code text-[11px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
-                        >
-                          {missionGit.ahead > 0 && (
-                            <span className="inline-flex items-center gap-0.5">
-                              <ArrowUp
-                                className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
-                              />
-                              <span>{missionGit.ahead}</span>
-                            </span>
-                          )}
-                          {missionGit.behind > 0 && (
-                            <span className="inline-flex items-center gap-0.5">
-                              <ArrowDown
-                                className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
-                              />
-                              <span>{missionGit.behind}</span>
-                            </span>
-                          )}
-                        </button>
-                      )}
                       {summary.attention > 0 && (
                         <span
                           title={`受阻/待确认 ${summary.attention}`}
@@ -713,13 +671,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                   >
                                     {nodeGit.ahead > 0 && (
                                       <span className="inline-flex items-center gap-0.5">
-                                        <ArrowUp className="h-2.5 w-2.5" />
+                                        <ArrowUp
+                                          className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                                        />
                                         <span>{nodeGit.ahead}</span>
                                       </span>
                                     )}
                                     {nodeGit.behind > 0 && (
                                       <span className="inline-flex items-center gap-0.5">
-                                        <ArrowDown className="h-2.5 w-2.5" />
+                                        <ArrowDown
+                                          className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                                        />
                                         <span>{nodeGit.behind}</span>
                                       </span>
                                     )}
