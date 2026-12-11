@@ -331,8 +331,13 @@ export class SessionArchiveService {
     writeAtomicFile(yamlMetaPath, stringify(record));
 
     // Step 4: Kill live PTY (unless keepTerminal is set) & strip muho.* labels so future nodes with the same ID never collide with this finished terminal
-    if (nodeRow.hcAddress && !options.keepTerminal) {
-      await this.hc.terminalKill(nodeRow.hcAddress).catch(() => {});
+    if (nodeRow.hcAddress) {
+      const shouldKeep =
+        options.keepTerminal === true ||
+        (nodeRow.ownership === 'adopted' && options.keepTerminal !== false);
+      if (!shouldKeep) {
+        await this.hc.terminalKill(nodeRow.hcAddress).catch(() => {});
+      }
       await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
     }
 
@@ -426,7 +431,7 @@ export class SessionArchiveService {
    */
   async archiveMissionNodesBeforeDelete(
     missionId: string,
-    options?: { keepTerminals?: boolean; dropWorktree?: boolean },
+    options?: { keepTerminals?: boolean; killAdopted?: boolean; dropWorktree?: boolean },
   ): Promise<ArchivedSession[]> {
     const nodeRows = this.store.listNodeRows(missionId);
     const archived: ArchivedSession[] = [];
@@ -436,7 +441,7 @@ export class SessionArchiveService {
         const rec = await this.archiveNode({
           missionId,
           nodeId: n.id,
-          keepTerminal: options?.keepTerminals,
+          keepTerminal: n.ownership === 'adopted' ? !options?.killAdopted : options?.keepTerminals,
           dropWorktree: options?.dropWorktree,
           copyToGlobal: true,
           originMissionDeleted: true,

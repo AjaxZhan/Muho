@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -37,6 +38,7 @@ import {
   NodeConfigSchema,
   type NodeLifecycle,
   type NodeRole,
+  NodeRoleSchema,
   parseMissionYaml,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
@@ -495,12 +497,17 @@ export class MuhoDaemon {
     const herdrTag = whereTag || t.labels?.['muho.tag'] || t.name || null;
     const managedMission = t.labels?.['muho.mission'] ?? null;
     const managedNode = t.labels?.['muho.node'] ?? null;
+    const effectiveCwd = t.foreground?.cwd?.trim() || t.cwd;
+    const detectedClient = this.detectHarnessClient(t);
     return {
       address: t.address,
       machine,
       name: t.name,
       title: t.title ?? null,
       cwd: t.cwd,
+      effectiveCwd,
+      foreground: t.foreground ?? null,
+      detectedClient,
       state: t.state,
       status: t.status?.state ?? null,
       statusDetail: t.status ?? null,
@@ -514,6 +521,114 @@ export class MuhoDaemon {
       managedBy: managedMission ? { missionId: managedMission, nodeId: managedNode } : null,
       ownership: t.labels?.['muho.ownership'] ?? (managedMission ? 'managed' : null),
     };
+  }
+
+  private detectHarnessClient(t: HcTerminal): HarnessClient | null {
+    const matchToken = (raw: string | null | undefined): HarnessClient | null => {
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      const base = trimmed.split('/').pop()?.toLowerCase() ?? trimmed.toLowerCase();
+      if (base === 'codex') return 'codex';
+      if (base === 'claude' || base === 'claude-code') return 'claude';
+      if (base === 'agy' || base === 'antigravity') return 'agy';
+      if (base === 'pi' || base === 'pi-coding-agent') return 'pi';
+      if (base === 'opencode') return 'opencode';
+      if (base === 'kimi' || base === 'kimi-cli' || base === 'kimi-code') return 'kimi';
+      return null;
+    };
+
+    const fromStatus = matchToken(t.status?.app);
+    if (fromStatus) return fromStatus;
+
+    const fromFgName = matchToken(t.foreground?.name);
+    if (fromFgName) return fromFgName;
+
+    for (const token of (t.foreground?.argv ?? []).slice(0, 2)) {
+      const matched = matchToken(token);
+      if (matched) return matched;
+    }
+
+    for (const token of (t.argv ?? []).slice(0, 2)) {
+      const matched = matchToken(token);
+      if (matched) return matched;
+    }
+
+    return null;
+  }
+
+  private nodeEnvFilePath(missionId: string, nodeId: string): string {
+    return join(this.muhoHome, 'node-env', missionId, `${nodeId}.env`);
+  }
+
+  private async stageAdoptedNodeEnv(
+    missionId: string,
+    nodeId: string,
+    machine: string,
+  ): Promise<string | null> {
+    const nodeToken = this.auth.issueNodeToken(missionId, nodeId);
+    const route = await this.tunnelManager.ensureRoute(machine).catch(() => ({
+      hubUrl: this.runtimeInfo?.url,
+      hubSock: undefined as string | undefined,
+    }));
+    const lines = [
+      `MUHO_MISSION=${missionId}`,
+      `MUHO_NODE=${nodeId}`,
+      `MUHO_NODE_TOKEN=${nodeToken}`,
+    ];
+    if (route.hubSock) {
+      lines.push(`MUHO_HUB_SOCK=${route.hubSock}`);
+    } else if (route.hubUrl ?? this.runtimeInfo?.url) {
+      lines.push(`MUHO_HUB_URL=${route.hubUrl ?? this.runtimeInfo?.url}`);
+    }
+    const content = `${lines.join('\n')}\n`;
+
+    const localPath = this.nodeEnvFilePath(missionId, nodeId);
+    mkdirSync(dirname(localPath), { recursive: true });
+    writeFileSync(localPath, content, { mode: 0o600 });
+    chmodSync(localPath, 0o600);
+
+    if (machine !== 'local') {
+      try {
+        const homeRes = await this.hc.machineExec({
+          on: machine,
+          argv: ['/bin/sh', '-c', 'printf "%s" "$HOME"'],
+          timeout: 10,
+        });
+        const remoteHome = Buffer.from(homeRes.stdout, 'base64').toString('utf8').trim();
+        if (homeRes.code === 0 && remoteHome) {
+          const remotePath = `${remoteHome}/.muho/node-env/${missionId}/${nodeId}.env`;
+          await this.hc.fileWrite({
+            on: machine,
+            path: remotePath,
+            data: content,
+          });
+          await this.hc
+            .machineExec({
+              on: machine,
+              argv: ['/bin/sh', '-c', 'chmod 600 "$1"', '--', remotePath],
+              timeout: 10,
+            })
+            .catch(() => {});
+          return remotePath;
+        }
+      } catch {
+        // Best-effort remote node-env staging
+      }
+    }
+    return localPath;
+  }
+
+  private cleanupNodeEnvFile(missionId: string, nodeId?: string): void {
+    try {
+      if (nodeId) {
+        rmSync(this.nodeEnvFilePath(missionId, nodeId), { force: true });
+      } else {
+        rmSync(join(this.muhoHome, 'node-env', missionId), { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort cleanup
+    }
   }
 
   private suggestAdoptedNodeId(
@@ -1175,7 +1290,8 @@ export class MuhoDaemon {
       'You sit ABOVE all Missions and can manage every Mission, Node Tree, Kanban board, Archive, and Model Catalog using the `muho` CLI:',
       '- Inspect: `muho mission ls`, `muho status -m <mission>`, `muho node ls -m <mission>`, `muho hc ls`, `muho models ls`',
       '- Create/Edit Mission: `muho mission create <id> --name "<name>" [--bg "..."]`, `muho mission edit -m <id> ...`',
-      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node adopt <hc_addr> [id] -m <mission>`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
+      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node edit <id> -m <mission> [--parent <pid|none>] [--role "..."] [--desc "..."]`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
+      '- Adopt Existing Herdr/hc Tabs (zero-restart, auto-detects running Codex/Claude/Agy/Pi/OpenCode/Kimi or Pure Terminal): first run `muho hc ls --space <space> [--tag <query>] --unmanaged`, then `muho node adopt <hc_addr> [id] -m <mission> [--parent <pid>] [--client auto|codex|claude|...|none] [--role "..."] [--node-role normal|dispatcher|review] [--bootstrap]` OR batch topology `muho node adopt -m <mission> --plan - [--bootstrap]` OR `muho node adopt --space <space> -m <mission> [--tag <query>] [--parent <pid>] [--bootstrap]`',
       '- Coordinate & Reconcile: `muho send <node_id> "<msg>" -m <mission>`, `muho kanban ... -m <mission>`, `muho reconcile -m <mission> --apply`, `muho sync -m <mission>`',
       'Always use `muho` CLI commands for Mission/Node mutations so mission.yaml, SQLite, and the Web UI Topology update immediately.',
       `Current Missions:\n${missionSummary}`,
@@ -1512,6 +1628,7 @@ export class MuhoDaemon {
       app.get(`${prefix}/hc/terminals`, async (c) => {
         const machineFilter = c.req.query('machine')?.trim() || '';
         const spaceFilter = c.req.query('space')?.trim() || '';
+        const tagFilter = c.req.query('tag')?.trim().toLowerCase() || '';
         const unmanagedOnly = c.req.query('unmanaged_only') === 'true';
         const includeAll = c.req.query('all') === 'true';
 
@@ -1528,6 +1645,15 @@ export class MuhoDaemon {
           terminals = terminals.filter(
             (t) => t.herdrSpaceName === spaceFilter || t.herdrSpaceId === spaceFilter,
           );
+        }
+        if (tagFilter) {
+          terminals = terminals.filter((t) => {
+            const haystack = [t.herdrTag, t.title, t.where, t.name, t.address]
+              .filter((v): v is string => typeof v === 'string' && v.length > 0)
+              .join(' ')
+              .toLowerCase();
+            return haystack.includes(tagFilter);
+          });
         }
         if (unmanagedOnly) {
           terminals = terminals.filter((t) => !t.managedBy);
@@ -2083,6 +2209,7 @@ export class MuhoDaemon {
         const archivedBeforeDelete = archiveSessions
           ? await this.archives.archiveMissionNodesBeforeDelete(id, {
               keepTerminals: !killTerminals,
+              killAdopted,
               dropWorktree: purgeFiles,
             })
           : [];
@@ -2152,6 +2279,7 @@ export class MuhoDaemon {
         }
 
         const result = this.store.deleteMission(id, { purgeFiles });
+        this.cleanupNodeEnvFile(id);
         this.broadcastMissionEvent(id, { type: 'mission.deleted', missionId: id });
         return c.json({
           ok: result.deleted,
@@ -3913,8 +4041,16 @@ export class MuhoDaemon {
             description?: string;
             space?: string;
             tag?: string;
+            client?: HarnessClient | 'none' | 'auto';
+            role?: string;
+            node_role?: NodeRole;
+            workspace?: string;
+            bootstrap?: boolean;
           };
-          const body = (await c.req.json()) as { terminals: AdoptItemInput[] } | AdoptItemInput;
+          const body = (await c.req.json()) as
+            | { terminals: AdoptItemInput[]; bootstrap?: boolean }
+            | AdoptItemInput;
+          const defaultBootstrap = Boolean('bootstrap' in body && body.bootstrap);
           const items: AdoptItemInput[] =
             'terminals' in body && Array.isArray(body.terminals)
               ? body.terminals
@@ -3946,8 +4082,20 @@ export class MuhoDaemon {
 
           const seenAddrs = new Set<string>();
           const existingNodes = [...current.nodes];
+          const existingIds = new Set(existingNodes.map((n) => n.id));
           const takenIds = new Set(existingNodes.map((n) => n.id));
-          const prepared: Array<{ node: NodeConfig; live: HcTerminal }> = [];
+
+          interface ResolvedAdoptItem {
+            item: AdoptItemInput;
+            live: HcTerminal;
+            view: ReturnType<MuhoDaemon['parseHcTerminalView']>;
+            nodeId: string;
+            parentId: string | null;
+            resolvedClient: HarnessClient | null;
+            nodeRole?: NodeRole;
+            bootstrap: boolean;
+          }
+          const resolvedItems: ResolvedAdoptItem[] = [];
 
           for (const item of items) {
             const addr = item.address?.trim();
@@ -4010,7 +4158,7 @@ export class MuhoDaemon {
             if (
               existingMission === id &&
               live.labels['muho.node'] &&
-              takenIds.has(live.labels['muho.node'])
+              existingIds.has(live.labels['muho.node'])
             ) {
               return c.json(
                 {
@@ -4048,18 +4196,126 @@ export class MuhoDaemon {
               );
             }
 
+            let resolvedClient: HarnessClient | null = null;
+            const rawClient = typeof item.client === 'string' ? item.client.trim() : undefined;
+            if (rawClient === 'none') {
+              resolvedClient = null;
+            } else if (rawClient && rawClient !== 'auto') {
+              const parsedClient = HarnessClientSchema.safeParse(rawClient);
+              if (!parsedClient.success) {
+                return c.json(
+                  {
+                    error: {
+                      kind: 'invalid_params',
+                      message: `Invalid harness client "${rawClient}" for "${nodeId}"`,
+                    },
+                  },
+                  400,
+                );
+              }
+              resolvedClient = parsedClient.data;
+            } else {
+              resolvedClient = view.detectedClient;
+            }
+
+            let validatedNodeRole: NodeRole | undefined;
+            if (item.node_role !== undefined) {
+              const parsedRole = NodeRoleSchema.safeParse(item.node_role);
+              if (!parsedRole.success) {
+                return c.json(
+                  {
+                    error: {
+                      kind: 'invalid_params',
+                      message: `Invalid node_role "${String(item.node_role)}" for "${nodeId}"`,
+                    },
+                  },
+                  400,
+                );
+              }
+              validatedNodeRole = parsedRole.data;
+            }
+
             const parentId = item.parent?.trim() ? item.parent.trim() : null;
-            if (parentId && !takenIds.has(parentId)) {
+            if (parentId === nodeId) {
               return c.json(
                 {
                   error: {
                     kind: 'invalid_params',
-                    message: `Parent node "${parentId}" not found in mission "${id}"`,
+                    message: `Node "${nodeId}" cannot be its own parent`,
                   },
                 },
                 400,
               );
             }
+
+            takenIds.add(nodeId);
+            resolvedItems.push({
+              item,
+              live,
+              view,
+              nodeId,
+              parentId,
+              resolvedClient,
+              nodeRole: validatedNodeRole,
+              bootstrap: item.bootstrap ?? defaultBootstrap,
+            });
+          }
+
+          // Validate parent references across existing mission + batch and topologically sort parents before children
+          const batchById = new Map(resolvedItems.map((entry) => [entry.nodeId, entry]));
+          for (const entry of resolvedItems) {
+            if (
+              entry.parentId &&
+              !existingIds.has(entry.parentId) &&
+              !batchById.has(entry.parentId)
+            ) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Parent node "${entry.parentId}" not found in mission "${id}" or adopt batch`,
+                  },
+                },
+                400,
+              );
+            }
+          }
+
+          const ordered: ResolvedAdoptItem[] = [];
+          const remaining = new Map(resolvedItems.map((entry) => [entry.nodeId, entry]));
+          const placedIds = new Set(existingIds);
+          while (remaining.size > 0) {
+            let progressed = false;
+            for (const [candidateId, entry] of remaining) {
+              if (!entry.parentId || placedIds.has(entry.parentId)) {
+                ordered.push(entry);
+                placedIds.add(candidateId);
+                remaining.delete(candidateId);
+                progressed = true;
+              }
+            }
+            if (!progressed) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Cycle detected in adopt batch parent topology: ${Array.from(remaining.keys()).join(', ')}`,
+                  },
+                },
+                400,
+              );
+            }
+          }
+
+          const prepared: Array<{
+            node: NodeConfig;
+            live: HcTerminal;
+            bootstrap: boolean;
+          }> = [];
+
+          for (const entry of ordered) {
+            const { item, live, view, nodeId, parentId, resolvedClient, nodeRole, bootstrap } =
+              entry;
             if (computeTreeDepth(existingNodes, parentId) > this.maxTreeDepth) {
               return c.json(
                 {
@@ -4074,12 +4330,19 @@ export class MuhoDaemon {
 
             const defaultDesc =
               view.title?.trim() ||
-              (view.argv.length > 0 ? view.argv.join(' ') : '') ||
+              (view.foreground?.argv && view.foreground.argv.length > 0
+                ? view.foreground.argv.join(' ')
+                : view.argv.length > 0
+                  ? view.argv.join(' ')
+                  : '') ||
               `Adopted hc terminal (${live.address})`;
+            const effectiveWorkspace =
+              item.workspace?.trim() || view.effectiveCwd || live.cwd || '.';
             const node = NodeConfigSchema.parse({
               id: nodeId,
               description: item.description?.trim() || defaultDesc,
               parent: parentId,
+              ...(nodeRole ? { node_role: nodeRole } : {}),
               ownership: 'adopted',
               hc: {
                 machine: view.machine,
@@ -4088,18 +4351,26 @@ export class MuhoDaemon {
                 address: live.address,
               },
               workspace: {
-                path: live.cwd || '.',
+                path: effectiveWorkspace,
                 isolation: 'none',
               },
-              agent: null,
+              agent: resolvedClient
+                ? {
+                    client: resolvedClient,
+                    session_id: null,
+                    role: item.role?.trim() || item.description?.trim() || view.herdrTag || nodeId,
+                  }
+                : null,
             });
-            takenIds.add(node.id);
             existingNodes.push(node);
-            prepared.push({ node, live });
+            prepared.push({ node, live, bootstrap });
           }
 
+          const missionRow = this.store.getMissionRow(id);
           const adoptedRows = [];
-          for (const { node, live } of prepared) {
+          const bootstrappedIds: string[] = [];
+          const nodeEnvPaths: Record<string, string> = {};
+          for (const { node, live, bootstrap } of prepared) {
             await this.hc.terminalLabel(
               live.address,
               buildManagedLabels(id, node, {
@@ -4110,12 +4381,38 @@ export class MuhoDaemon {
             this.store.addNodeToMission(id, node);
             this.store.patchNodeRuntime(id, node.id, {
               address: live.address,
-              effectiveWorkspacePath: live.cwd || node.workspace.path,
+              effectiveWorkspacePath: node.workspace.path,
               reconcileState: 'synced',
               hcStatus: live.status?.state ?? 'idle',
               lastTurn: live.turn,
             });
             this.terminalAddrToNode.set(live.address, { missionId: id, nodeId: node.id });
+            if (node.agent) {
+              const envPath = await this.stageAdoptedNodeEnv(id, node.id, node.hc.machine).catch(
+                () => null,
+              );
+              if (envPath) {
+                nodeEnvPaths[node.id] = envPath;
+              }
+              if (bootstrap) {
+                const missionLabel = missionRow?.name ? `"${missionRow.name}" (${id})` : id;
+                const bootstrapMsg = [
+                  `You have been adopted into Muho Mission ${missionLabel} as node "${node.id}" (parent: ${node.parent ?? 'none (root)'}, role: ${node.agent.role}).`,
+                  `Your live session stays running with zero restart. Because this shell started before adoption, run Muho CLI commands as your node identity using:`,
+                  `  muho --as ${id}/${node.id} <command>`,
+                  `Run \`muho --as ${id}/${node.id} context\` first to inspect mission background, workspace paths, and the live node tree.`,
+                ].join('\n');
+                this.delivery.enqueueMessage({
+                  missionId: id,
+                  fromNode: 'system:adopt',
+                  toNode: node.id,
+                  content: bootstrapMsg,
+                  kind: 'notice',
+                  expectsReply: false,
+                });
+                bootstrappedIds.push(node.id);
+              }
+            }
             this.store.appendEvent({
               missionId: id,
               actorNode: 'operator:web',
@@ -4126,8 +4423,11 @@ export class MuhoDaemon {
                 machine: node.hc.machine,
                 space: node.hc.space,
                 tag: node.hc.tag,
-                cwd: live.cwd,
+                cwd: node.workspace.path,
                 parent: node.parent,
+                client: node.agent?.client ?? null,
+                nodeRole: node.node_role ?? 'normal',
+                bootstrapped: Boolean(node.agent && bootstrap),
               },
             });
             this.broadcastMissionEvent(id, {
@@ -4144,6 +4444,8 @@ export class MuhoDaemon {
               ok: true,
               node: adoptedRows[0] ?? null,
               adopted: adoptedRows,
+              bootstrapped: bootstrappedIds,
+              nodeEnvPaths,
             },
             201,
           );
@@ -4458,6 +4760,7 @@ export class MuhoDaemon {
         if (existing.hcAddress) {
           this.terminalAddrToNode.delete(existing.hcAddress);
         }
+        this.cleanupNodeEnvFile(id, nid);
         try {
           this.store.removeNodeFromMission(id, nid);
         } catch (err) {

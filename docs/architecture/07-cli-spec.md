@@ -17,7 +17,7 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 
 | 模式 | 判定条件 | 鉴权与目标端点 | 权限范围 |
 | :--- | :--- | :--- | :--- |
-| **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN` | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B + `muho node archive`）；`muho --help` 自动隐藏 Group A 管理命令，调用运维管理命令返回退出码 `4 (forbidden)` |
+| **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN`，或非受管环境显式传入 `--as <mission>/<node>` 加载 `$MUHO_HOME/node-env/<mission>/<node>.env`（已有 `MUHO_NODE_TOKEN` 时禁止 `--as` 冒充其他节点） | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B + `muho node archive`）；`muho --help` 自动隐藏 Group A 管理命令，调用运维管理命令返回退出码 `4 (forbidden)` |
 | **Operator 模式（人类 / Meta Agent / 全局总控台）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token → `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:cli"` |
 
 - **子命令级 `--help`**：任意命令均支持 `muho <command> [--help|-h]` 与 `muho <command> <subcommand> --help`（如 `muho delegate --help`、`muho kanban upsert --help`、`muho spawn-terminal --help`），直接输出完整参数与合法枚举值，避免试错调用产生副作用。
@@ -97,11 +97,14 @@ muho node add <node_id> [-m <id>] \
   [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
 
 muho node ls [-m <id>]
-muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--space <s>] [--tag <t>] [--desc <desc>]
+muho node edit <node_id> [-m <id>] [--parent <pid|none>] [--role <role>] [--desc <desc>] [--space <s>] [--tag <t>] [--workspace <path>] [--restart]
+muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--client auto|codex|claude|agy|pi|opencode|kimi|none] [--role <role>] [--node-role normal|dispatcher|review] [--workspace <path>] [--space <s>] [--tag <t>] [--desc <desc>] [--bootstrap]
+muho node adopt --plan <file | -> [-m <id>] [--bootstrap]             # 按 JSON 拓扑规划原子批量无损接入多个 Herdr/hc 终端（自动拓扑排序父子节点）
+muho node adopt --space <space> [--machine <m>] [--tag <query>]... [-m <id>] [--parent <pid>] [--client auto|...|none] [--bootstrap]
 muho node rm <node_id> [-m <id>] [--kill-terminal]
 muho node resume <node_id> [-m <id>]              # 原坐标重建并 --resume 复活
 muho node attach <node_id> [-m <id>] [--observe] # 本地终端直连 hc attach
-muho hc ls [--machine <m>] [--space <s>] [--unmanaged] # 发现可接入的现有活跃 hc 终端
+muho hc ls [--machine <m>] [--space <s>] [--tag <query>] [--unmanaged] # 发现可接入的现有活跃 hc 终端（含自动识别的 Agent 客户端与前景 cwd）
 
 # 拓扑对齐、同步与全局状态
 muho reconcile [-m <id>] [--dry-run]             # 默认 --dry-run 预览；或 --apply 执行对齐

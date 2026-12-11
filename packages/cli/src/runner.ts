@@ -87,6 +87,8 @@ const VALUE_FLAGS = new Set([
   'subpath',
   'ref',
   'skill',
+  'plan',
+  'as',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
@@ -179,6 +181,26 @@ function loadLocalDaemonInfo(muhoHome: string): { url: string; token: string } |
     return null;
   }
   return null;
+}
+
+function parseSimpleEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key) out[key] = value;
+  }
+  return out;
 }
 
 function mapErrorKindToExitCode(kind?: string, status?: number): number {
@@ -358,10 +380,11 @@ Group A (Operator Mode):
   muho skill ls [--refresh] | add <git-url|local-path> [--subpath <dir>] [--name <id>] [--no-sync]
   muho skill update [skill_id] [--no-sync] | sync [--machine <m>] [--skill <id>] [--force] | rm <id>
   muho node add <id> --machine <m> --workspace <p> [--parent <p>] [--tag <t>] [--client ...]
-  muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--desc <text>]
+  muho node edit <id> [-m <id>] [--parent <p|none>] [--role <r>] [--desc <text>] [--space <s>] [--tag <t>]
+  muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe] | archive <id> ...
   muho archive ls [-m <id>|--all] | show <id> | restore <id> ... | rm <id>
-  muho hc ls [--machine <m>] [--space <space>] [--unmanaged]
+  muho hc ls [--machine <m>] [--space <space>] [--tag <query>] [--unmanaged]
   muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
   muho sync [-m <id>] [--push-cli]
   muho status [-m <id>]
@@ -599,10 +622,50 @@ Manages curated global Skills on the hub ($MUHO_HOME/skills/) and syncs them acr
 Archives a finished Agent session (in Node mode, scoped to self, direct children, or dispatcher).
 `;
     }
+    if (sub === 'adopt') {
+      return `Usage:
+  muho node adopt <hc_address> [node_id] [-m <id>] [options]
+  muho node adopt --plan <file|-> [-m <id>] [--bootstrap]
+  muho node adopt --space <space> [--machine <m>] [--tag <query>]... [-m <id>] [options]
+
+Adopts existing live hc / Herdr terminals into a Mission with zero restart and without modifying
+Herdr Space/Tab placement. Automatically detects running Harness Agents (codex, claude, agy, pi,
+opencode, kimi) vs Pure Terminals (e.g. bun/uvicorn/zsh).
+
+Options:
+  --parent <pid>                         Parent node ID in Mission topology
+  --client auto|codex|claude|agy|pi|opencode|kimi|none
+                                         Override detected agent client (default: auto; use \`none\` for Pure Terminal)
+  --role <text>                          Role description for adopted Agent nodes
+  --node-role normal|dispatcher|review   Node role classification
+  --workspace <path>                     Override detected workspace path (defaults to foreground cwd)
+  --space <s>                            Herdr Space filter (batch mode) or Mission space label (single mode)
+  --tag <text>                           Tag/title substring filter (batch mode, repeatable) or tag label (single mode)
+  --desc <text>                          Node description
+  --plan <file|->                        JSON array (or { terminals: [...] }) for atomic multi-node topology adoption
+  --bootstrap                            Enqueue a non-interrupting <muho_msg> teaching adopted Agents to use \`muho --as <mission>/<node>\`
+`;
+    }
+    if (sub === 'edit') {
+      return `Usage: muho node edit <node_id> [-m <id>] [options]
+
+Updates node topology or metadata in mission.yaml and hot-updates hc labels.
+
+Options:
+  --parent <pid|none>                    New parent node ID (use \`none\` to promote to root)
+  --role <text>                          Updated agent role
+  --desc <text>                          Updated description
+  --space <s>                            Updated hc space label
+  --tag <t>                              Updated hc tag label
+  --workspace <path>                     Updated workspace path
+  --restart                              Restart node PTY after applying changes
+`;
+    }
     return `Usage:
   muho node ls [-m <id>]
   muho node add <id> --machine <m> --workspace <path> [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
-  muho node adopt <hc_address> [node_id] [-m <id>] [--parent <p>] [--space <s>] [--tag <t>] [--desc <d>]
+  muho node edit <id> [-m <id>] [--parent <p|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
+  muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node rm <id> [-m <id>] [--kill-terminal]
   muho node resume <id> [-m <id>]
   muho node attach <id> [-m <id>] [--observe]
@@ -633,7 +696,9 @@ Archives a finished Agent session (in Node mode, scoped to self, direct children
 `;
   }
   if (cmd === 'hc' && !isNodeMode) {
-    return `Usage: muho hc ls [--machine <m>] [--space <s>] [--unmanaged]
+    return `Usage: muho hc ls [--machine <m>] [--space <s>] [--tag <query>] [--unmanaged]
+
+Lists live hc / Herdr terminals with detected Harness client, foreground cwd, space/tab title, and management status.
 `;
   }
   if (cmd === 'reconcile' && !isNodeMode) {
@@ -663,7 +728,54 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const parsed = parseArgv(argv);
   const cmd = parsed.positionals[0];
   const jsonMode = boolFlag(parsed.flags, 'json') || !io.isTty;
-  const isNodeMode = Boolean(io.env.MUHO_NODE_TOKEN);
+  const muhoHome = resolveMuhoHome(io.env);
+  const asIdentity = strFlag(parsed.flags, 'as');
+  let effectiveEnv: Record<string, string | undefined> = io.env;
+
+  if (asIdentity) {
+    if (io.env.MUHO_NODE_TOKEN?.trim()) {
+      emitError(io, 'forbidden', 'Managed nodes cannot use --as to assume another node identity');
+      return CLI_EXIT_CODES.FORBIDDEN;
+    }
+    const parts = asIdentity.split('/');
+    if (
+      parts.length !== 2 ||
+      !/^[a-zA-Z0-9_-]+$/.test(parts[0]) ||
+      !/^[a-zA-Z0-9_-]+$/.test(parts[1])
+    ) {
+      emitError(
+        io,
+        'invalid_args',
+        `Invalid --as identity "${asIdentity}"`,
+        'Expected format: --as <mission_id>/<node_id>',
+      );
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+    const [asMission, asNode] = parts;
+    const envPath = join(muhoHome, 'node-env', asMission, `${asNode}.env`);
+    if (!existsSync(envPath)) {
+      emitError(
+        io,
+        'not_found',
+        `Node identity file not found for "${asMission}/${asNode}"`,
+        'Ensure the node has been adopted as an Agent node in this Muho home',
+      );
+      return CLI_EXIT_CODES.NOT_FOUND;
+    }
+    const loaded = parseSimpleEnvFile(readFileSync(envPath, 'utf8'));
+    if (!loaded.MUHO_NODE_TOKEN) {
+      emitError(io, 'not_found', `Node identity file "${envPath}" is missing MUHO_NODE_TOKEN`);
+      return CLI_EXIT_CODES.NOT_FOUND;
+    }
+    effectiveEnv = {
+      ...io.env,
+      ...loaded,
+      MUHO_MISSION: loaded.MUHO_MISSION ?? asMission,
+      MUHO_NODE: loaded.MUHO_NODE ?? asNode,
+    };
+  }
+
+  const isNodeMode = Boolean(effectiveEnv.MUHO_NODE_TOKEN);
   const wantsHelp = boolFlag(parsed.flags, 'h', 'help');
 
   if (!cmd || cmd === 'help') {
@@ -674,8 +786,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       subHelp ??
         formatRootHelp({
           isNodeMode,
-          missionId: io.env.MUHO_MISSION,
-          nodeId: io.env.MUHO_NODE,
+          missionId: effectiveEnv.MUHO_MISSION,
+          nodeId: effectiveEnv.MUHO_NODE,
         }),
     );
     return CLI_EXIT_CODES.OK;
@@ -690,19 +802,18 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(
       formatRootHelp({
         isNodeMode,
-        missionId: io.env.MUHO_MISSION,
-        nodeId: io.env.MUHO_NODE,
+        missionId: effectiveEnv.MUHO_MISSION,
+        nodeId: effectiveEnv.MUHO_NODE,
       }),
     );
     return CLI_EXIT_CODES.OK;
   }
 
-  const muhoHome = resolveMuhoHome(io.env);
   const daemonInfo = loadLocalDaemonInfo(muhoHome);
   const ctx = resolveCliContext({
     explicitMission: strFlag(parsed.flags, 'm', 'mission'),
     cwd: io.cwd,
-    env: io.env,
+    env: effectiveEnv,
     daemonInfo,
   });
 
@@ -1479,38 +1590,250 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       }
 
       if (sub === 'adopt') {
+        const planFlag = strFlag(parsed.flags, 'plan');
+        const bootstrap = boolFlag(parsed.flags, 'bootstrap');
         const address = parsed.positionals[2];
-        const nodeId = parsed.positionals[3];
-        if (!address) {
+        const nodeId = parsed.positionals[3] ?? strFlag(parsed.flags, 'node-id');
+        const spaceFlag = strFlag(parsed.flags, 'space');
+        const tagFlags = listFlag(parsed.flags, 'tag');
+        const machineFlag = strFlag(parsed.flags, 'machine');
+        const parentFlag = strFlag(parsed.flags, 'parent');
+        const clientFlag = strFlag(parsed.flags, 'client');
+        const roleFlag = strFlag(parsed.flags, 'role');
+        const nodeRoleFlag = strFlag(parsed.flags, 'node-role');
+        const workspaceFlag = strFlag(parsed.flags, 'workspace');
+        const descFlag = strFlag(parsed.flags, 'desc');
+
+        let payload: Record<string, unknown>;
+
+        if (planFlag) {
+          const rawText =
+            planFlag === '-'
+              ? await io.readStdin()
+              : readFileSync(resolve(io.cwd, planFlag), 'utf8');
+          let parsedPlan: unknown;
+          try {
+            parsedPlan = JSON.parse(rawText);
+          } catch (err) {
+            emitError(
+              io,
+              'invalid_args',
+              `Failed to parse --plan JSON: ${err instanceof Error ? err.message : String(err)}`,
+              'Provide a JSON array of terminal specs or { "terminals": [...] }',
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const rawList = Array.isArray(parsedPlan)
+            ? parsedPlan
+            : parsedPlan &&
+                typeof parsedPlan === 'object' &&
+                Array.isArray((parsedPlan as { terminals?: unknown }).terminals)
+              ? ((parsedPlan as { terminals: unknown[] }).terminals ?? [])
+              : null;
+          if (!rawList || rawList.length === 0) {
+            emitError(
+              io,
+              'invalid_args',
+              '--plan must contain a non-empty JSON array or { "terminals": [...] }',
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const normalized = rawList.map((entry) => {
+            const item = (entry && typeof entry === 'object' ? entry : {}) as Record<
+              string,
+              unknown
+            >;
+            return {
+              address: item.address,
+              ...(item.node_id !== undefined || item.nodeId !== undefined
+                ? { node_id: item.node_id ?? item.nodeId }
+                : {}),
+              ...(item.parent !== undefined ? { parent: item.parent } : {}),
+              ...(item.description !== undefined || item.desc !== undefined
+                ? { description: item.description ?? item.desc }
+                : {}),
+              ...(item.space !== undefined ? { space: item.space } : {}),
+              ...(item.tag !== undefined ? { tag: item.tag } : {}),
+              ...(item.client !== undefined ? { client: item.client } : {}),
+              ...(item.role !== undefined ? { role: item.role } : {}),
+              ...(item.node_role !== undefined || item.nodeRole !== undefined
+                ? { node_role: item.node_role ?? item.nodeRole }
+                : {}),
+              ...(item.workspace !== undefined ? { workspace: item.workspace } : {}),
+              ...(item.bootstrap !== undefined ? { bootstrap: item.bootstrap } : {}),
+            };
+          });
+          const planBootstrap =
+            !Array.isArray(parsedPlan) &&
+            parsedPlan &&
+            typeof parsedPlan === 'object' &&
+            Boolean((parsedPlan as { bootstrap?: boolean }).bootstrap);
+          payload = {
+            terminals: normalized,
+            ...(bootstrap || planBootstrap ? { bootstrap: true } : {}),
+          };
+        } else if (address) {
+          payload = {
+            address,
+            ...(nodeId ? { node_id: nodeId } : {}),
+            ...(parentFlag ? { parent: parentFlag } : {}),
+            ...(spaceFlag ? { space: spaceFlag } : {}),
+            ...(tagFlags.length > 0 ? { tag: tagFlags[tagFlags.length - 1] } : {}),
+            ...(descFlag ? { description: descFlag } : {}),
+            ...(clientFlag ? { client: clientFlag } : {}),
+            ...(roleFlag ? { role: roleFlag } : {}),
+            ...(nodeRoleFlag ? { node_role: nodeRoleFlag } : {}),
+            ...(workspaceFlag ? { workspace: workspaceFlag } : {}),
+            ...(bootstrap ? { bootstrap: true } : {}),
+          };
+        } else if (spaceFlag || tagFlags.length > 0) {
+          const qs = new URLSearchParams({ unmanaged_only: 'true' });
+          if (machineFlag) qs.set('machine', machineFlag);
+          if (spaceFlag) qs.set('space', spaceFlag);
+          if (tagFlags.length === 1) qs.set('tag', tagFlags[0]);
+          const { data: hcData } = await apiRequest(
+            ctx,
+            'GET',
+            `/api/ui/hc/terminals?${qs.toString()}`,
+          );
+          let matched = (hcData.terminals ?? []) as Array<{
+            address: string;
+            herdrTag?: string | null;
+            title?: string | null;
+            where?: string | null;
+            name?: string | null;
+          }>;
+          if (tagFlags.length > 1) {
+            const needles = tagFlags.map((t) => t.toLowerCase());
+            matched = matched.filter((t) => {
+              const haystack = [t.herdrTag, t.title, t.where, t.name, t.address]
+                .filter((v): v is string => typeof v === 'string' && v.length > 0)
+                .join(' ')
+                .toLowerCase();
+              return needles.some((needle) => haystack.includes(needle));
+            });
+          }
+          if (matched.length === 0) {
+            emitError(
+              io,
+              'not_found',
+              'No unmanaged live hc terminals matched the given --space/--tag filter',
+              'Run `muho hc ls --unmanaged` to inspect available terminals',
+            );
+            return CLI_EXIT_CODES.NOT_FOUND;
+          }
+          if (nodeId && matched.length > 1) {
+            emitError(
+              io,
+              'invalid_args',
+              `--node-id "${nodeId}" cannot be applied to ${matched.length} matched terminals`,
+              'Use --plan <file|-> to assign individual node IDs and topology for multiple terminals',
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          payload = {
+            terminals: matched.map((t) => ({
+              address: t.address,
+              ...(nodeId ? { node_id: nodeId } : {}),
+              ...(parentFlag ? { parent: parentFlag } : {}),
+              ...(descFlag ? { description: descFlag } : {}),
+              ...(clientFlag ? { client: clientFlag } : {}),
+              ...(roleFlag ? { role: roleFlag } : {}),
+              ...(nodeRoleFlag ? { node_role: nodeRoleFlag } : {}),
+              ...(workspaceFlag ? { workspace: workspaceFlag } : {}),
+            })),
+            ...(bootstrap ? { bootstrap: true } : {}),
+          };
+        } else {
           emitError(
             io,
             'invalid_args',
-            'Usage: muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--desc <text>]',
+            'Usage: muho node adopt <hc_address> [node_id] [-m <id>] | --plan <file|-> | --space <space> [--tag <q>]...',
+            'Run `muho node adopt --help` for all options',
           );
           return CLI_EXIT_CODES.INVALID_ARGS;
         }
-        const payload: Record<string, unknown> = {
-          address,
-          ...(nodeId ? { node_id: nodeId } : {}),
-          ...(strFlag(parsed.flags, 'parent') ? { parent: strFlag(parsed.flags, 'parent') } : {}),
-          ...(strFlag(parsed.flags, 'space') ? { space: strFlag(parsed.flags, 'space') } : {}),
-          ...(strFlag(parsed.flags, 'tag') ? { tag: strFlag(parsed.flags, 'tag') } : {}),
-          ...(strFlag(parsed.flags, 'desc') ? { description: strFlag(parsed.flags, 'desc') } : {}),
-        };
+
         const { data } = await apiRequest(
           ctx,
           'POST',
           `/api/ui/missions/${encodeURIComponent(mid)}/nodes/adopt`,
           payload,
         );
-        const adoptedNode = data.node as { id?: string; hcAddress?: string } | undefined;
-        emitOutput(
-          io,
-          jsonMode,
-          data,
-          () =>
-            `Adopted hc terminal "${adoptedNode?.hcAddress ?? address}" as node "${adoptedNode?.id ?? nodeId ?? address}" in mission "${mid}"`,
+        const adoptedList = (
+          Array.isArray(data.adopted) ? data.adopted : data.node ? [data.node] : []
+        ) as Array<{
+          id?: string;
+          hcAddress?: string;
+          parentId?: string | null;
+          client?: string | null;
+        }>;
+        const bootstrapped = Array.isArray(data.bootstrapped)
+          ? (data.bootstrapped as string[])
+          : [];
+        emitOutput(io, jsonMode, data, () => {
+          if (adoptedList.length === 1) {
+            const n = adoptedList[0];
+            const kind = n.client ? `agent=${n.client}` : 'terminal';
+            const bs = bootstrapped.length > 0 ? ' (bootstrapped)' : '';
+            return `Adopted hc terminal "${n.hcAddress ?? address}" as node "${n.id ?? nodeId ?? address}" [${kind}] in mission "${mid}"${bs}`;
+          }
+          const lines = adoptedList.map(
+            (n) =>
+              `  - ${n.id ?? '?'} <- ${n.hcAddress ?? '?'} [${n.client ? `agent=${n.client}` : 'terminal'}] parent=${n.parentId ?? 'root'}`,
+          );
+          const bsNote =
+            bootstrapped.length > 0 ? `\nBootstrapped: ${bootstrapped.join(', ')}` : '';
+          return `Adopted ${adoptedList.length} hc terminal(s) into mission "${mid}":\n${lines.join('\n')}${bsNote}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'edit') {
+        const nodeId = parsed.positionals[2];
+        if (!nodeId) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho node edit <node_id> [-m <id>] [--parent <pid|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const patch: Record<string, unknown> = {};
+        const parentVal = strFlag(parsed.flags, 'parent');
+        if (parentVal !== undefined) {
+          patch.parent = parentVal === 'none' || parentVal === '' ? null : parentVal;
+        }
+        const descVal = strFlag(parsed.flags, 'desc');
+        if (descVal !== undefined) patch.description = descVal;
+        const spaceVal = strFlag(parsed.flags, 'space');
+        const tagVal = strFlag(parsed.flags, 'tag');
+        const machineVal = strFlag(parsed.flags, 'machine');
+        if (spaceVal !== undefined || tagVal !== undefined || machineVal !== undefined) {
+          patch.hc = {
+            ...(machineVal !== undefined ? { machine: machineVal } : {}),
+            ...(spaceVal !== undefined ? { space: spaceVal } : {}),
+            ...(tagVal !== undefined ? { tag: tagVal } : {}),
+          };
+        }
+        const wsVal = strFlag(parsed.flags, 'workspace');
+        if (wsVal !== undefined) patch.workspace = { path: wsVal };
+        const roleVal = strFlag(parsed.flags, 'role');
+        const clientVal = strFlag(parsed.flags, 'client');
+        if (roleVal !== undefined || clientVal !== undefined) {
+          patch.agent = {
+            ...(clientVal !== undefined ? { client: clientVal } : {}),
+            ...(roleVal !== undefined ? { role: roleVal } : {}),
+          };
+        }
+        if (boolFlag(parsed.flags, 'restart')) patch.restart = true;
+        const { data } = await apiRequest(
+          ctx,
+          'PATCH',
+          `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(nodeId)}`,
+          patch,
         );
+        emitOutput(io, jsonMode, data, () => `Updated node "${nodeId}" in mission "${mid}"`);
         return CLI_EXIT_CODES.OK;
       }
 
@@ -2554,8 +2877,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         const qs = new URLSearchParams();
         const machine = strFlag(parsed.flags, 'machine');
         const space = strFlag(parsed.flags, 'space');
+        const tag = strFlag(parsed.flags, 'tag');
         if (machine) qs.set('machine', machine);
         if (space) qs.set('space', space);
+        if (tag) qs.set('tag', tag);
         if (boolFlag(parsed.flags, 'unmanaged')) qs.set('unmanaged_only', 'true');
         const q = qs.toString() ? `?${qs.toString()}` : '';
         const { data } = await apiRequest(ctx, 'GET', `/api/ui/hc/terminals${q}`);
@@ -2566,6 +2891,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             herdrSpaceName: string | null;
             herdrTag: string | null;
             cwd: string;
+            effectiveCwd?: string;
+            detectedClient?: string | null;
             title: string | null;
             status: string | null;
             managedBy: { missionId: string; nodeId: string | null } | null;
@@ -2574,10 +2901,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           return list
             .map((t) => {
               const loc = `${t.herdrSpaceName ?? '-'}/${t.herdrTag ?? '-'}`;
+              const kind = t.detectedClient ? `agent=${t.detectedClient}` : 'terminal';
               const owner = t.managedBy
                 ? `mission=${t.managedBy.missionId}:${t.managedBy.nodeId ?? '?'}`
                 : 'unmanaged';
-              return `${t.address}\t${t.machine}\t${loc}\tstatus=${t.status ?? '-'}\t${owner}\tcwd=${t.cwd}${t.title ? `\t${t.title}` : ''}`;
+              const cwd = t.effectiveCwd ?? t.cwd;
+              return `${t.address}\t${t.machine}\t${loc}\t${kind}\tstatus=${t.status ?? '-'}\t${owner}\tcwd=${cwd}${t.title ? `\t${t.title}` : ''}`;
             })
             .join('\n');
         });

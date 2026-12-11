@@ -25,6 +25,13 @@ export interface HcTerminalStatus {
   title?: string;
 }
 
+export interface HcTerminalForeground {
+  argv?: string[];
+  cwd?: string;
+  name?: string;
+  pid?: number | null;
+}
+
 /** Mirrors hc 0.1.23 OpenRPC 1.3.2 Terminal schema. */
 export interface HcTerminal {
   address: string;
@@ -48,6 +55,7 @@ export interface HcTerminal {
   finished_ms?: number | null;
   reported?: boolean;
   screen?: string;
+  foreground?: HcTerminalForeground | null;
 }
 
 /** Mirrors hc 0.1.23 OpenRPC 1.3.2 MachineView schema. */

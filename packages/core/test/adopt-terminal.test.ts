@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -284,6 +284,187 @@ describe('Adopt existing hc-core / Herdr terminals', () => {
       expect(beAfterMissionDel.labels['muho.mission']).toBeUndefined();
       expect(beAfterMissionDel.labels['herdr.space']).toBe('sp_myapp');
       expect(beAfterMissionDel.labels.where).toBe('my-app / backend');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('auto-detects running Harness Agents & foreground cwd, topologically sorts batch adopt, bridges node-env/bootstrap, and preserves adopted agents on mission delete', async () => {
+    const env = await startTestDaemon();
+    try {
+      const base = env.info.url;
+
+      const codexLead = await env.hc.terminalRun({
+        cwd: '/Users/dev/shell-start',
+        argv: ['/bin/zsh', '-l'],
+        labels: {
+          'herdr.space': 'sp_muho',
+          'herdr.tab': 'tb_lead',
+          where: 'muho / 实现设备增删管理与详情页 | muho',
+        },
+      });
+      codexLead.status = { app: 'codex', state: 'idle' };
+      codexLead.title = '实现设备增删管理与详情页 | muho';
+      codexLead.foreground = {
+        name: 'codex',
+        argv: ['codex', '--yolo'],
+        cwd: '/Users/dev/tools/muho',
+        pid: 11729,
+      };
+
+      const claudeWorker = await env.hc.terminalRun({
+        cwd: '/Users/dev/tools/muho',
+        argv: ['/bin/zsh', '-l'],
+        labels: {
+          'herdr.space': 'sp_muho',
+          'herdr.tab': 'tb_glossary',
+          where: 'muho / 开发AI编程术语即时解释工具 | muho',
+        },
+      });
+      claudeWorker.status = { app: 'claude', state: 'idle' };
+      claudeWorker.title = '开发AI编程术语即时解释工具 | muho';
+      claudeWorker.foreground = {
+        name: 'claude',
+        argv: ['claude', '--dangerously-skip-permissions'],
+        cwd: '/Users/dev/tools/muho',
+        pid: 22001,
+      };
+
+      const bunTerm = await env.hc.terminalRun({
+        cwd: '/Users/dev/tools/muho',
+        argv: ['/bin/zsh', '-l'],
+        labels: {
+          'herdr.space': 'sp_muho',
+          'herdr.tab': 'tb_bun',
+          where: 'muho / Bun',
+        },
+      });
+      bunTerm.status = null;
+      bunTerm.title = 'bun run dev:desktop';
+      bunTerm.foreground = {
+        name: 'bun',
+        argv: ['bun', 'run', 'dev:desktop'],
+        cwd: '/Users/dev/tools/muho',
+        pid: 53905,
+      };
+
+      const createRes = await fetch(`${base}/api/ui/missions`, {
+        method: 'POST',
+        headers: env.headers,
+        body: JSON.stringify({
+          mission: {
+            version: 1,
+            mission: { id: 'muho-live', name: 'Muho Live', background: 'Adopt Herdr Space' },
+            nodes: [],
+          },
+        }),
+      });
+      expect(createRes.status).toBe(201);
+
+      // 1) Tag substring discovery & detectedClient / effectiveCwd
+      const tagRes = await fetch(
+        `${base}/api/ui/hc/terminals?space=muho&tag=${encodeURIComponent('术语')}&unmanaged_only=true`,
+        { headers: env.headers },
+      );
+      expect(tagRes.status).toBe(200);
+      const tagBody = (await tagRes.json()) as {
+        terminals: Array<{ address: string; detectedClient: string | null; effectiveCwd: string }>;
+      };
+      expect(tagBody.terminals).toHaveLength(1);
+      expect(tagBody.terminals[0].address).toBe(claudeWorker.address);
+      expect(tagBody.terminals[0].detectedClient).toBe('claude');
+      expect(tagBody.terminals[0].effectiveCwd).toBe('/Users/dev/tools/muho');
+
+      // 2) Cycle in adopt batch is rejected with 400
+      const cycleRes = await fetch(`${base}/api/ui/missions/muho-live/nodes/adopt`, {
+        method: 'POST',
+        headers: env.headers,
+        body: JSON.stringify({
+          terminals: [
+            { address: codexLead.address, node_id: 'node_a', parent: 'node_b' },
+            { address: claudeWorker.address, node_id: 'node_b', parent: 'node_a' },
+          ],
+        }),
+      });
+      expect(cycleRes.status).toBe(400);
+
+      // 3) Out-of-order batch adopt (children listed BEFORE parent) succeeds in topological order
+      const adoptRes = await fetch(`${base}/api/ui/missions/muho-live/nodes/adopt`, {
+        method: 'POST',
+        headers: env.headers,
+        body: JSON.stringify({
+          bootstrap: true,
+          terminals: [
+            { address: bunTerm.address, node_id: 'dev_server', parent: 'glossary_dev' },
+            {
+              address: claudeWorker.address,
+              node_id: 'glossary_dev',
+              parent: 'device_mgr',
+              role: 'AI术语工具开发',
+            },
+            {
+              address: codexLead.address,
+              node_id: 'device_mgr',
+              role: '设备管理负责人',
+              node_role: 'dispatcher',
+            },
+          ],
+        }),
+      });
+      expect(adoptRes.status).toBe(201);
+      const adoptBody = (await adoptRes.json()) as {
+        ok: boolean;
+        adopted: Array<{
+          id: string;
+          parentId: string | null;
+          client: string | null;
+          workspacePath: string;
+          nodeRole: string;
+        }>;
+        bootstrapped: string[];
+        nodeEnvPaths: Record<string, string>;
+      };
+      expect(adoptBody.ok).toBe(true);
+      expect(adoptBody.adopted.map((n) => n.id)).toEqual([
+        'device_mgr',
+        'glossary_dev',
+        'dev_server',
+      ]);
+      expect(adoptBody.adopted[0].client).toBe('codex');
+      expect(adoptBody.adopted[0].workspacePath).toBe('/Users/dev/tools/muho');
+      expect(adoptBody.adopted[0].nodeRole).toBe('dispatcher');
+      expect(adoptBody.adopted[1].client).toBe('claude');
+      expect(adoptBody.adopted[1].parentId).toBe('device_mgr');
+      expect(adoptBody.adopted[2].client).toBeNull();
+      expect(adoptBody.adopted[2].parentId).toBe('glossary_dev');
+
+      // Agent nodes got node-env files & bootstrap messages; pure terminal did not
+      expect(adoptBody.bootstrapped).toEqual(['device_mgr', 'glossary_dev']);
+      expect(existsSync(adoptBody.nodeEnvPaths.device_mgr)).toBe(true);
+      expect(existsSync(adoptBody.nodeEnvPaths.glossary_dev)).toBe(true);
+      expect(adoptBody.nodeEnvPaths.dev_server).toBeUndefined();
+
+      // Flush delivery and verify bootstrap notice was delivered into live agent PTYs
+      await env.daemon.delivery.flushTarget('muho-live', 'device_mgr');
+      expect(
+        env.hc.sentMessages.some(
+          (m) =>
+            m.terminal === codexLead.address && m.text.includes('muho --as muho-live/device_mgr'),
+        ),
+      ).toBe(true);
+
+      // 4) Deleting mission preserves ALL adopted terminals (including adopted Agents!) and cleans up node-env files
+      const delRes = await fetch(`${base}/api/ui/missions/muho-live`, {
+        method: 'DELETE',
+        headers: env.headers,
+      });
+      expect(delRes.status).toBe(200);
+      expect((await env.hc.terminalGet(codexLead.address)).state).toBe('live');
+      expect((await env.hc.terminalGet(claudeWorker.address)).state).toBe('live');
+      expect((await env.hc.terminalGet(bunTerm.address)).state).toBe('live');
+      expect((await env.hc.terminalGet(codexLead.address)).labels['muho.mission']).toBeUndefined();
+      expect((await env.hc.terminalGet(codexLead.address)).labels['herdr.space']).toBe('sp_muho');
+      expect(existsSync(adoptBody.nodeEnvPaths.device_mgr)).toBe(false);
     } finally {
       await env.cleanup();
     }

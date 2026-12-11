@@ -141,7 +141,21 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
               <Terminal className="h-3.5 w-3.5 text-muted" />
             </span>
           ) : (
-            <span className="group-hover:hidden">{CLIENT_ICON[muhoNode.agent!.client]}</span>
+            <span
+              title={
+                muhoNode.ownership === 'adopted'
+                  ? `接入的已有 Agent (${muhoNode.agent!.client})`
+                  : muhoNode.agent!.client
+              }
+              className="group-hover:hidden inline-flex items-center gap-1"
+            >
+              {muhoNode.ownership === 'adopted' && (
+                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[9.5px] text-emerald-700 dark:text-emerald-300">
+                  已接入
+                </span>
+              )}
+              {CLIENT_ICON[muhoNode.agent!.client]}
+            </span>
           )}
           <button
             type="button"
