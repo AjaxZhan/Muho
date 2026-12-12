@@ -10,19 +10,42 @@
         --bg: #ffffff;
         --fg: #18181b;
         --muted: #71717a;
+        --surface: #f4f4f5;
+        --border: rgba(24, 24, 27, 0.12);
         --ring: rgba(24, 24, 27, 0.14);
         --accent: #18181b;
         --accent-fg: #ffffff;
+        --accent-hover: #27272a;
+        --danger: #e11d48;
+        --danger-bg: rgba(225, 29, 72, 0.08);
+        --danger-border: rgba(225, 29, 72, 0.24);
+        --ok: #16a34a;
+        --ok-bg: rgba(22, 163, 74, 0.1);
+        --warn: #d97706;
+        --warn-bg: rgba(217, 119, 6, 0.1);
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --bg: #0d0e11;
           --fg: #f4f4f6;
           --muted: #a1a1aa;
+          --surface: #18191f;
+          --border: rgba(255, 255, 255, 0.12);
           --ring: rgba(255, 255, 255, 0.14);
           --accent: #f4f4f6;
           --accent-fg: #111215;
+          --accent-hover: #e4e4e7;
+          --danger: #fb7185;
+          --danger-bg: rgba(244, 63, 94, 0.1);
+          --danger-border: rgba(244, 63, 94, 0.28);
+          --ok: #4ade80;
+          --ok-bg: rgba(74, 222, 128, 0.12);
+          --warn: #fbbf24;
+          --warn-bg: rgba(251, 191, 36, 0.12);
         }
+      }
+      * {
+        box-sizing: border-box;
       }
       html, body {
         margin: 0;
@@ -34,8 +57,17 @@
         -webkit-font-smoothing: antialiased;
         user-select: none;
       }
+      .drag-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 36px;
+        z-index: 10;
+      }
       .wrap {
         height: 100%;
+        padding: 24px;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -68,16 +100,154 @@
         border-radius: 999px;
         animation: spin 0.75s linear infinite;
       }
-      .error {
+      .error-card {
         display: none;
-        max-width: 420px;
-        text-align: center;
+        width: 100%;
+        max-width: 480px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        padding: 18px 20px;
+        text-align: left;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1);
+      }
+      .error-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--danger);
+        margin-bottom: 6px;
+      }
+      .error-msg {
         font-size: 13px;
-        color: #e11d48;
-        padding: 10px 14px;
-        border-radius: 10px;
-        border: 1px solid rgba(225, 29, 72, 0.25);
-        background: rgba(225, 29, 72, 0.08);
+        line-height: 1.55;
+        color: var(--fg);
+        margin: 0 0 12px;
+        user-select: text;
+      }
+      .diag-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11.5px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--muted);
+      }
+      .pill .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--muted);
+      }
+      .pill.ok {
+        color: var(--ok);
+        background: var(--ok-bg);
+        border-color: transparent;
+      }
+      .pill.ok .dot {
+        background: var(--ok);
+      }
+      .pill.warn {
+        color: var(--warn);
+        background: var(--warn-bg);
+        border-color: transparent;
+      }
+      .pill.warn .dot {
+        background: var(--warn);
+      }
+      .pill.err {
+        color: var(--danger);
+        background: var(--danger-bg);
+        border-color: transparent;
+      }
+      .pill.err .dot {
+        background: var(--danger);
+      }
+      .stderr-box {
+        display: none;
+        margin-bottom: 14px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: var(--fg);
+        max-height: 120px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .btn {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 7px 13px;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: opacity 0.12s ease, background 0.12s ease;
+      }
+      .btn:hover:not(:disabled) {
+        opacity: 0.9;
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+      .btn.primary {
+        background: var(--accent);
+        color: var(--accent-fg);
+        border-color: transparent;
+      }
+      .btn.primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+      .btn.ghost {
+        background: transparent;
+        border-color: transparent;
+        color: var(--muted);
+        padding: 7px 8px;
+        margin-left: auto;
+      }
+      .btn.ghost:hover:not(:disabled) {
+        color: var(--fg);
+      }
+      .hint {
+        margin-top: 10px;
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.5;
+        user-select: text;
+      }
+      .hint code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 11px;
       }
       @keyframes spin {
         to { transform: rotate(360deg); }
@@ -85,22 +255,241 @@
     </style>
   </head>
   <body>
-    <div class="wrap" data-tauri-drag-region>
+    <div class="drag-bar" data-tauri-drag-region></div>
+    <div class="wrap">
       <img class="mark" src="muho-mark.svg" alt="Muho" />
       <div class="title">MUHO</div>
       <div class="status" id="status">
         <span class="spinner"></span>
-        <span>正在连接本地 Daemon…</span>
+        <span id="status-text">正在连接本地 Daemon…</span>
       </div>
-      <div class="error" id="error"></div>
+      <div class="error-card" id="error-card">
+        <div class="error-head" id="error-title">启动失败</div>
+        <p class="error-msg" id="error-msg"></p>
+        <div class="diag-pills" id="diag-pills"></div>
+        <pre class="stderr-box" id="stderr-box"></pre>
+        <div class="actions" id="actions"></div>
+        <div class="hint" id="hint"></div>
+      </div>
     </div>
     <script>
-      window.__muhoSplashError = (msg) => {
-        document.getElementById('status').style.display = 'none';
-        const el = document.getElementById('error');
-        el.textContent = msg;
-        el.style.display = 'block';
+      const statusEl = document.getElementById('status');
+      const statusTextEl = document.getElementById('status-text');
+      const errorCardEl = document.getElementById('error-card');
+      const errorTitleEl = document.getElementById('error-title');
+      const errorMsgEl = document.getElementById('error-msg');
+      const diagPillsEl = document.getElementById('diag-pills');
+      const stderrBoxEl = document.getElementById('stderr-box');
+      const actionsEl = document.getElementById('actions');
+      const hintEl = document.getElementById('hint');
+
+      let lastPayload = null;
+
+      function invokeTauri(cmd, args) {
+        const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+        if (typeof invoke !== 'function') {
+          return Promise.reject(new Error('桌面端桥接未就绪'));
+        }
+        return invoke(cmd, args || {});
+      }
+
+      function showLoading(text) {
+        errorCardEl.style.display = 'none';
+        statusTextEl.textContent = text || '正在连接本地 Daemon…';
+        statusEl.style.display = 'inline-flex';
+      }
+
+      async function triggerRecovery(opts, loadingLabel) {
+        showLoading(loadingLabel);
+        try {
+          await invokeTauri('retry_desktop_startup', opts);
+        } catch (err) {
+          window.__muhoSplashError({
+            kind: 'spawn_failed',
+            title: '触发恢复失败',
+            message: String(err && err.message ? err.message : err),
+            hcInstalled: lastPayload ? lastPayload.hcInstalled : false,
+            hcRunning: lastPayload ? lastPayload.hcRunning : false,
+            hcVersion: lastPayload ? lastPayload.hcVersion : null,
+            hcPath: lastPayload ? lastPayload.hcPath : null,
+            daemonPort: lastPayload ? lastPayload.daemonPort : 3721,
+            portInUse: lastPayload ? lastPayload.portInUse : false,
+            stderr: null,
+          });
+        }
+      }
+
+      function makePill(text, tone) {
+        const el = document.createElement('span');
+        el.className = 'pill ' + tone;
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        el.appendChild(dot);
+        el.appendChild(document.createTextNode(text));
+        return el;
+      }
+
+      function makeBtn(label, variant, onClick) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn' + (variant ? ' ' + variant : '');
+        btn.textContent = label;
+        btn.addEventListener('click', onClick);
+        return btn;
+      }
+
+      async function copyText(text, btn, doneLabel) {
+        const orig = btn.textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = doneLabel || '已复制';
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1600);
+        } catch {
+          btn.textContent = '复制失败';
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1600);
+        }
+      }
+
+      window.__muhoSplashStatus = (text) => {
+        showLoading(text);
       };
+
+      window.__muhoSplashError = (input) => {
+        const payload =
+          typeof input === 'string'
+            ? {
+                kind: 'daemon_timeout',
+                title: '本地 Muho Daemon 启动失败',
+                message: input,
+                hcInstalled: true,
+                hcRunning: false,
+                hcVersion: null,
+                hcPath: null,
+                daemonPort: 3721,
+                portInUse: false,
+                stderr: null,
+              }
+            : input;
+
+        lastPayload = payload;
+        statusEl.style.display = 'none';
+        errorCardEl.style.display = 'block';
+        errorTitleEl.textContent = payload.title || '启动失败';
+        errorMsgEl.textContent = payload.message || '请重试或查看诊断信息。';
+
+        diagPillsEl.innerHTML = '';
+        if (!payload.hcInstalled) {
+          diagPillsEl.appendChild(makePill('hc-core: 未安装', 'err'));
+        } else if (payload.hcRunning) {
+          const ver = payload.hcVersion ? ' (v' + payload.hcVersion + ')' : '';
+          diagPillsEl.appendChild(makePill('hc-core: 运行中' + ver, 'ok'));
+        } else {
+          diagPillsEl.appendChild(makePill('hc-core: 未运行', 'warn'));
+        }
+        diagPillsEl.appendChild(
+          makePill(
+            '本地端口 ' + (payload.daemonPort || 3721) + ': ' + (payload.portInUse ? '已占用' : '空闲'),
+            payload.portInUse ? 'warn' : 'ok',
+          ),
+        );
+
+        if (payload.stderr && payload.stderr.trim()) {
+          stderrBoxEl.textContent = payload.stderr.trim();
+          stderrBoxEl.style.display = 'block';
+        } else {
+          stderrBoxEl.textContent = '';
+          stderrBoxEl.style.display = 'none';
+        }
+
+        actionsEl.innerHTML = '';
+        hintEl.innerHTML = '';
+
+        if (payload.kind === 'hc_stopped' || (payload.hcInstalled && !payload.hcRunning)) {
+          actionsEl.appendChild(
+            makeBtn('启动 hc-core 并重试', 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: 'start' }, '正在启动 hc-core 并重连…'),
+            ),
+          );
+          actionsEl.appendChild(
+            makeBtn('仅重试连接', '', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本地 Daemon…'),
+            ),
+          );
+        } else if (payload.kind === 'hc_missing') {
+          actionsEl.appendChild(
+            makeBtn('重新检测并启动', 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重新检测环境并启动…'),
+            ),
+          );
+          const copyInstallBtn = makeBtn('复制安装指引', '', () =>
+            copyText(
+              '请安装 Herdr (hc-core): https://github.com/AjaxZhan/herdr ，安装后执行 hc server start',
+              copyInstallBtn,
+              '已复制指引',
+            ),
+          );
+          actionsEl.appendChild(copyInstallBtn);
+          hintEl.innerHTML =
+            '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://github.com/AjaxZhan/herdr</code>)，确保 <code>hc</code> 位于 <code>~/.local/bin</code> 或 <code>PATH</code> 中后点击「重新检测并启动」。';
+        } else {
+          actionsEl.appendChild(
+            makeBtn('重启 Daemon 并重试', 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重启本地 Muho Daemon…'),
+            ),
+          );
+          actionsEl.appendChild(
+            makeBtn('重试连接', '', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本地 Daemon…'),
+            ),
+          );
+          if (payload.hcInstalled) {
+            actionsEl.appendChild(
+              makeBtn('重启 hc-core 并重试', '', () =>
+                triggerRecovery({ restartDaemon: true, hcAction: 'restart' }, '正在重启 hc-core 与 Daemon…'),
+              ),
+            );
+          }
+          if (payload.kind === 'port_in_use') {
+            hintEl.innerHTML =
+              '若重启后仍提示端口占用，可在终端运行 <code>lsof -iTCP:' +
+              (payload.daemonPort || 3721) +
+              ' -sTCP:LISTEN</code> 排查占用进程。';
+          }
+        }
+
+        const copyDiagBtn = makeBtn('复制诊断信息', 'ghost', () => {
+          const lines = [
+            'Muho Desktop Startup Diagnostics',
+            'kind: ' + payload.kind,
+            'title: ' + payload.title,
+            'message: ' + payload.message,
+            'hc_installed: ' + payload.hcInstalled,
+            'hc_running: ' + payload.hcRunning,
+            'hc_version: ' + (payload.hcVersion || 'none'),
+            'hc_path: ' + (payload.hcPath || 'none'),
+            'daemon_port: ' + (payload.daemonPort || 3721),
+            'port_in_use: ' + payload.portInUse,
+          ];
+          if (payload.stderr) {
+            lines.push('stderr:\n' + payload.stderr);
+          }
+          copyText(lines.join('\n'), copyDiagBtn, '已复制诊断');
+        });
+        actionsEl.appendChild(copyDiagBtn);
+      };
+
+      // Catch fast startup failures that occurred before the splash webview finished loading
+      invokeTauri('get_startup_error')
+        .then((err) => {
+          if (err) {
+            window.__muhoSplashError(err);
+          }
+        })
+        .catch(() => {});
     </script>
   </body>
 </html>
