@@ -253,6 +253,24 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
 .react-flow__attribution {
   display: none !important;
 }
+.kanban-dag-minimap {
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08) !important;
+  overflow: hidden;
+}
+.kanban-dag-minimap .react-flow__minimap-mask {
+  fill-opacity: 0.65;
+}
+@keyframes kanbanDagDashFlow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+.kanban-dag-edge-flow {
+  animation: kanbanDagDashFlow 1.1s linear infinite;
+}
 
 @keyframes pulseRing {
   0% {

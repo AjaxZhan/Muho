@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Kanban,
   Table2,
+  GitFork,
   Plus,
   Columns3,
   ExternalLink,
@@ -29,6 +30,7 @@ import {
 } from '../utils/missionYaml';
 import { StatusDot } from './StatusBadge';
 import { Select, SelectOption } from './Select';
+import { KanbanDagView } from './KanbanDagView';
 
 interface KanbanTabProps {
   mission: Mission;
@@ -65,7 +67,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   onEditMission,
   onTickScheduler,
 }) => {
-  const [viewMode, setViewMode] = useState<'board' | 'table'>('board');
+  const [viewMode, setViewMode] = useState<'board' | 'table' | 'dag'>('board');
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
   const [nodeFilter, setNodeFilter] = useState<string>('ALL');
   const [reviewerFilter, setReviewerFilter] = useState<string>('ALL');
@@ -147,6 +149,13 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       return true;
     });
   }, [mission.kanbanCards, priorityFilter, nodeFilter, reviewerFilter, primaryDimensionField]);
+
+  const hasActiveFilter =
+    priorityFilter !== 'ALL' || nodeFilter !== 'ALL' || reviewerFilter !== 'ALL';
+  const matchedCardIds = useMemo(
+    () => new Set(filteredCards.map((c) => c.id)),
+    [filteredCards],
+  );
 
   const patchCard = (card: KanbanCard, patch: Partial<KanbanCard>) => {
     onUpdateCard(card.id, {
@@ -254,6 +263,17 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               <Table2 className="h-3 w-3" />
               表格
             </button>
+            <button
+              onClick={() => setViewMode('dag')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+                viewMode === 'dag'
+                  ? 'bg-surface text-primary shadow-2xs'
+                  : 'text-secondary hover:text-primary'
+              }`}
+            >
+              <GitFork className="h-3 w-3" />
+              依赖图
+            </button>
           </div>
 
           {primaryDimensionField && (
@@ -359,8 +379,25 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       </div>
 
       {/* Main content */}
-      <div className="flex-1 min-h-0 overflow-hidden p-4">
-        {viewMode === 'board' ? (
+      <div className={`flex-1 min-h-0 overflow-hidden ${viewMode === 'dag' ? '' : 'p-4'}`}>
+        {viewMode === 'dag' ? (
+          <KanbanDagView
+            mission={mission}
+            allCards={mission.kanbanCards}
+            matchedCardIds={matchedCardIds}
+            hasActiveFilter={hasActiveFilter}
+            onInspectCard={(cardId) => {
+              setInspectCardId(cardId);
+              setInspectorTab('edit');
+            }}
+            onJumpToNode={onJumpToNode}
+            onUpdateCard={(cardId, patch) => {
+              const card = mission.kanbanCards.find((c) => c.id === cardId);
+              if (card) patchCard(card, patch);
+            }}
+            onOpenNewCard={() => setShowNewCard(true)}
+          />
+        ) : viewMode === 'board' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3 h-full min-h-0">
             {COLUMNS.map((col) => {
               const cards = filteredCards.filter((c) => c.status === col.id);
