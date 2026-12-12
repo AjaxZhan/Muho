@@ -28,6 +28,10 @@ apps/desktop/src-tauri/resources/
 apps/desktop/src-tauri/gen/
 *.bun-build
 
+# Archify local authoring candidates & verification receipts
+.archify/
+docs/diagrams/*.delivery.json
+
 # OS & editor junk
 .DS_Store
 Thumbs.db
