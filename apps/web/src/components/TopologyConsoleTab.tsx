@@ -62,6 +62,17 @@ const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
   kimi: <Sparkles className="h-3 w-3 text-rose-600 dark:text-rose-400 shrink-0" />,
 };
 
+const CARD_CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
+  codex: <Cpu className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />,
+  claude: <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />,
+  agy: <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400 shrink-0" />,
+  pi: <Bot className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />,
+  opencode: <Terminal className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />,
+  kimi: <Sparkles className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />,
+};
+
+const FIT_VIEW_OPTIONS = { padding: 0.22, maxZoom: 1 } as const;
+
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
   const { muhoNode, selected, isOpenTab, onSpawnChild, onEditNode, onDeleteNode } = data;
   const isTerminal = muhoNode.agent === null;
@@ -80,7 +91,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             }
           : undefined
       }
-      className={`group relative w-[268px] rounded-xl border px-4 py-3.5 transition-all duration-150 bg-surface cursor-pointer ${
+      className={`group relative w-[308px] rounded-xl border px-[18px] py-4 transition-colors duration-150 bg-surface cursor-pointer ${
         selected
           ? ''
           : hasReconcileIssue
@@ -95,7 +106,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           id="top"
           type="target"
           position={Position.Top}
-          className="!h-1.5 !w-1.5 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+          className="!h-2 !w-2 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
         />
       )}
 
@@ -115,7 +126,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
                 ? `${muhoNode.name} (${muhoNode.id})`
                 : muhoNode.id
             }
-            className="truncate text-[14px] font-semibold text-primary"
+            className="truncate text-[15.5px] font-semibold text-primary"
           >
             {nodeDisplayName(muhoNode)}
           </span>
@@ -125,15 +136,15 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           {queuedCount > 0 && (
             <span
               title={`${queuedCount} 条消息待投递`}
-              className="inline-flex items-center gap-0.5 rounded-full bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-secondary"
+              className="inline-flex items-center gap-0.5 rounded-full bg-elevated px-1.5 py-0.5 font-mono-code text-[10.5px] font-medium text-secondary"
             >
-              <Clock className="h-2.5 w-2.5" />
+              <Clock className="h-3 w-3" />
               {queuedCount}
             </span>
           )}
           {hasReconcileIssue && (
             <span title={muhoNode.reconcileNote ?? muhoNode.reconcileState}>
-              <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+              <AlertTriangle className="h-4 w-4 text-rose-500" />
             </span>
           )}
           {isTerminal ? (
@@ -142,11 +153,11 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
               className="group-hover:hidden inline-flex items-center gap-1"
             >
               {muhoNode.ownership === 'adopted' && (
-                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[9.5px] text-emerald-700 dark:text-emerald-300">
+                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300">
                   已接入
                 </span>
               )}
-              <Terminal className="h-3.5 w-3.5 text-muted" />
+              <Terminal className="h-4 w-4 text-muted" />
             </span>
           ) : (
             <span
@@ -158,11 +169,11 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
               className="group-hover:hidden inline-flex items-center gap-1"
             >
               {muhoNode.ownership === 'adopted' && (
-                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[9.5px] text-emerald-700 dark:text-emerald-300">
+                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300">
                   已接入
                 </span>
               )}
-              {CLIENT_ICON[muhoNode.agent!.client]}
+              {CARD_CLIENT_ICON[muhoNode.agent!.client]}
             </span>
           )}
           <button
@@ -172,9 +183,9 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
               onEditNode(muhoNode.id);
             }}
             title={`编辑节点 ${muhoNode.id}`}
-            className="nodrag nopan hidden group-hover:flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            className="nodrag nopan hidden group-hover:flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
-            <Pencil className="h-3 w-3" />
+            <Pencil className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -183,7 +194,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
               onDeleteNode(muhoNode.id);
             }}
             title={`删除节点 ${muhoNode.id}`}
-            className="nodrag nopan hidden group-hover:flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+            className="nodrag nopan hidden group-hover:flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -191,12 +202,12 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
       </div>
 
       {/* Row 2: Role / status snippet */}
-      <div className="mt-1.5 truncate text-[13px] text-secondary">
+      <div className="mt-2 truncate text-[13.5px] leading-snug text-secondary">
         {muhoNode.statusReason ?? muhoNode.description}
       </div>
 
       {/* Row 3: Compact coordinate + client/worktree micro-meta */}
-      <div className="mt-2.5 flex items-center justify-between gap-2 font-mono-code text-[12px] text-muted">
+      <div className="mt-3 flex items-center justify-between gap-2 font-mono-code text-[12.5px] text-muted">
         <span className="truncate">
           {shortHost(muhoNode.hc.machine)} · {muhoNode.hc.tag}/{muhoNode.hc.paneId ?? '—'}
         </span>
@@ -204,7 +215,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         <span className="inline-flex items-center gap-1 shrink-0">
           {(muhoNode.workspace.isolation === 'git-worktree' || muhoNode.workspace.inheritFrom) && (
             <GitBranch
-              className="h-2.5 w-2.5 text-secondary"
+              className="h-3 w-3 text-secondary"
               aria-label="worktree"
             />
           )}
@@ -221,7 +232,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         id="bottom"
         type="source"
         position={Position.Bottom}
-        className="!h-1.5 !w-1.5 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+        className="!h-2 !w-2 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
       />
 
       {/* Visual child-node spawn handle revealed on hover */}
@@ -232,9 +243,9 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           onSpawnChild(muhoNode.id);
         }}
         title={`在 ${muhoNode.id} 下添加子节点`}
-        className="nodrag nopan absolute -bottom-3 left-1/2 -translate-x-1/2 z-20 flex h-5 w-5 items-center justify-center rounded-full border border-strong bg-surface text-secondary shadow-sm opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)] hover:border-transparent transition-all cursor-pointer"
+        className="nodrag nopan absolute -bottom-3 left-1/2 -translate-x-1/2 z-20 flex h-6 w-6 items-center justify-center rounded-full border border-strong bg-surface text-secondary shadow-sm opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)] hover:border-transparent transition-[opacity,background-color,color,border-color] duration-150 cursor-pointer"
       >
-        <Plus className="h-3 w-3" />
+        <Plus className="h-3.5 w-3.5" />
       </button>
     </div>
   );
@@ -254,8 +265,8 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
     childrenMap.set(key, list);
   }
 
-  const NODE_W = 292;
-  const LEVEL_H = 172;
+  const NODE_W = 336;
+  const LEVEL_H = 188;
   const positions: Record<string, { x: number; y: number }> = {};
 
   function subtreeWidth(id: string): number {
@@ -284,7 +295,7 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
   for (const r of roots) {
     const rw = subtreeWidth(r.id);
     place(r, rootCursor, 0);
-    rootCursor += rw + 68;
+    rootCursor += rw + 72;
   }
 
   return positions;
@@ -377,7 +388,7 @@ const TopologyCanvasInner: React.FC<{
       prevMissionIdRef.current = mission.id;
       prevNodeCountRef.current = mission.nodes.length;
       requestAnimationFrame(() => {
-        fitView({ duration: 280, padding: 0.22 });
+        fitView({ duration: 280, ...FIT_VIEW_OPTIONS });
       });
     }
   }, [
@@ -402,7 +413,7 @@ const TopologyCanvasInner: React.FC<{
       }))
     );
     requestAnimationFrame(() => {
-      fitView({ duration: 280, padding: 0.22 });
+      fitView({ duration: 280, ...FIT_VIEW_OPTIONS });
     });
   }, [mission.nodes, setFlowNodes, fitView]);
 
@@ -584,13 +595,13 @@ const TopologyCanvasInner: React.FC<{
         onNodesChange={onNodesChange}
         onNodeClick={(_, node) => onOpenNodeTab(node.id)}
         fitView
-        fitViewOptions={{ padding: 0.22 }}
-        minZoom={0.45}
-        maxZoom={1.5}
+        fitViewOptions={FIT_VIEW_OPTIONS}
+        minZoom={0.35}
+        maxZoom={1}
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--flow-dot)" />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} fitViewOptions={FIT_VIEW_OPTIONS} />
       </ReactFlow>
     </div>
   );
