@@ -796,7 +796,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         )}
       </div>
 
-      {/* Bottom Settings, Theme & Quick Create (Orca-style bottom-left gear) */}
+      {/* Bottom Settings & Onboarding (Orca-style bottom-left utility bar) */}
       <div className="flex items-center justify-between border-t border-hairline px-3 py-2.5">
         <div className="flex items-center gap-1.5">
           <button
@@ -825,14 +825,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             </button>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onOpenWizard}
-          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>新建</span>
-        </button>
       </div>
     </aside>
   );
