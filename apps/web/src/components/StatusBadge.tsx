@@ -1,5 +1,9 @@
 import React from 'react';
-import { getCachedDesktopBridge } from '../utils/desktopBridge';
+import {
+  getCachedDesktopBridge,
+  getRuntimeServerDisplayName,
+  isRemoteServerContext,
+} from '../utils/desktopBridge';
 import { NodeStatus, ReconcileState } from '../types/muho';
 
 export const STATUS_DOT_META: Record<
@@ -144,11 +148,14 @@ export const ReconcileStateBadge: React.FC<{ state: ReconcileState }> = ({ state
 };
 
 export function shortHost(machine: string): string {
-  if (machine === 'local') {
+  if (machine === 'local' && isRemoteServerContext()) {
     const bridge = getCachedDesktopBridge();
-    if (bridge?.isRemoteServer) {
-      return `${bridge.activeServerName || bridge.activeServerId} (Server)`;
-    }
+    const label =
+      bridge?.activeServerName ||
+      bridge?.activeServerId ||
+      getRuntimeServerDisplayName() ||
+      'Remote';
+    return `${label} (Server)`;
   }
   return machine.split('.')[0];
 }

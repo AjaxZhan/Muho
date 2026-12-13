@@ -7,12 +7,15 @@ import { AlertCircle, BookMarked, Check, ExternalLink, Sparkles } from 'lucide-r
 import { daemonApi } from '../api/daemonClient';
 import {
   getCachedDesktopBridge,
+  getRuntimeServerDisplayName,
   getStableWindowId,
   invokeLocalClipboardWrite,
   invokeLocalOpenPath,
   invokeLocalOpenUrl,
+  invokeSwitchServer,
   isRemoteServerContext,
   isTauriDesktop,
+  waitForDesktopBridge,
 } from '../utils/desktopBridge';
 import {
   KittyApcStreamSplitter,
@@ -589,6 +592,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     kind: 'url' | 'path';
     modifierHeld: boolean;
   } | null>(null);
+  const [revokedReason, setRevokedReason] = useState<string | null>(null);
+  const [reconnectingAttempt, setReconnectingAttempt] = useState<number>(0);
   const capturedToastTimerRef = useRef<number | null>(null);
   const lastSentSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   const lastSentCellRef = useRef<[number, number] | null>(null);
@@ -687,7 +692,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           flashCapturedToast(`已在本机打开链接：${shortLabel}`);
           return;
         } catch {
-          // Fall through if local open command unavailable on older Desktop shell
+          // Never fall through to remote Server's /api/ui/open when connected remotely
         }
       } else {
         const openedWin = window.open(info.target, '_blank', 'noopener,noreferrer');
@@ -696,12 +701,24 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           return;
         }
       }
+      if (isRemoteSrv) {
+        const copied = await copyTextToClipboard(info.target);
+        flashCapturedToast(
+          copied
+            ? `已复制链接到本机剪贴板：${shortLabel}`
+            : `无法在本机直接打开链接：${shortLabel}`,
+          copied ? 'success' : 'error',
+        );
+        return;
+      }
     }
 
     // File paths when connected to a remote Muho Server: never open Finder on the remote host; copy locally instead
     if (isRemoteSrv && info.kind === 'path') {
       const hostLabel =
-        machine === 'local' ? bridge?.activeServerName || '远端 Server' : machine;
+        machine === 'local'
+          ? bridge?.activeServerName || getRuntimeServerDisplayName() || '远端 Server'
+          : machine;
       const copied = await copyTextToClipboard(displayTarget);
       flashCapturedToast(
         copied
@@ -1726,6 +1743,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   useEffect(() => {
     const term = termRef.current;
     const fit = fitRef.current;
+    setRevokedReason(null);
+    setReconnectingAttempt(0);
     if (!liveWsUrl || !term) {
       wsRef.current?.close();
       wsRef.current = null;
@@ -1733,36 +1752,14 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       return;
     }
 
-    try {
-      fit?.fit();
-    } catch {
-      // ignore
-    }
-
-    const cols = Math.max(40, term.cols || 120);
-    const rows = Math.max(12, term.rows || 36);
-    lastSentSizeRef.current = { cols, rows };
-    const sep = liveWsUrl.includes('?') ? '&' : '?';
-    const facts = getXtermDisplayFacts(latestRef.current.theme);
-    const cell = measureXtermCellDeviceSize(term);
-    lastSentCellRef.current = cell ?? null;
-    const cellQuery = cell ? `&cellW=${cell[0]}&cellH=${cell[1]}` : '';
-    // Attach directly in interactive mode; daemon automatically falls back to observe=true if another window holds control,
-    // while passing stable `window_id` lets the same window seamlessly inherit control after sleep/tunnel reconnect (ADR-0010 D3 §4).
-    const winIdParam = encodeURIComponent(getStableWindowId());
-    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&window_id=${winIdParam}&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
-
-    term.reset();
-    kittyGfxRef.current?.reset();
-    kittyStateRef.current = { depth: 0, flags: 0 };
-    latestRef.current.onWsStatusChange?.('connecting');
-
-    const ws = new WebSocket(fullUrl);
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
-    serverObserveRef.current = false;
-    const kittySplitter = new KittyApcStreamSplitter();
+    let disposed = false;
+    let currentWs: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
     let prefixFlushTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let intentionalPtyClosed = false;
+    const MAX_RECONNECT_ATTEMPTS = 8;
+    const kittySplitter = new KittyApcStreamSplitter();
 
     const clearPrefixFlushTimer = () => {
       if (prefixFlushTimer !== null) {
@@ -1771,127 +1768,218 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     };
 
-    ws.onopen = () => {
-      latestRef.current.onWsStatusChange?.('connected');
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
     };
 
-    ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        clearPrefixFlushTimer();
-        const segments = kittySplitter.push(new Uint8Array(ev.data));
-        const kittyGfx = kittyGfxRef.current;
-        for (const seg of segments) {
-          if (seg.type === 'data') {
-            term.write(seg.bytes);
-          } else if (kittyGfx) {
-            // Answer `a=q` capability queries immediately so hc's image answer window never expires;
-            // synchronize all placements/deletes with xterm's write queue so cursor/buffer positions match.
-            if (!kittyGfx.handleQueryIfImmediate(seg.content)) {
-              const payload = seg.content;
-              term.write('', () => {
-                kittyGfx.handleCommand(payload);
-              });
+    const openSocket = (isReconnect: boolean) => {
+      if (disposed) return;
+      try {
+        fit?.fit();
+      } catch {
+        // ignore
+      }
+
+      const cols = Math.max(40, term.cols || 120);
+      const rows = Math.max(12, term.rows || 36);
+      lastSentSizeRef.current = { cols, rows };
+      const sep = liveWsUrl.includes('?') ? '&' : '?';
+      const facts = getXtermDisplayFacts(latestRef.current.theme);
+      const cell = measureXtermCellDeviceSize(term);
+      lastSentCellRef.current = cell ?? null;
+      const cellQuery = cell ? `&cellW=${cell[0]}&cellH=${cell[1]}` : '';
+      // Attach directly in interactive mode; daemon automatically falls back to observe=true if another window holds control,
+      // while passing stable `window_id` lets the same window seamlessly inherit control after sleep/tunnel reconnect (ADR-0010 D3 §4).
+      const winIdParam = encodeURIComponent(getStableWindowId());
+      const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&window_id=${winIdParam}&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
+
+      if (!isReconnect) {
+        term.reset();
+        kittyGfxRef.current?.reset();
+        kittyStateRef.current = { depth: 0, flags: 0 };
+      }
+      latestRef.current.onWsStatusChange?.('connecting');
+
+      const ws = new WebSocket(fullUrl);
+      ws.binaryType = 'arraybuffer';
+      currentWs = ws;
+      wsRef.current = ws;
+      serverObserveRef.current = false;
+      intentionalPtyClosed = false;
+
+      ws.onopen = () => {
+        if (disposed || currentWs !== ws) return;
+        reconnectAttempt = 0;
+        setReconnectingAttempt(0);
+        setRevokedReason(null);
+        latestRef.current.onWsStatusChange?.('connected');
+      };
+
+      ws.onmessage = (ev) => {
+        if (disposed || currentWs !== ws) return;
+        if (ev.data instanceof ArrayBuffer) {
+          clearPrefixFlushTimer();
+          const segments = kittySplitter.push(new Uint8Array(ev.data));
+          const kittyGfx = kittyGfxRef.current;
+          for (const seg of segments) {
+            if (seg.type === 'data') {
+              term.write(seg.bytes);
+            } else if (kittyGfx) {
+              // Answer `a=q` capability queries immediately so hc's image answer window never expires;
+              // synchronize all placements/deletes with xterm's write queue so cursor/buffer positions match.
+              if (!kittyGfx.handleQueryIfImmediate(seg.content)) {
+                const payload = seg.content;
+                term.write('', () => {
+                  kittyGfx.handleCommand(payload);
+                });
+              }
             }
           }
+          if (kittySplitter.hasPendingPrefix()) {
+            prefixFlushTimer = window.setTimeout(() => {
+              prefixFlushTimer = null;
+              const pending = kittySplitter.flushPendingPrefix();
+              if (pending) term.write(pending);
+            }, 16);
+          }
+          return;
         }
-        if (kittySplitter.hasPendingPrefix()) {
-          prefixFlushTimer = window.setTimeout(() => {
-            prefixFlushTimer = null;
-            const pending = kittySplitter.flushPendingPrefix();
-            if (pending) term.write(pending);
-          }, 16);
-        }
-        return;
-      }
-      if (typeof ev.data === 'string') {
-        try {
-          const msg = JSON.parse(ev.data) as {
-            type?: string;
-            observe?: boolean;
-            cols?: number;
-            rows?: number;
-            reason?: string;
-            message?: string;
-          };
-          if (msg.type === 'attached') {
-            term.reset();
-            kittySplitter.reset();
-            clearPrefixFlushTimer();
-            kittyGfxRef.current?.reset();
-            kittyStateRef.current = { depth: 0, flags: 0 };
-            if (typeof msg.observe === 'boolean') {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string;
+              observe?: boolean;
+              cols?: number;
+              rows?: number;
+              reason?: string;
+              message?: string;
+            };
+            if (msg.type === 'attached') {
+              term.reset();
+              kittySplitter.reset();
+              clearPrefixFlushTimer();
+              kittyGfxRef.current?.reset();
+              kittyStateRef.current = { depth: 0, flags: 0 };
+              if (typeof msg.observe === 'boolean') {
+                serverObserveRef.current = msg.observe;
+                latestRef.current.onModeSync?.(msg.observe);
+              }
+              if (!msg.observe) {
+                if (msg.cols && msg.rows) {
+                  lastSentSizeRef.current = { cols: msg.cols, rows: msg.rows };
+                }
+                try {
+                  const el = containerRef.current;
+                  if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+                    fit?.fit();
+                    if (term.cols !== msg.cols || term.rows !== msg.rows) {
+                      lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+                      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+                    }
+                    const nextCell = measureXtermCellDeviceSize(term);
+                    if (
+                      nextCell &&
+                      (!lastSentCellRef.current ||
+                        lastSentCellRef.current[0] !== nextCell[0] ||
+                        lastSentCellRef.current[1] !== nextCell[1])
+                    ) {
+                      lastSentCellRef.current = nextCell;
+                      const nextFacts = getXtermDisplayFacts(latestRef.current.theme);
+                      ws.send(JSON.stringify({ type: 'facts', ...nextFacts, cell: nextCell }));
+                    }
+                  }
+                } catch {
+                  // ignore
+                }
+                term.focus();
+              }
+            } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
               serverObserveRef.current = msg.observe;
               latestRef.current.onModeSync?.(msg.observe);
-            }
-            if (!msg.observe) {
-              if (msg.cols && msg.rows) {
-                lastSentSizeRef.current = { cols: msg.cols, rows: msg.rows };
+            } else if (msg.type === 'resize' && msg.cols && msg.rows) {
+              // Only mirror remote resize when observing; active controller owns its viewport size
+              if (serverObserveRef.current) {
+                const proposed = fit?.proposeDimensions();
+                const maxCols = proposed?.cols ?? msg.cols;
+                const maxRows = proposed?.rows ?? msg.rows;
+                term.resize(Math.min(msg.cols, maxCols), Math.min(msg.rows, maxRows));
               }
-              try {
-                const el = containerRef.current;
-                if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
-                  fit?.fit();
-                  if (term.cols !== msg.cols || term.rows !== msg.rows) {
-                    lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
-                    ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-                  }
-                  const nextCell = measureXtermCellDeviceSize(term);
-                  if (
-                    nextCell &&
-                    (!lastSentCellRef.current ||
-                      lastSentCellRef.current[0] !== nextCell[0] ||
-                      lastSentCellRef.current[1] !== nextCell[1])
-                  ) {
-                    lastSentCellRef.current = nextCell;
-                    const nextFacts = getXtermDisplayFacts(latestRef.current.theme);
-                    ws.send(JSON.stringify({ type: 'facts', ...nextFacts, cell: nextCell }));
-                  }
-                }
-              } catch {
-                // ignore
-              }
-              term.focus();
+            } else if (msg.type === 'closed') {
+              intentionalPtyClosed = true;
+              term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
+              latestRef.current.onWsStatusChange?.('closed');
+            } else if (msg.type === 'error') {
+              term.writeln(`\r\n${RED}[PTY 错误] ${msg.message ?? 'unknown'}${RST}`);
+              latestRef.current.onWsStatusChange?.('error');
             }
-          } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
-            serverObserveRef.current = msg.observe;
-            latestRef.current.onModeSync?.(msg.observe);
-          } else if (msg.type === 'resize' && msg.cols && msg.rows) {
-            // Only mirror remote resize when observing; active controller owns its viewport size
-            if (serverObserveRef.current) {
-              const proposed = fit?.proposeDimensions();
-              const maxCols = proposed?.cols ?? msg.cols;
-              const maxRows = proposed?.rows ?? msg.rows;
-              term.resize(Math.min(msg.cols, maxCols), Math.min(msg.rows, maxRows));
-            }
-          } else if (msg.type === 'closed') {
-            term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
-            latestRef.current.onWsStatusChange?.('closed');
-          } else if (msg.type === 'error') {
-            term.writeln(`\r\n${RED}[PTY 错误] ${msg.message ?? 'unknown'}${RST}`);
-            latestRef.current.onWsStatusChange?.('error');
+          } catch {
+            term.write(ev.data);
           }
-        } catch {
-          term.write(ev.data);
         }
-      }
+      };
+
+      ws.onerror = () => {
+        if (disposed || currentWs !== ws) return;
+        latestRef.current.onWsStatusChange?.('error');
+      };
+
+      ws.onclose = (ev) => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (disposed || currentWs !== ws) return;
+        // ADR-0010 D3 §2: 4001 = client token revoked -> halt auto-reconnect and prompt user
+        if (ev.code === 4001) {
+          setReconnectingAttempt(0);
+          setRevokedReason(ev.reason || '当前客户端令牌已被远端 Muho Server 吊销');
+          term.writeln(
+            `\r\n${RED}[认证已吊销 (4001)] 当前客户端令牌已被远端 Muho Server 吊销，终端连接已终止。${RST}`,
+          );
+          latestRef.current.onWsStatusChange?.('closed');
+          return;
+        }
+        // 4002 = superseded_by_reconnect (same window already attached cleanly), or underlying PTY exited
+        if (ev.code === 4002 || intentionalPtyClosed) {
+          setReconnectingAttempt(0);
+          latestRef.current.onWsStatusChange?.('closed');
+          return;
+        }
+        // Bounded exponential backoff auto-reconnect (ADR-0010 D3 §4): re-attaches with same `window_id`
+        if (reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
+          reconnectAttempt += 1;
+          const delayMs = Math.min(8000, 1000 * 2 ** Math.min(reconnectAttempt - 1, 3));
+          setReconnectingAttempt(reconnectAttempt);
+          latestRef.current.onWsStatusChange?.('connecting');
+          clearReconnectTimer();
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            openSocket(true);
+          }, delayMs);
+        } else {
+          setReconnectingAttempt(0);
+          term.writeln(
+            `\r\n${YELLOW}[连接已断开] 自动重连多次未恢复，请检查网络或 SSH 隧道后刷新。${RST}`,
+          );
+          latestRef.current.onWsStatusChange?.('closed');
+        }
+      };
     };
 
-    ws.onerror = () => {
-      latestRef.current.onWsStatusChange?.('error');
-    };
-
-    ws.onclose = () => {
-      if (wsRef.current === ws) {
-        wsRef.current = null;
-        latestRef.current.onWsStatusChange?.('closed');
-      }
-    };
+    // Wait for Tauri Desktop bridge info so the very first attach uses the authoritative `window_id`
+    void waitForDesktopBridge().then(() => {
+      if (!disposed) openSocket(false);
+    });
 
     return () => {
+      disposed = true;
+      clearReconnectTimer();
       clearPrefixFlushTimer();
       kittySplitter.reset();
-      ws.close();
-      if (wsRef.current === ws) wsRef.current = null;
+      currentWs?.close();
+      if (wsRef.current === currentWs) wsRef.current = null;
     };
   }, [liveWsUrl, node.hc.machine, node.hc.paneId, node.id]);
 
@@ -1975,6 +2063,35 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       className="relative flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
     >
       <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0" />
+      {revokedReason && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute inset-x-4 top-3 z-30 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-surface/95 px-3.5 py-2 text-[12px] text-rose-700 dark:text-rose-300 shadow-lg backdrop-blur-md"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="truncate">
+              令牌已被远端 Server 吊销（{revokedReason}），请重新配对或切回本机 Server。
+            </span>
+          </div>
+          {isTauriDesktop() && (
+            <button
+              type="button"
+              onClick={() => {
+                void invokeSwitchServer('local').catch(() => {});
+              }}
+              className="shrink-0 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1 text-[11.5px] font-medium hover:bg-rose-500/25 cursor-pointer"
+            >
+              切回本机 (Local)
+            </button>
+          )}
+        </div>
+      )}
+      {!revokedReason && reconnectingAttempt > 0 && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-surface/95 px-3 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 shadow-md backdrop-blur-md">
+          <span>正在自动重连终端 ({reconnectingAttempt}/8)…</span>
+        </div>
+      )}
       {glossaryEnabled && onCaptureGlossaryTerm && activeSelectionText && (
         <div
           onMouseDown={(e) => {

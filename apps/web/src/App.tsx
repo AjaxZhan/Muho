@@ -31,6 +31,9 @@ import {
   DesktopBridgeInfo,
   fetchDesktopBridgeInfo,
   getCachedDesktopBridge,
+  isRemoteServerContext,
+  isTauriDesktop,
+  setRuntimeServerDisplayName,
 } from './utils/desktopBridge';
 import { StatusBar } from './components/StatusBar';
 import { MissionOverview } from './components/MissionOverview';
@@ -260,6 +263,7 @@ export const App: React.FC = () => {
 
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
+        setRuntimeServerDisplayName(health.serverIdentity?.display_name ?? null);
         const liveMissions = await daemonApi.listMissions(daemonConnected ? missionsRef.current : []);
         setDaemonHealth(health);
         setDaemonConnected(true);
@@ -281,15 +285,20 @@ export const App: React.FC = () => {
           setActiveView('overview');
         }
         if (!silent) {
+          const remoteSrvName =
+            getCachedDesktopBridge()?.activeServerName ?? health.serverIdentity?.display_name;
           pushToast({
             tone: 'success',
-            title: '已连接本地 Muho Central Daemon',
+            title: isRemoteServerContext()
+              ? `已连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
+              : '已连接本地 Muho Central Daemon',
             description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
           });
         }
       } catch (err) {
         setDaemonConnected(false);
         setDaemonHealth(null);
+        setRuntimeServerDisplayName(null);
         if (urlBootstrapFailed) {
           pushToast({
             tone: 'warning',
@@ -604,14 +613,24 @@ export const App: React.FC = () => {
   const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
     getCachedDesktopBridge(),
   );
+  const [bridgeResolved, setBridgeResolved] = useState<boolean>(
+    () => !isTauriDesktop() || getCachedDesktopBridge() !== null,
+  );
   useEffect(() => {
     let cancelled = false;
-    void fetchDesktopBridgeInfo().then((info) => {
-      if (!cancelled && info) setDesktopBridge(info);
-    });
+    void fetchDesktopBridgeInfo()
+      .then((info) => {
+        if (!cancelled && info) setDesktopBridge(info);
+      })
+      .finally(() => {
+        if (!cancelled) setBridgeResolved(true);
+      });
     const onBridgeReady = (ev: Event) => {
       const detail = (ev as CustomEvent<DesktopBridgeInfo>).detail;
-      if (detail) setDesktopBridge(detail);
+      if (detail) {
+        setDesktopBridge(detail);
+        setBridgeResolved(true);
+      }
     };
     window.addEventListener('muho:bridge-ready', onBridgeReady);
     return () => {
@@ -625,6 +644,9 @@ export const App: React.FC = () => {
   );
   const [desktopNativeNotifReady, setDesktopNativeNotifReady] = useState<boolean | null>(null);
   useEffect(() => {
+    // Gate notification probing on `bridgeResolved` so Tauri WebView never races ahead of Rust IPC
+    // and opens a duplicate `?desktop_notify=1` socket (ADR-0010 P1-6).
+    if (!bridgeResolved) return;
     let cancelled = false;
     if (rustOwnsNativeNotif) {
       // ADR-0010 P1-6: Tauri main process is the SOLE native notification watcher; avoid duplicate banners
@@ -652,10 +674,10 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [rustOwnsNativeNotif]);
+  }, [bridgeResolved, rustOwnsNativeNotif]);
 
   useEffect(() => {
-    if (!daemonConnected || desktopNativeNotifReady === null) return;
+    if (!daemonConnected || !bridgeResolved || desktopNativeNotifReady === null) return;
     let closed = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
@@ -724,7 +746,7 @@ export const App: React.FC = () => {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, desktopNativeNotifReady]);
+  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady]);
 
   // Live Diff fetch when viewing Diff tab in Daemon mode — batch-scan all mission nodes in parallel!
   const activeMissionNodeIdsKey = activeMission?.nodes.map((n) => n.id).join(',') ?? '';
@@ -3841,6 +3863,7 @@ export const App: React.FC = () => {
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onChangeTheme={setTheme}
           desktopBridge={desktopBridge}
+          serverDisplayName={daemonHealth?.serverIdentity?.display_name ?? null}
           onNotify={(title, description, tone) =>
             pushToast({
               title,

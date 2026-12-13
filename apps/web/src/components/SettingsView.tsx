@@ -46,7 +46,11 @@ import {
   ServerClientTokenItem,
   SystemInfoResult,
 } from '../api/daemonClient';
-import { isRemoteServerContext } from '../utils/desktopBridge';
+import {
+  invokeLocalClipboardWrite,
+  isRemoteServerContext,
+  isTauriDesktop,
+} from '../utils/desktopBridge';
 import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
@@ -2262,9 +2266,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard?.writeText(pairingUri);
-                            setCopiedPairUri(true);
-                            setTimeout(() => setCopiedPairUri(false), 1800);
+                            void (async () => {
+                              let ok = false;
+                              if (isTauriDesktop()) {
+                                ok = await invokeLocalClipboardWrite(pairingUri);
+                              }
+                              if (!ok && navigator.clipboard?.writeText) {
+                                try {
+                                  await navigator.clipboard.writeText(pairingUri);
+                                  ok = true;
+                                } catch {
+                                  ok = false;
+                                }
+                              }
+                              if (ok) {
+                                setCopiedPairUri(true);
+                                setTimeout(() => setCopiedPairUri(false), 1800);
+                              } else {
+                                onNotify?.('复制失败', '请手动选中上方配对串复制', 'warning');
+                              }
+                            })();
                           }}
                           className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] text-primary hover:bg-elevated cursor-pointer"
                         >

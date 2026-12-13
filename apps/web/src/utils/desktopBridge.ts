@@ -42,6 +42,22 @@ function getTauriInvoke(): TauriInvokeFn | null {
   return typeof w.__TAURI_INTERNALS__?.invoke === 'function' ? w.__TAURI_INTERNALS__.invoke : null;
 }
 
+let runtimeServerDisplayName: string | null = null;
+let bridgeFetchPromise: Promise<DesktopBridgeInfo | null> | null = null;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]' || lower === '0.0.0.0';
+}
+
+export function setRuntimeServerDisplayName(name: string | null): void {
+  runtimeServerDisplayName = name && name.trim() ? name.trim() : null;
+}
+
+export function getRuntimeServerDisplayName(): string | null {
+  return runtimeServerDisplayName;
+}
+
 export function isTauriDesktop(): boolean {
   return getTauriInvoke() !== null;
 }
@@ -53,7 +69,14 @@ export function getCachedDesktopBridge(): DesktopBridgeInfo | null {
 }
 
 export function isRemoteServerContext(): boolean {
-  return Boolean(getCachedDesktopBridge()?.isRemoteServer);
+  const bridge = getCachedDesktopBridge();
+  if (bridge) {
+    return Boolean(bridge.isRemoteServer);
+  }
+  if (!isTauriDesktop() && typeof window !== 'undefined' && window.location?.hostname) {
+    return !isLoopbackHostname(window.location.hostname);
+  }
+  return false;
 }
 
 export function hasDesktopCapability(cap: string): boolean {
@@ -74,6 +97,21 @@ export async function fetchDesktopBridgeInfo(): Promise<DesktopBridgeInfo | null
   } catch {
     return cached;
   }
+}
+
+/**
+ * Resolves once the initial Desktop bridge info (including authoritative `windowId` and
+ * `capabilities`) has been fetched from Rust IPC, or immediately outside Tauri.
+ */
+export function waitForDesktopBridge(): Promise<DesktopBridgeInfo | null> {
+  const cached = getCachedDesktopBridge();
+  if (cached || !isTauriDesktop()) {
+    return Promise.resolve(cached);
+  }
+  if (!bridgeFetchPromise) {
+    bridgeFetchPromise = fetchDesktopBridgeInfo();
+  }
+  return bridgeFetchPromise;
 }
 
 const FALLBACK_WINDOW_ID_KEY = 'muho_window_id_v1';

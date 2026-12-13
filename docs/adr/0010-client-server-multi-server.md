@@ -123,7 +123,7 @@ Muho v1.0 将桌面客户端（`apps/desktop`）与控制面进程（`muho serve
 
 5. **可吊销客户端令牌（`client_tokens`）与高熵配对**：
    - SQLite 新增 `client_tokens(id PK, name, client_machine_id, token_hash, created_at, last_used_at, revoked_at)`；32-byte 随机令牌经 `SHA-256` 哈希落盘；
-   - **SSH 一键配对**：Desktop 通过 SSH 执行 `PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" muho server token create --name "<desktop>" --machine-id "<id>" --json` 自动获取专属令牌；
+   - **SSH 一键配对**：Desktop 通过 SSH 执行 `PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" muho --server local server token create --name '<desktop>' --client-machine-id '<id>' --json` 自动获取专属令牌；
    - **Direct 高熵配对**：服务端 `muho server pair` 生成 **≥128-bit 一次性配对串**（`muho-pair://<base64url({url, code, server_id, tls_sha256?})>`）；`POST /api/auth/pair` 强制**单次消费 + 5 分钟 TTL + 单码累计失败 3 次即作废 + IP 限流 + 默认仅允许 `https://` / 回环 / Tailscale CGNAT (`100.64.0.0/10`)**（明文 LAN HTTP 需服务端显式 `--allow-insecure-http`）；
    - **吊销即时断连**：`WsData` 增加 `clientTokenId?: string`，`MuhoDaemon` 维护 `socketsByTokenId: Map<string, Set<ServerWebSocket<WsData>>>`，调用 `muho server token revoke <id>` 后立即遍历 `ws.close(4001, 'token_revoked')` 并释放该连接的 `terminalControllers` 控制权。
 

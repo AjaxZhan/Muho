@@ -278,6 +278,7 @@ export interface DaemonHealthResult {
     runtimeMode?: MuhoRuntimeMode;
   } | null;
   hc?: { version: string; live: number; finished: number; pid: number } | null;
+  serverIdentity?: { server_id: string; machine_id: string; display_name: string } | null;
   machines: DaemonMachineInfo[];
   herdrSpaces?: HerdrSpaceInfo[];
   cwd?: string;
