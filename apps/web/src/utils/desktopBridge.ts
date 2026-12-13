@@ -193,7 +193,8 @@ export async function invokeLocalClipboardWrite(text: string): Promise<boolean> 
   try {
     await invoke('write_local_clipboard', { text });
     return true;
-  } catch {
+  } catch (err) {
+    console.warn('[muho] write_local_clipboard IPC failed:', err);
     return false;
   }
 }

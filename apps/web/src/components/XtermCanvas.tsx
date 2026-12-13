@@ -44,8 +44,10 @@ const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
 
 function decodeBase64ToUtf8(b64: string): string | null {
   try {
-    const cleaned = b64.replace(/\s+/g, '');
-    const bin = atob(cleaned);
+    const cleaned = b64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (cleaned.length % 4)) % 4;
+    const padded = padLen > 0 ? cleaned + '='.repeat(padLen) : cleaned;
+    const bin = atob(padded);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
@@ -90,6 +92,19 @@ async function copyTextToClipboard(
   if (isTauriDesktop()) {
     const wroteNative = await invokeLocalClipboardWrite(text);
     if (wroteNative) return true;
+  }
+  const canUseAsyncClipboard =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.writeText === 'function' &&
+    (typeof window === 'undefined' || window.isSecureContext !== false);
+  // In non-secure HTTP browser contexts, run execCommand synchronously before any await
+  // expires the transient user gesture activation.
+  if (
+    !canUseAsyncClipboard &&
+    options?.allowExecCommandFallback !== false &&
+    execCommandCopyFallback(text)
+  ) {
+    return true;
   }
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
@@ -1125,7 +1140,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       return true;
     };
 
-    // Handle OSC 52 clipboard writes (`\x1b]52;c;<base64>\x07`) from local & remote TUIs (Codex, tmux, vim)
+    // Handle OSC 52 clipboard writes (`\x1b]52;c;<base64>\x07`) from local & remote TUIs (AGY, Codex, tmux, vim)
     const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
       const semiIdx = data.indexOf(';');
       if (semiIdx === -1) return true;
@@ -1140,8 +1155,60 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         }).then((ok) => {
           if (ok) {
             flashCapturedToast(`已复制 ${decoded.length} 个字符`);
+          } else {
+            flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
           }
         });
+      }
+      return true;
+    });
+
+    // Handle OSC 5522 Kitty Clipboard Protocol writes (`\x1b]5522;type=write...;<base64>\x1b\\`)
+    // forwarded by hc-core for modern TUIs that split large multi-line copies across chunks.
+    let osc5522Active = false;
+    let osc5522Chunks: string[] = [];
+    const osc5522Disposable = term.parser.registerOscHandler(5522, (data) => {
+      const semiIdx = data.indexOf(';');
+      const metaRaw = semiIdx === -1 ? data : data.slice(0, semiIdx);
+      const payload = semiIdx === -1 ? '' : data.slice(semiIdx + 1);
+      const params: Record<string, string> = {};
+      for (const part of metaRaw.split(':')) {
+        const eq = part.indexOf('=');
+        if (eq > 0) {
+          params[part.slice(0, eq)] = part.slice(eq + 1);
+        }
+      }
+      const kind = params.type ?? '';
+      if (kind === 'write') {
+        osc5522Active = true;
+        osc5522Chunks = [];
+        return true;
+      }
+      if (kind === 'wdata' && osc5522Active) {
+        const mime = params.mime ? decodeBase64ToUtf8(params.mime) ?? params.mime : 'text/plain';
+        if (!mime || mime.startsWith('text/plain')) {
+          if (payload) {
+            osc5522Chunks.push(payload);
+          } else if (osc5522Chunks.length > 0) {
+            const joined = osc5522Chunks
+              .map((chunk) => decodeBase64ToUtf8(chunk) ?? '')
+              .join('');
+            osc5522Active = false;
+            osc5522Chunks = [];
+            if (joined) {
+              void copyTextToClipboard(joined, {
+                allowDaemonFallback: latestRef.current.liveMode,
+                allowExecCommandFallback: false,
+              }).then((ok) => {
+                if (ok) {
+                  flashCapturedToast(`已复制 ${joined.length} 个字符`);
+                } else {
+                  flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+                }
+              });
+            }
+          }
+        }
       }
       return true;
     });
@@ -1265,7 +1332,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             void copyTextToClipboard(selected, {
               allowDaemonFallback: latestRef.current.liveMode,
             }).then((ok) => {
-              if (ok) flashCapturedToast('已复制到剪贴板');
+              if (ok) {
+                flashCapturedToast('已复制到剪贴板');
+              } else {
+                flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+              }
             });
             return false;
           }
@@ -1551,12 +1622,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         const selected = term.getSelection();
         if (selected) {
           ev.preventDefault();
-          ev.clipboardData?.setData('text/plain', selected);
+          const inDesktop = isTauriDesktop();
+          if (!inDesktop) {
+            ev.clipboardData?.setData('text/plain', selected);
+          }
           void copyTextToClipboard(selected, {
             allowDaemonFallback: latestRef.current.liveMode,
             allowExecCommandFallback: false,
+          }).then((ok) => {
+            if (ok || (!inDesktop && Boolean(ev.clipboardData))) {
+              flashCapturedToast('已复制到剪贴板');
+            } else {
+              flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+            }
           });
-          flashCapturedToast('已复制到剪贴板');
         }
         return;
       }
@@ -1666,6 +1745,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       linkHighlightLayer?.remove();
       linkHighlightLayer = null;
       osc52Disposable.dispose();
+      osc5522Disposable.dispose();
       kittyPushDisposable.dispose();
       kittyPopDisposable.dispose();
       kittySetDisposable.dispose();

@@ -12,6 +12,22 @@ pub struct OpenLocalPathResult {
     pub column: Option<u32>,
 }
 
+fn build_clipboard_command(cmd_args: &[&str]) -> Command {
+    let mut cmd = Command::new(cmd_args[0]);
+    if cmd_args.len() > 1 {
+        cmd.args(&cmd_args[1..]);
+    }
+    // macOS GUI-launched .app processes inherit POSIX/C locale (no LANG/LC_CTYPE), which causes
+    // `/usr/bin/pbcopy` to silently exit 0 while writing an EMPTY string whenever stdin contains
+    // any non-ASCII UTF-8 byte (e.g. Chinese text or TUI box-drawing symbols like `│` / `•`).
+    #[cfg(target_os = "macos")]
+    {
+        cmd.env("LANG", "en_US.UTF-8");
+        cmd.env("LC_CTYPE", "UTF-8");
+    }
+    cmd
+}
+
 /// Writes UTF-8 text to the current Desktop machine's native OS clipboard.
 pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
     let bytes = text.as_bytes();
@@ -20,7 +36,7 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
     }
 
     #[cfg(target_os = "macos")]
-    let candidates: &[&[&str]] = &[&["pbcopy"]];
+    let candidates: &[&[&str]] = &[&["/usr/bin/pbcopy"], &["pbcopy"]];
     #[cfg(target_os = "windows")]
     let candidates: &[&[&str]] = &[&["clip"]];
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -32,10 +48,7 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
 
     let mut last_err = "未检测到系统剪贴板工具".to_string();
     for cmd_args in candidates {
-        let mut cmd = Command::new(cmd_args[0]);
-        if cmd_args.len() > 1 {
-            cmd.args(&cmd_args[1..]);
-        }
+        let mut cmd = build_clipboard_command(cmd_args);
         // Use Stdio::null() for stderr so background-forking clipboard tools like xclip never hang wait()
         match cmd
             .stdin(Stdio::piped())
@@ -45,7 +58,12 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
         {
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(bytes);
+                    if let Err(e) = stdin.write_all(bytes) {
+                        last_err = format!("写入 {} 失败: {e}", cmd_args[0]);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        continue;
+                    }
                 }
                 match child.wait() {
                     Ok(status) if status.success() => return Ok(bytes.len()),
@@ -285,5 +303,23 @@ mod tests {
         assert_eq!(res.path, tmp);
         assert_eq!(res.line, Some(12));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_clipboard_command_forces_utf8_locale() {
+        let cmd = build_clipboard_command(&["/usr/bin/pbcopy"]);
+        assert_eq!(cmd.get_program(), "/usr/bin/pbcopy");
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().to_string(),
+                    v.map(|val| val.to_string_lossy().to_string()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("LANG".to_string(), Some("en_US.UTF-8".to_string()))));
+        assert!(envs.contains(&("LC_CTYPE".to_string(), Some("UTF-8".to_string()))));
     }
 }
