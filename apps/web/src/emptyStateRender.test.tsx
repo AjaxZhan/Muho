@@ -3,11 +3,18 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
 import { ConsoleHeader } from './components/ConsoleHeader';
+import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
 import { MissionOverview } from './components/MissionOverview';
+import {
+  ONBOARDING_STEPS,
+  OnboardingSpotlightOverlay,
+  OnboardingWelcomeModal,
+} from './components/OnboardingTour';
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
 import { StatusBar } from './components/StatusBar';
+import { ONBOARDING_MISSION } from './data/onboardingMission';
 import { Mission, MuhoNode, NodeStatus, ReconcileState } from './types/muho';
 
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {
@@ -92,7 +99,6 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         activeTab: 'topology',
         activeMissionId: 'cyclic',
         activePane: 'topology',
-        theme: 'porcelain',
         collapsed: false,
         onToggleCollapse: noop,
         onSelectOverview: noop,
@@ -102,14 +108,14 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onSelectNode: noop,
         onOpenSettings: noop,
         onOpenWizard: noop,
-        onOpenAgentGuide: noop,
+        onOpenOnboarding: noop,
         onOpenCommandPalette: noop,
-        onChangeTheme: noop,
       }),
     );
     expect(html).toContain('node-a');
     expect(html).toContain('node-b');
     expect(html).toContain('node-self');
+    expect(html).not.toContain('Agent 接入引导');
   });
 
   test('StatusBadge, StatusDot, ReconcileStateBadge, StatusBar, and MissionOverview tolerate unknown enums and empty state', () => {
@@ -130,20 +136,22 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onOpenReconcileModal: noop,
         onOpenInbox: noop,
         onOpenMissionTree: noop,
-        onOpenAgentGuide: noop,
       }),
     );
     expect(barHtml).toContain('Demo');
+    expect(barHtml).not.toContain('Agent 引导');
 
     const overviewHtml = renderToStaticMarkup(
       React.createElement(MissionOverview, {
         missions: [],
         onSelectMission: noop,
         onOpenWizard: noop,
-        onOpenAgentGuide: noop,
+        onOpenOnboarding: noop,
       }),
     );
     expect(overviewHtml).toContain('新建 Mission');
+    expect(overviewHtml).toContain('1 分钟新手引导');
+    expect(overviewHtml).not.toContain('Agent 客户端引导');
   });
 
   test('ConsoleHeader keeps top-right actions minimal (Inbox only by default, opt-in Glossary)', () => {
@@ -196,5 +204,50 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(html).toContain('Backlog');
     expect(html).toContain('新建');
+  });
+
+  test('Onboarding welcome animation, spotlight steps, sandbox Mission, and simplified CreateMissionWizard render cleanly in SSR', () => {
+    const noop = () => {};
+    const welcomeHtml = renderToStaticMarkup(
+      React.createElement(OnboardingWelcomeModal, {
+        onStartTour: noop,
+        onSkip: noop,
+      }),
+    );
+    expect(welcomeHtml).toContain('欢迎使用 Muho');
+    expect(welcomeHtml).toContain('开始交互引导');
+
+    for (let i = 0; i < ONBOARDING_STEPS.length; i++) {
+      const stepHtml = renderToStaticMarkup(
+        React.createElement(OnboardingSpotlightOverlay, {
+          stepIndex: i,
+          onStepChange: noop,
+          onFinish: noop,
+        }),
+      );
+      expect(stepHtml).toContain(ONBOARDING_STEPS[i]!.title);
+      expect(stepHtml).toContain('新手引导示例模式');
+    }
+
+    // Verify sandbox Mission covers full node tree, kanban, diff, and audit
+    expect(ONBOARDING_MISSION.nodes.length).toBeGreaterThanOrEqual(3);
+    expect(ONBOARDING_MISSION.nodes.some((n) => n.agent !== null)).toBe(true);
+    expect(ONBOARDING_MISSION.nodes.some((n) => n.agent === null)).toBe(true);
+    expect(ONBOARDING_MISSION.kanbanCards.length).toBeGreaterThanOrEqual(3);
+    expect(ONBOARDING_MISSION.auditEvents.length).toBeGreaterThanOrEqual(3);
+
+    // Verify CreateMissionWizard no longer contains the legacy "让 Agent 创建" mode
+    const wizardHtml = renderToStaticMarkup(
+      React.createElement(CreateMissionWizard, {
+        existingMissionIds: [],
+        onClose: noop,
+        onCreate: noop,
+        onOpenOperator: noop,
+      }),
+    );
+    expect(wizardHtml).toContain('Mission ID');
+    expect(wizardHtml).toContain('总控台');
+    expect(wizardHtml).not.toContain('让 Agent 创建');
+    expect(wizardHtml).not.toContain('客户端配置引导');
   });
 });

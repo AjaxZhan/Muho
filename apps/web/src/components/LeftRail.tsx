@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Layers,
-  BookOpen,
+  Compass,
   Search,
   Plus,
   PanelLeftClose,
@@ -24,12 +24,10 @@ import {
   Mission,
   MuhoNode,
   nodeDisplayName,
-  ThemeId,
 } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
-import { ThemePicker } from './ThemePicker';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
 
 interface LeftRailProps {
@@ -40,7 +38,6 @@ interface LeftRailProps {
   activePane: 'topology' | string;
   operatorCount?: number;
   machineStats?: { online: number; total: number };
-  theme: ThemeId;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectOverview: () => void;
@@ -60,9 +57,10 @@ interface LeftRailProps {
   onOpenSettings: () => void;
   hasSystemUpdate?: boolean;
   onOpenWizard: () => void;
-  onOpenAgentGuide: () => void;
+  onOpenOnboarding?: () => void;
+  forceExpandedMissionId?: string | null;
+  onboardingMissionId?: string | null;
   onOpenCommandPalette: () => void;
-  onChangeTheme: (theme: ThemeId) => void;
   desktopBridge?: DesktopBridgeInfo | null;
   serverDisplayName?: string | null;
   onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -132,7 +130,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activePane,
   operatorCount = 0,
   machineStats,
-  theme,
   collapsed,
   onToggleCollapse,
   onSelectOverview,
@@ -152,9 +149,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onOpenSettings,
   hasSystemUpdate = false,
   onOpenWizard,
-  onOpenAgentGuide,
+  onOpenOnboarding,
+  forceExpandedMissionId = null,
+  onboardingMissionId = null,
   onOpenCommandPalette,
-  onChangeTheme,
   desktopBridge = null,
   serverDisplayName = null,
   onNotify,
@@ -268,21 +266,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenAgentGuide}
-            title="Agent 客户端引导"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <BookOpen className="h-[18px] w-[18px]" />
-          </button>
-          <ThemePicker
-            theme={theme}
-            onChange={onChangeTheme}
-            align="left"
-            direction="up"
-            compact
-          />
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              title="新手引导"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Compass className="h-[18px] w-[18px]" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSettings}
@@ -355,6 +348,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       <div className="px-2.5 pb-2 space-y-0.5">
         <button
           type="button"
+          data-tour="operator-nav"
           onClick={onSelectOperator}
           title="在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)"
           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
@@ -411,21 +405,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             </span>
           )}
         </button>
-
-        <button
-          type="button"
-          onClick={onOpenAgentGuide}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] font-medium text-secondary hover:bg-elevated/60 hover:text-primary transition-colors cursor-pointer"
-        >
-          <BookOpen className="h-4 w-4 shrink-0" />
-          <span>Agent 接入引导</span>
-        </button>
       </div>
 
       <div className="mx-3 my-1.5 h-px bg-[var(--border-hairline)]" />
 
       {/* Missions & Node Tree */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-1.5">
+      <div data-tour="mission-list" className="flex-1 overflow-y-auto px-2.5 py-1.5">
         <div className="flex items-center justify-between px-2.5 pb-1.5">
           <span className="text-[12.5px] font-medium text-muted">Missions</span>
           <div className="flex items-center gap-0.5">
@@ -463,7 +448,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <div className="space-y-1">
             {missions.map((mission) => {
               const isSelected = activeView === 'console' && activeMissionId === mission.id;
-              const isExpanded = expandedSet.has(mission.id);
+              const isExpanded =
+                expandedSet.has(mission.id) || mission.id === forceExpandedMissionId;
+              const isOnboardingSample = mission.id === onboardingMissionId;
               const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
               const summary = summarizeMissionStatuses(mission);
               const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
@@ -515,6 +502,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         {missionInitials(mission.id)}
                       </span>
                       <span className="truncate text-[13.5px]">{mission.id}</span>
+                      {isOnboardingSample && (
+                        <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.2 text-[10px] font-medium text-accent">
+                          示例
+                        </span>
+                      )}
                     </span>
 
                     {/* Compact live status summary (always visible, especially helpful when collapsed) */}
@@ -629,7 +621,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   </div>
 
                   {isExpanded && (
-                    <div className="pl-2 pt-0.5 pb-1.5 space-y-0.5">
+                    <div
+                      data-tour={
+                        isOnboardingSample || (isSelected && !onboardingMissionId)
+                          ? 'mission-node-tree'
+                          : undefined
+                      }
+                      className="pl-2 pt-0.5 pb-1.5 space-y-0.5"
+                    >
                       {treeItems.length === 0 ? (
                         onAddNode ? (
                           <button
@@ -793,12 +792,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
             )}
           </button>
-          <ThemePicker
-            theme={theme}
-            onChange={onChangeTheme}
-            align="left"
-            direction="up"
-          />
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              title="新手引导"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Compass className="h-4 w-4" />
+            </button>
+          )}
         </div>
         <button
           type="button"

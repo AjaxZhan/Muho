@@ -7,7 +7,6 @@ import {
   Copy,
   KeyRound,
   Server,
-  BookOpen,
   Inbox,
   FileCode2,
 } from 'lucide-react';
@@ -26,7 +25,6 @@ interface StatusBarProps {
   onOpenReconcileModal: () => void;
   onOpenInbox: () => void;
   onOpenMissionTree: () => void;
-  onOpenAgentGuide: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -39,7 +37,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onOpenReconcileModal,
   onOpenInbox,
   onOpenMissionTree,
-  onOpenAgentGuide,
 }) => {
   const [connMenuOpen, setConnMenuOpen] = useState(false);
   const [bootstrapDraft, setBootstrapDraft] = useState('');
@@ -125,7 +122,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   <div className="rounded-lg border border-hairline bg-rail px-2.5 py-2 font-mono-code text-[11px] text-secondary space-y-0.5">
                     {daemonHealth?.daemon && (
                       <div>
-                        muho: <span className="text-primary">v{daemonHealth.daemon.version ?? '1.0.0'}</span>
+                        muho:{' '}
+                        <span className="text-primary">
+                          {daemonHealth.daemon.version ? `v${daemonHealth.daemon.version}` : 'unknown'}
+                        </span>
                         {' · '}pid <span className="text-primary">{daemonHealth.daemon.pid}</span>
                       </div>
                     )}
@@ -285,14 +285,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={onOpenAgentGuide}
-          className="inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer"
-        >
-          <BookOpen className="h-3 w-3" />
-          <span className="hidden sm:inline">Agent 引导</span>
-        </button>
       </div>
     </footer>
   );

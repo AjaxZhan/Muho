@@ -50,7 +50,15 @@ import { EditNodeModal, NodeUpdatePayload } from './components/EditNodeModal';
 import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { AgentGuideModal } from './components/AgentGuideModal';
+import {
+  hasCompletedOnboarding,
+  markOnboardingCompleted,
+  ONBOARDING_STEPS,
+  OnboardingPhase,
+  OnboardingSpotlightOverlay,
+  OnboardingWelcomeModal,
+} from './components/OnboardingTour';
+import { ONBOARDING_MISSION, ONBOARDING_MISSION_ID } from './data/onboardingMission';
 import { SettingsView, SettingsSectionId } from './components/SettingsView';
 import { EditMissionModal, EditMissionPayload } from './components/EditMissionModal';
 import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
@@ -147,8 +155,10 @@ export const App: React.FC<AppProps> = ({
 
   // Modals & Drawers
   const [showWizard, setShowWizard] = useState(false);
-  const [wizardMode, setWizardMode] = useState<'agent' | 'manual'>('agent');
-  const [showAgentGuide, setShowAgentGuide] = useState(false);
+  const [onboardingPhase, setOnboardingPhase] = useState<OnboardingPhase>('idle');
+  const [onboardingStepIndex, setOnboardingStepIndex] = useState(0);
+  const autoOnboardingCheckedRef = useRef(false);
+  const preTourRailCollapsedRef = useRef<boolean | null>(null);
   const [showMissionTree, setShowMissionTree] = useState(false);
   const [showInbox, setShowInbox] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
@@ -213,7 +223,6 @@ export const App: React.FC<AppProps> = ({
 
   const closeAllOverlays = useCallback(() => {
     setShowWizard(false);
-    setShowAgentGuide(false);
     setShowMissionTree(false);
     setShowInbox(false);
     setShowReconcileModal(false);
@@ -226,6 +235,51 @@ export const App: React.FC<AppProps> = ({
     setRestoreTargetArchive(null);
     setMirrorNodeId(null);
   }, []);
+
+  const handleOpenOnboardingWelcome = useCallback(() => {
+    closeAllOverlays();
+    setOnboardingStepIndex(0);
+    setOnboardingPhase('welcome');
+  }, [closeAllOverlays]);
+
+  const handleStartOnboardingTour = useCallback(() => {
+    closeAllOverlays();
+    setOperatorDrawerOpen(false);
+    setGlossaryDrawerOpen(false);
+    if (preTourRailCollapsedRef.current === null) {
+      preTourRailCollapsedRef.current = railCollapsed;
+    }
+    setRailCollapsed(false);
+    setOnboardingStepIndex(0);
+    setOnboardingPhase('tour');
+  }, [closeAllOverlays, railCollapsed]);
+
+  const handleSkipOrFinishOnboarding = useCallback(
+    (options?: { openOperator?: boolean }) => {
+      markOnboardingCompleted();
+      setOnboardingPhase('idle');
+      setOnboardingStepIndex(0);
+      if (preTourRailCollapsedRef.current !== null) {
+        setRailCollapsed(preTourRailCollapsedRef.current);
+        preTourRailCollapsedRef.current = null;
+      }
+      if (options?.openOperator) {
+        setOperatorDrawerOpen(false);
+        setActiveView('operator');
+      }
+    },
+    [],
+  );
+
+  // Auto-show animated Welcome Card once for brand-new users (0 Missions connected to live Server)
+  useEffect(() => {
+    if (autoOnboardingCheckedRef.current) return;
+    if (initialConnecting || !daemonConnected) return;
+    autoOnboardingCheckedRef.current = true;
+    if (missions.length === 0 && !hasCompletedOnboarding()) {
+      setOnboardingPhase('welcome');
+    }
+  }, [initialConnecting, daemonConnected, missions.length]);
 
   const pushToast = useCallback((toast: Omit<ToastNotice, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -952,12 +1006,12 @@ export const App: React.FC<AppProps> = ({
       ) {
         e.preventDefault();
         closeAllOverlays();
-        setWizardMode('agent');
         setShowWizard(true);
         return;
       }
 
       if (e.key === 'Escape') {
+        if (onboardingPhase !== 'idle') return;
         closeAllOverlays();
         return;
       }
@@ -970,8 +1024,8 @@ export const App: React.FC<AppProps> = ({
         tag === 'SELECT' ||
         (e.target as HTMLElement | null)?.isContentEditable;
       const anyModalOpen =
+        onboardingPhase !== 'idle' ||
         showWizard ||
-        showAgentGuide ||
         showMissionTree ||
         showInbox ||
         showReconcileModal ||
@@ -981,11 +1035,6 @@ export const App: React.FC<AppProps> = ({
 
       if (isTyping || anyModalOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-      if (e.key.toLowerCase() === 'g') {
-        setShowAgentGuide(true);
-        return;
-      }
 
       if (activeView !== 'console') return;
 
@@ -1005,7 +1054,7 @@ export const App: React.FC<AppProps> = ({
     glossaryDefaults.enabled,
     closeAllOverlays,
     showWizard,
-    showAgentGuide,
+    onboardingPhase,
     showMissionTree,
     showInbox,
     showReconcileModal,
@@ -3908,6 +3957,22 @@ export const App: React.FC<AppProps> = ({
           : !activeMission
             ? 'overview'
             : activeView;
+
+  const isTourActive = onboardingPhase === 'tour';
+  const currentTourStep = isTourActive
+    ? (ONBOARDING_STEPS[Math.max(0, Math.min(onboardingStepIndex, ONBOARDING_STEPS.length - 1))] ??
+        ONBOARDING_STEPS[0]!)
+    : null;
+  const displayMissions = isTourActive
+    ? [ONBOARDING_MISSION, ...missions.filter((m) => m.id !== ONBOARDING_MISSION_ID)]
+    : missions;
+  const displayActiveMission = isTourActive ? ONBOARDING_MISSION : activeMission;
+  const displayEffectiveView = isTourActive ? 'console' : effectiveView;
+  const displayActiveTab = isTourActive && currentTourStep ? currentTourStep.tab : activeTab;
+  const displayActivePane = isTourActive ? 'topology' : activePane;
+  const displaySelectedNodeId = isTourActive ? 'lead' : selectedNodeId;
+  const displayDiffNodeId = isTourActive ? 'worker-api' : diffNodeId;
+  const displayLiveMode = isTourActive ? false : daemonConnected;
   const editMissionTarget = editMissionId
     ? missions.find((m) => m.id === editMissionId) ?? null
     : null;
@@ -3951,11 +4016,11 @@ export const App: React.FC<AppProps> = ({
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Clean Single Spacious Sidebar */}
         <LeftRail
-          missions={missions}
-          activeView={effectiveView}
-          activeTab={activeTab}
-          activeMissionId={activeMission?.id ?? ''}
-          activePane={activePane}
+          missions={displayMissions}
+          activeView={displayEffectiveView}
+          activeTab={displayActiveTab}
+          activeMissionId={displayActiveMission?.id ?? ''}
+          activePane={displayActivePane}
           operatorCount={operators.length}
           machineStats={
             machineStats ??
@@ -3971,7 +4036,6 @@ export const App: React.FC<AppProps> = ({
                 }
               : undefined)
           }
-          theme={theme}
           collapsed={railCollapsed}
           onToggleCollapse={() => setRailCollapsed((v) => !v)}
           onSelectOverview={() => {
@@ -4002,15 +4066,12 @@ export const App: React.FC<AppProps> = ({
           hasSystemUpdate={hasSystemUpdate}
           onOpenWizard={() => {
             closeAllOverlays();
-            setWizardMode('agent');
             setShowWizard(true);
           }}
-          onOpenAgentGuide={() => {
-            closeAllOverlays();
-            setShowAgentGuide(true);
-          }}
+          onOpenOnboarding={handleOpenOnboardingWelcome}
+          forceExpandedMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
+          onboardingMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
           onOpenCommandPalette={() => setShowCommandPalette(true)}
-          onChangeTheme={setTheme}
           desktopBridge={desktopBridge}
           serverDisplayName={daemonHealth?.serverIdentity?.display_name ?? null}
           onNotify={(title, description, tone) =>
@@ -4025,12 +4086,12 @@ export const App: React.FC<AppProps> = ({
         {/* Main Content Area (hidden while Global Operator is in full-page mode) */}
         <main
           className={
-            effectiveView === 'operator'
+            displayEffectiveView === 'operator'
               ? 'hidden'
               : 'flex flex-1 min-w-0 flex-col overflow-hidden'
           }
         >
-          {effectiveView === 'settings' ? (
+          {displayEffectiveView === 'settings' ? (
             <SettingsView
               daemonConnected={daemonConnected}
               theme={theme}
@@ -4056,7 +4117,7 @@ export const App: React.FC<AppProps> = ({
                 pushToast({ title, description, tone })
               }
             />
-          ) : effectiveView === 'machines' ? (
+          ) : displayEffectiveView === 'machines' ? (
             <MachinesView
               daemonConnected={daemonConnected}
               initialTab={machinesTab}
@@ -4077,27 +4138,24 @@ export const App: React.FC<AppProps> = ({
                 pushToast({ title, description, tone })
               }
             />
-          ) : effectiveView === 'overview' || !activeMission ? (
+          ) : displayEffectiveView === 'overview' || !displayActiveMission ? (
             <MissionOverview
               missions={missions}
               onSelectMission={handleSelectMission}
               onEditMission={(mid) => setEditMissionId(mid)}
               onDeleteMission={(mid) => setDeleteMissionId(mid)}
-              onOpenWizard={(mode = 'agent') => {
-                setWizardMode(mode);
-                setShowWizard(true);
-              }}
-              onOpenAgentGuide={() => setShowAgentGuide(true)}
+              onOpenWizard={() => setShowWizard(true)}
+              onOpenOnboarding={handleOpenOnboardingWelcome}
               onOpenOperator={handleOpenOperatorFull}
             />
           ) : (
             <>
               <ConsoleHeader
-                mission={activeMission}
-                activeTab={activeTab}
-                liveMode={daemonConnected}
+                mission={displayActiveMission}
+                activeTab={displayActiveTab}
+                liveMode={displayLiveMode}
                 onOpenInbox={() => setShowInbox(true)}
-                onEditMission={() => setEditMissionId(activeMission.id)}
+                onEditMission={() => setEditMissionId(displayActiveMission.id)}
                 glossaryDrawerOpen={glossaryDrawerOpen}
                 glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
                 glossaryExplaining={glossaryExplaining}
@@ -4119,15 +4177,18 @@ export const App: React.FC<AppProps> = ({
               />
 
             {/* Active Console Tab */}
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              {activeTab === 'topology' && (
+            <div
+              data-tour="console-main-content"
+              className="flex-1 min-h-0 overflow-hidden flex flex-col"
+            >
+              {displayActiveTab === 'topology' && (
                 <TopologyConsoleTab
-                  mission={activeMission}
+                  mission={displayActiveMission}
                   theme={theme}
-                  liveMode={daemonConnected}
-                  activePane={activePane}
-                  openNodeTabs={openNodeTabs}
-                  selectedNodeId={selectedNodeId}
+                  liveMode={displayLiveMode}
+                  activePane={displayActivePane}
+                  openNodeTabs={isTourActive ? [] : openNodeTabs}
+                  selectedNodeId={displaySelectedNodeId}
                   onActivateTopology={handleActivateTopology}
                   onOpenNodeTab={handleOpenNodeTab}
                   onCloseNodeTab={handleCloseNodeTab}
@@ -4150,29 +4211,30 @@ export const App: React.FC<AppProps> = ({
                   glossaryTrigger={glossaryDefaults.trigger_modifier}
                   glossaryContextLines={glossaryDefaults.context_lines}
                   onCaptureGlossaryTerm={(capture) => void handleCaptureGlossaryTerm(capture)}
+                  forceLogPanelOpen={Boolean(currentTourStep?.requireLogPanel)}
                 />
               )}
 
-              {activeTab === 'kanban' && (
+              {displayActiveTab === 'kanban' && (
                 <KanbanTab
-                  mission={activeMission}
+                  mission={displayActiveMission}
                   onUpdateCard={handleUpdateCard}
                   onCreateCard={handleCreateCard}
                   onDeleteCard={handleDeleteCard}
                   onAddField={handleAddField}
                   onJumpToNode={handleJumpToNode}
-                  onEditMission={() => setEditMissionId(activeMission.id)}
-                  onTickScheduler={() => void handleTickScheduler(activeMission.id)}
+                  onEditMission={() => setEditMissionId(displayActiveMission.id)}
+                  onTickScheduler={() => void handleTickScheduler(displayActiveMission.id)}
                 />
               )}
 
-              {activeTab === 'diff' && (
+              {displayActiveTab === 'diff' && (
                 <DiffReviewTab
-                  mission={activeMission}
-                  selectedNodeId={diffNodeId}
+                  mission={displayActiveMission}
+                  selectedNodeId={displayDiffNodeId}
                   comments={diffComments}
-                  liveMode={daemonConnected}
-                  loading={diffLoading}
+                  liveMode={displayLiveMode}
+                  loading={isTourActive ? false : diffLoading}
                   onRefreshDiff={() => setDiffRefreshTick((v) => v + 1)}
                   onSelectNode={setDiffNodeId}
                   onAddDiffComment={handleAddDiffComment}
@@ -4180,9 +4242,9 @@ export const App: React.FC<AppProps> = ({
                 />
               )}
 
-              {activeTab === 'audit' && (
+              {displayActiveTab === 'audit' && (
                 <AuditTab
-                  mission={activeMission}
+                  mission={displayActiveMission}
                   onJumpToNode={handleJumpToNode}
                 />
               )}
@@ -4192,7 +4254,7 @@ export const App: React.FC<AppProps> = ({
         </main>
 
         {/* Resize Handle when Global Operator is docked as right-side split drawer */}
-        {effectiveView !== 'operator' && operatorDrawerOpen && (
+        {!isTourActive && displayEffectiveView !== 'operator' && operatorDrawerOpen && (
           <div
             onMouseDown={startOperatorDrawerResize}
             title="拖拽调整总控台宽度"
@@ -4201,24 +4263,24 @@ export const App: React.FC<AppProps> = ({
         )}
 
         {/* Persistent Global Operator Workbench (0ms switch between Full <-> Split Drawer <-> Hidden) */}
-        {(effectiveView === 'operator' || operatorDrawerOpen || operators.length > 0) && (
+        {(displayEffectiveView === 'operator' || (!isTourActive && operatorDrawerOpen) || operators.length > 0) && (
           <section
             style={
-              effectiveView !== 'operator' && operatorDrawerOpen
+              !isTourActive && displayEffectiveView !== 'operator' && operatorDrawerOpen
                 ? { width: operatorDrawerWidth }
                 : undefined
             }
             className={
-              effectiveView === 'operator'
+              displayEffectiveView === 'operator'
                 ? 'flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden'
-                : operatorDrawerOpen
+                : !isTourActive && operatorDrawerOpen
                   ? 'flex shrink-0 max-w-[46vw] min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
                   : 'hidden'
             }
           >
             <OperatorWorkbench
-              mode={effectiveView === 'operator' ? 'full' : 'drawer'}
-              visible={effectiveView === 'operator' || operatorDrawerOpen}
+              mode={displayEffectiveView === 'operator' ? 'full' : 'drawer'}
+              visible={!isTourActive && (displayEffectiveView === 'operator' || operatorDrawerOpen)}
               liveMode={daemonConnected}
               theme={theme}
               muhoHome={operatorMuhoHome}
@@ -4249,7 +4311,7 @@ export const App: React.FC<AppProps> = ({
         )}
 
         {/* Resize Handle & Right-side Non-blocking Split Drawer for Muho Glossary */}
-        {glossaryDefaults.enabled && glossaryDrawerOpen && (
+        {!isTourActive && glossaryDefaults.enabled && glossaryDrawerOpen && (
           <>
             <div
               onMouseDown={startGlossaryDrawerResize}
@@ -4284,7 +4346,7 @@ export const App: React.FC<AppProps> = ({
 
       {/* Orca-style 26px Desktop Status Bar */}
       <StatusBar
-        mission={activeMission}
+        mission={displayActiveMission}
         liveMode={daemonConnected}
         daemonHealth={daemonHealth}
         restartingDaemon={restartingDaemon}
@@ -4293,7 +4355,6 @@ export const App: React.FC<AppProps> = ({
         onOpenReconcileModal={() => setShowReconcileModal(true)}
         onOpenInbox={() => setShowInbox(true)}
         onOpenMissionTree={() => setShowMissionTree(true)}
-        onOpenAgentGuide={() => setShowAgentGuide(true)}
       />
 
       {/* Modals & Drawers */}
@@ -4339,30 +4400,24 @@ export const App: React.FC<AppProps> = ({
       {showWizard && (
         <CreateMissionWizard
           existingMissionIds={missions.map((m) => m.id)}
-          liveMode={daemonConnected}
-          defaultMode={wizardMode}
-          availableMachines={daemonHealth?.machines ?? []}
           onClose={() => setShowWizard(false)}
           onCreate={handleCreateMission}
-          onOpenDetectedMission={(id) => {
-            void (async () => {
-              await connectToDaemon(true);
-              setActiveMissionId(id);
-              setActiveView('console');
-              setActiveTab('topology');
-              setActivePane('topology');
-            })();
-          }}
-          onOpenAgentGuide={() => setShowAgentGuide(true)}
+          onOpenOperator={handleOpenOperatorFull}
         />
       )}
 
-      {showAgentGuide && (
-        <AgentGuideModal
-          availableMachines={daemonHealth?.machines ?? []}
-          liveMode={daemonConnected}
-          onRefreshMissions={() => void connectToDaemon(false)}
-          onClose={() => setShowAgentGuide(false)}
+      {onboardingPhase === 'welcome' && (
+        <OnboardingWelcomeModal
+          onStartTour={handleStartOnboardingTour}
+          onSkip={() => handleSkipOrFinishOnboarding()}
+        />
+      )}
+
+      {onboardingPhase === 'tour' && (
+        <OnboardingSpotlightOverlay
+          stepIndex={onboardingStepIndex}
+          onStepChange={setOnboardingStepIndex}
+          onFinish={handleSkipOrFinishOnboarding}
         />
       )}
 
@@ -4431,6 +4486,7 @@ export const App: React.FC<AppProps> = ({
             setShowReconcileModal(true);
           }}
           onOpenWizard={() => setShowWizard(true)}
+          onOpenOnboarding={handleOpenOnboardingWelcome}
           onChangeTheme={setTheme}
         />
       )}

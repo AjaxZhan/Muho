@@ -14,6 +14,7 @@ import {
   RefreshCw,
   CornerDownLeft,
   Check,
+  Compass,
 } from 'lucide-react';
 import { ConsoleTab, Mission, ThemeId } from '../types/muho';
 import { THEMES } from './ThemePicker';
@@ -41,6 +42,7 @@ interface CommandPaletteModalProps {
   onOpenSpawn: () => void;
   onOpenReconcile: () => void;
   onOpenWizard: () => void;
+  onOpenOnboarding?: () => void;
   onChangeTheme: (theme: ThemeId) => void;
 }
 
@@ -57,6 +59,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenSpawn,
   onOpenReconcile,
   onOpenWizard,
+  onOpenOnboarding,
   onChangeTheme,
 }) => {
   const [query, setQuery] = useState('');
@@ -144,7 +147,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         keywords: 'new mission create wizard 新建 向导',
         icon: <Plus className="h-3.5 w-3.5 text-emerald-500" />,
         run: onOpenWizard,
-      }
+      },
+      ...(onOpenOnboarding
+        ? [
+            {
+              id: 'open-onboarding',
+              group: '操作',
+              title: '新手引导（交互导览）',
+              keywords: 'onboarding tour guide 新手 引导 导览 教程',
+              icon: <Compass className="h-3.5 w-3.5 text-accent" />,
+              run: onOpenOnboarding,
+            },
+          ]
+        : []),
     );
 
     for (const n of activeMission.nodes) {

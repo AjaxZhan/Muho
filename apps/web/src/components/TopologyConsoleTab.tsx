@@ -347,6 +347,7 @@ export interface TopologyConsoleTabProps {
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+  forceLogPanelOpen?: boolean;
 }
 
 const TopologyCanvasInner: React.FC<{
@@ -654,9 +655,16 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
   onCaptureGlossaryTerm,
+  forceLogPanelOpen = false,
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
+
+  useEffect(() => {
+    if (forceLogPanelOpen) {
+      setLogPanelOpen(true);
+    }
+  }, [forceLogPanelOpen]);
   const [containerWidth, setContainerWidth] = useState(0);
   const [tabMenu, setTabMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -976,18 +984,20 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
         {!activeNode && (
-          <ReactFlowProvider>
-            <TopologyCanvasInner
-              mission={mission}
-              selectedNodeId={selectedNodeId}
-              openNodeTabSet={openNodeTabSet}
-              onOpenNodeTab={onOpenNodeTab}
-              onOpenSpawnModal={onOpenSpawnModal}
-              onOpenOperatorDrawer={onOpenOperatorDrawer}
-              onEditNode={onEditNode}
-              onDeleteNode={onDeleteNode}
-            />
-          </ReactFlowProvider>
+          <div data-tour="topology-canvas" className="flex flex-1 min-h-0 flex-col">
+            <ReactFlowProvider>
+              <TopologyCanvasInner
+                mission={mission}
+                selectedNodeId={selectedNodeId}
+                openNodeTabSet={openNodeTabSet}
+                onOpenNodeTab={onOpenNodeTab}
+                onOpenSpawnModal={onOpenSpawnModal}
+                onOpenOperatorDrawer={onOpenOperatorDrawer}
+                onEditNode={onEditNode}
+                onDeleteNode={onDeleteNode}
+              />
+            </ReactFlowProvider>
+          </div>
         )}
 
         {/* Persistent mounted terminal tabs: switching tabs never drops WebSocket or replays history */}
@@ -1048,6 +1058,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           />
 
           <div
+            data-tour="activity-feed"
             style={{ width: effectiveRightWidth }}
             className="shrink-0 bg-surface flex flex-col min-h-0"
           >

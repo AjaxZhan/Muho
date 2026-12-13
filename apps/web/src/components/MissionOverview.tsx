@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  BookOpen,
+  Compass,
   Cpu,
   Inbox,
   Kanban,
@@ -24,8 +24,8 @@ interface MissionOverviewProps {
   onSelectMission: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
-  onOpenWizard: (mode?: 'agent' | 'manual') => void;
-  onOpenAgentGuide: () => void;
+  onOpenWizard: () => void;
+  onOpenOnboarding?: () => void;
   onOpenOperator?: () => void;
 }
 
@@ -57,7 +57,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   onEditMission,
   onDeleteMission,
   onOpenWizard,
-  onOpenAgentGuide,
+  onOpenOnboarding,
   onOpenOperator,
 }) => {
   const [query, setQuery] = useState('');
@@ -99,7 +99,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onOpenWizard('manual')}
+              onClick={onOpenWizard}
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-strong bg-surface px-5 text-[14px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
             >
               <Plus className="h-4 w-4" />
@@ -107,7 +107,18 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             </button>
           </div>
 
-          <div className="mt-10 w-full max-w-[300px] space-y-3 text-[13.5px]">
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Compass className="h-3.5 w-3.5 text-accent" />
+              <span>1 分钟新手引导</span>
+            </button>
+          )}
+
+          <div className="mt-8 w-full max-w-[300px] space-y-3 text-[13.5px]">
             <div className="flex items-center justify-between text-muted">
               <span>打开总控台抽屉</span>
               <span className="inline-flex items-center gap-1.5">
@@ -128,16 +139,6 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                 <kbd className="kbd-cap">⌘</kbd>
                 <kbd className="kbd-cap">K</kbd>
               </span>
-            </div>
-            <div className="flex items-center justify-between text-muted">
-              <span>Agent 客户端引导</span>
-              <button
-                type="button"
-                onClick={onOpenAgentGuide}
-                className="inline-flex items-center gap-1 text-secondary hover:text-primary cursor-pointer"
-              >
-                <kbd className="kbd-cap">G</kbd>
-              </button>
             </div>
           </div>
         </div>
@@ -196,17 +197,19 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
               <span>总控台</span>
             </button>
           )}
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Compass className="h-4 w-4" />
+              <span>新手引导</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenAgentGuide}
-            className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <BookOpen className="h-4 w-4" />
-            <span>Agent 引导</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenWizard('manual')}
+            onClick={onOpenWizard}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
           >
             <Plus className="h-4 w-4" />
