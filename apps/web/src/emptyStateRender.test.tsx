@@ -280,4 +280,42 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(wizardHtml).not.toContain('让 Agent 创建');
     expect(wizardHtml).not.toContain('客户端配置引导');
   });
+
+  test('LeftRail prioritizes node titles by hiding local host label, keeping remote host tags, and supporting custom width', () => {
+    const noop = () => {};
+    const remoteNode: MuhoNode = {
+      ...makeMinimalNode('gpu-trainer', 'lead'),
+      hc: { machine: 'gpu-01', space: 's', tag: 't', paneId: null },
+    };
+    const mission = makeEmptyMission('m-rail-width', [
+      makeMinimalNode('developer-1', null),
+      remoteNode,
+    ]);
+    const html = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [mission],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'm-rail-width',
+        activePane: 'topology',
+        width: 340,
+        collapsed: false,
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onOpenSettings: noop,
+        onOpenWizard: noop,
+        onOpenOnboarding: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(html).toContain('width:340px');
+    expect(html).toContain('developer-1');
+    expect(html).toContain('gpu-trainer');
+    expect(html).toContain('gpu-01');
+    expect(html).not.toContain('>local<');
+  });
 });

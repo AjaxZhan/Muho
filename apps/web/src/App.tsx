@@ -98,6 +98,28 @@ const VALID_THEMES: ReadonlySet<ThemeId> = new Set([
   'nordic',
 ]);
 
+const LEFT_RAIL_WIDTH_STORAGE_KEY = 'muho_left_rail_width_v1';
+const LEFT_RAIL_DEFAULT_WIDTH = 264;
+const LEFT_RAIL_MIN_WIDTH = 220;
+const LEFT_RAIL_MAX_WIDTH = 420;
+
+function readSavedRailWidth(): number {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(LEFT_RAIL_WIDTH_STORAGE_KEY);
+      if (raw) {
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed)) {
+          return Math.min(LEFT_RAIL_MAX_WIDTH, Math.max(LEFT_RAIL_MIN_WIDTH, parsed));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return LEFT_RAIL_DEFAULT_WIDTH;
+}
+
 function readSavedTheme(): ThemeId {
   try {
     if (typeof window !== 'undefined') {
@@ -133,6 +155,10 @@ export const App: React.FC<AppProps> = ({
   const [diffNodeId, setDiffNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
+  const railDraggingRef = useRef(false);
+  const railWidthRef = useRef(railWidth);
+  railWidthRef.current = railWidth;
 
   // Global Operator Console & Split Drawer (above all Missions)
   const [operators, setOperators] = useState<OperatorSession[]>([]);
@@ -3393,7 +3419,14 @@ export const App: React.FC<AppProps> = ({
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (operatorDrawerDraggingRef.current) {
+      if (railDraggingRef.current) {
+        const maxRail = Math.min(
+          LEFT_RAIL_MAX_WIDTH,
+          Math.max(LEFT_RAIL_MIN_WIDTH, Math.floor(window.innerWidth * 0.42)),
+        );
+        const next = Math.min(maxRail, Math.max(LEFT_RAIL_MIN_WIDTH, Math.round(e.clientX)));
+        setRailWidth(next);
+      } else if (operatorDrawerDraggingRef.current) {
         const maxDrawer = Math.min(860, Math.max(360, Math.floor(window.innerWidth * 0.52)));
         const next = Math.min(maxDrawer, Math.max(320, window.innerWidth - e.clientX));
         setOperatorDrawerWidth(next);
@@ -3404,6 +3437,19 @@ export const App: React.FC<AppProps> = ({
       }
     };
     const onUp = () => {
+      if (railDraggingRef.current) {
+        railDraggingRef.current = false;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try {
+          window.localStorage.setItem(
+            LEFT_RAIL_WIDTH_STORAGE_KEY,
+            String(railWidthRef.current),
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
       if (operatorDrawerDraggingRef.current) {
         operatorDrawerDraggingRef.current = false;
         document.body.style.cursor = '';
@@ -3422,6 +3468,24 @@ export const App: React.FC<AppProps> = ({
       window.removeEventListener('mouseup', onUp);
     };
   }, []);
+
+  const startRailResize = () => {
+    railDraggingRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const resetRailWidth = () => {
+    setRailWidth(LEFT_RAIL_DEFAULT_WIDTH);
+    try {
+      window.localStorage.setItem(
+        LEFT_RAIL_WIDTH_STORAGE_KEY,
+        String(LEFT_RAIL_DEFAULT_WIDTH),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const startOperatorDrawerResize = () => {
     operatorDrawerDraggingRef.current = true;
@@ -4212,6 +4276,7 @@ export const App: React.FC<AppProps> = ({
                 }
               : undefined)
           }
+          width={railWidth}
           collapsed={railCollapsed}
           onToggleCollapse={() => setRailCollapsed((v) => !v)}
           onSelectOverview={() => {
@@ -4258,6 +4323,16 @@ export const App: React.FC<AppProps> = ({
             })
           }
         />
+
+        {/* Drag-to-resize handle for Left Sidebar */}
+        {!railCollapsed && (
+          <div
+            onMouseDown={startRailResize}
+            onDoubleClick={resetRailWidth}
+            title="拖拽调整侧边栏宽度（双击恢复默认）"
+            className="w-1 -ml-0.5 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/35 transition-colors z-10"
+          />
+        )}
 
         {/* Main Content Area (hidden while Global Operator is in full-page mode) */}
         <main
