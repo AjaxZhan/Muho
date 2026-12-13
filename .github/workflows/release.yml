@@ -116,12 +116,27 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: desktop-${{ matrix.target }}
+          save-if: "true"
+
+      - name: Cache Tauri bundler tools (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri
+          key: tauri-tools-${{ runner.os }}-${{ matrix.target }}-v1
+
       - name: Install Linux Tauri system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            lld \
             pkg-config \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
@@ -168,6 +183,7 @@ jobs:
           if [ "$(uname -s)" = "Darwin" ]; then
             bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app
           else
+            export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
             bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
           fi
 

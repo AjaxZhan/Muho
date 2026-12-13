@@ -7,7 +7,7 @@ edition = "2021"
 
 [lib]
 name = "muho_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,3 +37,7 @@ rand = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString"] }
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
