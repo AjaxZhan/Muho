@@ -8,6 +8,107 @@
   </head>
   <body class="antialiased selection:bg-sky-500/30 selection:text-sky-950 dark:selection:text-sky-200">
     <div id="root"></div>
+    <script>
+      (function () {
+        var errors = (window.__MUHO_BOOT_ERRORS__ = []);
+        function invokeTauri(cmd, args) {
+          try {
+            var fn = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+            if (typeof fn === 'function') return fn(cmd, args || {});
+          } catch (_) {}
+          return null;
+        }
+        function report(kind, message, stack) {
+          var line = '[' + new Date().toISOString() + '] [' + kind + '] ' + message + (stack ? '\n' + stack : '');
+          if (errors.length < 30) errors.push(line);
+          var p = invokeTauri('report_frontend_error', {
+            message: '[' + kind + '] ' + message,
+            stack: stack || null,
+            url: location.href,
+          });
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        }
+        function escapeHtml(s) {
+          return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+        function renderFallback(title, detail) {
+          if (window.__MUHO_APP_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.getAttribute('data-muho-fallback') === '1') return;
+          root.setAttribute('data-muho-fallback', '1');
+          var logText =
+            'Muho Frontend Boot Diagnostic\n' +
+            'URL: ' + location.href + '\n' +
+            'UA: ' + navigator.userAgent + '\n' +
+            'Time: ' + new Date().toISOString() + '\n' +
+            'Summary: ' + title + ' — ' + detail + '\n\n' +
+            (errors.length ? errors.join('\n\n') : '(no captured JS errors)');
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0f1115;color:#f4f4f6;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,sans-serif">' +
+            '<div style="max-width:560px;width:100%;background:#181b22;border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:22px 24px;box-shadow:0 16px 40px rgba(0,0,0,0.35)">' +
+            '<div style="font-size:16px;font-weight:600;color:#fb7185;margin-bottom:8px">' + escapeHtml(title) + '</div>' +
+            '<div style="font-size:13px;line-height:1.55;color:#d4d4d8;margin-bottom:14px">' + escapeHtml(detail) + '</div>' +
+            '<pre id="muho-boot-log" style="margin:0 0 16px;padding:12px;border-radius:8px;background:rgba(0,0,0,0.38);border:1px solid rgba(255,255,255,0.08);font-size:11.5px;line-height:1.45;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text;color:#e4e4e7">' + escapeHtml(logText) + '</pre>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+            '<button id="muho-boot-copy" style="padding:8px 14px;border-radius:8px;border:none;background:#f4f4f6;color:#111215;font-size:13px;font-weight:500;cursor:pointer">复制诊断日志</button>' +
+            '<button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:#262a36;color:#fff;font-size:13px;cursor:pointer">重新加载</button>' +
+            '</div></div></div>';
+          var copyBtn = document.getElementById('muho-boot-copy');
+          if (copyBtn) {
+            copyBtn.onclick = function () {
+              var fullPromise = invokeTauri('copy_desktop_diagnostics', { extra: logText });
+              if (fullPromise && typeof fullPromise.then === 'function') {
+                fullPromise.then(
+                  function () { copyBtn.textContent = '已复制完整诊断日志'; },
+                  function () {
+                    var clip = invokeTauri('write_local_clipboard', { text: logText });
+                    if (clip && typeof clip.then === 'function') {
+                      clip.then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+                    } else if (navigator.clipboard) {
+                      navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+                    }
+                  }
+                );
+              } else if (navigator.clipboard) {
+                navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+              }
+            };
+          }
+        }
+        window.addEventListener(
+          'error',
+          function (ev) {
+            if (ev && ev.target && ev.target !== window && (ev.target.tagName === 'SCRIPT' || ev.target.tagName === 'LINK')) {
+              var src = ev.target.src || ev.target.href || '(unknown asset)';
+              report('asset_error', 'Failed to load ' + ev.target.tagName + ': ' + src, '');
+              renderFallback('前端资源加载失败', '无法加载界面资源 ' + src + '，请复制诊断日志反馈排查。');
+              return;
+            }
+            var msg = (ev && ev.message) || 'Unknown script error';
+            var stack = (ev && ev.error && ev.error.stack) || (ev && ev.filename ? ev.filename + ':' + ev.lineno + ':' + ev.colno : '');
+            report('window_error', msg, stack);
+            if (!window.__MUHO_APP_MOUNTED__) {
+              renderFallback('界面初始化异常', msg);
+            }
+          },
+          true
+        );
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason;
+          var msg = reason instanceof Error ? reason.message : String(reason || 'Unhandled promise rejection');
+          var stack = reason instanceof Error ? reason.stack : '';
+          report('unhandled_rejection', msg, stack);
+        });
+        window.setTimeout(function () {
+          if (!window.__MUHO_APP_MOUNTED__) {
+            var root = document.getElementById('root');
+            if (!root || !root.hasChildNodes()) {
+              renderFallback('界面启动超时', 'Muho 前端在 8 秒内未完成挂载，可能是脚本或本机代理异常。请点击下方按钮复制诊断日志。');
+            }
+          }
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

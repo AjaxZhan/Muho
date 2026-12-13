@@ -1,3 +1,4 @@
+mod diag_log;
 mod local_ops;
 mod notifications;
 mod proxy;
@@ -798,6 +799,13 @@ fn ensure_local_daemon_running(
         // Reuse already-running local daemon if healthy
         if let Some(existing) = read_daemon_json() {
             if check_daemon_alive(&existing) {
+                diag_log::log_line(
+                    "daemon",
+                    &format!(
+                        "Reusing live local daemon pid={} port={}",
+                        existing.pid, existing.port
+                    ),
+                );
                 return Ok(existing);
             }
         }
@@ -833,6 +841,10 @@ fn ensure_local_daemon_running(
         }
     };
     let spawned_pid = child.id();
+    diag_log::log_line(
+        "daemon",
+        &format!("Spawned local muho-daemon pid={spawned_pid} port={DEFAULT_DAEMON_PORT}"),
+    );
     if let Ok(mut guard) = managed.child.lock() {
         *guard = Some(child);
     }
@@ -1545,6 +1557,12 @@ fn connect_window_to_server_blocking(
                             format!("Muho · {server_name}")
                         };
                         let _ = win.set_title(&title);
+                        diag_log::log_line(
+                            "window",
+                            &format!(
+                                "Navigating window={window_label} server={server_id} proxy_port={proxy_port}"
+                            ),
+                        );
                         if let Ok(url) = boot_url.parse() {
                             let _ = win.navigate(url);
                         }
@@ -1570,6 +1588,13 @@ fn connect_window_to_server_blocking(
             }
         }
         Err(err_payload) => {
+            diag_log::log_line(
+                "window",
+                &format!(
+                    "Connect failed window={window_label} server={server_id} kind={} title={} msg={}",
+                    err_payload.kind, err_payload.title, err_payload.message
+                ),
+            );
             if let Some(state) = handle.try_state::<ManagedDaemon>() {
                 if let Ok(mut err_guard) = state.last_errors.lock() {
                     err_guard.insert(window_label.to_string(), err_payload.clone());
@@ -2016,6 +2041,127 @@ fn open_local_path(
     local_ops::open_local_path(&target, fallback_target.as_deref(), cwd.as_deref())
 }
 
+fn build_diagnostic_report(app: &tauri::AppHandle, extra: Option<&str>) -> String {
+    let muho_home = muho_home_dir();
+    let cfg = load_servers_config(&muho_home);
+    let hc = probe_hc_core();
+    let daemon_summary = match read_daemon_json() {
+        Some(info) => format!(
+            "pid={} host={} port={} alive={}",
+            info.pid,
+            info.host,
+            info.port,
+            check_daemon_alive(&info)
+        ),
+        None => "(no daemon.json)".to_string(),
+    };
+    let windows_summary = app
+        .try_state::<DesktopServerHub>()
+        .and_then(|hub| {
+            hub.windows.lock().ok().map(|guard| {
+                if guard.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    guard
+                        .iter()
+                        .map(|(lbl, b)| {
+                            format!(
+                                "{lbl}: server={} mode={} proxy_port={}",
+                                b.server_id, b.server_mode, b.proxy_port
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                }
+            })
+        })
+        .unwrap_or_else(|| "(hub unavailable)".to_string());
+    let stderr_tail = app
+        .try_state::<ManagedDaemon>()
+        .and_then(|m| m.read_stderr_tail())
+        .unwrap_or_else(|| "(empty)".to_string());
+    let log_dir = diag_log::logs_dir(&muho_home);
+
+    let mut sections = vec![
+        "=== Muho Desktop Diagnostic Report ===".to_string(),
+        format!(
+            "App: Muho Desktop v{} ({}/{})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        format!("Muho Home: {}", muho_home.display()),
+        format!("Logs Dir: {}", log_dir.display()),
+        format!("Active Server Config: {}", cfg.active_server),
+        format!("Windows: {windows_summary}"),
+        format!("Local Daemon: {daemon_summary}"),
+        format!(
+            "hc-core: installed={} running={} version={} path={} error={}",
+            hc.installed,
+            hc.running,
+            hc.version.as_deref().unwrap_or("none"),
+            hc.hc_path.as_deref().unwrap_or("none"),
+            hc.error.as_deref().unwrap_or("none")
+        ),
+        format!("Port {} in use: {}", DEFAULT_DAEMON_PORT, is_local_port_in_use(DEFAULT_DAEMON_PORT)),
+        String::new(),
+        "--- Local muho-daemon stderr (tail) ---".to_string(),
+        stderr_tail,
+        String::new(),
+        "--- Desktop Event Log (recent) ---".to_string(),
+        diag_log::recent_lines(120),
+    ];
+    if let Some(extra_text) = extra {
+        let trimmed = extra_text.trim();
+        if !trimmed.is_empty() {
+            sections.push(String::new());
+            sections.push("--- Frontend Error Context ---".to_string());
+            sections.push(trimmed.chars().take(8000).collect());
+        }
+    }
+    sections.join("\n")
+}
+
+#[tauri::command]
+fn report_frontend_error(
+    window: tauri::WebviewWindow,
+    message: String,
+    stack: Option<String>,
+    url: Option<String>,
+) {
+    let clean_url = url
+        .as_deref()
+        .map(diag_log::sanitize_url)
+        .unwrap_or_else(|| "(unknown)".to_string());
+    let detail = match stack {
+        Some(s) if !s.trim().is_empty() => format!(
+            "window={} url={} msg={} stack={}",
+            window.label(),
+            clean_url,
+            message,
+            s.chars().take(1200).collect::<String>()
+        ),
+        _ => format!("window={} url={} msg={}", window.label(), clean_url, message),
+    };
+    diag_log::log_line("frontend_error", &detail);
+}
+
+#[tauri::command]
+async fn copy_desktop_diagnostics(
+    app: tauri::AppHandle,
+    extra: Option<String>,
+) -> Result<String, String> {
+    let app_clone = app.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let text = build_diagnostic_report(&app_clone, extra.as_deref());
+        let _ = local_ops::write_local_clipboard(&text);
+        text
+    })
+    .await
+    .map_err(|e| format!("生成诊断日志失败: {e}"))?;
+    Ok(report)
+}
+
 #[tauri::command]
 fn get_startup_error(
     app: tauri::AppHandle,
@@ -2061,8 +2207,19 @@ fn retry_desktop_startup(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let muho_home = muho_home_dir();
+    diag_log::init(&muho_home);
+    diag_log::log_line(
+        "boot",
+        &format!(
+            "Muho Desktop v{} starting ({}/{})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
     let managed = ManagedDaemon::new();
-    let server_hub = DesktopServerHub::new(muho_home_dir());
+    let server_hub = DesktopServerHub::new(muho_home);
 
     let app = tauri::Builder::default()
         .manage(managed)
@@ -2081,6 +2238,8 @@ pub fn run() {
             write_local_clipboard,
             open_local_url,
             open_local_path,
+            report_frontend_error,
+            copy_desktop_diagnostics,
             notifications::desktop_notification_status,
             notifications::send_desktop_notification,
         ])
@@ -2099,55 +2258,151 @@ pub fn run() {
         })
         .on_page_load(|window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                diag_log::log_line(
+                    "page_load",
+                    &format!(
+                        "window={} url={}",
+                        window.label(),
+                        diag_log::sanitize_url(payload.url().as_str())
+                    ),
+                );
                 let app = window.app_handle().clone();
                 inject_bridge_into_window(&app, window.label());
             }
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            // Native Menu Bar escape hatch (ADR-0010 P1-2): always allows switching back to Local even on older Servers
-            if let Ok(switch_local_item) = tauri::menu::MenuItemBuilder::with_id(
-                "muho_switch_local",
-                "切回本机 Server (Local)",
-            )
-            .accelerator("CmdOrCtrl+Shift+L")
-            .build(app)
-            {
-                if let Ok(server_submenu) =
-                    tauri::menu::SubmenuBuilder::new(app, "Server")
+            // Native Menu Bar escape hatch & diagnostics (always usable even if WebView is blank)
+            if let Ok(menu) = tauri::menu::Menu::default(app.handle()) {
+                if let (Ok(switch_local_item), Ok(restart_local_item)) = (
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_switch_local",
+                        "切回本机 Server (Local)",
+                    )
+                    .accelerator("CmdOrCtrl+Shift+L")
+                    .build(app),
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_restart_local_server",
+                        "重启本机 Server 并重连",
+                    )
+                    .build(app),
+                ) {
+                    if let Ok(server_submenu) = tauri::menu::SubmenuBuilder::new(app, "Server")
                         .item(&switch_local_item)
+                        .item(&restart_local_item)
                         .build()
-                {
-                    if let Ok(menu) = tauri::menu::Menu::default(app.handle()) {
+                    {
                         let _ = menu.append(&server_submenu);
-                        let _ = app.set_menu(menu);
                     }
                 }
+                if let (Ok(copy_diag_item), Ok(open_logs_item), Ok(reload_win_item)) = (
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_copy_diagnostics",
+                        "复制诊断日志",
+                    )
+                    .accelerator("CmdOrCtrl+Shift+D")
+                    .build(app),
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_open_logs",
+                        "打开日志目录 (~/.muho/logs)",
+                    )
+                    .build(app),
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_reload_window",
+                        "重新加载当前界面",
+                    )
+                    .accelerator("CmdOrCtrl+R")
+                    .build(app),
+                ) {
+                    if let Ok(diag_submenu) = tauri::menu::SubmenuBuilder::new(app, "诊断")
+                        .item(&copy_diag_item)
+                        .item(&open_logs_item)
+                        .separator()
+                        .item(&reload_win_item)
+                        .build()
+                    {
+                        let _ = menu.append(&diag_submenu);
+                    }
+                }
+                let _ = app.set_menu(menu);
             }
             app.on_menu_event(|app_handle, event| {
-                if event.id().as_ref() == "muho_switch_local" {
-                    let target_label = app_handle
-                        .webview_windows()
-                        .into_iter()
-                        .find(|(_, w)| w.is_focused().unwrap_or(false))
-                        .map(|(lbl, _)| lbl)
-                        .unwrap_or_else(|| "main".to_string());
-                    let muho_home = muho_home_dir();
-                    let cfg = load_servers_config(&muho_home);
-                    let _ = save_servers_config(
-                        &muho_home,
-                        ServersConfig {
-                            active_server: "local".to_string(),
-                            ..cfg
-                        },
-                    );
-                    connect_window_to_server_async(
-                        app_handle.clone(),
-                        target_label,
-                        "local".to_string(),
-                        false,
-                        None,
-                    );
+                let target_label = app_handle
+                    .webview_windows()
+                    .into_iter()
+                    .find(|(_, w)| w.is_focused().unwrap_or(false))
+                    .map(|(lbl, _)| lbl)
+                    .unwrap_or_else(|| "main".to_string());
+                match event.id().as_ref() {
+                    "muho_switch_local" => {
+                        let muho_home = muho_home_dir();
+                        let cfg = load_servers_config(&muho_home);
+                        let _ = save_servers_config(
+                            &muho_home,
+                            ServersConfig {
+                                active_server: "local".to_string(),
+                                ..cfg
+                            },
+                        );
+                        connect_window_to_server_async(
+                            app_handle.clone(),
+                            target_label,
+                            "local".to_string(),
+                            false,
+                            None,
+                        );
+                    }
+                    "muho_restart_local_server" => {
+                        connect_window_to_server_async(
+                            app_handle.clone(),
+                            target_label,
+                            "local".to_string(),
+                            true,
+                            None,
+                        );
+                    }
+                    "muho_copy_diagnostics" => {
+                        let app_clone = app_handle.clone();
+                        thread::spawn(move || {
+                            let report = build_diagnostic_report(&app_clone, None);
+                            let copied = local_ops::write_local_clipboard(&report).is_ok();
+                            diag_log::log_line(
+                                "diag",
+                                &format!("Menu copy_diagnostics copied={copied} bytes={}", report.len()),
+                            );
+                            let _ = notifications::send_desktop_notification(
+                                notifications::DesktopNotificationPayload {
+                                    id: None,
+                                    event_type: Some("diagnostics".to_string()),
+                                    title: "Muho 诊断日志".to_string(),
+                                    subtitle: None,
+                                    body: if copied {
+                                        "已复制完整诊断日志到剪贴板，可直接粘贴反馈。".to_string()
+                                    } else {
+                                        "日志已写入 ~/.muho/logs/desktop.log。".to_string()
+                                    },
+                                    sound: None,
+                                    mission_id: None,
+                                    node_id: None,
+                                    server_id: None,
+                                },
+                            );
+                        });
+                    }
+                    "muho_open_logs" => {
+                        let log_dir = diag_log::logs_dir(&muho_home_dir());
+                        let _ = local_ops::open_local_path(
+                            &log_dir.to_string_lossy(),
+                            None,
+                            None,
+                        );
+                    }
+                    "muho_reload_window" => {
+                        if let Some(win) = app_handle.get_webview_window(&target_label) {
+                            let _ = win.eval("window.location.reload()");
+                        }
+                    }
+                    _ => {}
                 }
             });
             ensure_muho_bin_symlink();

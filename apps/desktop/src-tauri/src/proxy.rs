@@ -517,6 +517,7 @@ async fn handle_proxy_request(
         .map(|h| h.eq_ignore_ascii_case(&expected_host))
         .unwrap_or(false);
     if !host_ok {
+        crate::diag_log::log_line("proxy", &format!("403 Forbidden Host path={}", req.uri().path()));
         return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden Host"));
     }
 
@@ -601,9 +602,17 @@ async fn handle_proxy_request(
     let origin_header = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
     if let Some(origin) = origin_header {
         if origin != expected_origin {
+            crate::diag_log::log_line(
+                "proxy",
+                &format!("403 Forbidden Origin path={} origin={origin}", req.uri().path()),
+            );
             return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden Origin"));
         }
     } else if is_ws || is_mutation {
+        crate::diag_log::log_line(
+            "proxy",
+            &format!("403 Origin required method={} path={}", req.method(), req.uri().path()),
+        );
         return Ok(text_response(
             StatusCode::FORBIDDEN,
             "Origin header required",
@@ -622,6 +631,10 @@ async fn handle_proxy_request(
         .map(|val| constant_time_eq(val.as_bytes(), state.cookie_secret.as_bytes()))
         .unwrap_or(false);
     if requires_auth_cookie && !cookie_ok {
+        crate::diag_log::log_line(
+            "proxy",
+            &format!("401 Missing proxy cookie method={} path={}", req.method(), req_path),
+        );
         return Ok(text_response(
             StatusCode::UNAUTHORIZED,
             "Proxy session cookie required",

@@ -171,8 +171,8 @@ export const App: React.FC = () => {
     }
   }, [theme, daemonConnected]);
 
-  const activeMission =
-    missions.find((m) => m.id === activeMissionId) ?? missions[0];
+  const activeMission: Mission | undefined =
+    (missions.find((m) => m.id === activeMissionId) ?? missions[0]) as Mission | undefined;
 
   const closeAllOverlays = useCallback(() => {
     setShowWizard(false);
@@ -1331,6 +1331,7 @@ export const App: React.FC = () => {
 
   // Multi-state drift simulation (stopped | drifted | machine_offline)
   const handleSimulateDrift = (scenario: DriftScenario) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const t = nowTimeStr();
 
@@ -1489,6 +1490,7 @@ export const App: React.FC = () => {
 
   // Send message from Agent hc terminal input bar (with real Queued Mailbox!)
   const handleSendMessage = (nodeId: string, text: string, mode: 'aware' | 'steer') => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
     if (!targetNode) return;
@@ -1630,6 +1632,7 @@ export const App: React.FC = () => {
 
   // Complete turn -> done + auto-flush queued messages as coalesced <muho_inbox>
   const handleCompleteTurnFlush = (nodeId: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
@@ -1733,6 +1736,7 @@ export const App: React.FC = () => {
 
   // Force Steer all queued messages immediately
   const handleFlushQueuedSteer = (nodeId: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node || node.queuedMessages.length === 0) return;
@@ -1791,6 +1795,7 @@ export const App: React.FC = () => {
 
   // Pure Terminal quick shell command & live tail
   const handleTerminalQuickCommand = (nodeId: string, cmd: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
@@ -1868,6 +1873,7 @@ export const App: React.FC = () => {
 
   // Save Mission AGENTS.md & push live sync notice to active Agent nodes
   const handleSaveAgentsMd = (newAgentsMd: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       void (async () => {
@@ -2065,6 +2071,7 @@ export const App: React.FC = () => {
 
   // Adopt one or more existing live hc terminals into the Mission without restarting them
   const handleAdoptNodes = async (items: AdoptTerminalInput[]) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (!daemonConnected || items.length === 0) return;
     try {
@@ -2100,6 +2107,7 @@ export const App: React.FC = () => {
 
   // Spawn a child node dynamically
   const handleSpawnNode = async (newNode: MuhoNode, startupCommand?: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       try {
@@ -2174,6 +2182,7 @@ export const App: React.FC = () => {
 
   // Restart / Resume managed node (live or disconnected)
   const handleRestartNode = (nodeId: string, options?: { fresh?: boolean }) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
@@ -2220,9 +2229,13 @@ export const App: React.FC = () => {
     })();
   };
 
+  const activeMissionIdSafe = activeMission?.id;
   const handleEnsureNodeAlive = useCallback(
     async (nodeId: string) => {
-      const missionId = activeMission.id;
+      const missionId = activeMissionIdSafe;
+      if (!missionId) {
+        return { ok: false, status: 'failed', error: '当前未选择 Mission' };
+      }
       if (!daemonConnected) {
         return { ok: true, status: 'alive' };
       }
@@ -2247,11 +2260,12 @@ export const App: React.FC = () => {
       }
       return res;
     },
-    [activeMission.id, daemonConnected, pushToast, refreshActiveMissionFromDaemon],
+    [activeMissionIdSafe, daemonConnected, pushToast, refreshActiveMissionFromDaemon],
   );
 
   // Close window or --resume (per-node reconcileState!)
   const handleToggleWindowClose = (nodeId: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node) return;
@@ -2356,6 +2370,7 @@ export const App: React.FC = () => {
 
   // Kanban actions
   const handleUpdateCard = (cardId: string, patch: Partial<KanbanCard>) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const existing = activeMission.kanbanCards.find((c) => c.id === cardId);
     if (daemonConnected) {
@@ -2440,6 +2455,7 @@ export const App: React.FC = () => {
   };
 
   const handleCreateCard = (card: KanbanCard) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       void (async () => {
@@ -2510,6 +2526,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteCard = (cardId: string) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       void (async () => {
@@ -2537,15 +2554,17 @@ export const App: React.FC = () => {
   };
 
   const handleAddField = (field: KanbanField) => {
+    if (!activeMission) return;
+    const missionId = activeMission.id;
     if (daemonConnected) {
       void (async () => {
         try {
-          await daemonApi.addKanbanField(activeMission.id, {
+          await daemonApi.addKanbanField(missionId, {
             name: field.key,
             type: field.options && field.options.length > 0 ? 'enum' : 'text',
             values: field.options,
           });
-          await refreshActiveMissionFromDaemon(activeMission.id);
+          await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
             title: `已扩展自定义字段「${field.label}」`,
@@ -2561,7 +2580,7 @@ export const App: React.FC = () => {
       })();
       return;
     }
-    updateMissionById(activeMission.id, (m) => ({
+    updateMissionById(missionId, (m) => ({
       ...m,
       kanbanFields: [...m.kanbanFields, field],
     }));
@@ -2581,6 +2600,7 @@ export const App: React.FC = () => {
     content: string,
     forceSteer: boolean
   ) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const targetNode = activeMission.nodes.find((n) => n.id === nodeId);
     if (!targetNode) return;
@@ -2748,7 +2768,9 @@ export const App: React.FC = () => {
     appendAgentsMd?: string,
     machineLoginTarget?: string
   ) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
+    const currentAgentsMd = activeMission.agentsMd;
     if (machineLoginTarget) {
       executeReconcileForMission(missionId);
       return;
@@ -2757,7 +2779,7 @@ export const App: React.FC = () => {
       void (async () => {
         try {
           if (appendAgentsMd) {
-            await daemonApi.saveAgentsMd(missionId, `${activeMission.agentsMd}${appendAgentsMd}`, true);
+            await daemonApi.saveAgentsMd(missionId, `${currentAgentsMd}${appendAgentsMd}`, true);
           }
           await daemonApi.resolveInboxItem(missionId, item.id, replyText);
           await refreshActiveMissionFromDaemon(missionId);
@@ -2874,6 +2896,7 @@ export const App: React.FC = () => {
 
   // Silently mark a single Priority Inbox item as read (without injecting text into terminal)
   const handleDismissInboxItem = async (item: InboxItem) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       try {
@@ -2898,6 +2921,7 @@ export const App: React.FC = () => {
 
   // One-click mark all open Priority Inbox items as read silently
   const handleMarkAllInboxRead = async () => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     const openCount = activeMission.inboxItems.filter((i) => !i.resolved).length;
     if (openCount === 0) return;
@@ -2934,6 +2958,7 @@ export const App: React.FC = () => {
 
   // Permanently delete a single Priority Inbox item
   const handleDeleteInboxItem = async (item: InboxItem) => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       try {
@@ -2956,6 +2981,7 @@ export const App: React.FC = () => {
 
   // Clear resolved or all Priority Inbox items
   const handleClearInbox = async (scope: 'resolved' | 'all') => {
+    if (!activeMission) return;
     const missionId = activeMission.id;
     if (daemonConnected) {
       try {
@@ -4126,7 +4152,7 @@ export const App: React.FC = () => {
               muhoHome={operatorMuhoHome}
               operators={operators}
               activeOperatorId={activeOperatorId}
-              activeMission={activeMission}
+              activeMission={activeMission ?? null}
               operatorDefaults={operatorDefaults}
               creating={creatingOperator}
               onSelectOperator={setActiveOperatorId}
