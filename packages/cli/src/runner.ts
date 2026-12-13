@@ -1661,7 +1661,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         }
 
         const cfg = loadServersConfig(muhoHome);
-        saveServerCredential(muhoHome, profile.credential_ref!, issuedToken);
+        if (profile.credential_ref) {
+          saveServerCredential(muhoHome, profile.credential_ref, issuedToken);
+        }
         const nextServers = [...cfg.servers.filter((s) => s.id !== id), profile];
         const saved = saveServersConfig(muhoHome, {
           version: 1,

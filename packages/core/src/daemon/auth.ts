@@ -108,7 +108,10 @@ export function parsePairingUri(raw: string): PairingPayload {
 }
 
 export function isLoopbackOrTailscaleHost(hostRaw: string): boolean {
-  const host = hostRaw.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const host = hostRaw
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   if (!host) return false;
   if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
   if (host.startsWith('127.')) return true;
@@ -124,7 +127,10 @@ export function isLoopbackOrTailscaleHost(hostRaw: string): boolean {
 }
 
 export function normalizeIpAddress(raw: string | null | undefined): string {
-  const s = (raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const s = (raw ?? '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   if (s.startsWith('::ffff:')) return s.slice('::ffff:'.length);
   return s;
 }
@@ -415,7 +421,9 @@ export class DaemonAuthManager {
       this.lastUsedWriteAt.set(row.id, now);
       if (this.sqlite) {
         try {
-          this.sqlite.query(`UPDATE client_tokens SET last_used_at = ? WHERE id = ?`).run(now, row.id);
+          this.sqlite
+            .query(`UPDATE client_tokens SET last_used_at = ? WHERE id = ?`)
+            .run(now, row.id);
         } catch {
           // Best-effort touch
         }

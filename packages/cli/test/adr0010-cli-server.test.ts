@@ -121,7 +121,7 @@ describe('ADR-0010 CLI: --server context, zero --workspace collision, pairing & 
       enableBackgroundLoops: false,
       displayName: 'home-mac-mini',
     });
-    const info = await daemon.start(0);
+    await daemon.start(0);
     cleanups.push(async () => {
       await daemon.stop();
       rmSync(serverHome, { recursive: true, force: true });

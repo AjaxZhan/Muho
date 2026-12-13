@@ -2,12 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type {
-  HcAttachStream,
-  HcClient,
-  HcMachine,
-  HcTerminal,
-} from '@muho/hc-client';
+import type { HcAttachStream, HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
 import {
   encodePairingUri,
   isLoopbackOrTailscaleHost,
@@ -323,7 +318,9 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
       body: JSON.stringify({ text: 'hello' }),
     });
     expect(clipRes.status).toBe(400);
-    expect(((await clipRes.json()) as { error: { kind: string } }).error.kind).toBe('headless_mode');
+    expect(((await clipRes.json()) as { error: { kind: string } }).error.kind).toBe(
+      'headless_mode',
+    );
 
     const openRes = await fetch(`${info.url}/api/ui/open`, {
       method: 'POST',
@@ -331,7 +328,9 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
       body: JSON.stringify({ target: 'https://example.com' }),
     });
     expect(openRes.status).toBe(400);
-    expect(((await openRes.json()) as { error: { kind: string } }).error.kind).toBe('headless_mode');
+    expect(((await openRes.json()) as { error: { kind: string } }).error.kind).toBe(
+      'headless_mode',
+    );
   });
 
   test('same window_id PTY reconnect inherits interactive control while distinct window_id falls back to observe', async () => {

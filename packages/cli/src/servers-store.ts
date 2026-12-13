@@ -80,7 +80,11 @@ export function saveServerCredential(muhoHome: string, ref: string, token: strin
   const creds = loadServerCredentials(muhoHome);
   creds[ref] = token;
   const payload: ServerCredentialsFile = { version: 1, credentials: creds };
-  writeAtomicPrivate(serverCredentialsPath(muhoHome), `${JSON.stringify(payload, null, 2)}\n`, 0o600);
+  writeAtomicPrivate(
+    serverCredentialsPath(muhoHome),
+    `${JSON.stringify(payload, null, 2)}\n`,
+    0o600,
+  );
 }
 
 export function deleteServerCredential(muhoHome: string, ref: string): void {
@@ -88,7 +92,11 @@ export function deleteServerCredential(muhoHome: string, ref: string): void {
   if (!(ref in creds)) return;
   delete creds[ref];
   const payload: ServerCredentialsFile = { version: 1, credentials: creds };
-  writeAtomicPrivate(serverCredentialsPath(muhoHome), `${JSON.stringify(payload, null, 2)}\n`, 0o600);
+  writeAtomicPrivate(
+    serverCredentialsPath(muhoHome),
+    `${JSON.stringify(payload, null, 2)}\n`,
+    0o600,
+  );
 }
 
 export function getServerProfile(muhoHome: string, id: string): ServerProfile | null {
@@ -149,8 +157,11 @@ export function validateSshHost(raw: string): string {
   if (host.startsWith('-')) {
     throw new Error(`Invalid SSH host "${host}": cannot start with "-"`);
   }
-  if (/[\s\x00-\x1f\x7f]/.test(host)) {
-    throw new Error(`Invalid SSH host "${host}": whitespace or control characters are forbidden`);
+  for (let i = 0; i < host.length; i += 1) {
+    const code = host.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      throw new Error(`Invalid SSH host "${host}": whitespace or control characters are forbidden`);
+    }
   }
   return host;
 }
@@ -246,7 +257,12 @@ ${plistArgs}
 `;
     return {
       filename: 'dev.muho.server.plist',
-      defaultPath: join(process.env.HOME ?? '~', 'Library', 'LaunchAgents', 'dev.muho.server.plist'),
+      defaultPath: join(
+        process.env.HOME ?? '~',
+        'Library',
+        'LaunchAgents',
+        'dev.muho.server.plist',
+      ),
       content,
       instructions:
         'Load with: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.muho.server.plist',
@@ -271,14 +287,9 @@ WantedBy=default.target
 `;
   return {
     filename: 'muho-server.service',
-    defaultPath: join(
-      process.env.HOME ?? '~',
-      '.config',
-      'systemd',
-      'user',
-      'muho-server.service',
-    ),
+    defaultPath: join(process.env.HOME ?? '~', '.config', 'systemd', 'user', 'muho-server.service'),
     content,
-    instructions: 'Enable with: systemctl --user daemon-reload && systemctl --user enable --now muho-server.service',
+    instructions:
+      'Enable with: systemctl --user daemon-reload && systemctl --user enable --now muho-server.service',
   };
 }
