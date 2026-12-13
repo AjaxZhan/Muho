@@ -140,8 +140,11 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   body,
   #root {
     height: 100%;
+    width: 100%;
     margin: 0;
     padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-size: 14px;
