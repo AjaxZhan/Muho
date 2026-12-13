@@ -22,6 +22,8 @@ import {
   BookMarked,
   Server,
   Bell,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -176,6 +178,31 @@ interface SettingsViewProps {
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
+const ToggleSwitch: React.FC<{
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+  label?: string;
+}> = ({ checked, disabled = false, onChange, label }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 cursor-pointer ${
+      checked ? 'bg-accent' : 'bg-elevated border border-hairline'
+    }`}
+  >
+    <span
+      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+        checked ? 'translate-x-5' : 'translate-x-0.5'
+      }`}
+    />
+  </button>
+);
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   daemonConnected,
   theme,
@@ -204,8 +231,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [opCwd, setOpCwd] = useState('');
   const [savingOpDefaults, setSavingOpDefaults] = useState(false);
 
-  // Glossary Defaults state
-  const [glEnabled, setGlEnabled] = useState<boolean>(glossaryDefaults?.enabled ?? true);
+  // Glossary Defaults state (opt-in feature, off by default)
+  const [glEnabled, setGlEnabled] = useState<boolean>(glossaryDefaults?.enabled ?? false);
   const [glClient, setGlClient] = useState<HarnessClient>(glossaryDefaults?.client ?? 'codex');
   const [glModel, setGlModel] = useState<string>(glossaryDefaults?.model ?? '');
   const [glEffort, setGlEffort] = useState<string>(glossaryDefaults?.effort ?? '');
@@ -221,7 +248,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [glCustomPrompt, setGlCustomPrompt] = useState<string>(
     glossaryDefaults?.custom_instructions ?? '',
   );
+  const [glShowAdvanced, setGlShowAdvanced] = useState(false);
   const [savingGlossaryDefaults, setSavingGlossaryDefaults] = useState(false);
+  const [showNotifHistory, setShowNotifHistory] = useState(false);
 
   // Dispatch Model Catalog & Default Dispatcher state
   const [models, setModels] = useState<GlobalModelProfile[]>(DEFAULT_DEMO_MODELS);
@@ -568,6 +597,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const persistGlossaryDefaults = async (
+    overrides?: Partial<GlossaryDefaults>,
+    opts?: { silentSuccessToast?: boolean },
+  ) => {
+    const nextEnabled = overrides?.enabled ?? glEnabled;
+    const nextDefaults: GlossaryDefaults = {
+      enabled: nextEnabled,
+      client: overrides?.client ?? glClient,
+      ...(glModel.trim() ? { model: glModel.trim() } : {}),
+      ...(glEffort.trim() ? { effort: glEffort.trim() } : {}),
+      trigger_modifier: overrides?.trigger_modifier ?? glTrigger,
+      context_lines: Math.max(0, Math.min(30, Math.round(glContextLines))),
+      default_scope: overrides?.default_scope ?? glScope,
+      ...(glCustomPrompt.trim() ? { custom_instructions: glCustomPrompt.trim() } : {}),
+      ...overrides,
+    };
+    if (!daemonConnected) {
+      onGlossaryDefaultsSaved?.(nextDefaults);
+      if (!opts?.silentSuccessToast) {
+        onNotify?.('已保存术语配置（演示模式）', undefined, 'success');
+      }
+      return;
+    }
+    setSavingGlossaryDefaults(true);
+    try {
+      const res = await daemonApi.updateGlossaryDefaults(nextDefaults);
+      onGlossaryDefaultsSaved?.(res.defaults);
+      if (!opts?.silentSuccessToast) {
+        onNotify?.('已保存术语配置', undefined, 'success');
+      }
+    } catch (err) {
+      if (overrides?.enabled !== undefined) {
+        setGlEnabled(!overrides.enabled);
+      }
+      onNotify?.(
+        '保存术语配置失败',
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setSavingGlossaryDefaults(false);
+    }
+  };
+
   const handleCopyHome = () => {
     navigator.clipboard?.writeText(muhoHome);
     setCopiedHome(true);
@@ -704,7 +777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="text-[20px] font-semibold text-primary">总控默认配置</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    统一配置全局总控台新建会话时使用的 Harness、模型档位与默认工作目录。
+                    新建总控台会话时的默认工具与目录。
                   </p>
                 </div>
 
@@ -786,28 +859,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   <div>
                     <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                      默认工作目录（留空则使用 MUHO_HOME）
+                      默认工作目录
                     </label>
                     <input
                       type="text"
                       value={opCwd}
                       onChange={(e) => setOpCwd(e.target.value)}
-                      placeholder={muhoHome}
+                      placeholder={`留空默认 ${muhoHome}`}
                       className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-hairline">
-                    <span className="text-[11.5px] text-muted">
-                      保存后在总控台点击「+」即可直接按此配置一键启动新会话
-                    </span>
+                  <div className="flex justify-end pt-2 border-t border-hairline">
                     <button
                       type="submit"
                       disabled={savingOpDefaults}
                       className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                     >
                       <Save className="h-3.5 w-3.5" />
-                      <span>{savingOpDefaults ? '保存中…' : '保存默认配置'}</span>
+                      <span>{savingOpDefaults ? '保存中…' : '保存'}</span>
                     </button>
                   </div>
                 </form>
@@ -821,7 +891,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h1 className="text-[20px] font-semibold text-primary">模型管理</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      维护供 Dispatcher 派发选型的模型档位，自动继承各 Harness 原生 Provider 与鉴权。
+                      供自动调度选型的模型档位。
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -982,7 +1052,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="text-[20px] font-semibold text-primary">调度策略</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    配置自动创建 Dispatcher 时的默认 Harness 与模型，并查看各 Mission 的调度状态。
+                    默认 Dispatcher 模型与各 Mission 调度状态。
                   </p>
                 </div>
 
@@ -994,10 +1064,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-[14px] font-semibold text-primary">
-                        默认 Dispatcher 配置
+                        默认 Dispatcher
                       </div>
                       <div className="mt-0.5 text-[12px] text-muted">
-                        开启自动调度且尚未创建 dispatcher 节点时，将按此默认配置自动拉起。
+                        自动调度拉起 Dispatcher 时使用。
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1125,250 +1195,208 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {/* AGENT -> SKILLS & RULES */}
             {/* AGENT -> GLOSSARY */}
             {section === 'glossary' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">术语解释与词库</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">术语解释</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    配置终端长按修饰键划词收集、上下文自动切片，以及单轮只读批量解释所使用的 Harness 与便宜模型组合。
+                    可选功能：在终端划词收集术语并批量解释。
                   </p>
                 </div>
 
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const nextDefaults: GlossaryDefaults = {
-                      enabled: glEnabled,
-                      client: glClient,
-                      ...(glModel.trim() ? { model: glModel.trim() } : {}),
-                      ...(glEffort.trim() ? { effort: glEffort.trim() } : {}),
-                      trigger_modifier: glTrigger,
-                      context_lines: Math.max(0, Math.min(30, Math.round(glContextLines))),
-                      default_scope: glScope,
-                      ...(glCustomPrompt.trim()
-                        ? { custom_instructions: glCustomPrompt.trim() }
-                        : {}),
-                    };
-                    if (!daemonConnected) {
-                      onGlossaryDefaultsSaved?.(nextDefaults);
-                      onNotify?.('已保存术语解释配置（演示模式）', undefined, 'success');
-                      return;
-                    }
-                    setSavingGlossaryDefaults(true);
-                    try {
-                      const res = await daemonApi.updateGlossaryDefaults(nextDefaults);
-                      onGlossaryDefaultsSaved?.(res.defaults);
-                      onNotify?.(
-                        '已保存术语解释配置',
-                        `批量解释将使用 ${res.defaults.client}${res.defaults.model ? ` · ${res.defaults.model}` : ''}${res.defaults.effort ? ` (${res.defaults.effort})` : ''}`,
-                        'success',
-                      );
-                    } catch (err) {
-                      onNotify?.(
-                        '保存术语解释配置失败',
-                        err instanceof Error ? err.message : String(err),
-                        'warning',
-                      );
-                    } finally {
-                      setSavingGlossaryDefaults(false);
-                    }
-                  }}
-                  className="max-w-2xl rounded-xl border border-hairline bg-canvas/50 p-5 space-y-5"
-                >
-                  {/* Enable switch */}
-                  <div className="flex items-center justify-between gap-4 pb-3 border-b border-hairline">
-                    <div>
-                      <div className="text-[13px] font-semibold text-primary">启用内置终端划词收集</div>
-                      <p className="text-[12px] text-secondary mt-0.5">
-                        在终端中长按快捷键拖选文字自动加入待解释清单，并自动截取上下文，不打断当前 TUI 会话。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={glEnabled}
-                      onClick={() => setGlEnabled((v) => !v)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                        glEnabled ? 'bg-accent' : 'bg-elevated border border-hairline'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                          glEnabled ? 'translate-x-6' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Trigger modifier */}
-                  <div className="space-y-2">
-                    <label className="block text-[12px] font-medium text-secondary">
-                      长按快捷键 + 鼠标拖选自动入篮
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {(
-                        [
-                          {
-                            value: 'meta' as const,
-                            title: '⌘ Cmd + 拖选',
-                            desc: '常规终端按 ⌘ 拖选即入篮；TUI 鼠标模式可配合 ⌘+⌥ 拖选',
-                          },
-                          {
-                            value: 'alt' as const,
-                            title: '⌥ Option + 拖选（Herdr 风格）',
-                            desc: '单键穿透 TUI 鼠标捕获，松手直接入篮，最顺手',
-                          },
-                          {
-                            value: 'shift' as const,
-                            title: '⇧ Shift + 拖选',
-                            desc: '单键穿透 TUI 鼠标捕获，且不与 ⌥ 常规复制冲突',
-                          },
-                          {
-                            value: 'meta+alt' as const,
-                            title: '⌘ + ⌥ 组合拖选',
-                            desc: '显式双键触发，完全隔离日常选词复制行为',
-                          },
-                        ] as const
-                      ).map((opt) => {
-                        const active = glTrigger === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => setGlTrigger(opt.value)}
-                            className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                              active
-                                ? 'border-accent bg-accent/10'
-                                : 'border-hairline bg-surface hover:border-strong'
-                            }`}
-                          >
-                            <div className="text-[12.5px] font-semibold text-primary">
-                              {opt.title}
-                            </div>
-                            <div className="text-[11px] text-secondary mt-0.5 leading-snug">
-                              {opt.desc}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="text-[11px] text-muted">
-                      此外，任意普通选词后始终支持 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘E</kbd> 入篮、<kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘⇧E</kbd> 秒解，以及右下角不抢焦点悬浮按钮。
+                {/* Standalone instant feature toggle */}
+                <div className="max-w-xl rounded-xl border border-hairline bg-canvas/50 px-5 py-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-primary">启用术语功能</div>
+                    <p className="mt-0.5 text-[12px] text-muted">
+                      开启后顶部栏显示「术语」入口，支持终端划词收集与词库查阅。
                     </p>
                   </div>
+                  <ToggleSwitch
+                    checked={glEnabled}
+                    disabled={savingGlossaryDefaults}
+                    label="启用术语功能"
+                    onChange={(next) => {
+                      setGlEnabled(next);
+                      void persistGlossaryDefaults({ enabled: next }, { silentSuccessToast: true });
+                    }}
+                  />
+                </div>
 
-                  {/* Context lines & default scope */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        自动上下文切片行数（选区上下各 N 行）
+                {glEnabled && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void persistGlossaryDefaults();
+                    }}
+                    className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5 space-y-4"
+                  >
+                    {/* Trigger modifier: compact segmented control */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[12px] font-medium text-secondary">
+                        划词快捷键
                       </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="range"
-                          min={0}
-                          max={24}
-                          step={1}
-                          value={glContextLines}
-                          onChange={(e) => setGlContextLines(Number(e.target.value))}
-                          className="flex-1 accent-[var(--accent)]"
-                        />
-                        <span className="w-14 text-right font-mono-code text-[12px] text-primary">
-                          ±{glContextLines} 行
-                        </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { value: 'meta' as const, label: '⌘ 拖选' },
+                            { value: 'alt' as const, label: '⌥ 拖选' },
+                            { value: 'shift' as const, label: '⇧ 拖选' },
+                            { value: 'meta+alt' as const, label: '⌘⌥ 拖选' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = glTrigger === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setGlTrigger(opt.value)}
+                              className={`h-8 rounded-lg border text-[12.5px] font-medium transition-colors cursor-pointer ${
+                                active
+                                  ? 'border-accent bg-accent/12 text-primary'
+                                  : 'border-hairline bg-surface text-secondary hover:border-strong hover:text-primary'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-muted">
+                        选中文字后也可按 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘E</kbd> 入篮或 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘⇧E</kbd> 立即解释。
+                      </p>
+                    </div>
+
+                    {/* Default scope: 2-option segmented toggle */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[12px] font-medium text-secondary">
+                        默认词库
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { value: 'mission' as const, label: '当前 Mission' },
+                            { value: 'global' as const, label: '全局词库' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = glScope === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setGlScope(opt.value)}
+                              className={`h-8 rounded-lg border text-[12.5px] font-medium transition-colors cursor-pointer ${
+                                active
+                                  ? 'border-accent bg-accent/12 text-primary'
+                                  : 'border-hairline bg-surface text-secondary hover:border-strong hover:text-primary'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        新收集词条默认归属词库
-                      </label>
-                      <Select
-                        size="sm"
-                        value={glScope}
-                        onChange={(val) => setGlScope(val as GlossaryScope)}
-                        options={[
-                          {
-                            value: 'mission',
-                            label: '当前 Mission 词库',
-                            meta: '同步至 shared/glossary.md，同 Mission Agent 可检索',
-                          },
-                          {
-                            value: 'global',
-                            label: '全局个人词库',
-                            meta: '跨所有 Mission 共享',
-                          },
-                        ]}
-                      />
-                    </div>
-                  </div>
 
-                  {/* Independent Harness / Model / Effort Selection */}
-                  <div className="space-y-3 pt-3 border-t border-hairline">
-                    <div>
-                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        解释 Harness（只读单轮批处理）
-                      </label>
-                      <Select
+                    {/* Harness / Model / Effort */}
+                    <div className="space-y-3 pt-3 border-t border-hairline">
+                      <div>
+                        <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                          解释工具
+                        </label>
+                        <Select
+                          size="sm"
+                          value={glClient}
+                          onChange={(val) => {
+                            const next = val as HarnessClient;
+                            setGlClient(next);
+                            setGlModel('');
+                            setGlEffort('');
+                          }}
+                          options={[
+                            { value: 'codex', label: 'Codex CLI' },
+                            { value: 'claude', label: 'Claude Code' },
+                            { value: 'agy', label: 'Antigravity (AGY)' },
+                            { value: 'kimi', label: 'Kimi Code' },
+                            { value: 'pi', label: 'Pi Agent' },
+                            { value: 'opencode', label: 'OpenCode' },
+                          ]}
+                        />
+                      </div>
+
+                      <ModelEffortFields
+                        client={glClient}
+                        model={glModel}
+                        effort={glEffort}
+                        liveMode={daemonConnected}
                         size="sm"
-                        value={glClient}
-                        onChange={(val) => {
-                          const next = val as HarnessClient;
-                          setGlClient(next);
-                          setGlModel('');
-                          setGlEffort('');
-                        }}
-                        options={[
-                          { value: 'codex', label: 'Codex CLI', meta: 'codex exec -s read-only' },
-                          { value: 'claude', label: 'Claude Code', meta: 'claude -p --permission-mode plan' },
-                          { value: 'agy', label: 'Antigravity (AGY)', meta: 'agy -p --mode plan' },
-                          { value: 'kimi', label: 'Kimi Code', meta: 'kimi --print' },
-                          { value: 'pi', label: 'Pi Agent', meta: 'pi -p --no-session' },
-                          { value: 'opencode', label: 'OpenCode', meta: 'opencode run' },
-                        ]}
+                        onChangeModel={setGlModel}
+                        onChangeEffort={setGlEffort}
                       />
                     </div>
 
-                    <ModelEffortFields
-                      client={glClient}
-                      model={glModel}
-                      effort={glEffort}
-                      liveMode={daemonConnected}
-                      size="sm"
-                      onChangeModel={setGlModel}
-                      onChangeEffort={setGlEffort}
-                    />
-                  </div>
+                    {/* Collapsible advanced options */}
+                    <div className="pt-2 border-t border-hairline">
+                      <button
+                        type="button"
+                        onClick={() => setGlShowAdvanced((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
+                      >
+                        {glShowAdvanced ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        <span>高级选项</span>
+                      </button>
 
-                  {/* Optional custom instructions */}
-                  <div>
-                    <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                      附加解释风格提示词（可选）
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={glCustomPrompt}
-                      onChange={(e) => setGlCustomPrompt(e.target.value)}
-                      placeholder="例如：优先用系统工程/分布式类比解释，每条控制在 100 字以内，不要泛泛而谈。"
-                      className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-2 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none resize-y"
-                    />
-                  </div>
+                      {glShowAdvanced && (
+                        <div className="mt-3 space-y-3">
+                          <div>
+                            <div className="flex items-center justify-between text-[12px] mb-1">
+                              <span className="font-medium text-secondary">上下文行数</span>
+                              <span className="font-mono-code text-primary">±{glContextLines} 行</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={24}
+                              step={1}
+                              value={glContextLines}
+                              onChange={(e) => setGlContextLines(Number(e.target.value))}
+                              className="w-full accent-[var(--accent)]"
+                            />
+                          </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-hairline">
-                    <span className="text-[11.5px] text-muted">
-                      保存后立即同步到所有内置终端与术语抽屉
-                    </span>
-                    <button
-                      type="submit"
-                      disabled={savingGlossaryDefaults}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      <span>{savingGlossaryDefaults ? '保存中…' : '保存术语配置'}</span>
-                    </button>
-                  </div>
-                </form>
+                          <div>
+                            <label className="block text-[12px] font-medium text-secondary mb-1">
+                              自定义解释提示词（可选）
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={glCustomPrompt}
+                              onChange={(e) => setGlCustomPrompt(e.target.value)}
+                              placeholder="例如：优先用系统工程类比解释，每条控制在 100 字以内"
+                              className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-2 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none resize-y"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-end pt-2 border-t border-hairline">
+                      <button
+                        type="submit"
+                        disabled={savingGlossaryDefaults}
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{savingGlossaryDefaults ? '保存中…' : '保存'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
               </>
             )}
 
@@ -1379,7 +1407,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h1 className="text-[20px] font-semibold text-primary">规则与 Skill</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      维护全局行为准则与内置 Muho Skill，自动同步至各 Agent 节点。
+                      全局行为准则与内置 Skill，自动同步至各节点。
                     </p>
                   </div>
                   <button
@@ -1395,21 +1423,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div className="space-y-4">
                   {onOpenMachinesSkills && (
-                    <div className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-canvas/60 px-4 py-3">
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-primary">
-                          第三方与精选 Skill 同步已迁至「设备」模块
-                        </div>
-                        <div className="text-[12px] text-muted mt-0.5">
-                          支持从 GitHub 或本机复制导入更多 Skill，并两段式同步到所有在线设备与 Harness。
-                        </div>
-                      </div>
+                    <div className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-canvas/60 px-4 py-2.5">
+                      <span className="text-[12.5px] text-secondary">
+                        第三方与精选 Skill 同步在「设备」中管理
+                      </span>
                       <button
                         type="button"
                         onClick={onOpenMachinesSkills}
-                        className="h-8 shrink-0 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] font-medium text-primary hover:bg-elevated cursor-pointer"
+                        className="h-7.5 shrink-0 rounded-lg border border-hairline bg-surface px-3 text-[12px] font-medium text-primary hover:bg-elevated cursor-pointer"
                       >
-                        前往 Skill 同步
+                        前往设备
                       </button>
                     </div>
                   )}
@@ -1450,7 +1473,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h1 className="text-[20px] font-semibold text-primary">会话归档</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      跨 Mission 检索已归档会话，支持查看轨迹与一键恢复为节点。
+                      检索已归档会话，支持查看轨迹与恢复。
                     </p>
                   </div>
                   <button
@@ -1677,7 +1700,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h1 className="text-[20px] font-semibold text-primary">系统通知</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      对接 macOS 原生通知中心，在任意 Mission 的节点完成任务、受阻等待确认或出现异常时即时提醒你。
+                      节点完成、受阻或异常时推送系统通知。
                     </p>
                   </div>
                   <button
@@ -1687,191 +1710,195 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     <Bell className="h-3.5 w-3.5" />
-                    <span>{testingNotif ? '发送中…' : '发送测试通知'}</span>
+                    <span>{testingNotif ? '发送中…' : '测试通知'}</span>
                   </button>
                 </div>
 
                 {!daemonConnected ? (
                   <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
-                    连接 Muho Server 后可配置并启用系统通知。
+                    连接 Muho Server 后可配置系统通知。
                   </div>
                 ) : notifStatus ? (
-                  <div className="space-y-4">
+                  <div className="max-w-xl space-y-4">
                     {/* Master switch + sound */}
-                    <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h2 className="text-[15px] font-semibold text-primary">
-                              启用系统通知
-                            </h2>
-                            <span className="rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
-                              {notifStatus.provider === 'desktop_native'
-                                ? 'Muho 桌面端原生通知（点击直达）'
-                                : notifStatus.provider === 'macos_osascript'
-                                  ? 'macOS 系统通知（后台兜底）'
-                                  : `${notifStatus.platform} (暂不支持)`}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-[12.5px] text-muted">
-                            通知标题与副标题会自动标明所属 Mission 名称与 Node ID，无需切回窗口即可掌握进展。
-                          </p>
+                    <div className="rounded-xl border border-hairline bg-surface p-4 space-y-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[14px] font-semibold text-primary">启用系统通知</span>
+                          <span className="rounded-md border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10.5px] text-secondary truncate">
+                            {notifStatus.provider === 'desktop_native'
+                              ? '桌面原生'
+                              : notifStatus.provider === 'macos_osascript'
+                                ? 'macOS 通知'
+                                : `${notifStatus.platform} 暂不支持`}
+                          </span>
                         </div>
-                        <label className="inline-flex items-center gap-2 text-[13px] font-medium text-primary cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={notifStatus.config.enabled}
-                            onChange={(e) => void handlePatchNotif({ enabled: e.target.checked })}
-                            className="h-4 w-4 rounded border-hairline"
-                          />
-                          <span>{notifStatus.config.enabled ? '已开启' : '已关闭'}</span>
-                        </label>
+                        <ToggleSwitch
+                          checked={notifStatus.config.enabled}
+                          label="启用系统通知"
+                          onChange={(next) => void handlePatchNotif({ enabled: next })}
+                        />
                       </div>
 
                       {!notifStatus.supported && (
-                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-                          当前宿主机平台为 {notifStatus.platform}，目前首期仅对接 macOS 系统通知。
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
+                          当前平台 {notifStatus.platform} 暂不支持系统通知。
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
-                        <div>
-                          <div className="text-[13px] font-medium text-primary">通知提示音</div>
-                          <div className="text-[12px] text-muted">
-                            选择 macOS 系统提示音或设为静音。
-                          </div>
+                      {notifStatus.config.enabled && (
+                        <div className="flex items-center justify-between gap-3 border-t border-hairline pt-3">
+                          <span className="text-[13px] font-medium text-primary">提示音</span>
+                          <select
+                            value={notifStatus.config.sound}
+                            onChange={(e) => void handlePatchNotif({ sound: e.target.value })}
+                            className="h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary"
+                          >
+                            <option value="Glass">Glass（默认）</option>
+                            <option value="Ping">Ping</option>
+                            <option value="Pop">Pop</option>
+                            <option value="Hero">Hero</option>
+                            <option value="Submarine">Submarine</option>
+                            <option value="Basso">Basso</option>
+                            <option value="Funk">Funk</option>
+                            <option value="Purr">Purr</option>
+                            <option value="">静音</option>
+                          </select>
                         </div>
-                        <select
-                          value={notifStatus.config.sound}
-                          onChange={(e) => void handlePatchNotif({ sound: e.target.value })}
-                          className="h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary"
-                        >
-                          <option value="Glass">Glass（默认）</option>
-                          <option value="Ping">Ping</option>
-                          <option value="Pop">Pop</option>
-                          <option value="Hero">Hero</option>
-                          <option value="Submarine">Submarine</option>
-                          <option value="Basso">Basso</option>
-                          <option value="Funk">Funk</option>
-                          <option value="Purr">Purr</option>
-                          <option value="">静音（无提示音）</option>
-                        </select>
-                      </div>
+                      )}
                     </div>
 
-                    {/* Granular event toggles */}
-                    <div className="rounded-xl border border-hairline bg-surface divide-y divide-hairline">
-                      {(
-                        [
-                          {
-                            key: 'nodeCompleted',
-                            title: 'Mission 节点完成任务',
-                            desc: '当 Agent 节点从 working 变为 done / idle，或纯终端命令执行结束时提醒',
-                          },
-                          {
-                            key: 'nodeBlocked',
-                            title: 'Mission 节点受阻等待确认',
-                            desc: '当节点进入 blocked 状态（如权限确认、交互提问或登录验证）时提醒',
-                          },
-                          {
-                            key: 'nodeError',
-                            title: 'Mission 节点执行异常',
-                            desc: '当节点进入 error 状态时立即提醒以便及时排查',
-                          },
-                          {
-                            key: 'inboxCreated',
-                            title: 'Priority Inbox 人工介入请求',
-                            desc: '当节点调用 muho ask-human 或上报阻塞事件进入收件箱时提醒',
-                          },
-                          {
-                            key: 'operatorCompleted',
-                            title: '全局总控台回合完成',
-                            desc: '当总控台 Agent 从 working 变为 done / idle 时提醒',
-                          },
-                        ] as const
-                      ).map((item) => (
-                        <label
-                          key={item.key}
-                          className="flex items-center justify-between gap-4 px-5 py-3.5 cursor-pointer hover:bg-elevated/30"
-                        >
-                          <div>
-                            <div className="text-[13.5px] font-medium text-primary">
-                              {item.title}
+                    {/* Granular event toggles (only expanded when enabled) */}
+                    {notifStatus.config.enabled && (
+                      <div className="rounded-xl border border-hairline bg-surface divide-y divide-hairline">
+                        {(
+                          [
+                            {
+                              key: 'nodeCompleted',
+                              title: '节点完成任务',
+                              desc: 'Agent 完成回合或终端命令结束',
+                            },
+                            {
+                              key: 'nodeBlocked',
+                              title: '节点等待确认',
+                              desc: '需要权限确认、提问或登录',
+                            },
+                            {
+                              key: 'nodeError',
+                              title: '节点执行异常',
+                              desc: '节点进入 error 状态',
+                            },
+                            {
+                              key: 'inboxCreated',
+                              title: 'Inbox 人工请求',
+                              desc: '收到新的 Priority Inbox 事项',
+                            },
+                            {
+                              key: 'operatorCompleted',
+                              title: '总控台回合完成',
+                              desc: '总控台 Agent 完成当前回合',
+                            },
+                          ] as const
+                        ).map((item) => (
+                          <div
+                            key={item.key}
+                            className="flex items-center justify-between gap-4 px-4 py-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-primary">
+                                {item.title}
+                              </div>
+                              <div className="text-[11.5px] text-muted">{item.desc}</div>
                             </div>
-                            <div className="mt-0.5 text-[12px] text-muted">{item.desc}</div>
+                            <ToggleSwitch
+                              checked={Boolean(notifStatus.config?.events?.[item.key])}
+                              label={item.title}
+                              onChange={(next) =>
+                                void handlePatchNotif({
+                                  events: { [item.key]: next },
+                                })
+                              }
+                            />
                           </div>
-                          <input
-                            type="checkbox"
-                            disabled={!notifStatus.config?.enabled}
-                            checked={Boolean(notifStatus.config?.events?.[item.key])}
-                            onChange={(e) =>
-                              void handlePatchNotif({
-                                events: { [item.key]: e.target.checked },
-                              })
-                            }
-                            className="h-4 w-4 shrink-0 rounded border-hairline"
-                          />
-                        </label>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    )}
 
-                    {/* Recent delivered notifications */}
-                    <div className="rounded-xl border border-hairline bg-surface p-5 space-y-3">
+                    {/* Collapsible recent delivered notifications */}
+                    <div className="rounded-xl border border-hairline bg-surface px-4 py-3">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-[13.5px] font-semibold text-primary">
-                          最近通知记录
-                        </h3>
                         <button
                           type="button"
-                          onClick={() => void loadNotifStatus()}
-                          disabled={loadingNotif}
-                          className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
+                          onClick={() => setShowNotifHistory((v) => !v)}
+                          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-secondary hover:text-primary cursor-pointer"
                         >
-                          <RefreshCw className={`h-3 w-3 ${loadingNotif ? 'animate-spin' : ''}`} />
-                          <span>刷新</span>
+                          {showNotifHistory ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            最近通知记录
+                            {(notifStatus.recent ?? []).length > 0
+                              ? ` (${(notifStatus.recent ?? []).length})`
+                              : ''}
+                          </span>
                         </button>
+                        {showNotifHistory && (
+                          <button
+                            type="button"
+                            onClick={() => void loadNotifStatus()}
+                            disabled={loadingNotif}
+                            className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${loadingNotif ? 'animate-spin' : ''}`} />
+                            <span>刷新</span>
+                          </button>
+                        )}
                       </div>
-                      {(notifStatus.recent ?? []).length === 0 ? (
-                        <div className="text-[12.5px] text-muted py-2">
-                          本次 Server 运行期间尚未触发系统通知。可点击右上角「发送测试通知」验证 macOS 通知权限。
-                        </div>
-                      ) : (
-                        <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
-                          {(notifStatus.recent ?? []).map((entry) => (
-                            <div
-                              key={entry.id}
-                              className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-[12px]"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-medium text-primary">{entry.title}</span>
-                                  {entry.subtitle && (
-                                    <span className="font-mono-code text-[11px] text-secondary truncate">
-                                      {entry.subtitle}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-muted break-words">{entry.body}</div>
-                                {entry.error && (
-                                  <div className="text-rose-600 dark:text-rose-400">
-                                    发送失败: {entry.error}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="shrink-0 text-right font-mono-code text-[11px] text-muted">
-                                <div>{new Date(entry.ts).toLocaleTimeString()}</div>
+                      {showNotifHistory && (
+                        <div className="mt-3">
+                          {(notifStatus.recent ?? []).length === 0 ? (
+                            <div className="text-[12px] text-muted">暂无记录。</div>
+                          ) : (
+                            <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
+                              {(notifStatus.recent ?? []).map((entry) => (
                                 <div
-                                  className={
-                                    entry.delivered
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-500'
-                                  }
+                                  key={entry.id}
+                                  className="flex items-start justify-between gap-3 px-3 py-2 text-[12px]"
                                 >
-                                  {entry.delivered ? '已送达' : '失败'}
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-medium text-primary">{entry.title}</span>
+                                      {entry.subtitle && (
+                                        <span className="font-mono-code text-[11px] text-secondary truncate">
+                                          {entry.subtitle}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-muted break-words">{entry.body}</div>
+                                    {entry.error && (
+                                      <div className="text-rose-600 dark:text-rose-400">
+                                        发送失败: {entry.error}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="shrink-0 text-right font-mono-code text-[11px] text-muted">
+                                    <div>{new Date(entry.ts).toLocaleTimeString()}</div>
+                                    <div
+                                      className={
+                                        entry.delivered
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : 'text-rose-500'
+                                      }
+                                    >
+                                      {entry.delivered ? '已送达' : '失败'}
+                                    </div>
+                                  </div>
                                 </div>
-                              </div>
+                              ))}
                             </div>
-                          ))}
+                          )}
                         </div>
                       )}
                     </div>

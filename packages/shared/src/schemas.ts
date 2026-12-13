@@ -96,7 +96,7 @@ export const GlossaryStatusSchema = z.enum(['queued', 'explaining', 'done', 'err
 export type GlossaryStatus = z.infer<typeof GlossaryStatusSchema>;
 
 export const GlossaryDefaultsSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
   client: HarnessClientSchema.default('codex'),
   model: z.string().trim().min(1).optional(),
   effort: EffortLevelSchema.optional(),

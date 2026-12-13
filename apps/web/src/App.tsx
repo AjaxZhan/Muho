@@ -130,9 +130,9 @@ export const App: React.FC<AppProps> = ({
   const [togglingScheduler, setTogglingScheduler] = useState(false);
   const operatorDrawerDraggingRef = useRef(false);
 
-  // Muho Glossary Basket & Knowledge Base right-side drawer
+  // Muho Glossary Basket & Knowledge Base right-side drawer (opt-in feature, off by default)
   const [glossaryDefaults, setGlossaryDefaults] = useState<GlossaryDefaults>({
-    enabled: true,
+    enabled: false,
     client: 'codex',
     trigger_modifier: 'meta',
     context_lines: 8,
@@ -935,6 +935,7 @@ export const App: React.FC<AppProps> = ({
         e.shiftKey &&
         (e.metaKey || e.ctrlKey)
       ) {
+        if (!glossaryDefaults.enabled) return;
         e.preventDefault();
         setGlossaryDrawerOpen((v) => {
           const next = !v;
@@ -1001,6 +1002,7 @@ export const App: React.FC<AppProps> = ({
   }, [
     activeView,
     prevNonOperatorView,
+    glossaryDefaults.enabled,
     closeAllOverlays,
     showWizard,
     showAgentGuide,
@@ -4040,7 +4042,10 @@ export const App: React.FC<AppProps> = ({
               onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
               onOperatorDefaultsSaved={setOperatorDefaults}
               glossaryDefaults={glossaryDefaults}
-              onGlossaryDefaultsSaved={setGlossaryDefaults}
+              onGlossaryDefaultsSaved={(next) => {
+                setGlossaryDefaults(next);
+                if (!next.enabled) setGlossaryDrawerOpen(false);
+              }}
               onOpenMachinesSkills={() => {
                 setMachinesTab('skills');
                 setActiveView('machines');
@@ -4093,25 +4098,18 @@ export const App: React.FC<AppProps> = ({
                 liveMode={daemonConnected}
                 onOpenInbox={() => setShowInbox(true)}
                 onEditMission={() => setEditMissionId(activeMission.id)}
-                onOpenArchives={() => openSettings('archives')}
-                onOpenMissionTree={() => setShowMissionTree(true)}
-                operatorDrawerOpen={operatorDrawerOpen}
-                onToggleOperatorDrawer={() =>
-                  setOperatorDrawerOpen((v) => {
-                    const next = !v;
-                    if (next) setGlossaryDrawerOpen(false);
-                    return next;
-                  })
-                }
                 glossaryDrawerOpen={glossaryDrawerOpen}
                 glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
                 glossaryExplaining={glossaryExplaining}
-                onToggleGlossaryDrawer={() =>
-                  setGlossaryDrawerOpen((v) => {
-                    const next = !v;
-                    if (next) setOperatorDrawerOpen(false);
-                    return next;
-                  })
+                onToggleGlossaryDrawer={
+                  glossaryDefaults.enabled
+                    ? () =>
+                        setGlossaryDrawerOpen((v) => {
+                          const next = !v;
+                          if (next) setOperatorDrawerOpen(false);
+                          return next;
+                        })
+                    : undefined
                 }
                 onToggleScheduler={() => void handleToggleScheduler()}
                 togglingScheduler={togglingScheduler}
@@ -4251,7 +4249,7 @@ export const App: React.FC<AppProps> = ({
         )}
 
         {/* Resize Handle & Right-side Non-blocking Split Drawer for Muho Glossary */}
-        {glossaryDrawerOpen && (
+        {glossaryDefaults.enabled && glossaryDrawerOpen && (
           <>
             <div
               onMouseDown={startGlossaryDrawerResize}

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
+import { ConsoleHeader } from './components/ConsoleHeader';
 import { LeftRail } from './components/LeftRail';
 import { MissionOverview } from './components/MissionOverview';
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
@@ -142,5 +143,42 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(overviewHtml).toContain('新建 Mission');
+  });
+
+  test('ConsoleHeader keeps top-right actions minimal (Inbox only by default, opt-in Glossary)', () => {
+    const noop = () => {};
+    const mission = makeEmptyMission('m-header', []);
+
+    const defaultHtml = renderToStaticMarkup(
+      React.createElement(ConsoleHeader, {
+        mission,
+        activeTab: 'topology',
+        liveMode: true,
+        onOpenInbox: noop,
+        onChangeTab: noop,
+        onSimulateDrift: noop,
+        onOpenReconcileModal: noop,
+      }),
+    );
+    expect(defaultHtml).toContain('Inbox');
+    expect(defaultHtml).not.toContain('归档');
+    expect(defaultHtml).not.toContain('.muho');
+    expect(defaultHtml).not.toContain('总控台');
+    expect(defaultHtml).not.toContain('术语');
+
+    const withGlossaryHtml = renderToStaticMarkup(
+      React.createElement(ConsoleHeader, {
+        mission,
+        activeTab: 'topology',
+        liveMode: true,
+        onOpenInbox: noop,
+        onToggleGlossaryDrawer: noop,
+        onChangeTab: noop,
+        onSimulateDrift: noop,
+        onOpenReconcileModal: noop,
+      }),
+    );
+    expect(withGlossaryHtml).toContain('Inbox');
+    expect(withGlossaryHtml).toContain('术语');
   });
 });

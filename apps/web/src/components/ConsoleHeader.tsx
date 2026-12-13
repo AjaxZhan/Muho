@@ -10,10 +10,7 @@ import {
   WifiOff,
   AlertTriangle,
   Inbox,
-  FileCode2,
   SlidersHorizontal,
-  Archive,
-  Sparkles,
   Pause,
   Play,
   BookMarked,
@@ -29,10 +26,6 @@ interface ConsoleHeaderProps {
   liveMode?: boolean;
   onOpenInbox?: () => void;
   onEditMission?: () => void;
-  onOpenArchives?: () => void;
-  onOpenMissionTree: () => void;
-  operatorDrawerOpen?: boolean;
-  onToggleOperatorDrawer?: () => void;
   glossaryDrawerOpen?: boolean;
   glossaryBasketCount?: number;
   glossaryExplaining?: boolean;
@@ -50,10 +43,6 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   liveMode = false,
   onOpenInbox,
   onEditMission,
-  onOpenArchives,
-  onOpenMissionTree,
-  operatorDrawerOpen = false,
-  onToggleOperatorDrawer,
   glossaryDrawerOpen = false,
   glossaryBasketCount = 0,
   glossaryExplaining = false,
@@ -323,46 +312,6 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 {openInboxCount}
               </span>
             )}
-          </button>
-        )}
-
-        {onOpenArchives && (
-          <button
-            type="button"
-            onClick={onOpenArchives}
-            title="会话归档"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[960px]/header:px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <Archive className="h-4 w-4 shrink-0" />
-            <span className="hidden @[960px]/header:inline">归档</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenMissionTree}
-          title=".muho 控制树与 AGENTS.md (M)"
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[960px]/header:px-2.5 font-mono-code text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-        >
-          <FileCode2 className="h-4 w-4 shrink-0" />
-          <span className="hidden @[960px]/header:inline">.muho</span>
-        </button>
-
-        {onToggleOperatorDrawer && (
-          <button
-            type="button"
-            onClick={onToggleOperatorDrawer}
-            title="打开/收起右侧全局总控台分屏抽屉 (⌘J)"
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              operatorDrawerOpen
-                ? 'bg-accent-soft border border-accent text-primary'
-                : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
-            }`}
-          >
-            <Sparkles
-              className={`h-3.5 w-3.5 shrink-0 ${operatorDrawerOpen ? 'text-accent' : 'text-accent/80'}`}
-            />
-            <span className="hidden @[600px]/header:inline">总控台</span>
           </button>
         )}
 
