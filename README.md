@@ -91,6 +91,11 @@ Without a control plane, you end up juggling a dozen SSH tabs, tmux panes, and i
 - **Session-Centric Archiving & Native Resume**: Archive completed short-lived tasks in one click to snapshot full conversation mirrors and free PTYs without touching project files; restore natively across **Codex**, **Claude Code**, **AGY**, and **Pi** (with automatic **Context-Bootstrap** fallback when switching machines or harnesses).
 - **Machines, Global Skill Sync & Native Workbench**: Top-level `muho machine` onboarding/monitoring, `muho skill` curated cross-machine sync, live PTY terminals with `Cmd/Ctrl+Click` URL & local path opening, Git ahead/behind badges, `Cmd+K` command palette, and one-click in-app updates.
 
+### 6. Pure Client / Multi-Server Mode (Home · Office · Laptop)
+- **Connect Any Muho Server**: Run a single local daemon on your laptop, or host always-on headless **Muho Servers** (`muho serve --headless`, with launchd/systemd support via `muho server install-service`) on your home Mac Mini, office workstation, or cloud dev box.
+- **Zero-Exposure SSH Tunnel & Direct Pairing**: Pair remotely in one command via SSH (`muho server add home --ssh-host mac-mini`) with automatic local loopback tunneling, or via high-entropy one-time `muho-pair://` URIs over Tailscale / HTTPS with revocable per-device tokens (`mct1_*`) and instant WebSocket revocation (`4001`).
+- **Multi-Window Desktop Switcher & Layered Recovery**: Switch active Servers or open multiple Servers side-by-side in independent Tauri windows (each isolated via a per-Server loopback proxy, local clipboard/URL routing, and `Cmd/Ctrl+Shift+L` escape hatch back to Local). Client tunnel/WS auto-reconnects cleanly with stable `window_id` control inheritance without disturbing running remote `hc` terminals.
+
 ---
 
 ## Supported Coding Harnesses
@@ -194,19 +199,21 @@ muho status -m demo-proj
 <summary><strong>Operator Mode (Control Plane Management)</strong></summary>
 
 ```bash
-muho serve [--port 3721] [--host 127.0.0.1]             # Start central daemon
-muho daemon status | restart                            # Manage daemon lifecycle
-muho update [--check] [--force] [--restart]             # Self-update from GitHub Releases
-muho mission create | ls | show | edit | rm             # Full Mission lifecycle (incl. safe delete)
-muho machine ls | add | connect | rename | rm | info    # Manage local & remote machines
-muho skill ls | add | update | sync | rm                # Curated global skill sync across machines
-muho models ls | add | rm                               # Manage global model profiles ($MUHO_HOME/models.yaml)
+muho serve [--port 3721] [--host 127.0.0.1] [--headless]          # Start local or headless Muho Server
+muho server ls | add | use | rm | info | pair | token | install-service  # Manage multi-Server profiles & tokens
+muho --server <id> status | mission ls | ...                       # Target any remote Server Profile (-S)
+muho daemon status | restart                                       # Manage daemon lifecycle
+muho update [--check] [--force] [--restart]                        # Self-update from GitHub Releases
+muho mission create | ls | show | edit | rm                        # Full Mission lifecycle (incl. safe delete)
+muho machine ls | add | connect | rename | rm | info               # Manage local & remote machines
+muho skill ls | add | update | sync | rm                           # Curated global skill sync across machines
+muho models ls | add | rm                                          # Manage global model profiles ($MUHO_HOME/models.yaml)
 muho node add | edit | adopt | ls | rm | resume | attach | archive
-muho archive ls | show | restore | rm                   # Search, preview & restore archived sessions
-muho hc ls | check-update | update | restart            # Inspect & maintain hc-core runtime
-muho reconcile [-m <id>] [--dry-run|--apply]            # Declarative topology convergence
-muho sync [-m <id>] [--push-cli]                        # Push POSIX Thin Client & global SKILL.md
-muho inbox ls [--all] | resolve <item_id> <reply|->     # Resolve Priority Inbox escalations
+muho archive ls | show | restore | rm                              # Search, preview & restore archived sessions
+muho hc ls | check-update | update | restart                       # Inspect & maintain hc-core runtime
+muho reconcile [-m <id>] [--dry-run|--apply]                       # Declarative topology convergence
+muho sync [-m <id>] [--push-cli]                                   # Push POSIX Thin Client & global SKILL.md
+muho inbox ls [--all] | resolve <item_id> <reply|->                # Resolve Priority Inbox escalations
 ```
 
 </details>
@@ -254,8 +261,8 @@ muho/
 │   └── release.ts          # Atomic version sync, pre-flight checks & tag release script
 └── docs/
     ├── architecture/       # Modular living architecture specs (00–07)
-    ├── adr/                # Immutable Architecture Decision Records (ADR-0001–0009)
-    ├── diagrams/           # 8 standalone interactive HTML architecture diagrams
+    ├── adr/                # Immutable Architecture Decision Records (ADR-0001–0010)
+    ├── diagrams/           # 11 standalone interactive HTML architecture diagrams
     ├── assets/             # Light & dark vector architecture SVGs
     ├── flows/              # End-to-end use case flows (UC-01)
     └── prd/                # Versioned Product Requirements Document (v1.0)
@@ -275,7 +282,7 @@ Muho maintains **Living Architecture Specs + Versioned PRD + Immutable ADRs + In
 | **Comm & CLI** | [03-comm-mcp-and-tunnel](./docs/architecture/03-comm-mcp-and-tunnel.md) · [07-cli-spec](./docs/architecture/07-cli-spec.md) | State-aware delivery, 3-mode tunneling, CLI contract & Thin Client |
 | **Harnesses & Kanban** | [04-harness-and-muho-skill](./docs/architecture/04-harness-and-muho-skill.md) · [05-shared-and-kanban](./docs/architecture/05-shared-and-kanban.md) | Multi-harness adapters, anti-bypass hooks, Shared Space & DAG scheduler |
 | **Web API & Security** | [06-web-api-and-security](./docs/architecture/06-web-api-and-security.md) | REST/WS contracts, Cookie/CSRF & `MUHO_NODE_TOKEN` isolation |
-| **ADRs & Releasing** | [docs/adr/](./docs/adr/) · [docs/RELEASING.md](./docs/RELEASING.md) | 9 accepted architectural decisions & release automation guide |
+| **ADRs & Releasing** | [docs/adr/](./docs/adr/) · [docs/RELEASING.md](./docs/RELEASING.md) | 10 accepted architectural decisions & release automation guide |
 
 ---
 

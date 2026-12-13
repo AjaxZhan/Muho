@@ -91,6 +91,11 @@
 - **会话级归档与四端原生 Resume**：短期任务完成后一键归档对话镜像并释放 PTY，绝不删除业务目录；恢复时自动适配 **Codex / Claude Code / AGY / Pi** 原生恢复参数，跨机或切换 Harness 时自动降级为 **Context-Bootstrap**。
 - **设备管理、全局 Skill 同步与原生工作台**：内置 `muho machine` 跨机纳管与 `muho skill` 全局精选同步、支持 `Cmd/Ctrl+Click` 打开链接与本地路径的实时 PTY 终端、侧边栏 Git ahead/behind 徽章、`Cmd+K` 命令面板与应用内一键无感更新。
 
+### 6. Pure Client / 多 Server 协作模式（家里 · 公司 · 外出笔记本）
+- **随时连接任意 Muho Server**：既可以只在笔记本本地单机运行，也可以在家里 Mac Mini、公司主力机或云端开发机上常驻无头 **Muho Server**（`muho serve --headless`，支持通过 `muho server install-service` 生成 launchd / systemd 服务模板）。
+- **零端口暴露 SSH 隧道与 Direct 一次性配对**：一条命令通过 SSH 自动签发专属可吊销令牌并建立本地隧道（`muho server add home --ssh-host mac-mini`），也支持通过 Tailscale / HTTPS 粘贴高熵一次性 `muho-pair://` 配对串；丢失设备时可随时吊销令牌并即时踢断其 WebSocket（`4001`）。
+- **桌面端多窗口切换与分层断线自愈**：支持单窗切换 Server 或多窗并行打开多个 Server（每个 Server 独立安全回环代理、本机剪贴板/链接路由，并内置 `Cmd/Ctrl+Shift+L` 菜单栏逃生舱一键切回本机）；网络抖动或休眠唤醒时客户端隧道与 PTY WebSocket 携带稳定 `window_id` 自动重连并无缝继承控制权，不干扰远端运行中的 `hc` 终端。
+
 ---
 
 ## 支持的 Coding Harness
@@ -194,19 +199,21 @@ muho status -m demo-proj
 <summary><strong>Operator 模式（控制面管理）</strong></summary>
 
 ```bash
-muho serve [--port 3721] [--host 127.0.0.1]             # 启动中心 Daemon
-muho daemon status | restart                            # 管理 Daemon 生命周期
-muho update [--check] [--force] [--restart]             # 从 GitHub Releases 自动升级
-muho mission create | ls | show | edit | rm             # Mission 全生命周期管理（含安全删除）
-muho machine ls | add | connect | rename | rm | info    # 管理本地与远端机器
-muho skill ls | add | update | sync | rm                # 跨机全局 Skill 精选同步
-muho models ls | add | rm                               # 管理全局模型目录 ($MUHO_HOME/models.yaml)
+muho serve [--port 3721] [--host 127.0.0.1] [--headless]          # 启动本地或无头 Muho Server
+muho server ls | add | use | rm | info | pair | token | install-service  # 管理多 Server 配置与客户端令牌
+muho --server <id> status | mission ls | ...                       # 指定任意远端 Server 执行命令 (-S)
+muho daemon status | restart                                       # 管理 Daemon 生命周期
+muho update [--check] [--force] [--restart]                        # 从 GitHub Releases 自动升级
+muho mission create | ls | show | edit | rm                        # Mission 全生命周期管理（含安全删除）
+muho machine ls | add | connect | rename | rm | info               # 管理本地与远端机器
+muho skill ls | add | update | sync | rm                           # 跨机全局 Skill 精选同步
+muho models ls | add | rm                                          # 管理全局模型目录 ($MUHO_HOME/models.yaml)
 muho node add | edit | adopt | ls | rm | resume | attach | archive
-muho archive ls | show | restore | rm                   # 跨 Mission 检索、预览与恢复归档会话
-muho hc ls | check-update | update | restart            # 检查与维护 hc-core 运行时
-muho reconcile [-m <id>] [--dry-run|--apply]            # 声明式对账收敛
-muho sync [-m <id>] [--push-cli]                        # 下发远端 Thin Client 与全局 SKILL.md
-muho inbox ls [--all] | resolve <item_id> <reply|->     # 处理 Priority Inbox 人工介入请求
+muho archive ls | show | restore | rm                              # 跨 Mission 检索、预览与恢复归档会话
+muho hc ls | check-update | update | restart                       # 检查与维护 hc-core 运行时
+muho reconcile [-m <id>] [--dry-run|--apply]                       # 声明式对账收敛
+muho sync [-m <id>] [--push-cli]                                   # 下发远端 Thin Client 与全局 SKILL.md
+muho inbox ls [--all] | resolve <item_id> <reply|->                # 处理 Priority Inbox 人工介入请求
 ```
 
 </details>
@@ -254,8 +261,8 @@ muho/
 │   └── release.ts          # 原子版本同步、发版前检查与一键打 Tag 脚本
 └── docs/
     ├── architecture/       # 模块化活架构文档 (00–07)
-    ├── adr/                # 不可变架构决策记录 (ADR-0001–0009)
-    ├── diagrams/           # 8 份独立可交互 HTML 架构图
+    ├── adr/                # 不可变架构决策记录 (ADR-0001–0010)
+    ├── diagrams/           # 11 份独立可交互 HTML 架构图
     ├── assets/             # 深浅色自适应矢量架构图 SVG
     ├── flows/              # 端到端业务用例流 (UC-01)
     └── prd/                # 版本化产品需求文档 (v1.0)
@@ -275,7 +282,7 @@ muho/
 | **通信与 CLI** | [03-comm-mcp-and-tunnel](./docs/architecture/03-comm-mcp-and-tunnel.md) · [07-cli-spec](./docs/architecture/07-cli-spec.md) | 状态感知投递、三模式跨机隧道、CLI 协议与 Thin Client |
 | **Harness 与看板** | [04-harness-and-muho-skill](./docs/architecture/04-harness-and-muho-skill.md) · [05-shared-and-kanban](./docs/architecture/05-shared-and-kanban.md) | 多 Harness 适配、防绕过 Hook、共享空间与 DAG 调度 |
 | **Web API 与安全** | [06-web-api-and-security](./docs/architecture/06-web-api-and-security.md) | REST/WS 契约、Cookie/CSRF 与 `MUHO_NODE_TOKEN` 隔离 |
-| **ADR 与发版** | [docs/adr/](./docs/adr/) · [docs/RELEASING.md](./docs/RELEASING.md) | 9 份已采纳架构决策记录与标准化发版流程 |
+| **ADR 与发版** | [docs/adr/](./docs/adr/) · [docs/RELEASING.md](./docs/RELEASING.md) | 10 份已采纳架构决策记录与标准化发版流程 |
 
 ---
 
