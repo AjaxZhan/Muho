@@ -118,7 +118,7 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const client =
-    AGENT_CLIENT_GUIDES.find((c) => c.id === clientId) ?? AGENT_CLIENT_GUIDES[0];
+    AGENT_CLIENT_GUIDES.find((c) => c.id === clientId) ?? AGENT_CLIENT_GUIDES[0]!;
 
   const promptText = useMemo(
     () => buildAgentCreateMissionPrompt(goal, availableMachines, clientId),

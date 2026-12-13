@@ -80,7 +80,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
   const { data: discovery, loading, refresh } = useHarnessModelDiscovery(client, liveMode);
 
   const selectedEntry = useMemo(
-    () => discovery?.models.find((m) => m.id === model.trim()),
+    () => (discovery?.models ?? []).find((m) => m.id === model.trim()),
     [discovery, model],
   );
 
@@ -123,7 +123,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
     if (selectedEntry) {
       return selectedEntry.supportedEfforts;
     }
-    return discovery?.defaultEfforts ?? FALLBACK_EFFORTS[client];
+    return discovery?.defaultEfforts ?? FALLBACK_EFFORTS[client] ?? [];
   }, [effortEmbedded, selectedEntry, discovery, client]);
 
   const effortOptions = useMemo<SelectOption[]>(() => {
@@ -158,7 +158,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
 
   const handleSelectModel = (nextModel: string) => {
     onChangeModel(nextModel);
-    const entry = discovery?.models.find((m) => m.id === nextModel.trim());
+    const entry = (discovery?.models ?? []).find((m) => m.id === nextModel.trim());
     if (!entry) return;
     if (entry.effortEmbedded) {
       if (effort) onChangeEffort('');
@@ -182,7 +182,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
         <div className="flex items-center justify-between gap-1 mb-1">
           <label className={`block truncate ${labelCls}`}>
             {modelLabel}
-            {discovery && discovery.models.length > 0 && (
+            {discovery && (discovery.models?.length ?? 0) > 0 && (
               <span className="ml-1 font-mono-code text-[10px] opacity-75">
                 ({discovery.models.length})
               </span>

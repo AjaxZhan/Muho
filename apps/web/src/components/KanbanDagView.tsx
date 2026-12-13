@@ -596,7 +596,17 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
     setFlowNodes((prevNodes) => {
       const prevPosMap = new Map(prevNodes.map((n) => [n.id, n.position]));
       return allCards.map((card) => {
-        const meta = dag.metaById[card.id];
+        const meta: DagNodeMeta = dag.metaById[card.id] ?? {
+          id: card.id,
+          semanticStatus: 'backlog',
+          layer: 0,
+          isolated: true,
+          validDeps: [],
+          missingDeps: [],
+          dependents: [],
+          depDoneCount: 0,
+          depTotalCount: 0,
+        };
         const isFilterMatch = matchedCardIds.has(card.id);
         const isCriticalNode = showCriticalPath && dag.criticalNodeIds.has(card.id);
 

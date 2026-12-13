@@ -254,7 +254,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         if (idMap[term.address]) return idMap;
         const taken = new Set<string>([
           ...existingNodes.map((n) => n.id),
-          ...prev.map((a) => idMap[a]).filter(Boolean),
+          ...prev.map((a) => idMap[a]).filter((id): id is string => Boolean(id)),
         ]);
         return {
           ...idMap,

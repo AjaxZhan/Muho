@@ -420,7 +420,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
           {/* Multi-session Operator Tabs */}
           {operators.map((op) => {
             const isActive = activeOperator?.id === op.id;
-            const meta = HARNESS_META[op.client];
+            const meta = HARNESS_META[op.client] ?? HARNESS_META.codex;
             return (
               <div
                 key={op.id}

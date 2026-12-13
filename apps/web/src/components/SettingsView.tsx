@@ -296,7 +296,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.getOperatorDefaults().catch(() => null),
         daemonApi.getGlossaryDefaults().catch(() => null),
       ]);
-      setModels(mRes.models);
+      setModels(mRes?.models ?? []);
       if (mRes.dispatcher_defaults) {
         setDefaultDispClient(mRes.dispatcher_defaults.client);
         setDefaultDispModel(mRes.dispatcher_defaults.model ?? '');
@@ -681,9 +681,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <span>设置</span>
             <span>/</span>
-            <span>{activeNav.group}</span>
+            <span>{activeNav?.group ?? ''}</span>
             <span>/</span>
-            <span className="font-medium text-primary">{activeNav.label}</span>
+            <span className="font-medium text-primary">{activeNav?.label ?? ''}</span>
           </div>
           <button
             type="button"
@@ -1518,7 +1518,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
                             <div className="font-mono-code text-[11.5px] text-muted">
                               {arc.machine} · {arc.workspace_path}
-                              {arc.tags.length > 0 ? ` · #${arc.tags.join(' #')}` : ''}
+                              {(arc.tags ?? []).length > 0 ? ` · #${(arc.tags ?? []).join(' #')}` : ''}
                             </div>
                             {arc.summary && (
                               <p className="text-[13px] text-secondary">{arc.summary}</p>
@@ -1802,8 +1802,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </div>
                           <input
                             type="checkbox"
-                            disabled={!notifStatus.config.enabled}
-                            checked={notifStatus.config.events[item.key]}
+                            disabled={!notifStatus.config?.enabled}
+                            checked={Boolean(notifStatus.config?.events?.[item.key])}
                             onChange={(e) =>
                               void handlePatchNotif({
                                 events: { [item.key]: e.target.checked },
@@ -1831,13 +1831,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span>刷新</span>
                         </button>
                       </div>
-                      {notifStatus.recent.length === 0 ? (
+                      {(notifStatus.recent ?? []).length === 0 ? (
                         <div className="text-[12.5px] text-muted py-2">
                           本次 Server 运行期间尚未触发系统通知。可点击右上角「发送测试通知」验证 macOS 通知权限。
                         </div>
                       ) : (
                         <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
-                          {notifStatus.recent.map((entry) => (
+                          {(notifStatus.recent ?? []).map((entry) => (
                             <div
                               key={entry.id}
                               className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-[12px]"

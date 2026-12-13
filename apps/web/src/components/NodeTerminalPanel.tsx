@@ -308,7 +308,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       '[step=1440] loss=0.1364 | val_acc=91.6% | checkpoint skipped',
     ];
     const timer = window.setInterval(() => {
-      onAppendTerminalLine(samples[tick % samples.length]);
+      const line = samples[tick % samples.length];
+      if (line) onAppendTerminalLine(line);
       tick += 1;
     }, 1800);
     return () => window.clearInterval(timer);

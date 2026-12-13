@@ -370,11 +370,11 @@
 
       window.__muhoSplashError = (input) => {
         const payload =
-          typeof input === 'string'
+          !input || typeof input !== 'object'
             ? {
                 kind: 'daemon_timeout',
                 title: '本机 Muho Server 启动失败',
-                message: input,
+                message: typeof input === 'string' && input.trim() ? input : '未知启动错误，请重试或查看诊断日志。',
                 hcInstalled: true,
                 hcRunning: false,
                 hcVersion: null,

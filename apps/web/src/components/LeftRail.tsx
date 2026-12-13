@@ -72,19 +72,30 @@ function flattenTreeWithDepth(nodes: MuhoNode[]): { node: MuhoNode; depth: numbe
   const byParent = new Map<string | null, MuhoNode[]>();
   const idSet = new Set(nodes.map((n) => n.id));
   for (const n of nodes) {
-    const p = n.parent && idSet.has(n.parent) ? n.parent : null;
+    const p = n.parent && n.parent !== n.id && idSet.has(n.parent) ? n.parent : null;
     const arr = byParent.get(p) ?? [];
     arr.push(n);
     byParent.set(p, arr);
   }
   const result: { node: MuhoNode; depth: number }[] = [];
+  const visited = new Set<string>();
   const walk = (parentId: string | null, depth: number) => {
     for (const child of byParent.get(parentId) ?? []) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
       result.push({ node: child, depth });
       walk(child.id, depth + 1);
     }
   };
   walk(null, 0);
+  // Break cycles cleanly by appending any unreachable cycle members at root depth
+  for (const n of nodes) {
+    if (!visited.has(n.id)) {
+      visited.add(n.id);
+      result.push({ node: n, depth: 0 });
+      walk(n.id, 1);
+    }
+  }
   return result;
 }
 
@@ -638,7 +649,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             isSelected && activeTab === 'topology' && activePane === node.id;
                           const displayName = nodeDisplayName(node);
                           const idHint = displayName !== node.id ? ` (${node.id})` : '';
-                          const nodeGit = gitSyncStatus?.byNode[`${mission.id}:${node.id}`];
+                          const nodeGit = gitSyncStatus?.byNode?.[`${mission.id}:${node.id}`];
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           return (
                             <div

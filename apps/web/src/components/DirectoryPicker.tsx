@@ -341,7 +341,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    if (filteredDirs.length === 1) {
+                    if (filteredDirs.length === 1 && filteredDirs[0]) {
                       const next = filteredDirs[0];
                       void loadDirectory(next.path, showHidden, { commitOnSuccess: true });
                     } else if (listing?.path) {

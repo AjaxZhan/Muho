@@ -259,7 +259,7 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
   const childrenMap = new Map<string | null, MuhoNode[]>();
   const idSet = new Set(nodes.map((n) => n.id));
   for (const n of nodes) {
-    const key = n.parent && idSet.has(n.parent) ? n.parent : null;
+    const key = n.parent && n.parent !== n.id && idSet.has(n.parent) ? n.parent : null;
     const list = childrenMap.get(key) ?? [];
     list.push(n);
     childrenMap.set(key, list);
@@ -268,23 +268,30 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
   const NODE_W = 336;
   const LEVEL_H = 188;
   const positions: Record<string, { x: number; y: number }> = {};
+  const placed = new Set<string>();
 
-  function subtreeWidth(id: string): number {
-    const kids = childrenMap.get(id) ?? [];
+  function subtreeWidth(id: string, stack: Set<string>): number {
+    if (stack.has(id)) return NODE_W;
+    const kids = (childrenMap.get(id) ?? []).filter((k) => !placed.has(k.id) && !stack.has(k.id));
     if (kids.length === 0) return NODE_W;
-    return kids.reduce((acc, k) => acc + subtreeWidth(k.id), 0);
+    stack.add(id);
+    const total = kids.reduce((acc, k) => acc + subtreeWidth(k.id, stack), 0);
+    stack.delete(id);
+    return Math.max(NODE_W, total);
   }
 
   function place(node: MuhoNode, leftX: number, depth: number) {
-    const w = subtreeWidth(node.id);
+    if (placed.has(node.id)) return;
+    placed.add(node.id);
+    const w = subtreeWidth(node.id, new Set<string>());
     positions[node.id] = {
       x: leftX + w / 2 - NODE_W / 2,
       y: depth * LEVEL_H + 36,
     };
-    const kids = childrenMap.get(node.id) ?? [];
+    const kids = (childrenMap.get(node.id) ?? []).filter((k) => !placed.has(k.id));
     let cursor = leftX;
     for (const child of kids) {
-      const cw = subtreeWidth(child.id);
+      const cw = subtreeWidth(child.id, new Set<string>());
       place(child, cursor, depth + 1);
       cursor += cw;
     }
@@ -293,8 +300,16 @@ function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number 
   const roots = childrenMap.get(null) ?? [];
   let rootCursor = 24;
   for (const r of roots) {
-    const rw = subtreeWidth(r.id);
+    if (placed.has(r.id)) continue;
+    const rw = subtreeWidth(r.id, new Set<string>());
     place(r, rootCursor, 0);
+    rootCursor += rw + 72;
+  }
+  // Place any cycle members that were unreachable from roots
+  for (const n of nodes) {
+    if (placed.has(n.id)) continue;
+    const rw = subtreeWidth(n.id, new Set<string>());
+    place(n, rootCursor, 0);
     rootCursor += rw + 72;
   }
 

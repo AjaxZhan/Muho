@@ -70,20 +70,28 @@ import {
   DaemonHealthResult,
 } from './api/daemonClient';
 
-export const App: React.FC = () => {
-  const [missions, setMissions] = useState<Mission[]>(SEED_MISSIONS);
-  const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'machines' | 'settings'>('console');
+export interface AppProps {
+  initialMissions?: Mission[];
+  initialView?: 'overview' | 'console' | 'operator' | 'machines' | 'settings';
+}
+
+export const App: React.FC<AppProps> = ({
+  initialMissions = SEED_MISSIONS,
+  initialView = 'console',
+}) => {
+  const [missions, setMissions] = useState<Mission[]>(initialMissions);
+  const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'machines' | 'settings'>(initialView);
   const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console' | 'operator' | 'machines'>('console');
   const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console' | 'machines'>('console');
   const [machinesTab, setMachinesTab] = useState<MachinesTabId>('overview');
   const [machineStats, setMachineStats] = useState<{ online: number; total: number } | undefined>(undefined);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
-  const [activeMissionId, setActiveMissionId] = useState<string>(SEED_MISSIONS[0].id);
+  const [activeMissionId, setActiveMissionId] = useState<string>(initialMissions[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
   const [activePane, setActivePane] = useState<'topology' | string>('topology');
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('writer');
-  const [diffNodeId, setDiffNodeId] = useState<string>('writer');
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(initialMissions[0]?.nodes[0]?.id ?? '');
+  const [diffNodeId, setDiffNodeId] = useState<string>(initialMissions[0]?.nodes[0]?.id ?? '');
   const [theme, setTheme] = useState<ThemeId>('porcelain');
   const [railCollapsed, setRailCollapsed] = useState(false);
 
@@ -269,21 +277,27 @@ export const App: React.FC = () => {
         const liveMissions = await daemonApi.listMissions(daemonConnectedRef.current ? missionsRef.current : []);
         setDaemonHealth(health);
         setDaemonConnected(true);
-        if (liveMissions.length > 0) {
+        const firstMission = liveMissions[0];
+        if (firstMission) {
           setMissions(liveMissions);
           setActiveMissionId((prevId) =>
-            liveMissions.some((m) => m.id === prevId) ? prevId : liveMissions[0].id
+            liveMissions.some((m) => m.id === prevId) ? prevId : firstMission.id
           );
           setSelectedNodeId((prevNode) => {
-            const m = liveMissions.find((x) => x.id === activeMissionId) ?? liveMissions[0];
+            const m = liveMissions.find((x) => x.id === activeMissionId) ?? firstMission;
             return m.nodes.some((n) => n.id === prevNode) ? prevNode : (m.nodes[0]?.id ?? '');
           });
           setDiffNodeId((prevDiff) => {
-            const m = liveMissions.find((x) => x.id === activeMissionId) ?? liveMissions[0];
+            const m = liveMissions.find((x) => x.id === activeMissionId) ?? firstMission;
             return m.nodes.some((n) => n.id === prevDiff) ? prevDiff : (m.nodes[0]?.id ?? '');
           });
         } else {
           setMissions([]);
+          setActiveMissionId('');
+          setSelectedNodeId('');
+          setDiffNodeId('');
+          setOpenNodeTabs([]);
+          setActivePane('topology');
           setActiveView('overview');
         }
         if (!silent) {
@@ -470,8 +484,11 @@ export const App: React.FC = () => {
       if (document.visibilityState === 'hidden') return;
       try {
         const res = await daemonApi.getGitSyncStatus();
-        if (!cancelled) {
-          setGitSyncStatus(res);
+        if (!cancelled && res) {
+          setGitSyncStatus({
+            byNode: res.byNode ?? {},
+            byMission: res.byMission ?? {},
+          });
         }
       } catch {
         // Ignore transient git polling failures
@@ -493,12 +510,12 @@ export const App: React.FC = () => {
       setGitSyncStatus((prev) => {
         const nextByNode: GitSyncStatusMap['byNode'] = {};
         const prefix = `${missionId}:`;
-        for (const [k, v] of Object.entries(prev.byNode)) {
+        for (const [k, v] of Object.entries(prev?.byNode ?? {})) {
           if (!k.startsWith(prefix)) nextByNode[k] = v;
         }
-        Object.assign(nextByNode, res.byNode);
-        const nextByMission = { ...prev.byMission };
-        if (res.byMission[missionId]) {
+        Object.assign(nextByNode, res?.byNode ?? {});
+        const nextByMission = { ...(prev?.byMission ?? {}) };
+        if (res?.byMission?.[missionId]) {
           nextByMission[missionId] = res.byMission[missionId];
         } else {
           delete nextByMission[missionId];
@@ -862,7 +879,9 @@ export const App: React.FC = () => {
         (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
       ) {
         e.preventDefault();
-        setShowCommandPalette((v) => !v);
+        if (activeMission) {
+          setShowCommandPalette((v) => !v);
+        }
         return;
       }
 
@@ -1063,6 +1082,7 @@ export const App: React.FC = () => {
         if (curr !== nodeId) return curr;
         if (next.length === 0) return 'topology';
         const fallback = next[Math.min(idx, next.length - 1)];
+        if (!fallback) return 'topology';
         setSelectedNodeId(fallback);
         return fallback;
       });
@@ -1250,7 +1270,7 @@ export const App: React.FC = () => {
               machine:
                 offlineMachines.size > 0
                   ? Array.from(offlineMachines).join(', ')
-                  : issues[0].machine,
+                  : (issues[0]?.machine ?? 'local'),
               pane: issues.map((i) => i.nodeId).join(', '),
               statusAtSend: 'reconciled',
               action:
@@ -1258,7 +1278,7 @@ export const App: React.FC = () => {
                   ? `hc machine login + ssh -R tunnel restore + reconcile`
                   : 'hc-core reconcile (resume / hot-label sync)',
             },
-            relatedNodeId: issues[0].nodeId,
+            relatedNodeId: issues[0]?.nodeId,
           };
 
           const nextNodes = m.nodes.map((n) => {
@@ -2079,8 +2099,8 @@ export const App: React.FC = () => {
       setSpawnParentId(undefined);
       await refreshActiveMissionFromDaemon(missionId);
       const adoptedIds = (res.adopted ?? []).map((n) => n.id).filter(Boolean);
-      if (adoptedIds.length > 0) {
-        const firstId = adoptedIds[0];
+      const firstId = adoptedIds[0];
+      if (firstId) {
         setSelectedNodeId(firstId);
         setActivePane(firstId);
         setOpenNodeTabs((prev) => {
@@ -3197,7 +3217,7 @@ export const App: React.FC = () => {
 
         const res = await daemonApi.explainGlossaryBatch({
           ...(itemIds && itemIds.length > 0 ? { item_ids: itemIds } : {}),
-          mission_id: activeView === 'console' ? activeMissionId : null,
+          mission_id: activeView === 'console' ? (activeMission?.id ?? null) : null,
         });
         await refreshGlossary();
         if (res.explained.length > 0) {
@@ -3243,8 +3263,8 @@ export const App: React.FC = () => {
       const term = capture.term.trim();
       if (!term) return;
       const targetMissionId =
-        glossaryDefaults.default_scope === 'mission' && activeMissionId
-          ? activeMissionId
+        glossaryDefaults.default_scope === 'mission' && activeMission?.id
+          ? activeMission.id
           : null;
 
       if (!daemonConnected) {

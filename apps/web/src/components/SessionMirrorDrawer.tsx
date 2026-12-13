@@ -21,9 +21,7 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
 }) => {
   const sessionId = node.agent?.sessionId ?? 'none';
   const latestLine =
-    node.sessionMirror.length > 0
-      ? node.sessionMirror[node.sessionMirror.length - 1].lineOffset
-      : 0;
+    node.sessionMirror[node.sessionMirror.length - 1]?.lineOffset ?? 0;
 
   return (
     <div

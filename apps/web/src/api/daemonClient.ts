@@ -307,7 +307,7 @@ export interface DaemonTurnDiffResponse {
   files: Array<{ status: string; path: string }>;
 }
 
-interface RawDaemonSnapshot {
+export interface RawDaemonSnapshot {
   mission: {
     id: string;
     name: string;
@@ -452,7 +452,7 @@ function inferLang(filePath: string): string {
  * into structured `DiffFile[]` consumed by `DiffReviewTab`.
  */
 export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[] {
-  const statusByPath = new Map(resp.files.map((f) => [f.path, f.status]));
+  const statusByPath = new Map((resp.files ?? []).map((f) => [f.path, f.status]));
   const raw = resp.diff ?? '';
   if (!raw.trim()) return [];
 
@@ -463,7 +463,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
     const rawLines = block.split('\n');
     const header = rawLines[0] ?? '';
     const match = /a\/(.+?)\s+b\/(.+)$/.exec(header);
-    const path = match ? match[2] : 'unknown';
+    const path = match?.[2] ?? 'unknown';
 
     let oldLine = 0;
     let newLine = 0;
@@ -473,6 +473,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
 
     for (let i = 1; i < rawLines.length; i++) {
       const line = rawLines[i];
+      if (line === undefined) continue;
       if (
         line.startsWith('index ') ||
         line.startsWith('--- ') ||
@@ -484,7 +485,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
       }
       if (line.startsWith('@@')) {
         const hunk = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-        if (hunk) {
+        if (hunk?.[1] && hunk[2]) {
           oldLine = Number.parseInt(hunk[1], 10);
           newLine = Number.parseInt(hunk[2], 10);
         }
@@ -728,13 +729,20 @@ export function mapDaemonSnapshotToMission(
   snap: RawDaemonSnapshot,
   existing?: Mission,
 ): Mission {
+  const rawNodes = snap.nodes ?? [];
+  const rawInbox = snap.inbox ?? [];
+  const rawMessages = snap.messages ?? [];
+  const rawEvents = snap.events ?? [];
+  const rawKanbanFields = snap.kanban?.schema?.fields ?? [];
+  const rawKanbanCards = snap.kanban?.cards ?? [];
+
   const existingNodesById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
   const openInboxByNode = new Set(
-    snap.inbox.filter((i) => i.status === 'open' && i.nodeId).map((i) => i.nodeId as string),
+    rawInbox.filter((i) => i.status === 'open' && i.nodeId).map((i) => i.nodeId as string),
   );
 
   const queuedByNode = new Map<string, QueuedMessage[]>();
-  for (const m of snap.messages) {
+  for (const m of rawMessages) {
     if (m.status === 'pending' || m.status === 'queued' || m.status === 'delivering') {
       const list = queuedByNode.get(m.toNode) ?? [];
       list.push({
@@ -749,7 +757,7 @@ export function mapDaemonSnapshotToMission(
     }
   }
 
-  const nodes: MuhoNode[] = snap.nodes.map((n) => {
+  const nodes: MuhoNode[] = rawNodes.map((n) => {
     const prev = existingNodesById.get(n.id);
     const hasInbox = openInboxByNode.has(n.id);
     const status = mapHcStatusToNodeStatus(n.hc_status, n.reconcile_state, hasInbox);
@@ -798,18 +806,19 @@ export function mapDaemonSnapshotToMission(
     };
   });
 
-  const kanbanFields: KanbanField[] = snap.kanban.schema.fields.map((f) => ({
+  const kanbanFields: KanbanField[] = rawKanbanFields.map((f) => ({
     key: f.name,
     label: f.name,
     options: f.values,
   }));
 
-  const kanbanCards: KanbanCard[] = snap.kanban.cards.map((c) => {
+  const kanbanCards: KanbanCard[] = rawKanbanCards.map((c) => {
     const rawFields = c.fields ?? {};
     const fieldSummary =
       typeof rawFields.summary === 'string' && rawFields.summary.trim().length > 0
         ? rawFields.summary
         : '';
+    const artifacts = c.artifacts ?? [];
     return {
       id: c.id,
       title: c.title,
@@ -819,7 +828,7 @@ export function mapDaemonSnapshotToMission(
       priority: c.priority,
       assigneeNodeId: c.assignee_node,
       summary:
-        fieldSummary || (c.artifacts.length > 0 ? `Artifacts: ${c.artifacts.join(', ')}` : ''),
+        fieldSummary || (artifacts.length > 0 ? `Artifacts: ${artifacts.join(', ')}` : ''),
       complexity: c.complexity ?? null,
       tMachine: c.t_machine ?? null,
       tWorkspace: c.t_workspace ?? null,
@@ -838,9 +847,9 @@ export function mapDaemonSnapshotToMission(
     };
   });
 
-  const nodeMachineById = new Map(snap.nodes.map((n) => [n.id, n.hc.machine]));
-  const inboxItems: InboxItem[] = snap.inbox.map((it) => {
-    const targetNodeId = it.nodeId ?? snap.nodes[0]?.id ?? 'mission';
+  const nodeMachineById = new Map(rawNodes.map((n) => [n.id, n.hc.machine]));
+  const inboxItems: InboxItem[] = rawInbox.map((it) => {
+    const targetNodeId = it.nodeId ?? rawNodes[0]?.id ?? 'mission';
     const offlineMachine = it.kind === 'machine_offline' ? nodeMachineById.get(targetNodeId) : undefined;
     const normalizedKind: InboxItem['kind'] =
       it.kind === 'machine_offline' ||
@@ -849,12 +858,13 @@ export function mapDaemonSnapshotToMission(
       it.kind === 'error'
         ? it.kind
         : 'need_human';
+    const options = it.options ?? [];
     return {
       id: it.id,
       nodeId: targetNodeId,
       kind: normalizedKind,
-      title: it.title,
-      summary: it.summary || it.question,
+      title: it.title ?? '',
+      summary: it.summary || it.question || '',
       detail: it.question && it.question !== it.summary ? it.question : '',
       severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
       timestamp: fmtClock(it.createdAt),
@@ -871,8 +881,8 @@ export function mapDaemonSnapshotToMission(
                 machineLoginTarget: offlineMachine ?? targetNodeId,
               },
             ]
-          : it.options.length > 0
-            ? it.options.map((opt, idx) => ({
+          : options.length > 0
+            ? options.map((opt, idx) => ({
                 id: `opt-${idx}`,
                 label: opt,
                 primary: idx === 0,
@@ -891,12 +901,18 @@ export function mapDaemonSnapshotToMission(
     };
   });
 
-  const messageById = new Map(snap.messages.map((m) => [m.id, m]));
+  const messageById = new Map(rawMessages.map((m) => [m.id, m]));
 
-  const auditEvents: AuditEvent[] = snap.events.map((ev) => {
+  const auditEvents: AuditEvent[] = rawEvents.map((ev) => {
     let payload: Record<string, unknown> = {};
     try {
-      payload = JSON.parse(ev.payloadJson) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(ev.payloadJson);
+      payload =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : parsed == null
+            ? {}
+            : { value: parsed };
     } catch {
       payload = { raw: ev.payloadJson };
     }
@@ -918,23 +934,23 @@ export function mapDaemonSnapshotToMission(
       .map((id) => messageById.get(id))
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
 
+    const singleLinked = linkedMessages.length === 1 ? linkedMessages[0] : undefined;
     if (linkedMessages.length > 0) {
       if (!enrichedPayload.preview) {
-        const joinedBody =
-          linkedMessages.length === 1
-            ? linkedMessages[0].body
-            : linkedMessages.map((m) => m.body).join(' · ');
+        const joinedBody = singleLinked
+          ? singleLinked.body
+          : linkedMessages.map((m) => m.body).join(' · ');
         enrichedPayload.preview = makePreviewText(joinedBody);
       }
-      if (linkedMessages.length === 1) {
+      if (singleLinked) {
         if (!enrichedPayload.fullBody) {
-          enrichedPayload.fullBody = linkedMessages[0].body;
+          enrichedPayload.fullBody = singleLinked.body;
         }
         if (!enrichedPayload.finalStatus) {
-          enrichedPayload.finalStatus = linkedMessages[0].status;
+          enrichedPayload.finalStatus = singleLinked.status;
         }
         if (!enrichedPayload.deliveryMode) {
-          enrichedPayload.deliveryMode = linkedMessages[0].deliveryMode;
+          enrichedPayload.deliveryMode = singleLinked.deliveryMode;
         }
       } else if (!enrichedPayload.fullBody) {
         enrichedPayload.fullBody = linkedMessages
@@ -949,7 +965,7 @@ export function mapDaemonSnapshotToMission(
       const fromCandidates = Array.isArray(payload.fromNodes)
         ? payload.fromNodes.map((v) => String(v)).filter(Boolean)
         : Array.from(new Set(linkedMessages.map((m) => m.fromNode).filter(Boolean)));
-      if (fromCandidates.length === 1) {
+      if (fromCandidates.length === 1 && fromCandidates[0]) {
         resolvedFrom = fromCandidates[0];
         enrichedPayload.deliveredBy = 'system:delivery';
       } else if (fromCandidates.length > 1) {
@@ -1000,8 +1016,8 @@ export function mapDaemonSnapshotToMission(
           activeExecutionNodes: snap.schedulerStatus.activeExecutionNodes,
           activeCount: snap.schedulerStatus.activeCount,
           availableSlots: snap.schedulerStatus.availableSlots,
-          readyTodoCount: snap.schedulerStatus.readyTodoCards.length,
-          blockedByDepsCount: snap.schedulerStatus.blockedByDepsCards.length,
+          readyTodoCount: (snap.schedulerStatus.readyTodoCards ?? []).length,
+          blockedByDepsCount: (snap.schedulerStatus.blockedByDepsCards ?? []).length,
         }
       : undefined,
     nodes,
@@ -1244,8 +1260,8 @@ export const daemonApi = {
 
   async listMissions(existing: Mission[] = []): Promise<Mission[]> {
     const existingMap = new Map(existing.map((m) => [m.id, m]));
-    const data = await daemonFetch<{ missions: RawDaemonSnapshot[] }>('/api/ui/missions');
-    return data.missions.map((s) => mapDaemonSnapshotToMission(s, existingMap.get(s.mission.id)));
+    const data = await daemonFetch<{ missions?: RawDaemonSnapshot[] }>('/api/ui/missions');
+    return (data.missions ?? []).map((s) => mapDaemonSnapshotToMission(s, existingMap.get(s.mission.id)));
   },
 
   async getMission(missionId: string, existing?: Mission): Promise<{ mission: Mission; machines: DaemonMachineInfo[] }> {
@@ -1469,7 +1485,7 @@ export const daemonApi = {
     }>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/session?tail=${tail}`,
     );
-    return resp.turns.map((t) => ({
+    return (resp.turns ?? []).map((t) => ({
       lineOffset: t.index,
       timestamp: t.timestamp ?? '',
       type: t.role === 'user' ? 'user' : t.role === 'tool' ? 'tool_call' : 'assistant',

@@ -655,7 +655,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
     try {
       const res = await daemonApi.inspectGitSkills(gitUrl.trim(), gitRef.trim() || undefined);
       setGitInspect(res);
-      if (res.skills.length === 1) {
+      if (res.skills.length === 1 && res.skills[0]) {
         setSelectedSubpaths([res.skills[0].subpath]);
         setGitCustomId(res.skills[0].id);
         setGitOverwrite(res.skills[0].already_managed);

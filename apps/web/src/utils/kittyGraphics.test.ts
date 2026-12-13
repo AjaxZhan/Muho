@@ -68,7 +68,7 @@ describe('Kitty Graphics Protocol utilities', () => {
 
   test('decodePlaceholderCell and groupPlaceholderCells reconstruct 2D image rects', () => {
     const placeholder = String.fromCodePoint(KITTY_PLACEHOLDER_CODEPOINT);
-    const d = (idx: number) => String.fromCodePoint(KITTY_DIACRITICS[idx]);
+    const d = (idx: number) => String.fromCodePoint(KITTY_DIACRITICS[idx]!);
 
     const cell00 = decodePlaceholderCell(`${placeholder}${d(0)}${d(0)}`, 42, true);
     expect(cell00).toEqual({ imageId: 42, tileRow: 0, tileCol: 0 });

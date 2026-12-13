@@ -199,8 +199,8 @@ function extractSelectionContext(term: Terminal, contextLines: number): string {
     }
   }
 
-  while (merged.length > 0 && merged[0].trim() === '') merged.shift();
-  while (merged.length > 0 && merged[merged.length - 1].trim() === '') merged.pop();
+  while (merged.length > 0 && (merged[0] ?? '').trim() === '') merged.shift();
+  while (merged.length > 0 && (merged[merged.length - 1] ?? '').trim() === '') merged.pop();
   return merged.join('\n').slice(0, 3500);
 }
 
@@ -930,7 +930,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       macOptionIsMeta: true,
       macOptionClickForcesSelection: true,
       convertEol: true,
-      theme: XTERM_THEMES[theme],
+      theme: XTERM_THEMES[theme] ?? XTERM_THEMES.porcelain,
       linkHandler: {
         allowNonHttpProtocols: true,
         activate(ev, uri) {
@@ -1352,7 +1352,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const consumeXtermEmitted = (text: string, sinceTs: number) => {
       for (let i = xtermEmitted.length - 1; i >= 0; i -= 1) {
         const entry = xtermEmitted[i];
-        if (entry.ts < sinceTs) break;
+        if (!entry || entry.ts < sinceTs) break;
         if (!entry.consumed && (entry.data === text || entry.data.includes(text))) {
           entry.consumed = true;
           return true;
@@ -1720,7 +1720,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   useEffect(() => {
     const term = termRef.current;
     if (term) {
-      term.options.theme = XTERM_THEMES[theme];
+      term.options.theme = XTERM_THEMES[theme] ?? XTERM_THEMES.porcelain;
     }
     kittyGfxRef.current?.scheduleRender();
     const ws = wsRef.current;

@@ -239,7 +239,7 @@ export function detectLinksInText(text: string): DetectedTextLink[] {
   while ((match = FILE_PATH_RE.exec(text)) !== null) {
     const raw = match[0];
     const start = match.index;
-    const prevChar = start > 0 ? text[start - 1] : '';
+    const prevChar = start > 0 ? (text[start - 1] ?? '') : '';
     if (!PATH_PRECEDING_CHAR_RE.test(prevChar)) continue;
     if (raw.startsWith('/') && prevChar === '/') continue;
 
@@ -490,8 +490,11 @@ export function computeLinksForBufferLine(
     }
 
     if (canHardWrapJoin(prev, current, cols)) {
-      segments[0].skipLeading = current.leadingSpaces;
-      segments[0].joinedByHardWrap = true;
+      const headSeg = segments[0];
+      if (headSeg) {
+        headSeg.skipLeading = current.leadingSpaces;
+        headSeg.joinedByHardWrap = true;
+      }
       segments.unshift({ line: prev, skipLeading: 0, joinedByHardWrap: false });
       backChars += prev.text.length;
       current = prev;
@@ -505,7 +508,7 @@ export function computeLinksForBufferLine(
   current = centerLine;
   for (let step = 0; step < maxWalkLines && fwdChars < maxWindowChars; step += 1) {
     const currentSeg = segments[segments.length - 1];
-    if (currentSeg.joinedByHardWrap) {
+    if (currentSeg?.joinedByHardWrap) {
       const restAfterIndent = current.text.slice(currentSeg.skipLeading);
       if (/\s/.test(restAfterIndent)) break;
     }
@@ -548,8 +551,8 @@ export function computeLinksForBufferLine(
     const slicePos =
       seg.skipLeading > 0 ? seg.line.positions.slice(seg.skipLeading) : seg.line.positions;
     combinedText += sliceText;
-    for (let i = 0; i < slicePos.length; i += 1) {
-      combinedPositions.push(slicePos[i]);
+    for (const pos of slicePos) {
+      combinedPositions.push(pos);
     }
   }
 
@@ -747,6 +750,7 @@ export function computeOsc8LinksForBufferLine(
     }));
     const first = segments[0];
     const last = segments[segments.length - 1];
+    if (!first || !last) continue;
     results.push({
       kind: /^file:/i.test(seg.uri) ? 'path' : 'url',
       text: seg.uri,

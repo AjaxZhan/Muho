@@ -278,7 +278,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           ) : (
             filtered.map((item, idx) => {
               const showGroupHeader =
-                idx === 0 || filtered[idx - 1].group !== item.group;
+                idx === 0 || filtered[idx - 1]?.group !== item.group;
               const active = idx === activeIndex;
               const isCurrentTheme = item.id === `theme-${theme}`;
               return (

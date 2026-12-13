@@ -44,7 +44,7 @@ export const StatusDot: React.FC<{
   size?: 'sm' | 'md';
   title?: string;
 }> = ({ status, size = 'md', title }) => {
-  const meta = STATUS_DOT_META[status];
+  const meta = STATUS_DOT_META[status] ?? STATUS_DOT_META.idle;
   const dim = size === 'sm' ? 'h-1.5 w-1.5' : 'h-2 w-2';
   return (
     <span
@@ -71,12 +71,16 @@ const STATUS_PILL_CLASS: Record<NodeStatus, string> = {
 };
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, compact }) => {
-  const meta = STATUS_DOT_META[status];
+  const meta = STATUS_DOT_META[status] ?? {
+    ...STATUS_DOT_META.idle,
+    label: String(status || 'unknown'),
+  };
+  const pillCls = STATUS_PILL_CLASS[status] ?? STATUS_PILL_CLASS.idle;
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border font-mono-code font-medium tracking-tight ${
         compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]'
-      } ${STATUS_PILL_CLASS[status]}`}
+      } ${pillCls}`}
     >
       <StatusDot status={status} size="sm" />
       <span>{meta.label}</span>
@@ -137,7 +141,10 @@ const RECONCILE_META: Record<
 
 export const ReconcileStateBadge: React.FC<{ state: ReconcileState }> = ({ state }) => {
   if (state === 'synced') return null;
-  const m = RECONCILE_META[state];
+  const m = RECONCILE_META[state] ?? {
+    label: String(state || 'unknown'),
+    cls: 'bg-zinc-500/14 text-zinc-700 dark:text-zinc-300 border-zinc-500/30',
+  };
   return (
     <span
       className={`inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium ${m.cls}`}
@@ -157,5 +164,5 @@ export function shortHost(machine: string): string {
       'Remote';
     return `${label} (Server)`;
   }
-  return machine.split('.')[0];
+  return machine.split('.')[0] ?? machine;
 }

@@ -69,7 +69,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const current = THEMES.find((t) => t.id === theme) ?? THEMES[0];
+  const current = THEMES.find((t) => t.id === theme) ?? THEMES[0]!;
 
   useEffect(() => {
     if (!open) return;

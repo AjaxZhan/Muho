@@ -757,13 +757,13 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                         </span>
                         <span className="font-mono-code text-muted shrink-0">
                           {formatBytes(disk.used_bytes, 0)} / {formatBytes(disk.total_bytes, 0)} ·{' '}
-                          {disk.usage_percent.toFixed(0)}%
+                          {(disk.usage_percent ?? 0).toFixed(0)}%
                         </span>
                       </div>
                       <div className="h-1 w-full overflow-hidden rounded-full bg-elevated">
                         <div
-                          className={`h-full rounded-full ${barToneClass(disk.usage_percent)}`}
-                          style={{ width: `${Math.min(100, Math.max(0, disk.usage_percent))}%` }}
+                          className={`h-full rounded-full ${barToneClass(disk.usage_percent ?? 0)}`}
+                          style={{ width: `${Math.min(100, Math.max(0, disk.usage_percent ?? 0))}%` }}
                         />
                       </div>
                     </div>
@@ -805,20 +805,20 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             <div className="text-[12px] text-muted py-2">
               {loading ? '正在检测 GPU…' : '暂无 GPU 遥测数据'}
             </div>
-          ) : telemetry.gpus.length === 0 ? (
+          ) : (telemetry.gpus ?? []).length === 0 ? (
             <div className="rounded-lg border border-dashed border-hairline px-3.5 py-2.5 text-[12px] text-muted">
               未检测到独立 GPU（CPU 计算节点或未安装 `nvidia-smi` / `rocm-smi` 驱动）。
             </div>
           ) : (
             <div
               className={`grid gap-3 ${
-                telemetry.gpus.length === 1 ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'
+                (telemetry.gpus ?? []).length === 1 ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'
               }`}
             >
-              {telemetry.gpus.map((gpu) => {
+              {(telemetry.gpus ?? []).map((gpu) => {
                 const vramPct =
-                  gpu.memory_used_bytes !== null &&
-                  gpu.memory_total_bytes !== null &&
+                  gpu.memory_used_bytes != null &&
+                  gpu.memory_total_bytes != null &&
                   gpu.memory_total_bytes > 0
                     ? (gpu.memory_used_bytes / gpu.memory_total_bytes) * 100
                     : null;
@@ -844,7 +844,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 text-[11.5px] font-mono-code text-muted shrink-0">
-                        {gpu.temperature_c !== null && (
+                        {gpu.temperature_c != null && (
                           <span
                             className={`inline-flex items-center gap-1 ${
                               gpu.temperature_c >= 80
@@ -858,11 +858,11 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                             {gpu.temperature_c}°C
                           </span>
                         )}
-                        {gpu.power_draw_w !== null && (
+                        {gpu.power_draw_w != null && (
                           <span className="inline-flex items-center gap-1 text-secondary">
                             <Zap className="h-3 w-3" />
                             {gpu.power_draw_w.toFixed(0)}W
-                            {gpu.power_limit_w ? ` / ${gpu.power_limit_w.toFixed(0)}W` : ''}
+                            {gpu.power_limit_w != null ? ` / ${gpu.power_limit_w.toFixed(0)}W` : ''}
                           </span>
                         )}
                       </div>
@@ -886,7 +886,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                           <div className="flex items-center justify-between text-[11.5px]">
                             <span className="text-muted">算力利用率</span>
                             <span className="font-mono-code font-medium text-primary">
-                              {gpu.utilization_percent !== null
+                              {gpu.utilization_percent != null
                                 ? `${gpu.utilization_percent.toFixed(0)}%`
                                 : '—'}
                             </span>
@@ -1047,19 +1047,19 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                       </td>
                       <td
                         className={`py-2 px-2 text-right font-mono-code tabular-nums ${
-                          proc.cpu_percent >= 50
+                          (proc.cpu_percent ?? 0) >= 50
                             ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                            : proc.cpu_percent >= 15
+                            : (proc.cpu_percent ?? 0) >= 15
                               ? 'text-amber-600 dark:text-amber-400 font-medium'
                               : 'text-secondary'
                         }`}
                       >
-                        {proc.cpu_percent.toFixed(1)}%
+                        {(proc.cpu_percent ?? 0).toFixed(1)}%
                       </td>
                       <td className="py-2 px-2 text-right font-mono-code tabular-nums text-secondary whitespace-nowrap">
-                        <span>{formatBytes(proc.rss_bytes)}</span>
+                        <span>{formatBytes(proc.rss_bytes ?? 0)}</span>
                         <span className="ml-1 text-[10.5px] text-muted">
-                          ({proc.mem_percent.toFixed(1)}%)
+                          ({(proc.mem_percent ?? 0).toFixed(1)}%)
                         </span>
                       </td>
                       <td className="py-2 pl-2 pr-4 text-right font-mono-code text-[11.5px] text-muted tabular-nums whitespace-nowrap">

@@ -300,7 +300,7 @@ export function computeKanbanDagLayout(
   const layerCount = maxLayer >= 0 ? maxLayer + 1 : 0;
   const layers: string[][] = Array.from({ length: layerCount }, () => []);
   for (const id of topoOrder) {
-    layers[layerOf.get(id) ?? 0].push(id);
+    layers[layerOf.get(id) ?? 0]?.push(id);
   }
 
   // Initial sort inside each layer: group nodes that have downstream dependents together
@@ -329,8 +329,10 @@ export function computeKanbanDagLayout(
       // Forward pass: order layer L by average index of upstream parents
       let idxMap = indexInLayer();
       for (let l = 1; l < layerCount; l += 1) {
+        const layer = layers[l];
+        if (!layer) continue;
         const scores = new Map<string, number>();
-        layers[l].forEach((id, origIdx) => {
+        layer.forEach((id, origIdx) => {
           const parents = validDepsMap.get(id) ?? [];
           if (parents.length === 0) {
             scores.set(id, origIdx);
@@ -339,7 +341,7 @@ export function computeKanbanDagLayout(
             scores.set(id, sum / parents.length);
           }
         });
-        layers[l].sort((a, b) => {
+        layer.sort((a, b) => {
           const diff = (scores.get(a) ?? 0) - (scores.get(b) ?? 0);
           if (Math.abs(diff) > 0.001) return diff;
           return compareCardsStable(a, b);
@@ -349,8 +351,10 @@ export function computeKanbanDagLayout(
 
       // Backward pass: order layer L by average index of downstream children
       for (let l = layerCount - 2; l >= 0; l -= 1) {
+        const layer = layers[l];
+        if (!layer) continue;
         const scores = new Map<string, number>();
-        layers[l].forEach((id, origIdx) => {
+        layer.forEach((id, origIdx) => {
           const children = dependentsMap.get(id) ?? [];
           if (children.length === 0) {
             // Keep leaf siblings clustered cleanly after connected siblings
@@ -360,7 +364,7 @@ export function computeKanbanDagLayout(
             scores.set(id, sum / children.length);
           }
         });
-        layers[l].sort((a, b) => {
+        layer.sort((a, b) => {
           const diff = (scores.get(a) ?? 0) - (scores.get(b) ?? 0);
           if (Math.abs(diff) > 0.001) return diff;
           return compareCardsStable(a, b);

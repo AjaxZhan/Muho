@@ -48,7 +48,7 @@ function missionToneClass(id: string): string {
   for (let i = 0; i < id.length; i++) {
     hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   }
-  return MONOGRAM_TONES[hash % MONOGRAM_TONES.length];
+  return MONOGRAM_TONES[hash % MONOGRAM_TONES.length] ?? MONOGRAM_TONES[0]!;
 }
 
 export const MissionOverview: React.FC<MissionOverviewProps> = ({

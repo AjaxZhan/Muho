@@ -78,7 +78,7 @@ export class KittyApcStreamSplitter {
     };
 
     for (let index = 0; index < chunk.length; index += 1) {
-      const byte = chunk[index];
+      const byte = chunk[index]!;
       switch (this.state) {
         case SplitterState.Normal: {
           if (byte === 0x1b) {
@@ -356,18 +356,21 @@ export function decodePlaceholderCell(
   }
 
   let imageId = fgColor >>> 0;
-  if (diacriticIndices.length >= 3) {
-    imageId = ((diacriticIndices[2] & 0xff) << 24) | (imageId & 0xffffff);
+  const thirdIdx = diacriticIndices[2];
+  if (thirdIdx !== undefined) {
+    imageId = ((thirdIdx & 0xff) << 24) | (imageId & 0xffffff);
   }
   if (imageId === 0) return null;
 
   let tileRow: number;
   let tileCol: number;
-  if (diacriticIndices.length >= 2) {
-    tileRow = diacriticIndices[0];
-    tileCol = diacriticIndices[1];
-  } else if (diacriticIndices.length === 1) {
-    tileRow = diacriticIndices[0];
+  const firstIdx = diacriticIndices[0];
+  const secondIdx = diacriticIndices[1];
+  if (firstIdx !== undefined && secondIdx !== undefined) {
+    tileRow = firstIdx;
+    tileCol = secondIdx;
+  } else if (firstIdx !== undefined) {
+    tileRow = firstIdx;
     tileCol = prevRow && prevRow.imageId === imageId && prevRow.tileRow === tileRow ? prevRow.tileCol + 1 : 0;
   } else if (prevRow && prevRow.imageId === imageId) {
     tileRow = prevRow.tileRow;
@@ -538,9 +541,9 @@ async function encodeRawPixelsToPngBlob(
     let srcIdx = 0;
     let dstIdx = 0;
     for (let px = 0; px < width * height; px += 1) {
-      dst[dstIdx] = pixels[srcIdx];
-      dst[dstIdx + 1] = pixels[srcIdx + 1];
-      dst[dstIdx + 2] = pixels[srcIdx + 2];
+      dst[dstIdx] = pixels[srcIdx] ?? 0;
+      dst[dstIdx + 1] = pixels[srcIdx + 1] ?? 0;
+      dst[dstIdx + 2] = pixels[srcIdx + 2] ?? 0;
       dst[dstIdx + 3] = 255;
       srcIdx += 3;
       dstIdx += 4;

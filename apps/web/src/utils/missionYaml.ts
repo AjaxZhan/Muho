@@ -299,7 +299,7 @@ export function nextKanbanCardId(mission: Mission): string {
   let maxNum = 0;
   for (const card of mission.kanbanCards) {
     const m = card.id.match(/-(\d+)$/);
-    if (m) {
+    if (m?.[1]) {
       const n = parseInt(m[1], 10);
       if (n > maxNum) maxNum = n;
     }

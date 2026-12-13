@@ -141,40 +141,41 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     // Hovering either line 1 or line 2 resolves the full showcase.html path with accurate CJK cell columns
     const line1Links = computeLinksForBufferLine(buffer, 1, cols);
     expect(line1Links).toHaveLength(1);
-    expect(line1Links[0].text).toBe(
+    const l1 = line1Links[0]!;
+    expect(l1.text).toBe(
       '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.html',
     );
     // 4 spaces + 8 CJK chars (16 cells) = 20 -> '~' starts at 1-based column 21
-    expect(line1Links[0].range.start).toEqual({ x: 21, y: 1 });
+    expect(l1.range.start).toEqual({ x: 21, y: 1 });
     // 4 spaces + 'atch/showcase.html' (18 chars) -> ends at column 22 on line 2
-    expect(line1Links[0].range.end).toEqual({ x: 22, y: 2 });
-    expect(line1Links[0].segments).toEqual([
+    expect(l1.range.end).toEqual({ x: 22, y: 2 });
+    expect(l1.segments).toEqual([
       { y: 1, xStart: 21, xEnd: 92 },
       { y: 2, xStart: 5, xEnd: 22 },
     ]);
 
     const line2Links = computeLinksForBufferLine(buffer, 2, cols);
     expect(line2Links).toHaveLength(1);
-    expect(line2Links[0].text).toBe(line1Links[0].text);
+    expect(line2Links[0]!.text).toBe(l1.text);
 
     // Line 3 + Line 4: .../scratch + /showcase.png
     const line4Links = computeLinksForBufferLine(buffer, 4, cols);
     expect(line4Links).toHaveLength(1);
-    expect(line4Links[0].text).toBe(
+    expect(line4Links[0]!.text).toBe(
       '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.png',
     );
 
     // Line 6 + Line 7: /Users/.../sc + ratch/showcase.html
     const line6Links = computeLinksForBufferLine(buffer, 6, cols);
     expect(line6Links).toHaveLength(1);
-    expect(line6Links[0].text).toBe(
+    expect(line6Links[0]!.text).toBe(
       '/Users/zexunzhan/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.html',
     );
 
     // Line 8 + Line 9: .../concept-1-r + elay-monolith.svg (does NOT merge line 10 bullet)
     const line8Links = computeLinksForBufferLine(buffer, 8, cols);
     expect(line8Links).toHaveLength(1);
-    expect(line8Links[0].text).toBe(
+    expect(line8Links[0]!.text).toBe(
       '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/concept-1-relay-monolith.svg',
     );
   });
@@ -193,8 +194,8 @@ describe('terminalLinks detection & multi-line wrapping', () => {
 
     const urlLinks = computeLinksForBufferLine(buffer, 2, cols);
     expect(urlLinks).toHaveLength(1);
-    expect(urlLinks[0].kind).toBe('url');
-    expect(urlLinks[0].text).toBe(
+    expect(urlLinks[0]!.kind).toBe('url');
+    expect(urlLinks[0]!.text).toBe(
       'https://example.com/very/long/documentation/path/with/query?foo=bar&baz=1',
     );
 
@@ -311,20 +312,21 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     expect(fromRow2).toHaveLength(1);
     expect(fromRow3).toHaveLength(1);
     expect(fromRow2[0]).toEqual(fromRow3[0]);
-    expect(fromRow2[0].kind).toBe('path');
-    expect(fromRow2[0].text).toBe(showcaseUri);
-    expect(fromRow2[0].range).toEqual({
+    const r2 = fromRow2[0]!;
+    expect(r2.kind).toBe('path');
+    expect(r2.text).toBe(showcaseUri);
+    expect(r2.range).toEqual({
       start: { x: 3, y: 2 },
       end: { x: 9, y: 3 },
     });
-    expect(fromRow2[0].segments).toEqual([
+    expect(r2.segments).toEqual([
       { y: 2, xStart: 3, xEnd: 90 },
       { y: 3, xStart: 3, xEnd: 9 },
     ]);
 
     const fromRow4 = computeOsc8LinksForBufferLine(oscBuffer, 4);
     const fromRow5 = computeOsc8LinksForBufferLine(oscBuffer, 5);
-    expect(fromRow4[0].segments).toEqual([{ y: 4, xStart: 5, xEnd: 9 }]);
-    expect(fromRow5[0].segments).toEqual([{ y: 5, xStart: 5, xEnd: 9 }]);
+    expect(fromRow4[0]!.segments).toEqual([{ y: 4, xStart: 5, xEnd: 9 }]);
+    expect(fromRow5[0]!.segments).toEqual([{ y: 5, xStart: 5, xEnd: 9 }]);
   });
 });

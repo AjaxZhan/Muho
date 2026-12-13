@@ -930,11 +930,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   )}
 
                   {/* Remote Machines hc-core sync (only when remote machines exist) */}
-                  {hcCheck && hcCheck.remoteMachines.length > 0 && (
+                  {hcCheck && (hcCheck.remoteMachines ?? []).length > 0 && (
                     <div className="rounded-xl border border-hairline bg-canvas/50 overflow-hidden">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3.5 py-2">
                         <span className="text-[12px] font-medium text-secondary">
-                          远端机器引擎版本 ({hcCheck.remoteMachines.length})
+                          远端机器引擎版本 ({(hcCheck.remoteMachines ?? []).length})
                         </span>
                         {outdatedRemoteMachines.length > 0 && (
                           <button
@@ -994,7 +994,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               </div>
 
               {/* Update Preferences */}
-              {muhoUpdate && (
+              {muhoUpdate?.config && (
                 <div className="rounded-xl border border-hairline bg-surface divide-y divide-hairline overflow-hidden">
                   {/* Auto-check toggle switch */}
                   <div className="flex items-center justify-between gap-4 px-5 py-3.5">
@@ -1007,10 +1007,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={muhoUpdate.config.autoCheck}
+                      aria-checked={Boolean(muhoUpdate.config.autoCheck)}
                       onClick={async () => {
                         const next = await daemonApi
-                          .updateMuhoUpdateConfig({ autoCheck: !muhoUpdate.config.autoCheck })
+                          .updateMuhoUpdateConfig({ autoCheck: !muhoUpdate.config?.autoCheck })
                           .catch(() => null);
                         if (next) setMuhoUpdate(next);
                       }}

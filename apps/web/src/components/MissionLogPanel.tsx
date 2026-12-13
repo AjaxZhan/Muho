@@ -916,16 +916,17 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
     let pendingTraces: TraceTimelineItem[] = [];
 
     const flushTraces = () => {
-      if (pendingTraces.length === 0) return;
+      const firstTrace = pendingTraces[0];
+      if (!firstTrace) return;
       const { actorsLabel, summaryText } = summarizeTraceGroup(pendingTraces);
       result.push({
         blockType: 'trace_group',
-        id: `grp-${pendingTraces[0].id}`,
+        id: `grp-${firstTrace.id}`,
         items: pendingTraces,
-        latestTime: pendingTraces[0].time,
+        latestTime: firstTrace.time,
         actorsLabel,
         summaryText,
-        primaryIcon: pendingTraces[0].iconKind,
+        primaryIcon: firstTrace.iconKind,
       });
       pendingTraces = [];
     };
@@ -1126,7 +1127,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           blocks.map((block) => {
             // Level 2: Folded background trace group (soft tonal pill, zero black borders)
             if (block.blockType === 'trace_group') {
-              if (block.items.length === 1) {
+              if (block.items.length === 1 && block.items[0]) {
                 return renderTraceRow(block.items[0], false);
               }
 
