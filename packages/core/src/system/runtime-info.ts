@@ -36,6 +36,11 @@ export interface SystemInfoResponse {
   host: string;
   port: number;
   url: string;
+  publicUrl?: string | null;
+  headless: boolean;
+  serverId: string;
+  serverMachineId: string;
+  serverDisplayName: string;
   muhoHome: string;
   webDistDir: string | null;
   execPath: string;

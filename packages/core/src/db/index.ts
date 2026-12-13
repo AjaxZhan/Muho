@@ -213,6 +213,17 @@ CREATE TABLE IF NOT EXISTS glossary_items (
 );
 CREATE INDEX IF NOT EXISTS glossary_mission_status_idx ON glossary_items (mission_id, status, updated_at);
 CREATE INDEX IF NOT EXISTS glossary_normalized_term_idx ON glossary_items (normalized_term, mission_id);
+
+CREATE TABLE IF NOT EXISTS client_tokens (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  client_machine_id TEXT,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS client_tokens_active_idx ON client_tokens (revoked_at, created_at);
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [

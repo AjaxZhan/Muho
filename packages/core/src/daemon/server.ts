@@ -40,6 +40,7 @@ import {
   type NodeRole,
   NodeRoleSchema,
   parseMissionYaml,
+  type ServerIdentity,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
 import { type Context, Hono } from 'hono';
@@ -108,6 +109,7 @@ import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
+import { loadOrCreateServerIdentity } from './identity.ts';
 
 export interface MuhoDaemonOptions {
   muhoHome: string;
@@ -151,11 +153,19 @@ export interface MuhoDaemonOptions {
   externalOpener?: ExternalTargetOpener;
   /** Callback invoked when Operator requests a graceful Daemon restart. */
   onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
+  /** ADR-0010: Headless server mode (disables osascript notifications, /api/ui/open & /api/ui/clipboard). */
+  headless?: boolean;
+  /** ADR-0010: Explicitly allow binding to `0.0.0.0` (rejected by default). */
+  allowInsecureBind?: boolean;
+  /** ADR-0010: Explicitly allow plaintext HTTP pairing over non-loopback/non-Tailscale networks. */
+  allowInsecureHttpPairing?: boolean;
+  /** Optional display name override for `$MUHO_HOME/identity.json`. */
+  displayName?: string;
 }
 
 type WsData =
-  | { kind: 'mission_events'; missionId: string }
-  | { kind: 'system_events'; desktopNotify: boolean }
+  | { kind: 'mission_events'; missionId: string; clientTokenId?: string | null }
+  | { kind: 'system_events'; desktopNotify: boolean; clientTokenId?: string | null }
   | {
       kind: 'node_terminal';
       missionId: string;
@@ -167,6 +177,9 @@ type WsData =
       display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
+      clientTokenId?: string | null;
+      windowId?: string | null;
+      lastPongAt?: number;
     }
   | {
       kind: 'operator_terminal';
@@ -178,6 +191,9 @@ type WsData =
       display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
+      clientTokenId?: string | null;
+      windowId?: string | null;
+      lastPongAt?: number;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -493,6 +509,7 @@ export class MuhoDaemon {
   readonly muhoHome: string;
   readonly host: string;
   readonly hc: HcClient;
+  readonly identity: ServerIdentity;
   readonly dbHandle: MuhoDatabaseHandle;
   readonly store: MissionStore;
   readonly sharedSpace: SharedSpaceService;
@@ -526,18 +543,24 @@ export class MuhoDaemon {
   private readonly runtimeMode: MuhoRuntimeMode;
   private readonly externalOpener?: ExternalTargetOpener;
   private readonly onRestartRequested?: (options: { reason?: string }) => Promise<void> | void;
+  private readonly headless: boolean;
+  private readonly allowInsecureBind: boolean;
+  private readonly allowInsecureHttpPairing: boolean;
+  private readonly publicHubUrl?: string;
   private restartScheduled = false;
 
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
   private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastMachineStates = new Map<string, string>();
   private kanbanWatchers = new Map<string, () => void>();
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
   private readonly desktopNotifySockets = new Set<ServerWebSocket<WsData>>();
+  private readonly socketsByTokenId = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
@@ -610,6 +633,13 @@ export class MuhoDaemon {
     this.runtimeMode = options.runtimeMode ?? detectRuntimeMode();
     this.externalOpener = options.externalOpener;
     this.onRestartRequested = options.onRestartRequested;
+    this.headless = options.headless ?? false;
+    this.allowInsecureBind = options.allowInsecureBind ?? false;
+    this.allowInsecureHttpPairing = options.allowInsecureHttpPairing ?? false;
+    this.publicHubUrl = options.publicHubUrl?.replace(/\/$/, '');
+    this.identity = loadOrCreateServerIdentity(this.muhoHome, {
+      displayName: options.displayName,
+    });
 
     const initialPort = options.port ?? 3721;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
@@ -620,7 +650,8 @@ export class MuhoDaemon {
       muhoHome: this.muhoHome,
       port: initialPort,
       host: this.host,
-      publicHubUrl: options.publicHubUrl,
+      publicHubUrl: this.publicHubUrl,
+      sqlite: this.dbHandle.sqlite,
     });
     this.delivery = new DeliveryEngine({
       store: this.store,
@@ -732,6 +763,7 @@ export class MuhoDaemon {
       muhoHome: this.muhoHome,
       platform: options.notificationPlatform,
       sender: options.notificationSender,
+      disableOsFallback: this.headless,
       desktopDispatcher: {
         hasClients: () => this.desktopNotifySockets.size > 0,
         dispatch: (notification) => {
@@ -843,6 +875,11 @@ export class MuhoDaemon {
       host,
       port,
       url,
+      publicUrl: this.runtimeInfo?.publicUrl ?? this.publicHubUrl ?? null,
+      headless: this.headless,
+      serverId: this.identity.server_id,
+      serverMachineId: this.identity.machine_id,
+      serverDisplayName: this.identity.display_name,
       muhoHome: this.muhoHome,
       webDistDir: this.webDistDir ?? null,
       execPath: process.execPath,
@@ -2818,13 +2855,66 @@ export class MuhoDaemon {
           401,
         );
       }
-      c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
+      const reqProto =
+        c.req.header('x-forwarded-proto')?.toLowerCase() ??
+        (c.req.url.startsWith('https://') ? 'https' : 'http');
+      c.header('Set-Cookie', this.auth.buildSessionCookieHeader({ secure: reqProto === 'https' }));
       return c.json({ ok: true });
     };
 
     app.get('/api/auth/bootstrap', handleBootstrap);
     app.post('/api/auth/bootstrap', handleBootstrap);
     app.post('/api/ui/auth/bootstrap', handleBootstrap);
+
+    // ADR-0010 D2: High-entropy one-time pairing exchange (rate-limited, 3-miss lockout, TLS/Tailscale/loopback enforced)
+    app.post('/api/auth/pair', async (c) => {
+      const origin = c.req.header('origin');
+      if (origin && !this.auth.isOriginAllowed(origin)) {
+        return c.json({ error: { kind: 'forbidden', message: 'Disallowed Origin' } }, 403);
+      }
+      const body = (await c.req.json().catch(() => ({}))) as {
+        code?: unknown;
+        client_name?: unknown;
+        clientName?: unknown;
+        client_machine_id?: unknown;
+        clientMachineId?: unknown;
+      };
+      const code = typeof body.code === 'string' ? body.code : '';
+      const clientName =
+        (typeof body.client_name === 'string' && body.client_name.trim()) ||
+        (typeof body.clientName === 'string' && body.clientName.trim()) ||
+        'Remote Client';
+      const clientMachineId =
+        (typeof body.client_machine_id === 'string' && body.client_machine_id.trim()) ||
+        (typeof body.clientMachineId === 'string' && body.clientMachineId.trim()) ||
+        null;
+      const clientIp =
+        c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+        c.req.header('x-real-ip')?.trim() ||
+        'direct';
+
+      const result = this.auth.consumePairingCode({
+        code,
+        clientName,
+        clientMachineId,
+        clientIp,
+        requestUrl: c.req.url,
+        forwardedProto: c.req.header('x-forwarded-proto'),
+        allowInsecureHttp: this.allowInsecureHttpPairing,
+      });
+
+      if (!result.ok) {
+        return c.json({ error: { kind: result.kind, message: result.message } }, result.status);
+      }
+
+      return c.json({
+        ok: true,
+        token_id: result.tokenId,
+        client_token: result.token,
+        token: result.record,
+        identity: this.identity,
+      });
+    });
 
     // 2) Auth + Origin guard for `/api/ui/*` and `/api/missions/*`
     const uiGuard: import('hono').MiddlewareHandler = async (c, next) => {
@@ -2878,6 +2968,7 @@ export class MuhoDaemon {
       if (
         reqPath === '/api/auth/bootstrap' ||
         reqPath === '/api/ui/auth/bootstrap' ||
+        reqPath === '/api/auth/pair' ||
         reqPath.startsWith('/api/agent/')
       ) {
         await next();
@@ -2935,6 +3026,111 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/system/info`, (c) => c.json(this.getSystemInfo()));
+
+      // ADR-0010 D1/D2: Server identity, revocable client tokens, and pairing session management
+      app.get(`${prefix}/server/identity`, (c) =>
+        c.json({
+          ok: true,
+          identity: this.identity,
+          headless: this.headless,
+          publicUrl: this.runtimeInfo?.publicUrl ?? this.publicHubUrl ?? null,
+        }),
+      );
+
+      app.get(`${prefix}/server/tokens`, (c) =>
+        c.json({
+          ok: true,
+          tokens: this.auth.listClientTokens(),
+        }),
+      );
+
+      app.post(`${prefix}/server/tokens`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          name?: unknown;
+          client_machine_id?: unknown;
+          clientMachineId?: unknown;
+        };
+        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Remote Client';
+        const clientMachineId =
+          (typeof body.client_machine_id === 'string' && body.client_machine_id.trim()) ||
+          (typeof body.clientMachineId === 'string' && body.clientMachineId.trim()) ||
+          null;
+        const created = this.auth.createClientToken({ name, clientMachineId });
+        return c.json(
+          {
+            ok: true,
+            token_id: created.id,
+            client_token: created.token,
+            token: created.record,
+            identity: this.identity,
+          },
+          201,
+        );
+      });
+
+      app.delete(`${prefix}/server/tokens/:tokenId`, (c) => {
+        const tokenId = c.req.param('tokenId');
+        const revoked = this.revokeClientTokenAndDisconnect(tokenId);
+        if (!revoked) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Active client token "${tokenId}" not found` } },
+            404,
+          );
+        }
+        return c.json({ ok: true, token_id: tokenId, revoked: true });
+      });
+
+      app.post(`${prefix}/server/pair`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          public_url?: unknown;
+          publicUrl?: unknown;
+          tls_sha256?: unknown;
+          ttl_sec?: unknown;
+        };
+        const fallbackUrl =
+          this.runtimeInfo?.publicUrl ??
+          this.publicHubUrl ??
+          this.runtimeInfo?.url ??
+          `http://${this.host === '0.0.0.0' ? '127.0.0.1' : this.host}:3721`;
+        const publicUrl =
+          (typeof body.public_url === 'string' && body.public_url.trim()) ||
+          (typeof body.publicUrl === 'string' && body.publicUrl.trim()) ||
+          fallbackUrl;
+        const tlsSha256 =
+          typeof body.tls_sha256 === 'string' && body.tls_sha256.trim()
+            ? body.tls_sha256.trim()
+            : undefined;
+        const ttlMs =
+          typeof body.ttl_sec === 'number' && Number.isFinite(body.ttl_sec)
+            ? body.ttl_sec * 1000
+            : undefined;
+        try {
+          const session = this.auth.createPairingSession({
+            publicUrl,
+            serverId: this.identity.server_id,
+            displayName: this.identity.display_name,
+            tlsSha256,
+            ttlMs,
+          });
+          return c.json({
+            ok: true,
+            pairing_uri: session.pairingUri,
+            code: session.code,
+            expires_at: session.expiresAt,
+            identity: this.identity,
+          });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
 
       app.get(`${prefix}/system/hc/check`, async (c) => {
         const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
@@ -3162,6 +3358,18 @@ export class MuhoDaemon {
       });
 
       app.post(`${prefix}/clipboard`, async (c) => {
+        if (this.headless) {
+          return c.json(
+            {
+              error: {
+                kind: 'headless_mode',
+                message: 'Clipboard endpoint is disabled in --headless Server mode',
+                hint: 'Copy directly on the local Muho Desktop client instead',
+              },
+            },
+            400,
+          );
+        }
         const body = (await c.req.json().catch(() => ({}))) as { text?: unknown };
         if (typeof body.text !== 'string') {
           return c.json(
@@ -3214,6 +3422,18 @@ export class MuhoDaemon {
       });
 
       app.post(`${prefix}/open`, async (c) => {
+        if (this.headless) {
+          return c.json(
+            {
+              error: {
+                kind: 'headless_mode',
+                message: 'Server-side open endpoint is disabled in --headless Server mode',
+                hint: 'Open URLs and local paths on the Muho Desktop client',
+              },
+            },
+            400,
+          );
+        }
         const body = (await c.req.json().catch(() => ({}))) as {
           target?: unknown;
           fallbackTarget?: unknown;
@@ -9349,7 +9569,92 @@ export class MuhoDaemon {
     return binDir;
   }
 
+  /**
+   * ADR-0010 D2: Revokes a per-client token and immediately terminates all live WebSockets
+   * authenticated with that token (close code 4001), releasing any held PTY controllers.
+   */
+  revokeClientTokenAndDisconnect(tokenId: string): boolean {
+    const revoked = this.auth.revokeClientToken(tokenId);
+    if (!revoked) return false;
+    const sockets = this.socketsByTokenId.get(tokenId);
+    if (sockets) {
+      for (const ws of [...sockets]) {
+        try {
+          if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+            const key =
+              ws.data.kind === 'operator_terminal'
+                ? `operator:${ws.data.operatorId}`
+                : `${ws.data.missionId}:${ws.data.nodeId}`;
+            if (this.terminalControllers.get(key) === ws) {
+              this.terminalControllers.delete(key);
+            }
+            ws.data.attachStream?.close();
+            ws.data.attachStream = undefined;
+          }
+          ws.close(4001, 'token_revoked');
+        } catch {
+          // Ignore already closed socket
+        }
+      }
+      this.socketsByTokenId.delete(tokenId);
+    }
+    return true;
+  }
+
+  private registerTokenSocket(ws: ServerWebSocket<WsData>): void {
+    const tokenId = ws.data.clientTokenId;
+    if (!tokenId) return;
+    const set = this.socketsByTokenId.get(tokenId) ?? new Set();
+    set.add(ws);
+    this.socketsByTokenId.set(tokenId, set);
+  }
+
+  private unregisterTokenSocket(ws: ServerWebSocket<WsData>): void {
+    const tokenId = ws.data.clientTokenId;
+    if (!tokenId) return;
+    const set = this.socketsByTokenId.get(tokenId);
+    if (!set) return;
+    set.delete(ws);
+    if (set.size === 0) {
+      this.socketsByTokenId.delete(tokenId);
+    }
+  }
+
+  private sweepPtyHeartbeats(): void {
+    const now = Date.now();
+    const staleThresholdMs = 35_000;
+    for (const [key, peers] of this.terminalSocketsByNode) {
+      for (const ws of [...peers]) {
+        if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') continue;
+        const lastPong = ws.data.lastPongAt ?? now;
+        if (now - lastPong > staleThresholdMs) {
+          try {
+            if (this.terminalControllers.get(key) === ws) {
+              this.terminalControllers.delete(key);
+            }
+            ws.data.attachStream?.close();
+            ws.data.attachStream = undefined;
+            ws.close(4000, 'heartbeat_timeout');
+          } catch {
+            // Ignore
+          }
+          continue;
+        }
+        try {
+          ws.ping();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }
+
   async start(portOverride?: number): Promise<DaemonRuntimeInfo> {
+    if (this.host === '0.0.0.0' && !this.allowInsecureBind) {
+      throw new Error(
+        'Refusing to bind Muho Server to 0.0.0.0 without explicit --allow-insecure-bind. Prefer 127.0.0.1 with SSH tunnel or bind your Tailscale/LAN interface IP.',
+      );
+    }
     const requestedPort = portOverride ?? 3721;
     this.ensureLocalCliBin();
 
@@ -9361,26 +9666,27 @@ export class MuhoDaemon {
         if (url.pathname.startsWith('/ws/')) {
           const origin = req.headers.get('origin');
           // CSWSH protection: strictly require allowed Origin when browser Origin header is sent,
-          // and enforce valid Cookie or Local Operator Bearer token
+          // and enforce valid Cookie or Local/Client Operator Bearer token
           if (origin && !this.auth.isOriginAllowed(origin, true)) {
             return new Response('Forbidden Origin', { status: 403 });
           }
-          const authMode = this.auth.verifyOperatorOrUiAuth({
+          const authDetail = this.auth.verifyOperatorOrUiAuthDetail({
             cookieHeader: req.headers.get('cookie'),
             authHeader: req.headers.get('authorization'),
           });
-          if (!authMode) {
+          if (!authDetail) {
             return new Response('Unauthorized', { status: 401 });
           }
-          if (authMode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
+          if (authDetail.mode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
             return new Response('Forbidden Origin', { status: 403 });
           }
+          const clientTokenId = authDetail.tokenId;
 
           if (url.pathname === '/ws/system/events') {
             const desktopNotifyParam = url.searchParams.get('desktop_notify');
             const desktopNotify = desktopNotifyParam === '1' || desktopNotifyParam === 'true';
             const upgraded = server.upgrade(req, {
-              data: { kind: 'system_events', desktopNotify },
+              data: { kind: 'system_events', desktopNotify, clientTokenId },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -9388,7 +9694,11 @@ export class MuhoDaemon {
           const missionMatch = /^\/ws\/missions\/([^/]+)\/events$/.exec(url.pathname);
           if (missionMatch) {
             const upgraded = server.upgrade(req, {
-              data: { kind: 'mission_events', missionId: decodeURIComponent(missionMatch[1]) },
+              data: {
+                kind: 'mission_events',
+                missionId: decodeURIComponent(missionMatch[1]),
+                clientTokenId,
+              },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -9402,6 +9712,7 @@ export class MuhoDaemon {
             const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
             // Default to observe: true (read-only) so multiple tabs never fight over RESIZE
             const observe = url.searchParams.get('observe') !== 'false';
+            const windowId = url.searchParams.get('window_id')?.trim() || null;
             const fg = url.searchParams.get('fg')?.trim() || undefined;
             const bg = url.searchParams.get('bg')?.trim() || undefined;
             const cursor = url.searchParams.get('cursor')?.trim() || undefined;
@@ -9430,6 +9741,9 @@ export class MuhoDaemon {
                 observe,
                 history,
                 display,
+                clientTokenId,
+                windowId,
+                lastPongAt: Date.now(),
               },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
@@ -9442,6 +9756,7 @@ export class MuhoDaemon {
             const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
             const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
             const observe = url.searchParams.get('observe') !== 'false';
+            const windowId = url.searchParams.get('window_id')?.trim() || null;
             const fg = url.searchParams.get('fg')?.trim() || undefined;
             const bg = url.searchParams.get('bg')?.trim() || undefined;
             const cursor = url.searchParams.get('cursor')?.trim() || undefined;
@@ -9469,6 +9784,9 @@ export class MuhoDaemon {
                 observe,
                 history,
                 display,
+                clientTokenId,
+                windowId,
+                lastPongAt: Date.now(),
               },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
@@ -9481,6 +9799,7 @@ export class MuhoDaemon {
       },
       websocket: {
         open: (ws) => {
+          this.registerTokenSocket(ws);
           if (ws.data.kind === 'system_events') {
             this.systemEventSockets.add(ws);
             if (ws.data.desktopNotify) {
@@ -9491,6 +9810,7 @@ export class MuhoDaemon {
                 type: 'connected',
                 channel: 'system',
                 desktopNotify: ws.data.desktopNotify,
+                serverId: this.identity.server_id,
               }),
             );
             return;
@@ -9502,16 +9822,24 @@ export class MuhoDaemon {
             ws.send(JSON.stringify({ type: 'connected', missionId: ws.data.missionId }));
             return;
           }
+          ws.data.lastPongAt = Date.now();
           void this.openTerminalWs(ws);
+        },
+        pong: (ws) => {
+          if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+            ws.data.lastPongAt = Date.now();
+          }
         },
         message: (ws, message) => {
           if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
+          ws.data.lastPongAt = Date.now();
           const prev = ws.data.msgQueue ?? Promise.resolve();
           ws.data.msgQueue = prev
             .then(() => this.handleTerminalWsMessage(ws, message))
             .catch(() => {});
         },
         close: (ws) => {
+          this.unregisterTokenSocket(ws);
           if (ws.data.kind === 'system_events') {
             this.systemEventSockets.delete(ws);
             this.desktopNotifySockets.delete(ws);
@@ -9538,16 +9866,18 @@ export class MuhoDaemon {
     this.tunnelManager.setLocalPort(boundPort);
     this.auth.allowedOrigins.add(`http://127.0.0.1:${boundPort}`);
     this.auth.allowedOrigins.add(`http://localhost:${boundPort}`);
-    if (this.host !== '127.0.0.1' && this.host !== 'localhost') {
+    if (this.host !== '127.0.0.1' && this.host !== 'localhost' && this.host !== '0.0.0.0') {
       this.auth.allowedOrigins.add(`http://${this.host}:${boundPort}`);
     }
 
+    const localBindHost = this.host === '0.0.0.0' ? '127.0.0.1' : this.host;
     const bootstrapCode = this.auth.createBootstrapCode();
     this.runtimeInfo = {
       pid: process.pid,
       host: this.host,
       port: boundPort,
-      url: `http://${this.host}:${boundPort}`,
+      url: `http://${localBindHost}:${boundPort}`,
+      ...(this.publicHubUrl ? { publicUrl: this.publicHubUrl } : {}),
       token: this.auth.secrets.uiToken,
       bootstrapCode,
       startedAt: Date.now(),
@@ -9555,6 +9885,12 @@ export class MuhoDaemon {
     this.auth.writeDaemonJson(this.runtimeInfo);
 
     if (this.enableBackgroundLoops) {
+      this.ptyHeartbeatTimer = setInterval(() => {
+        this.sweepPtyHeartbeats();
+      }, 15_000);
+      if (typeof this.ptyHeartbeatTimer.unref === 'function') {
+        this.ptyHeartbeatTimer.unref();
+      }
       this.syncLocalMuhoSkill();
       this.delivery.start();
       await this.startHcEventBridge();
@@ -9629,7 +9965,34 @@ export class MuhoDaemon {
     this.terminalSocketsByNode.set(key, peers);
 
     const currentController = this.terminalControllers.get(key);
-    const hasOtherController = Boolean(currentController && currentController !== ws);
+    const sameWindowReconnect = Boolean(
+      currentController &&
+        currentController !== ws &&
+        ws.data.windowId &&
+        (currentController.data.kind === 'node_terminal' ||
+          currentController.data.kind === 'operator_terminal') &&
+        currentController.data.windowId === ws.data.windowId,
+    );
+    if (sameWindowReconnect && currentController) {
+      // ADR-0010 D3 §4: Same Desktop window reconnecting after sleep/tunnel drop inherits control seamlessly
+      this.terminalControllers.delete(key);
+      if (
+        currentController.data.kind === 'node_terminal' ||
+        currentController.data.kind === 'operator_terminal'
+      ) {
+        const staleStream = currentController.data.attachStream;
+        currentController.data.attachStream = undefined;
+        staleStream?.close();
+      }
+      try {
+        currentController.close(4002, 'superseded_by_reconnect');
+      } catch {
+        // Ignore already closed socket
+      }
+    }
+    const hasOtherController = Boolean(
+      currentController && currentController !== ws && !sameWindowReconnect,
+    );
     const effectiveObserve = observe || hasOtherController;
     if (!effectiveObserve) {
       this.terminalControllers.set(key, ws);
@@ -9894,6 +10257,10 @@ export class MuhoDaemon {
   }
 
   async stop(): Promise<void> {
+    if (this.ptyHeartbeatTimer) {
+      clearInterval(this.ptyHeartbeatTimer);
+      this.ptyHeartbeatTimer = null;
+    }
     if (this.sleepMonitorTimer) {
       clearInterval(this.sleepMonitorTimer);
       this.sleepMonitorTimer = null;

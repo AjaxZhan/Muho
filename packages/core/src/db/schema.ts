@@ -221,3 +221,14 @@ export const operatorSessions = sqliteTable('operator_sessions', {
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
+
+/** ADR-0010: Per-client revocable Bearer tokens for multi-Desktop & CLI Server access. */
+export const clientTokens = sqliteTable('client_tokens', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  clientMachineId: text('client_machine_id'),
+  tokenHash: text('token_hash').notNull(),
+  createdAt: integer('created_at').notNull(),
+  lastUsedAt: integer('last_used_at'),
+  revokedAt: integer('revoked_at'),
+});

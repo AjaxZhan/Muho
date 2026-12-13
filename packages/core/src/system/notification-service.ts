@@ -85,6 +85,8 @@ export interface SystemNotificationServiceOptions {
   cooldownMs?: number;
   sender?: NotificationSenderFn;
   desktopDispatcher?: DesktopNotificationDispatcher;
+  /** Disables local OS fallback (e.g. macOS osascript) when running in `--headless` Server mode. */
+  disableOsFallback?: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
@@ -204,11 +206,13 @@ export class SystemNotificationService {
     this.desktopDispatcher = options.desktopDispatcher;
     this.sender =
       options.sender ??
-      (this.platform === 'darwin'
-        ? isTestRuntime()
-          ? sendNoopNotification
-          : sendMacOsNotification
-        : null);
+      (options.disableOsFallback
+        ? null
+        : this.platform === 'darwin'
+          ? isTestRuntime()
+            ? sendNoopNotification
+            : sendMacOsNotification
+          : null);
     this.config = this.loadConfig();
   }
 

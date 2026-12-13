@@ -551,3 +551,71 @@ export const LocalSkillCandidateSchema = z.object({
   already_managed: z.boolean().default(false),
 });
 export type LocalSkillCandidate = z.infer<typeof LocalSkillCandidateSchema>;
+
+// ============================================================================
+// ADR-0010: Client / Server Multi-Server Profiles, Identity & Revocable Tokens
+// ============================================================================
+
+export const ServerIdentitySchema = z.object({
+  server_id: z.string().min(1),
+  machine_id: z.string().min(1),
+  display_name: z.string().min(1),
+});
+export type ServerIdentity = z.infer<typeof ServerIdentitySchema>;
+
+export const ServerTransportSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('ssh-tunnel'),
+    ssh_host: z.string().min(1),
+    remote_port: z.number().int().min(1).max(65535).default(3721),
+  }),
+  z.object({
+    mode: z.literal('direct'),
+    url: z.string().url(),
+    tls_sha256: z.string().min(32).nullable().optional(),
+  }),
+]);
+export type ServerTransport = z.infer<typeof ServerTransportSchema>;
+
+export const ServerProfileSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, 'Server ID must be alphanumeric with ._-'),
+  name: z.string().min(1).max(120),
+  kind: z.enum(['local', 'remote']),
+  transport: ServerTransportSchema.optional(),
+  credential_ref: z.string().min(1).optional(),
+  server_id: z.string().min(1).optional(),
+  machine_id: z.string().min(1).optional(),
+  display_name: z.string().min(1).optional(),
+});
+export type ServerProfile = z.infer<typeof ServerProfileSchema>;
+
+export const ServersConfigSchema = z.object({
+  version: z.literal(1).default(1),
+  active_server: z.string().min(1).default('local'),
+  servers: z.array(ServerProfileSchema).default([]),
+});
+export type ServersConfig = z.infer<typeof ServersConfigSchema>;
+
+export const ClientTokenInfoSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  client_machine_id: z.string().nullable(),
+  created_at: z.number().int(),
+  last_used_at: z.number().int().nullable(),
+  revoked_at: z.number().int().nullable(),
+  active: z.boolean(),
+});
+export type ClientTokenInfo = z.infer<typeof ClientTokenInfoSchema>;
+
+export const PairingPayloadSchema = z.object({
+  url: z.string().url(),
+  code: z.string().min(16),
+  server_id: z.string().min(1),
+  display_name: z.string().min(1).optional(),
+  tls_sha256: z.string().min(32).optional(),
+});
+export type PairingPayload = z.infer<typeof PairingPayloadSchema>;

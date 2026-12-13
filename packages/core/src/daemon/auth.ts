@@ -1,6 +1,9 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Database } from 'bun:sqlite';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { ClientTokenInfo, PairingPayload } from '@muho/shared';
+import { PairingPayloadSchema } from '@muho/shared';
 
 export interface AuthSecrets {
   uiToken: string;
@@ -13,6 +16,7 @@ export interface DaemonRuntimeInfo {
   host: string;
   port: number;
   url: string;
+  publicUrl?: string;
   token: string;
   bootstrapCode: string;
   startedAt: number;
@@ -25,6 +29,48 @@ export interface NodeTokenIdentity {
   issuedAt: number;
 }
 
+export interface OperatorAuthDetail {
+  mode: 'bearer' | 'cookie';
+  tokenId: string | null;
+  isLegacyMaster: boolean;
+}
+
+export interface PairingSessionResult {
+  code: string;
+  pairingUri: string;
+  expiresAt: number;
+}
+
+export type ConsumePairingResult =
+  | {
+      ok: true;
+      tokenId: string;
+      token: string;
+      record: ClientTokenInfo;
+    }
+  | {
+      ok: false;
+      status: 400 | 401 | 403 | 429;
+      kind: 'invalid_argument' | 'unauthorized' | 'forbidden' | 'rate_limited';
+      message: string;
+    };
+
+interface ActivePairingEntry {
+  code: string;
+  expiresAt: number;
+  failedAttempts: number;
+}
+
+interface StoredClientTokenRow {
+  id: string;
+  name: string;
+  client_machine_id: string | null;
+  token_hash: string;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+}
+
 function constantTimeEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
@@ -32,24 +78,100 @@ function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+export function hashClientToken(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function encodePairingUri(payload: PairingPayload): string {
+  const valid = PairingPayloadSchema.parse(payload);
+  const encoded = Buffer.from(JSON.stringify(valid), 'utf8').toString('base64url');
+  return `muho-pair://${encoded}`;
+}
+
+export function parsePairingUri(raw: string): PairingPayload {
+  const trimmed = raw.trim();
+  const prefix = 'muho-pair://';
+  if (!trimmed.startsWith(prefix)) {
+    throw new Error('Pairing string must start with muho-pair://');
+  }
+  const encoded = trimmed.slice(prefix.length).trim();
+  if (!encoded) {
+    throw new Error('Empty muho-pair payload');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Malformed base64url JSON in muho-pair:// string');
+  }
+  return PairingPayloadSchema.parse(parsed);
+}
+
+export function isLoopbackOrTailscaleHost(hostRaw: string): boolean {
+  const host = hostRaw.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  if (host.startsWith('127.')) return true;
+  // Tailscale MagicDNS suffix or CGNAT 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+  if (host.endsWith('.ts.net')) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = Number.parseInt(ipv4[1], 10);
+    const b = Number.parseInt(ipv4[2], 10);
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+export function isSecurePairingRequest(
+  requestUrl: string,
+  options?: { allowInsecureHttp?: boolean; forwardedProto?: string | null },
+): boolean {
+  if (options?.allowInsecureHttp) return true;
+  try {
+    const u = new URL(requestUrl);
+    if (u.protocol === 'https:') return true;
+    if (options?.forwardedProto?.toLowerCase() === 'https') return true;
+    return isLoopbackOrTailscaleHost(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Manages Muho Central Daemon authentication & CSWSH Origin protection
- * (docs/architecture/06-web-api-and-security.md §1):
+ * Manages Muho Central Daemon authentication, CSWSH Origin protection,
+ * revocable per-client Bearer tokens, and high-entropy pairing (ADR-0010 D2):
  * - High-entropy `uiToken` persisted in `$MUHO_HOME/auth.json` (mode `0600`)
+ * - Revocable per-client `client_tokens` (SHA-256 hashed in SQLite)
  * - One-time `?bootstrap=<code>` exchange -> `HttpOnly; SameSite=Strict` session cookie
  * - Per-node `MUHO_NODE_TOKEN` strictly scoped to `(missionId, nodeId)`
- * - Strict `Origin` allowlist for all `/api/ui/*` mutations & `/ws/*` upgrades
+ * - Strict `Origin` allowlist for all `/api/ui/*` cookie mutations & `/ws/*` upgrades
  */
 export class DaemonAuthManager {
   readonly muhoHome: string;
   readonly secrets: AuthSecrets;
   readonly allowedOrigins: Set<string>;
+  private readonly sqlite?: Database;
   private bootstrapCodes = new Set<string>();
   private readonly nodeTokens = new Map<string, NodeTokenIdentity>();
   private readonly tokenByNodeKey = new Map<string, string>();
+  private readonly memoryClientTokens = new Map<string, StoredClientTokenRow>();
+  private readonly lastUsedWriteAt = new Map<string, number>();
+  private readonly pairingSessions = new Map<string, ActivePairingEntry>();
+  private readonly pairIpAttempts = new Map<string, number[]>();
+  private static readonly MAX_PAIR_ATTEMPTS_PER_CODE = 3;
+  private static readonly PAIR_RATE_WINDOW_MS = 60_000;
+  private static readonly PAIR_RATE_LIMIT_PER_IP = 10;
 
-  constructor(options: { muhoHome: string; port: number; host?: string; publicHubUrl?: string }) {
+  constructor(options: {
+    muhoHome: string;
+    port: number;
+    host?: string;
+    publicHubUrl?: string;
+    sqlite?: Database;
+  }) {
     this.muhoHome = options.muhoHome;
+    this.sqlite = options.sqlite;
     this.secrets = this.loadOrCreateSecrets();
 
     this.allowedOrigins = new Set<string>([
@@ -64,7 +186,12 @@ export class DaemonAuthManager {
       'http://tauri.localhost',
       'https://tauri.localhost',
     ]);
-    if (options.host && options.host !== '127.0.0.1' && options.host !== 'localhost') {
+    if (
+      options.host &&
+      options.host !== '127.0.0.1' &&
+      options.host !== 'localhost' &&
+      options.host !== '0.0.0.0'
+    ) {
       this.allowedOrigins.add(`http://${options.host}:${options.port}`);
     }
     if (options.publicHubUrl) {
@@ -128,6 +255,250 @@ export class DaemonAuthManager {
     return daemonPath;
   }
 
+  // -------------------------------------------------------------------------
+  // ADR-0010 D2: Revocable Per-Client Tokens & High-Entropy Pairing
+  // -------------------------------------------------------------------------
+
+  private rowToTokenInfo(row: StoredClientTokenRow): ClientTokenInfo {
+    return {
+      id: row.id,
+      name: row.name,
+      client_machine_id: row.client_machine_id,
+      created_at: row.created_at,
+      last_used_at: row.last_used_at,
+      revoked_at: row.revoked_at,
+      active: row.revoked_at === null,
+    };
+  }
+
+  createClientToken(input: { name: string; clientMachineId?: string | null }): {
+    id: string;
+    token: string;
+    record: ClientTokenInfo;
+  } {
+    const cleanName = input.name.trim() || 'Remote Client';
+    const id = `ct_${randomBytes(8).toString('hex')}`;
+    const token = `mct1_${randomBytes(32).toString('hex')}`;
+    const tokenHash = hashClientToken(token);
+    const createdAt = Date.now();
+    const clientMachineId = input.clientMachineId?.trim() || null;
+
+    const row: StoredClientTokenRow = {
+      id,
+      name: cleanName,
+      client_machine_id: clientMachineId,
+      token_hash: tokenHash,
+      created_at: createdAt,
+      last_used_at: null,
+      revoked_at: null,
+    };
+
+    if (this.sqlite) {
+      this.sqlite
+        .query(
+          `INSERT INTO client_tokens (id, name, client_machine_id, token_hash, created_at, last_used_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .run(row.id, row.name, row.client_machine_id, row.token_hash, row.created_at);
+    } else {
+      this.memoryClientTokens.set(row.id, row);
+    }
+
+    return { id, token, record: this.rowToTokenInfo(row) };
+  }
+
+  listClientTokens(): ClientTokenInfo[] {
+    if (this.sqlite) {
+      const rows = this.sqlite
+        .query(
+          `SELECT id, name, client_machine_id, token_hash, created_at, last_used_at, revoked_at
+           FROM client_tokens ORDER BY created_at DESC`,
+        )
+        .all() as StoredClientTokenRow[];
+      return rows.map((r) => this.rowToTokenInfo(r));
+    }
+    return [...this.memoryClientTokens.values()]
+      .sort((a, b) => b.created_at - a.created_at)
+      .map((r) => this.rowToTokenInfo(r));
+  }
+
+  revokeClientToken(id: string): boolean {
+    const now = Date.now();
+    if (this.sqlite) {
+      const res = this.sqlite
+        .query(`UPDATE client_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
+        .run(now, id);
+      return res.changes > 0;
+    }
+    const existing = this.memoryClientTokens.get(id);
+    if (!existing || existing.revoked_at !== null) return false;
+    existing.revoked_at = now;
+    return true;
+  }
+
+  private lookupActiveClientToken(rawToken: string): StoredClientTokenRow | null {
+    if (!rawToken.startsWith('mct1_')) return null;
+    const tokenHash = hashClientToken(rawToken);
+    let row: StoredClientTokenRow | null = null;
+    if (this.sqlite) {
+      row =
+        (this.sqlite
+          .query(
+            `SELECT id, name, client_machine_id, token_hash, created_at, last_used_at, revoked_at
+             FROM client_tokens WHERE token_hash = ? AND revoked_at IS NULL`,
+          )
+          .get(tokenHash) as StoredClientTokenRow | null) ?? null;
+    } else {
+      for (const candidate of this.memoryClientTokens.values()) {
+        if (candidate.revoked_at === null && constantTimeEquals(candidate.token_hash, tokenHash)) {
+          row = candidate;
+          break;
+        }
+      }
+    }
+    if (!row) return null;
+
+    // Throttle `last_used_at` writes to at most once every 30s per token
+    const now = Date.now();
+    const prevWrite = this.lastUsedWriteAt.get(row.id) ?? 0;
+    if (now - prevWrite > 30_000) {
+      this.lastUsedWriteAt.set(row.id, now);
+      if (this.sqlite) {
+        try {
+          this.sqlite.query(`UPDATE client_tokens SET last_used_at = ? WHERE id = ?`).run(now, row.id);
+        } catch {
+          // Best-effort touch
+        }
+      } else {
+        row.last_used_at = now;
+      }
+    }
+    return row;
+  }
+
+  createPairingSession(input: {
+    publicUrl: string;
+    serverId: string;
+    displayName?: string;
+    tlsSha256?: string;
+    ttlMs?: number;
+  }): PairingSessionResult {
+    const now = Date.now();
+    this.pruneExpiredPairings(now);
+    const code = randomBytes(24).toString('base64url'); // 192-bit entropy
+    const ttlMs = Math.max(30_000, Math.min(30 * 60_000, input.ttlMs ?? 5 * 60_000));
+    const expiresAt = now + ttlMs;
+    this.pairingSessions.set(code, { code, expiresAt, failedAttempts: 0 });
+    const pairingUri = encodePairingUri({
+      url: input.publicUrl,
+      code,
+      server_id: input.serverId,
+      ...(input.displayName ? { display_name: input.displayName } : {}),
+      ...(input.tlsSha256 ? { tls_sha256: input.tlsSha256 } : {}),
+    });
+    return { code, pairingUri, expiresAt };
+  }
+
+  private pruneExpiredPairings(now: number): void {
+    for (const [k, entry] of this.pairingSessions) {
+      if (entry.expiresAt <= now) {
+        this.pairingSessions.delete(k);
+      }
+    }
+  }
+
+  consumePairingCode(input: {
+    code: string;
+    clientName: string;
+    clientMachineId?: string | null;
+    clientIp: string;
+    requestUrl: string;
+    forwardedProto?: string | null;
+    allowInsecureHttp?: boolean;
+  }): ConsumePairingResult {
+    const now = Date.now();
+    this.pruneExpiredPairings(now);
+
+    if (
+      !isSecurePairingRequest(input.requestUrl, {
+        allowInsecureHttp: input.allowInsecureHttp,
+        forwardedProto: input.forwardedProto,
+      })
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        kind: 'forbidden',
+        message:
+          'Insecure HTTP pairing is disabled. Use HTTPS, loopback, or Tailscale, or start the server with --allow-insecure-http.',
+      };
+    }
+
+    // Per-IP sliding window rate limit
+    const ipKey = input.clientIp || 'unknown';
+    const recent = (this.pairIpAttempts.get(ipKey) ?? []).filter(
+      (ts) => now - ts < DaemonAuthManager.PAIR_RATE_WINDOW_MS,
+    );
+    if (recent.length >= DaemonAuthManager.PAIR_RATE_LIMIT_PER_IP) {
+      this.pairIpAttempts.set(ipKey, recent);
+      return {
+        ok: false,
+        status: 429,
+        kind: 'rate_limited',
+        message: 'Too many pairing attempts from this IP. Wait 60 seconds and retry.',
+      };
+    }
+    recent.push(now);
+    this.pairIpAttempts.set(ipKey, recent);
+
+    const provided = input.code.trim();
+    if (!provided) {
+      return {
+        ok: false,
+        status: 400,
+        kind: 'invalid_argument',
+        message: 'Pairing code is required',
+      };
+    }
+
+    let matchedKey: string | null = null;
+    for (const [k, entry] of this.pairingSessions) {
+      if (entry.expiresAt > now && constantTimeEquals(entry.code, provided)) {
+        matchedKey = k;
+        break;
+      }
+    }
+
+    if (!matchedKey) {
+      // Increment failure counter on all active pairing sessions; lock out & purge after 3 misses
+      for (const [k, entry] of this.pairingSessions) {
+        entry.failedAttempts += 1;
+        if (entry.failedAttempts >= DaemonAuthManager.MAX_PAIR_ATTEMPTS_PER_CODE) {
+          this.pairingSessions.delete(k);
+        }
+      }
+      return {
+        ok: false,
+        status: 401,
+        kind: 'unauthorized',
+        message: 'Invalid, expired, or locked-out pairing code',
+      };
+    }
+
+    // Single-use consumption
+    this.pairingSessions.delete(matchedKey);
+    const issued = this.createClientToken({
+      name: input.clientName,
+      clientMachineId: input.clientMachineId,
+    });
+    return {
+      ok: true,
+      tokenId: issued.id,
+      token: issued.token,
+      record: issued.record,
+    };
+  }
+
   /**
    * Issues a deterministic HMAC-signed per-node bearer token bound to `(missionId, nodeId)`.
    * Surviving daemon restarts without invalidating active remote nodes' `MUHO_NODE_TOKEN`s!
@@ -187,37 +558,58 @@ export class DaemonAuthManager {
     return null;
   }
 
-  /** Verifies Operator/Web UI credentials and reports which mechanism matched. */
-  verifyOperatorOrUiAuth(req: {
+  /** Verifies Operator/Web UI credentials and returns detailed token identity. */
+  verifyOperatorOrUiAuthDetail(req: {
     cookieHeader?: string | null;
     authHeader?: string | null;
-  }): 'bearer' | 'cookie' | null {
+  }): OperatorAuthDetail | null {
     if (req.authHeader) {
       const m = /^Bearer\s+(\S+)$/i.exec(req.authHeader.trim());
-      if (m && constantTimeEquals(m[1], this.secrets.uiToken)) {
-        return 'bearer';
+      if (m) {
+        const token = m[1];
+        if (constantTimeEquals(token, this.secrets.uiToken)) {
+          return { mode: 'bearer', tokenId: null, isLegacyMaster: true };
+        }
+        const row = this.lookupActiveClientToken(token);
+        if (row) {
+          return { mode: 'bearer', tokenId: row.id, isLegacyMaster: false };
+        }
       }
     }
     if (req.cookieHeader) {
       const cookies = parseCookies(req.cookieHeader);
       const session = cookies.muho_session;
-      if (session && constantTimeEquals(session, this.secrets.uiToken)) {
-        return 'cookie';
+      if (session) {
+        if (constantTimeEquals(session, this.secrets.uiToken)) {
+          return { mode: 'cookie', tokenId: null, isLegacyMaster: true };
+        }
+        const row = this.lookupActiveClientToken(session);
+        if (row) {
+          return { mode: 'cookie', tokenId: row.id, isLegacyMaster: false };
+        }
       }
     }
     return null;
+  }
+
+  /** Verifies Operator/Web UI credentials and reports which mechanism matched. */
+  verifyOperatorOrUiAuth(req: {
+    cookieHeader?: string | null;
+    authHeader?: string | null;
+  }): 'bearer' | 'cookie' | null {
+    return this.verifyOperatorOrUiAuthDetail(req)?.mode ?? null;
   }
 
   verifyOperatorOrUiRequest(req: {
     cookieHeader?: string | null;
     authHeader?: string | null;
   }): boolean {
-    return this.verifyOperatorOrUiAuth(req) !== null;
+    return this.verifyOperatorOrUiAuthDetail(req) !== null;
   }
 
   /**
    * Validates the `Origin` header to prevent CSWSH and cross-origin CSRF.
-   * Non-browser CLI clients omit `Origin` (allowed when valid Bearer token is present);
+   * Non-browser CLI / LoopbackProxy clients strip/omit `Origin` (allowed when valid Bearer token is present);
    * browser requests always send `Origin`, which MUST be in `allowedOrigins`.
    */
   isOriginAllowed(origin: string | null | undefined, requireOrigin = false): boolean {
@@ -225,8 +617,10 @@ export class DaemonAuthManager {
     return this.allowedOrigins.has(origin);
   }
 
-  buildSessionCookieHeader(): string {
-    return `muho_session=${this.secrets.uiToken}; HttpOnly; SameSite=Strict; Path=/`;
+  buildSessionCookieHeader(options?: { secure?: boolean; token?: string }): string {
+    const val = options?.token ?? this.secrets.uiToken;
+    const secureAttr = options?.secure ? '; Secure' : '';
+    return `muho_session=${val}; HttpOnly; SameSite=Strict; Path=/${secureAttr}`;
   }
 }
 
