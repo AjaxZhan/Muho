@@ -152,9 +152,10 @@ export function isSecurePairingRequest(
   const peerIp = normalizeIpAddress(options?.peerIp);
   const peerIsLoopback = isLoopbackIp(peerIp);
 
-  // Only trust X-Forwarded-Proto when the direct TCP peer is a local reverse proxy (loopback)
-  if (peerIsLoopback && options?.forwardedProto?.toLowerCase() === 'https') {
-    return true;
+  // Only trust X-Forwarded-Proto when the direct TCP peer is a local reverse proxy (loopback).
+  // If the local proxy explicitly reports plaintext HTTP, do NOT treat it as direct loopback.
+  if (peerIsLoopback && options?.forwardedProto) {
+    return options.forwardedProto.trim().toLowerCase() === 'https';
   }
 
   // If we have a real socket peer IP, check it directly (never trust spoofable Host header!)

@@ -2834,6 +2834,18 @@ export class MuhoDaemon {
     const app = new Hono();
 
     // 1) Web UI one-time bootstrap code -> HttpOnly; SameSite=Strict session cookie
+    const issueBootstrapCookieHeader = (c: import('hono').Context): string => {
+      const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
+      const isHttps =
+        c.req.url.startsWith('https://') ||
+        (isLoopbackIp(peerIp) && c.req.header('x-forwarded-proto')?.toLowerCase() === 'https');
+      // Under HTTPS remote browser login, mint a revocable client token instead of putting master uiToken in Cookie (ADR-0010 D2 §3)
+      const sessionToken = isHttps
+        ? this.auth.createClientToken({ name: 'Browser Session' }).token
+        : undefined;
+      return this.auth.buildSessionCookieHeader({ secure: isHttps, token: sessionToken });
+    };
+
     const handleBootstrap = async (c: import('hono').Context) => {
       const origin = c.req.header('origin');
       if (origin && !this.auth.isOriginAllowed(origin)) {
@@ -2856,18 +2868,7 @@ export class MuhoDaemon {
           401,
         );
       }
-      const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
-      const isHttps =
-        c.req.url.startsWith('https://') ||
-        (isLoopbackIp(peerIp) && c.req.header('x-forwarded-proto')?.toLowerCase() === 'https');
-      // Under HTTPS remote browser login, mint a revocable client token instead of putting master uiToken in Cookie (ADR-0010 D2 §3)
-      const sessionToken = isHttps
-        ? this.auth.createClientToken({ name: 'Browser Session' }).token
-        : undefined;
-      c.header(
-        'Set-Cookie',
-        this.auth.buildSessionCookieHeader({ secure: isHttps, token: sessionToken }),
-      );
+      c.header('Set-Cookie', issueBootstrapCookieHeader(c));
       return c.json({ ok: true });
     };
 
@@ -9019,7 +9020,7 @@ export class MuhoDaemon {
             401,
           );
         }
-        c.header('Set-Cookie', this.auth.buildSessionCookieHeader());
+        c.header('Set-Cookie', issueBootstrapCookieHeader(c));
         return c.redirect('/');
       }
       if (this.webDistDir) return next();

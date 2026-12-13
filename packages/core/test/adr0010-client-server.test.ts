@@ -418,4 +418,73 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     winB.ws.close();
     winA2.ws.close();
   });
+
+  test('GET /?bootstrap=<code> under HTTPS sets Secure revocable client_token cookie instead of master uiToken', async () => {
+    // Also verify loopback proxy reporting plaintext HTTP is not treated as direct loopback for pairing
+    expect(
+      isSecurePairingRequest('http://127.0.0.1:3721/api/auth/pair', {
+        peerIp: '127.0.0.1',
+        forwardedProto: 'http',
+      }),
+    ).toBe(false);
+    expect(
+      isSecurePairingRequest('http://127.0.0.1:3721/api/auth/pair', {
+        peerIp: '127.0.0.1',
+        forwardedProto: 'https',
+      }),
+    ).toBe(true);
+
+    const muhoHome = createTempMuhoHome();
+    cleanups.push(() => rmSync(muhoHome, { recursive: true, force: true }));
+    const { hc } = createFakeHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      displayName: 'https-proxy-server',
+    });
+    const info = await daemon.start(0);
+    cleanups.push(async () => {
+      await daemon.stop();
+    });
+
+    const res = await fetch(`${info.url}/?bootstrap=${encodeURIComponent(info.bootstrapCode)}`, {
+      redirect: 'manual',
+      headers: { 'X-Forwarded-Proto': 'https' },
+    });
+    expect(res.status).toBe(302);
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('muho_session=mct1_');
+    expect(setCookie).not.toContain(info.token);
+
+    // Cookie authenticates normally until revoked
+    const cookiePair = setCookie.split(';')[0] ?? '';
+    const authed = await fetch(`${info.url}/api/ui/server/identity`, {
+      headers: { Cookie: cookiePair },
+    });
+    expect(authed.status).toBe(200);
+
+    // Revoking the Browser Session token immediately invalidates the cookie
+    const listRes = await fetch(`${info.url}/api/ui/server/tokens`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    const listBody = (await listRes.json()) as {
+      tokens: Array<{ id: string; name: string; active: boolean }>;
+    };
+    const browserTok = listBody.tokens.find((t) => t.name === 'Browser Session' && t.active);
+    expect(browserTok).toBeTruthy();
+
+    const revokeRes = await fetch(`${info.url}/api/ui/server/tokens/${browserTok?.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(revokeRes.status).toBe(200);
+
+    const afterRevoke = await fetch(`${info.url}/api/ui/server/identity`, {
+      headers: { Cookie: cookiePair },
+    });
+    expect(afterRevoke.status).toBe(401);
+  });
 });

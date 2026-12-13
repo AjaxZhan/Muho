@@ -1634,9 +1634,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         } else if (directUrl && explicitToken) {
           let normalizedUrl: string;
           try {
-            normalizedUrl = new URL(directUrl).toString().replace(/\/$/, '');
+            const parsedDirect = new URL(directUrl);
+            if (parsedDirect.protocol !== 'http:' && parsedDirect.protocol !== 'https:') {
+              throw new Error('scheme must be http or https');
+            }
+            normalizedUrl = parsedDirect.toString().replace(/\/$/, '');
           } catch {
-            emitError(io, 'invalid_args', `Invalid --url "${directUrl}"`);
+            emitError(io, 'invalid_args', `Invalid --url "${directUrl}" (must be http:// or https://)`);
             return CLI_EXIT_CODES.INVALID_ARGS;
           }
           issuedToken = explicitToken;

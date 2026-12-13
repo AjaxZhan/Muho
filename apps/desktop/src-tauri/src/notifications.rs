@@ -426,9 +426,13 @@ pub fn spawn_server_notification_watcher(
         let ws_url = format!("{ws_base}/ws/system/events?desktop_notify=1");
         let is_tls = ws_url.starts_with("wss://");
         let tls_connector = if is_tls {
-            crate::proxy::build_tls_client_config(tls_sha256.as_deref())
-                .ok()
-                .map(tokio_tungstenite::Connector::Rustls)
+            match crate::proxy::build_tls_client_config(tls_sha256.as_deref()) {
+                Ok(cfg) => Some(tokio_tungstenite::Connector::Rustls(cfg)),
+                Err(err) => {
+                    eprintln!("[muho-notify] Failed to build TLS config for {server_id}: {err}");
+                    return;
+                }
+            }
         } else {
             None
         };

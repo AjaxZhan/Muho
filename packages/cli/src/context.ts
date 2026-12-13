@@ -107,7 +107,12 @@ export function resolveCliContext(options: {
     // Operator mode precedence (ADR-0010 P1-5):
     // Explicit --server > MUHO_HUB_SOCK > MUHO_HUB_URL > active/MUHO_SERVER profile > local daemon.json
     // Never attach a remote Server Profile token to an unrelated MUHO_HUB_URL!
-    if (options.explicitServer?.trim() && resolvedServer && resolvedServer.id !== 'local') {
+    const explicitSrv = options.explicitServer?.trim();
+    if (explicitSrv === 'local' && daemonInfo?.url) {
+      transport = { kind: 'http', url: daemonInfo.url };
+      token = daemonInfo.token;
+      serverId = 'local';
+    } else if (explicitSrv && resolvedServer && resolvedServer.id !== 'local') {
       transport = { kind: 'http', url: resolvedServer.url };
       token = resolvedServer.token;
       serverId = resolvedServer.id;

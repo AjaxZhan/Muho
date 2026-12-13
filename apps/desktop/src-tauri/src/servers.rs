@@ -268,7 +268,11 @@ pub fn parse_pairing_uri(raw: &str) -> Result<PairingPayload, String> {
     if payload.code.len() < 16 || payload.server_id.trim().is_empty() {
         return Err("配对串缺少必要字段（code/server_id）".to_string());
     }
-    url::Url::parse(&payload.url).map_err(|e| format!("配对串中的 Server URL 无效: {e}"))?;
+    let parsed =
+        url::Url::parse(&payload.url).map_err(|e| format!("配对串中的 Server URL 无效: {e}"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("配对串中的 Server URL 必须使用 http:// 或 https://".to_string());
+    }
     Ok(payload)
 }
 
