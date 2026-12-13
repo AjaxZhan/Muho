@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { MachineService } from '../machines/machine-service.ts';
+import { writeAtomicFile } from '../storage/mission-store.ts';
 import { isNewerSemver } from './runtime-info.ts';
 
 export const DEFAULT_HERDR_RELEASES_URL = 'https://releases.herdr.dev';
@@ -109,8 +110,7 @@ export class HcUpdateService {
 
   private saveCacheToDisk(cache: HcCacheFile): void {
     try {
-      mkdirSync(dirname(this.cachePath), { recursive: true });
-      writeFileSync(this.cachePath, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
+      writeAtomicFile(this.cachePath, `${JSON.stringify(cache, null, 2)}\n`);
     } catch {
       // Best-effort cache persistence
     }

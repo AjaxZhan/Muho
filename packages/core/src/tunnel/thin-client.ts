@@ -508,6 +508,9 @@ export function buildThinClientScript(): string {
 /**
  * Pushes the zero-dependency `muho` Thin Client to a target machine's `~/.muho/bin/muho`
  * using SHA-256 delta detection so unchanged remote binaries are never rewritten.
+ *
+ * Safety: NEVER overwrites an existing symlink or full compiled `muho` binary / Desktop wrapper
+ * on the target host (which already natively supports Managed Node mode).
  */
 export async function pushThinClientIfChanged(options: {
   hc: HcClient;
@@ -516,6 +519,32 @@ export async function pushThinClientIfChanged(options: {
 }): Promise<{ updated: boolean; sha256: string; path: string }> {
   const script = buildThinClientScript();
   const remotePath = options.remoteBinPath ?? '.muho/bin/muho';
+  const on = options.machine !== 'local' ? options.machine : undefined;
+
+  try {
+    const probe = await options.hc.machineExec({
+      on,
+      argv: [
+        '/bin/sh',
+        '-c',
+        'p="$1"; if [ -L "$p" ]; then echo SYMLINK; elif [ -f "$p" ]; then if head -n 80 "$p" 2>/dev/null | grep -q "muho thin-client"; then echo THIN; else echo FULL; fi; else echo ABSENT; fi',
+        '--',
+        remotePath,
+      ],
+      timeout: 10,
+    });
+    const kind = Buffer.from(probe.stdout, 'base64').toString('utf8').trim();
+    if (probe.code === 0 && (kind === 'SYMLINK' || kind === 'FULL')) {
+      return {
+        updated: false,
+        sha256: '',
+        path: remotePath,
+      };
+    }
+  } catch {
+    // If remote exec probe isn't supported in mock clients, proceed to delta sync
+  }
+
   return syncRemoteFileIfChanged({
     hc: options.hc,
     machine: options.machine,

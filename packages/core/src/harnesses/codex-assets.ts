@@ -157,14 +157,18 @@ const MUHO_HOOK_MARKER = '# muho-managed-hook';
 export function mergeGatedCodexHooks(existingRaw?: string | null): CodexHooksFile {
   let doc: CodexHooksFile = {};
   if (existingRaw?.trim()) {
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(existingRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        doc = { ...(parsed as CodexHooksFile) };
-      }
-    } catch {
-      doc = {};
+      parsed = JSON.parse(existingRaw);
+    } catch (err) {
+      throw new Error(
+        `Refusing to overwrite non-JSON ~/.codex/hooks.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Refusing to overwrite ~/.codex/hooks.json: root must be a JSON object');
+    }
+    doc = { ...(parsed as CodexHooksFile) };
   }
 
   const existingHooks = doc.hooks && typeof doc.hooks === 'object' ? { ...doc.hooks } : {};

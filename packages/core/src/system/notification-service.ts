@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeAtomicFile } from '../storage/mission-store.ts';
 
 export type NotificationEventType =
   | 'node_completed'
@@ -164,9 +165,26 @@ async function sendMacOsNotification(input: {
       stderr: 'pipe',
     },
   );
-  const exitCode = await proc.exited;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      proc.kill();
+    } catch {
+      // Ignore already exited
+    }
+  }, 5_000);
+  timer.unref?.();
+  const [exitCode, errText] = await Promise.all([
+    proc.exited,
+    new Response(proc.stderr).text().catch(() => ''),
+  ]).finally(() => {
+    clearTimeout(timer);
+  });
+  if (timedOut) {
+    throw new Error('osascript timed out after 5s');
+  }
   if (exitCode !== 0) {
-    const errText = await new Response(proc.stderr).text().catch(() => '');
     throw new Error(
       `osascript exited with code ${exitCode}${errText.trim() ? `: ${errText.trim()}` : ''}`,
     );
@@ -274,8 +292,7 @@ export class SystemNotificationService {
 
   private saveConfig(): void {
     try {
-      mkdirSync(dirname(this.configPath), { recursive: true });
-      writeFileSync(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`, 'utf8');
+      writeAtomicFile(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`);
     } catch {
       // Best-effort persistence
     }
@@ -370,6 +387,12 @@ export class SystemNotificationService {
       payload.dedupeKey ??
       `${payload.type}:${payload.missionId ?? '-'}:${payload.nodeId ?? '-'}`;
     if (!payload.bypassCooldown && this.cooldownMs > 0) {
+      // Prune expired cooldown entries to keep map bounded over long uptimes
+      if (this.lastSentByKey.size > 256) {
+        for (const [k, ts] of this.lastSentByKey) {
+          if (now - ts >= this.cooldownMs) this.lastSentByKey.delete(k);
+        }
+      }
       const last = this.lastSentByKey.get(dedupeKey);
       if (last !== undefined && now - last < this.cooldownMs) {
         return { delivered: false, skippedReason: 'cooldown' };

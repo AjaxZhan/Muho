@@ -1,8 +1,9 @@
 import type { Database } from 'bun:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ClientTokenInfo, PairingPayload } from '@muho/shared';
+import { writeAtomicFile } from '../storage/mission-store.ts';
 import { PairingPayloadSchema } from '@muho/shared';
 
 export interface AuthSecrets {
@@ -267,9 +268,7 @@ export class DaemonAuthManager {
       cookieSecret: randomBytes(32).toString('hex'),
       createdAt: Date.now(),
     };
-    mkdirSync(dirname(authPath), { recursive: true });
-    writeFileSync(authPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
-    chmodSync(authPath, 0o600);
+    writeAtomicFile(authPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
     return fresh;
   }
 
@@ -306,9 +305,7 @@ export class DaemonAuthManager {
 
   writeDaemonJson(info: DaemonRuntimeInfo): string {
     const daemonPath = join(this.muhoHome, 'daemon.json');
-    mkdirSync(dirname(daemonPath), { recursive: true });
-    writeFileSync(daemonPath, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
-    chmodSync(daemonPath, 0o600);
+    writeAtomicFile(daemonPath, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     return daemonPath;
   }
 
@@ -444,6 +441,11 @@ export class DaemonAuthManager {
   }): PairingSessionResult {
     const now = Date.now();
     this.pruneExpiredPairings(now);
+    while (this.pairingSessions.size >= 32) {
+      const oldest = this.pairingSessions.keys().next().value;
+      if (!oldest) break;
+      this.pairingSessions.delete(oldest);
+    }
     const code = randomBytes(24).toString('base64url'); // 192-bit entropy
     const ttlMs = Math.max(30_000, Math.min(30 * 60_000, input.ttlMs ?? 5 * 60_000));
     const expiresAt = now + ttlMs;

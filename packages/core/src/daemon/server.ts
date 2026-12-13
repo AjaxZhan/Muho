@@ -182,6 +182,7 @@ type WsData =
       clientTokenId?: string | null;
       windowId?: string | null;
       lastPongAt?: number;
+      closed?: boolean;
     }
   | {
       kind: 'operator_terminal';
@@ -196,6 +197,7 @@ type WsData =
       clientTokenId?: string | null;
       windowId?: string | null;
       lastPongAt?: number;
+      closed?: boolean;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -554,6 +556,7 @@ export class MuhoDaemon {
   private server: ReturnType<typeof Bun.serve<WsData>> | null = null;
   private hcEventSub: HcEventSubscription | null = null;
   private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
+  private sleepPollInFlight = false;
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   private ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -1444,9 +1447,7 @@ export class MuhoDaemon {
     const content = `${lines.join('\n')}\n`;
 
     const localPath = this.nodeEnvFilePath(missionId, nodeId);
-    mkdirSync(dirname(localPath), { recursive: true });
-    writeFileSync(localPath, content, { mode: 0o600 });
-    chmodSync(localPath, 0o600);
+    writeAtomicFile(localPath, content, { mode: 0o600 });
 
     if (machine !== 'local') {
       try {
@@ -1458,6 +1459,24 @@ export class MuhoDaemon {
         const remoteHome = Buffer.from(homeRes.stdout, 'base64').toString('utf8').trim();
         if (homeRes.code === 0 && remoteHome) {
           const remotePath = `${remoteHome}/.muho/node-env/${missionId}/${nodeId}.env`;
+          const b64 = Buffer.from(content, 'utf8').toString('base64');
+          // Write atomically under umask 077 so MUHO_NODE_TOKEN is never world-readable (no 0644->0600 TOCTOU)
+          const writeRes = await this.hc.machineExec({
+            on: machine,
+            argv: [
+              '/bin/sh',
+              '-c',
+              'umask 077 && dir="$(dirname "$1")" && mkdir -p "$dir" && tmp="$1.tmp.$$" && printf "%s" "$2" | base64 -d > "$tmp" 2>/dev/null || printf "%s" "$2" | base64 -D > "$tmp" && mv "$tmp" "$1"',
+              '--',
+              remotePath,
+              b64,
+            ],
+            timeout: 10,
+          });
+          if (writeRes.code === 0) {
+            return remotePath;
+          }
+          // Fallback to hc.fileWrite + chmod if base64 isn't available on minimal remote host
           await this.hc.fileWrite({
             on: machine,
             path: remotePath,
@@ -2158,6 +2177,14 @@ export class MuhoDaemon {
     if (!home) return;
 
     const writeIfChanged = (filePath: string, nextContent: string) => {
+      try {
+        if (existsSync(filePath) && lstatSync(filePath).isSymbolicLink()) {
+          // Do not detach dotfiles-manager symlinks (Stow/chezmoi/Nix)
+          return;
+        }
+      } catch {
+        // Ignore lstat failure
+      }
       const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       if (existing !== nextContent) {
         writeAtomicFile(filePath, nextContent);
@@ -9590,10 +9617,11 @@ export class MuhoDaemon {
         exeBase === 'muho-daemon' ||
         exeBase === 'muho-daemon.exe' ||
         exeBase.startsWith('muho-daemon-');
+      const posixSingleQuote = (val: string) => `'${val.replace(/'/g, "'\\''")}'`;
       const script = existsSync(cliEntry)
-        ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} "$@"\n`
+        ? `#!/bin/sh\nexec ${posixSingleQuote(process.execPath)} ${posixSingleQuote(cliEntry)} "$@"\n`
         : isCompiledMuhoBinary
-          ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`
+          ? `#!/bin/sh\nexec ${posixSingleQuote(process.execPath)} "$@"\n`
           : buildThinClientScript();
       let existingMatches = false;
       try {
@@ -9605,10 +9633,19 @@ export class MuhoDaemon {
         existingMatches = false;
       }
       if (!existingMatches) {
-        const tmpPath = `${binPath}.tmp.${process.pid}.${Date.now()}`;
-        writeFileSync(tmpPath, script, { encoding: 'utf8', mode: 0o755 });
-        chmodSync(tmpPath, 0o755);
-        renameSync(tmpPath, binPath);
+        const tmpPath = `${binPath}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+        try {
+          writeFileSync(tmpPath, script, { encoding: 'utf8', mode: 0o755 });
+          chmodSync(tmpPath, 0o755);
+          renameSync(tmpPath, binPath);
+        } catch (err) {
+          try {
+            rmSync(tmpPath, { force: true });
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
       }
     } catch {
       // Best-effort local CLI shim provisioning
@@ -9902,18 +9939,29 @@ export class MuhoDaemon {
             return;
           }
           if (ws.data.kind === 'mission_events') {
-            this.missionEventSockets.get(ws.data.missionId)?.delete(ws);
+            const set = this.missionEventSockets.get(ws.data.missionId);
+            if (set) {
+              set.delete(ws);
+              if (set.size === 0) this.missionEventSockets.delete(ws.data.missionId);
+            }
             return;
           }
+          ws.data.closed = true;
           const key =
             ws.data.kind === 'operator_terminal'
               ? `operator:${ws.data.operatorId}`
               : `${ws.data.missionId}:${ws.data.nodeId}`;
-          this.terminalSocketsByNode.get(key)?.delete(ws);
+          const nodeSet = this.terminalSocketsByNode.get(key);
+          if (nodeSet) {
+            nodeSet.delete(ws);
+            if (nodeSet.size === 0) this.terminalSocketsByNode.delete(key);
+          }
           if (this.terminalControllers.get(key) === ws) {
             this.terminalControllers.delete(key);
           }
-          ws.data.attachStream?.close();
+          const stream = ws.data.attachStream;
+          ws.data.attachStream = undefined;
+          stream?.close();
         },
       },
     });
@@ -9952,13 +10000,18 @@ export class MuhoDaemon {
       await this.startHcEventBridge();
       this.startKanbanWatchers();
       this.sleepMonitorTimer = setInterval(() => {
-        void this.pollConnectivityAndSleep();
+        if (this.sleepPollInFlight) return;
+        this.sleepPollInFlight = true;
+        void this.pollConnectivityAndSleep().finally(() => {
+          this.sleepPollInFlight = false;
+        });
       }, 5_000);
       if (typeof this.sleepMonitorTimer.unref === 'function') {
         this.sleepMonitorTimer.unref();
       }
       // Periodic background update check (notify-only; never auto-restarts)
       const initialCheckTimer = setTimeout(() => {
+        this.wakeFollowupTimers.delete(initialCheckTimer);
         if (this.updater.getStatus().config.autoCheck) {
           void this.updater.checkForUpdates({ force: false }).catch(() => {});
           void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
@@ -10005,6 +10058,7 @@ export class MuhoDaemon {
 
   private async openTerminalWs(ws: ServerWebSocket<WsData>): Promise<void> {
     if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
+    if (ws.data.closed || ws.readyState !== 1) return;
     const { cols, rows, observe, history } = ws.data;
     const target = this.resolveTerminalWsTarget(ws.data);
     if (!target.address) {
@@ -10065,6 +10119,14 @@ export class MuhoDaemon {
         resize_notifications: true,
         display: ws.data.display ?? this.activeDisplayFacts,
       });
+      // Guard against fast WS close while terminalAttach was in flight (prevents leaked hc attachStream)
+      if (ws.data.closed || ws.readyState !== 1) {
+        stream.close();
+        if (this.terminalControllers.get(key) === ws) {
+          this.terminalControllers.delete(key);
+        }
+        return;
+      }
       ws.data.attachStream = stream;
       ws.data.observe = effectiveObserve;
 
@@ -10128,19 +10190,32 @@ export class MuhoDaemon {
         : `${ws.data.missionId}:${ws.data.nodeId}`;
 
     if (typeof message === 'string') {
+      let cmd: {
+        type?: string;
+        data?: string;
+        cols?: number;
+        rows?: number;
+        focused?: boolean;
+        fg?: string;
+        bg?: string;
+        cursor?: string;
+        cell?: [number, number];
+      };
       try {
-        const cmd = JSON.parse(message) as {
-          type?: string;
-          data?: string;
-          cols?: number;
-          rows?: number;
-          focused?: boolean;
-          fg?: string;
-          bg?: string;
-          cursor?: string;
-          cell?: [number, number];
-        };
+        const parsed = JSON.parse(message) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('non-object');
+        }
+        cmd = parsed as typeof cmd;
+      } catch {
+        // Fallback: raw text input ONLY when message is not a JSON control frame
+        if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+          ws.data.attachStream?.write(message);
+        }
+        return;
+      }
 
+      try {
         if (cmd.type === 'takeover') {
           if (typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
             ws.data.cols = cmd.cols;
@@ -10166,8 +10241,16 @@ export class MuhoDaemon {
             const prevOld = prev.data.attachStream;
             prev.data.attachStream = undefined;
             prevOld?.close();
-            void this.openTerminalWs(prev);
-            prev.send(JSON.stringify({ type: 'mode', observe: true }));
+            if (!prev.data.closed && prev.readyState === 1) {
+              try {
+                prev.send(JSON.stringify({ type: 'mode', observe: true }));
+              } catch {
+                // Ignore closing socket
+              }
+              prev.data.msgQueue = (prev.data.msgQueue ?? Promise.resolve())
+                .then(() => this.openTerminalWs(prev))
+                .catch(() => {});
+            }
           }
           this.terminalControllers.set(key, ws);
           ws.data.observe = false;
@@ -10175,8 +10258,17 @@ export class MuhoDaemon {
           ws.data.attachStream = undefined;
           prevStream?.close();
           await this.openTerminalWs(ws);
-          if (ws.data.attachStream && this.terminalControllers.get(key) === ws) {
-            ws.send(JSON.stringify({ type: 'mode', observe: false }));
+          if (
+            !ws.data.closed &&
+            ws.readyState === 1 &&
+            ws.data.attachStream &&
+            this.terminalControllers.get(key) === ws
+          ) {
+            try {
+              ws.send(JSON.stringify({ type: 'mode', observe: false }));
+            } catch {
+              // Ignore closing socket
+            }
           }
           return;
         }
@@ -10193,8 +10285,12 @@ export class MuhoDaemon {
           ws.data.attachStream = undefined;
           prevStream?.close();
           await this.openTerminalWs(ws);
-          if (ws.data.attachStream) {
-            ws.send(JSON.stringify({ type: 'mode', observe: true }));
+          if (!ws.data.closed && ws.readyState === 1 && ws.data.attachStream) {
+            try {
+              ws.send(JSON.stringify({ type: 'mode', observe: true }));
+            } catch {
+              // Ignore closing socket
+            }
           }
           return;
         }
@@ -10249,10 +10345,7 @@ export class MuhoDaemon {
           return;
         }
       } catch {
-        // Fallback: raw text input if controller
-        if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
-          ws.data.attachStream?.write(message);
-        }
+        // Control frame error must NOT leak raw JSON into PTY stdin
       }
       return;
     }
@@ -10337,6 +10430,22 @@ export class MuhoDaemon {
     this.delivery.stop();
     this.hcEventSub?.close();
     this.hcEventSub = null;
+    for (const peers of this.terminalSocketsByNode.values()) {
+      for (const ws of peers) {
+        if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+          ws.data.closed = true;
+          const s = ws.data.attachStream;
+          ws.data.attachStream = undefined;
+          s?.close();
+        }
+      }
+    }
+    this.terminalSocketsByNode.clear();
+    this.terminalControllers.clear();
+    this.missionEventSockets.clear();
+    this.systemEventSockets.clear();
+    this.desktopNotifySockets.clear();
+    this.socketsByTokenId.clear();
     this.tunnelManager.stopAll();
     if (this.server) {
       this.server.stop(true);

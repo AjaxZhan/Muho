@@ -54,7 +54,7 @@ export class TunnelManager {
         const proc = Bun.spawn(['ssh', ...args], {
           stdin: 'ignore',
           stdout: 'ignore',
-          stderr: 'pipe',
+          stderr: 'ignore',
         });
         return {
           kill: () => proc.kill(),
@@ -193,26 +193,39 @@ export class TunnelManager {
       'ServerAliveCountMax=3',
       '-R',
       forwardSpec,
+      '--',
       machine.target,
     ];
 
     let stopped = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 1500;
     let currentProc = this.spawnSsh(sshArgs);
+    let spawnedAt = Date.now();
     route.active = true;
 
     const supervise = () => {
       void currentProc.exited.then(() => {
         if (stopped) return;
         route.active = false;
-        setTimeout(() => {
+        // Reset backoff if tunnel stayed alive for at least 30s
+        if (Date.now() - spawnedAt >= 30_000) {
+          backoffMs = 1500;
+        }
+        const delay = backoffMs;
+        backoffMs = Math.min(30_000, Math.round(backoffMs * 2));
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
           if (stopped) return;
           void prepareRemoteSocket().finally(() => {
             if (stopped) return;
+            spawnedAt = Date.now();
             currentProc = this.spawnSsh(sshArgs);
             route.active = true;
             supervise();
           });
-        }, 1500);
+        }, delay);
+        retryTimer.unref?.();
       });
     };
     supervise();
@@ -222,11 +235,23 @@ export class TunnelManager {
       stop: () => {
         stopped = true;
         route.active = false;
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
         currentProc.kill();
       },
     });
 
     return route;
+  }
+
+  stopMachine(machineName: string): void {
+    const entry = this.tunnels.get(machineName);
+    if (entry) {
+      entry.stop();
+      this.tunnels.delete(machineName);
+    }
   }
 
   getRoute(machineName: string): MachineTunnelRoute | undefined {

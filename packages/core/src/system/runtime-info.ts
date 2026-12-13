@@ -115,12 +115,10 @@ export function detectRuntimeMode(
   if (env.MUHO_MANAGED_BY === 'tauri') {
     return 'desktop_sidecar';
   }
-  if (
-    env.MUHO_SUPERVISED === '1' ||
-    Boolean(env.INVOCATION_ID) ||
-    (typeof env.XPC_SERVICE_NAME === 'string' &&
-      env.XPC_SERVICE_NAME.toLowerCase().includes('muho'))
-  ) {
+  const xpcName = typeof env.XPC_SERVICE_NAME === 'string' ? env.XPC_SERVICE_NAME.toLowerCase() : '';
+  const isSupervisedXpc =
+    xpcName.includes('muho') && !xpcName.startsWith('application.dev.muho.desktop');
+  if (env.MUHO_SUPERVISED === '1' || Boolean(env.INVOCATION_ID) || isSupervisedXpc) {
     return 'supervised';
   }
   if (metaUrl.startsWith('file:///$bunfs/') || metaUrl.includes('/$bunfs/')) {

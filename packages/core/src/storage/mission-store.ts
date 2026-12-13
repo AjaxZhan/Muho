@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -217,8 +218,20 @@ export function writeAtomicFile(
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true });
   const tmpPath = join(dir, `.tmp.${process.pid}.${randomBytes(6).toString('hex')}`);
-  writeFileSync(tmpPath, content, options?.mode ? { mode: options.mode } : undefined);
-  renameSync(tmpPath, filePath);
+  try {
+    writeFileSync(tmpPath, content, options?.mode ? { mode: options.mode } : undefined);
+    if (options?.mode !== undefined) {
+      chmodSync(tmpPath, options.mode);
+    }
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort temp cleanup
+    }
+    throw err;
+  }
   return sha256Hex(content);
 }
 

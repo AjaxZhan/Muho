@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   copyFileSync,
   createWriteStream,
   existsSync,
@@ -9,9 +11,10 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  writeFileSync,
+  statSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { writeAtomicFile } from '../storage/mission-store.ts';
 import {
   canSelfUpdateForMode,
   DEFAULT_MUHO_UPDATE_REPO,
@@ -262,8 +265,7 @@ export class MuhoUpdateService {
 
   private saveConfig(): void {
     try {
-      mkdirSync(dirname(this.configPath), { recursive: true });
-      writeFileSync(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`, 'utf8');
+      writeAtomicFile(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`);
     } catch {
       // Best-effort persistence
     }
@@ -296,8 +298,7 @@ export class MuhoUpdateService {
 
   private saveCache(cache: UpdateCacheFile): void {
     try {
-      mkdirSync(dirname(this.cachePath), { recursive: true });
-      writeFileSync(this.cachePath, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
+      writeAtomicFile(this.cachePath, `${JSON.stringify(cache, null, 2)}\n`);
     } catch {
       // Best-effort persistence
     }
@@ -353,7 +354,10 @@ export class MuhoUpdateService {
       }));
 
     let asset: MuhoReleaseAsset | null = null;
-    if (this.runtimeMode === 'desktop_sidecar') {
+    // Always pick Desktop bundle assets when running inside a packaged Muho.app / AppImage
+    // (even if invoked directly from terminal without MUHO_MANAGED_BY=tauri)
+    const isDesktopBundle = this.runtimeMode === 'desktop_sidecar' || this.desktopAppPath !== null;
+    if (isDesktopBundle) {
       if (this.target.startsWith('darwin-')) {
         const suffix = `-${this.target}.app.tar.gz`;
         asset =
@@ -467,6 +471,7 @@ export class MuhoUpdateService {
         const emptyCache: UpdateCacheFile = {
           repo: this.repo,
           channel: this.config.channel,
+          runtimeMode: this.runtimeMode,
           checkedAt: Date.now(),
           etag: null,
           release: null,
@@ -560,10 +565,10 @@ export class MuhoUpdateService {
       throw new Error(`当前发布 v${release.version} 缺少适配 ${this.target} 平台的安装包`);
     }
 
-    const runner =
-      this.runtimeMode === 'desktop_sidecar'
-        ? this.runDesktopUpdate(release, release.asset)
-        : this.runStandaloneUpdate(release, release.asset);
+    const isDesktopBundle = this.runtimeMode === 'desktop_sidecar' || this.desktopAppPath !== null;
+    const runner = isDesktopBundle
+      ? this.runDesktopUpdate(release, release.asset)
+      : this.runStandaloneUpdate(release, release.asset);
     const task = runner.finally(() => {
       this.applyInFlight = null;
     });
@@ -596,7 +601,10 @@ export class MuhoUpdateService {
     const token = process.env.GITHUB_TOKEN?.trim() || process.env.MUHO_GITHUB_TOKEN?.trim();
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const res = await this.fetchFn(asset.url, { headers });
+    const res = await this.fetchFn(asset.url, {
+      headers,
+      signal: AbortSignal.timeout(10 * 60 * 1000),
+    });
     if (!res.ok || !res.body) {
       throw new Error(`下载失败: HTTP ${res.status}`);
     }
@@ -605,37 +613,52 @@ export class MuhoUpdateService {
 
     const hasher = createHash('sha256');
     const writer = createWriteStream(archivePath);
+    writer.on('error', () => {});
     const reader = res.body.getReader();
     let downloaded = 0;
     let lastReportedPct = 5;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      hasher.update(value);
-      await new Promise<void>((resolveWrite, rejectWrite) => {
-        writer.write(value, (err) => (err ? rejectWrite(err) : resolveWrite()));
-      });
-      downloaded += value.byteLength;
-      const pct =
-        totalBytes > 0
-          ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
-          : Math.min(85, lastReportedPct + 2);
-      if (pct > lastReportedPct) {
-        lastReportedPct = pct;
-        this.patchState({
-          phase: 'downloading',
-          progressPercent: pct,
-          bytesDownloaded: downloaded,
-          totalBytes,
-          message: `正在下载 ${asset.name} (${pct}%)…`,
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        hasher.update(value);
+        await new Promise<void>((resolveWrite, rejectWrite) => {
+          writer.write(value, (err) => (err ? rejectWrite(err) : resolveWrite()));
         });
+        downloaded += value.byteLength;
+        const pct =
+          totalBytes > 0
+            ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
+            : Math.min(85, lastReportedPct + 2);
+        if (pct > lastReportedPct) {
+          lastReportedPct = pct;
+          this.patchState({
+            phase: 'downloading',
+            progressPercent: pct,
+            bytesDownloaded: downloaded,
+            totalBytes,
+            message: `正在下载 ${asset.name} (${pct}%)…`,
+          });
+        }
       }
+      await new Promise<void>((resolveEnd, rejectEnd) => {
+        writer.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()));
+      });
+    } catch (streamErr) {
+      try {
+        writer.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      throw streamErr;
     }
-    await new Promise<void>((resolveEnd, rejectEnd) => {
-      writer.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()));
-    });
 
     const actualSha256 = hasher.digest('hex').toLowerCase();
 
@@ -651,7 +674,10 @@ export class MuhoUpdateService {
     if (!release.checksumAsset) {
       throw new Error('Release 缺少 SHA256SUMS.txt 校验文件，已拒绝安装未校验的包');
     }
-    const sumRes = await this.fetchFn(release.checksumAsset.url, { headers });
+    const sumRes = await this.fetchFn(release.checksumAsset.url, {
+      headers,
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!sumRes.ok) {
       throw new Error(`无法下载校验文件 SHA256SUMS.txt (HTTP ${sumRes.status})`);
     }
@@ -677,6 +703,18 @@ export class MuhoUpdateService {
         '未定位到当前桌面端应用包路径（请先将 Muho.app 拖入应用程序目录，或从 GitHub Release 手动安装）',
       );
     }
+    if (targetAppPath.includes('/AppTranslocation/') || targetAppPath.startsWith('/Volumes/')) {
+      throw new Error(
+        '当前应用正运行在只读磁盘映像或临时隔离路径中，请先将 Muho.app 拖入 /Applications 后再升级',
+      );
+    }
+    try {
+      accessSync(dirname(targetAppPath), fsConstants.W_OK);
+    } catch {
+      throw new Error(
+        `应用所在目录无写入权限 (${dirname(targetAppPath)})，请检查目录权限或手动安装新版本`,
+      );
+    }
 
     const stagingDir = join(this.muhoHome, 'updates', 'staging', `desktop-${release.version}`);
     const archivePath = join(stagingDir, asset.name);
@@ -699,12 +737,14 @@ export class MuhoUpdateService {
 
       if (asset.name.endsWith('.app.tar.gz')) {
         const tarProc = Bun.spawn(['tar', '-xzf', archivePath, '-C', extractDir], {
-          stdout: 'pipe',
+          stdout: 'ignore',
           stderr: 'pipe',
         });
-        const tarExit = await tarProc.exited;
+        const [tarExit, errText] = await Promise.all([
+          tarProc.exited,
+          new Response(tarProc.stderr).text().catch(() => ''),
+        ]);
         if (tarExit !== 0) {
-          const errText = await new Response(tarProc.stderr).text();
           throw new Error(`解压桌面端更新包失败 (tar exit ${tarExit}): ${errText.trim()}`);
         }
 
@@ -748,9 +788,11 @@ export class MuhoUpdateService {
           rmSync(stagedApp, { recursive: true, force: true });
           throw swapErr;
         }
+        this.pruneOldBackups(backupsDir, backupApp);
       } else if (asset.name.endsWith('.AppImage')) {
         const stagedImg = `${targetAppPath}.new.${release.version}`;
         const backupImg = join(backupsDir, `Muho.AppImage.bak.${this.currentVersion}`);
+        rmSync(stagedImg, { force: true });
         copyFileSync(archivePath, stagedImg);
         chmodSync(stagedImg, 0o755);
         rmSync(backupImg, { force: true });
@@ -764,6 +806,7 @@ export class MuhoUpdateService {
           rmSync(stagedImg, { force: true });
           throw swapErr;
         }
+        this.pruneOldBackups(backupsDir, backupImg);
       } else {
         throw new Error(`不支持的桌面端更新包格式: ${asset.name}`);
       }
@@ -813,12 +856,14 @@ export class MuhoUpdateService {
       });
 
       const tarProc = Bun.spawn(['tar', '-xzf', archivePath, '-C', extractDir], {
-        stdout: 'pipe',
+        stdout: 'ignore',
         stderr: 'pipe',
       });
-      const tarExit = await tarProc.exited;
+      const [tarExit, errText] = await Promise.all([
+        tarProc.exited,
+        new Response(tarProc.stderr).text().catch(() => ''),
+      ]);
       if (tarExit !== 0) {
-        const errText = await new Response(tarProc.stderr).text();
         throw new Error(`解压更新包失败 (tar exit ${tarExit}): ${errText.trim()}`);
       }
 
@@ -830,10 +875,14 @@ export class MuhoUpdateService {
         throw new Error('更新包内未找到 muho 可执行文件');
       }
 
-      // Atomic binary swap with .bak preservation
+      // Guard: never run standalone binary replacement inside a packaged .app bundle
       const targetBin = this.execPath;
+      if (detectEnclosingAppBundle(targetBin) !== null) {
+        throw new Error('当前二进制位于 Muho.app 包内，请通过桌面端更新流程升级');
+      }
       const stagedBin = `${targetBin}.new.${release.version}`;
       const backupBin = `${targetBin}.bak.${this.currentVersion}`;
+      rmSync(stagedBin, { force: true });
       copyFileSync(newBinaryCandidate, stagedBin);
       chmodSync(stagedBin, 0o755);
       if (existsSync(targetBin)) {
@@ -847,10 +896,11 @@ export class MuhoUpdateService {
         if (existsSync(backupBin) && !existsSync(targetBin)) {
           renameSync(backupBin, targetBin);
         }
+        rmSync(stagedBin, { force: true });
         throw swapErr;
       }
 
-      // Atomic web-dist swap if bundled inside archive
+      // Atomic web-dist swap with rollback if bundled inside archive
       const newWebDistCandidate = join(extractDir, 'web-dist');
       if (existsSync(newWebDistCandidate)) {
         const destWebDist = join(this.muhoHome, 'web-dist');
@@ -859,7 +909,14 @@ export class MuhoUpdateService {
         if (existsSync(destWebDist)) {
           renameSync(destWebDist, backupWebDist);
         }
-        renameSync(newWebDistCandidate, destWebDist);
+        try {
+          renameSync(newWebDistCandidate, destWebDist);
+        } catch (webSwapErr) {
+          if (existsSync(backupWebDist) && !existsSync(destWebDist)) {
+            renameSync(backupWebDist, destWebDist);
+          }
+          throw webSwapErr;
+        }
       }
 
       rmSync(stagingDir, { recursive: true, force: true });
@@ -883,6 +940,30 @@ export class MuhoUpdateService {
         message: null,
       });
       throw err;
+    }
+  }
+
+  private pruneOldBackups(backupsDir: string, keepPath: string): void {
+    try {
+      const keepAbs = resolve(keepPath);
+      const entries = readdirSync(backupsDir)
+        .map((name) => {
+          const full = resolve(backupsDir, name);
+          let mtimeMs = 0;
+          try {
+            mtimeMs = statSync(full).mtimeMs;
+          } catch {
+            // ignore
+          }
+          return { full, mtimeMs };
+        })
+        .filter((e) => e.full !== keepAbs)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of entries) {
+        rmSync(stale.full, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort backup pruning
     }
   }
 }

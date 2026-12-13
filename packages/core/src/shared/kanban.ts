@@ -650,6 +650,9 @@ export class KanbanService {
         if (synced.length > 0) onExternalSync(synced);
       }, debounceMs);
     });
+    watcher.on('error', () => {
+      // Ignore transient FSWatcher errors when cards/ is removed or unmounted externally
+    });
     return () => {
       if (timer) clearTimeout(timer);
       watcher.close();

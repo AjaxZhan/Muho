@@ -52,14 +52,18 @@ export type AgyHooksFile = Record<string, AgyHookSpec>;
 export function mergeGatedClaudeHooks(existingRaw?: string | null): ClaudeSettingsFile {
   let doc: ClaudeSettingsFile = {};
   if (existingRaw?.trim()) {
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(existingRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        doc = { ...(parsed as ClaudeSettingsFile) };
-      }
-    } catch {
-      doc = {};
+      parsed = JSON.parse(existingRaw);
+    } catch (err) {
+      throw new Error(
+        `Refusing to overwrite non-JSON ~/.claude/settings.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Refusing to overwrite ~/.claude/settings.json: root must be a JSON object');
+    }
+    doc = { ...(parsed as ClaudeSettingsFile) };
   }
 
   const existingHooks = doc.hooks && typeof doc.hooks === 'object' ? { ...doc.hooks } : {};
@@ -141,14 +145,20 @@ fi`,
 export function mergeGatedAgyHooks(existingRaw?: string | null): AgyHooksFile {
   let doc: AgyHooksFile = {};
   if (existingRaw?.trim()) {
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(existingRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        doc = { ...(parsed as AgyHooksFile) };
-      }
-    } catch {
-      doc = {};
+      parsed = JSON.parse(existingRaw);
+    } catch (err) {
+      throw new Error(
+        `Refusing to overwrite non-JSON ~/.gemini/config/hooks.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(
+        'Refusing to overwrite ~/.gemini/config/hooks.json: root must be a JSON object',
+      );
+    }
+    doc = { ...(parsed as AgyHooksFile) };
   }
 
   doc.muho = {

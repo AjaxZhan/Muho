@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { ServerIdentity } from '@muho/shared';
+import { writeAtomicFile } from '../storage/mission-store.ts';
 
 function defaultDisplayName(): string {
   const raw = hostname().trim();
@@ -49,10 +50,6 @@ export function loadOrCreateServerIdentity(
     display_name: options?.displayName?.trim() || defaultDisplayName(),
   };
 
-  mkdirSync(dirname(identityPath), { recursive: true });
-  const tmpPath = `${identityPath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmpPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(tmpPath, 0o600);
-  renameSync(tmpPath, identityPath);
+  writeAtomicFile(identityPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
   return fresh;
 }

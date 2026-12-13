@@ -129,6 +129,11 @@ export class HerdrSpaceSyncService {
       () => {},
     );
     this.queues.set(key, tail);
+    void tail.finally(() => {
+      if (this.queues.get(key) === tail) {
+        this.queues.delete(key);
+      }
+    });
     return run;
   }
 

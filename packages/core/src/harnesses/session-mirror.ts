@@ -143,44 +143,48 @@ export class SessionMirrorService {
     let appendedLines = 0;
     const on = mirror.machine !== 'local' ? mirror.machine : undefined;
 
-    for (let page = 0; page < 50; page++) {
-      const delta = await this.hc.fileRead({
-        on,
-        path: mirror.remotePath,
-        offset,
-        limit: chunkLimit,
-      });
+    try {
+      for (let page = 0; page < 50; page++) {
+        const delta = await this.hc.fileRead({
+          on,
+          path: mirror.remotePath,
+          offset,
+          limit: chunkLimit,
+        });
 
-      if (delta.last < delta.first || delta.text.length === 0) {
-        break;
+        if (delta.last < delta.first || delta.text.length === 0) {
+          break;
+        }
+
+        const redacted = redactSecrets(delta.text);
+        const normalizedChunk = redacted.endsWith('\n') ? redacted : `${redacted}\n`;
+        appendFileSync(localPath, normalizedChunk, 'utf8');
+
+        const count = delta.last - delta.first + 1;
+        appendedLines += count;
+        offset = delta.last + 1;
+
+        if (offset > delta.lines || count < chunkLimit) {
+          break;
+        }
       }
-
-      const redacted = redactSecrets(delta.text);
-      const normalizedChunk = redacted.endsWith('\n') ? redacted : `${redacted}\n`;
-      appendFileSync(localPath, normalizedChunk, 'utf8');
-
-      const count = delta.last - delta.first + 1;
-      appendedLines += count;
-      offset = delta.last + 1;
-
-      if (offset > delta.lines || count < chunkLimit) {
-        break;
+    } finally {
+      if (appendedLines > 0) {
+        this.store.db
+          .update(schema.sessionMirrors)
+          .set({
+            lineOffset: offset,
+            lastSyncedAt: Date.now(),
+          })
+          .where(
+            and(
+              eq(schema.sessionMirrors.missionId, missionId),
+              eq(schema.sessionMirrors.nodeId, nodeId),
+            ),
+          )
+          .run();
       }
     }
-
-    this.store.db
-      .update(schema.sessionMirrors)
-      .set({
-        lineOffset: offset,
-        lastSyncedAt: Date.now(),
-      })
-      .where(
-        and(
-          eq(schema.sessionMirrors.missionId, missionId),
-          eq(schema.sessionMirrors.nodeId, nodeId),
-        ),
-      )
-      .run();
 
     return {
       missionId,

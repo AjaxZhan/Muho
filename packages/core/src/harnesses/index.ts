@@ -179,18 +179,98 @@ function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): Normal
   return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
 }
 
-async function readRemoteFileOrNull(
+const remoteHookSyncLocks = new Map<string, Promise<void>>();
+
+async function withRemoteFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = remoteHookSyncLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const tail = prev.then(() => gate);
+  remoteHookSyncLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (remoteHookSyncLocks.get(key) === tail) {
+      remoteHookSyncLocks.delete(key);
+    }
+  }
+}
+
+function isNotFoundFileError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const kind = (err as { kind?: unknown }).kind;
+  const code = (err as { code?: unknown }).code;
+  const msg = String((err as { message?: unknown }).message ?? '').toLowerCase();
+  return (
+    kind === 'not_found' ||
+    code === 'ENOENT' ||
+    msg.includes('no such file') ||
+    msg.includes('not found') ||
+    msg.includes('enoent')
+  );
+}
+
+/**
+ * Safely reads an existing remote harness config before merging hooks:
+ * returns `{ ok: true, text: null }` ONLY when the file genuinely does not exist (`not_found`),
+ * and `{ ok: false }` on transient RPC/permission errors so we NEVER wipe a user's config!
+ */
+async function readRemoteConfigForHookMerge(
   hc: HcClient,
   machine: string,
   path: string,
-): Promise<string | null> {
+): Promise<{ ok: true; text: string | null } | { ok: false; error: string }> {
   const on = machine !== 'local' ? machine : undefined;
   try {
     const read = await hc.fileRead({ on, path });
-    return read.text;
-  } catch {
-    return null;
+    return { ok: true, text: read.text };
+  } catch (err) {
+    if (isNotFoundFileError(err)) {
+      return { ok: true, text: null };
+    }
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+async function safeMergeRemoteHookFile(options: {
+  hc: HcClient;
+  machine: string;
+  remotePath: string;
+  merge: (existingRaw: string | null) => string;
+}): Promise<void> {
+  const lockKey = `${options.machine}:${options.remotePath}`;
+  await withRemoteFileLock(lockKey, async () => {
+    const readRes = await readRemoteConfigForHookMerge(
+      options.hc,
+      options.machine,
+      options.remotePath,
+    );
+    if (!readRes.ok) {
+      console.warn(
+        `[muho] Skipping hook merge for ${options.machine}:${options.remotePath} (read failed: ${readRes.error})`,
+      );
+      return;
+    }
+    let nextContent: string;
+    try {
+      nextContent = options.merge(readRes.text);
+    } catch (err) {
+      console.warn(
+        `[muho] Skipping hook merge for ${options.machine}:${options.remotePath} (${err instanceof Error ? err.message : String(err)})`,
+      );
+      return;
+    }
+    await syncRemoteFileIfChanged({
+      hc: options.hc,
+      machine: options.machine,
+      remotePath: options.remotePath,
+      content: nextContent,
+    });
+  });
 }
 
 /** Shared remote asset push (thin CLI + ADR-0009 global SkillSyncService or legacy fallback). */
@@ -273,13 +353,11 @@ export class CodexAdapter implements HarnessAdapter {
     const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc);
     const hooksPath = joinHome('.codex/hooks.json');
 
-    const existingHooks = await readRemoteFileOrNull(hc, machine, hooksPath);
-    const merged = mergeGatedCodexHooks(existingHooks);
-    await syncRemoteFileIfChanged({
+    await safeMergeRemoteHookFile({
       hc,
       machine,
       remotePath: hooksPath,
-      content: `${JSON.stringify(merged, null, 2)}\n`,
+      merge: (existing) => `${JSON.stringify(mergeGatedCodexHooks(existing), null, 2)}\n`,
     });
 
     return assets;
@@ -429,13 +507,11 @@ export class ClaudeAdapter implements HarnessAdapter {
       '.claude/skills/muho/SKILL.md',
     ]);
     const settingsPath = joinHome('.claude/settings.json');
-    const existingSettings = await readRemoteFileOrNull(hc, machine, settingsPath);
-    const merged = mergeGatedClaudeHooks(existingSettings);
-    await syncRemoteFileIfChanged({
+    await safeMergeRemoteHookFile({
       hc,
       machine,
       remotePath: settingsPath,
-      content: `${JSON.stringify(merged, null, 2)}\n`,
+      merge: (existing) => `${JSON.stringify(mergeGatedClaudeHooks(existing), null, 2)}\n`,
     });
     return assets;
   }
@@ -573,13 +649,11 @@ export class AgyAdapter implements HarnessAdapter {
       '.gemini/config/skills/muho/SKILL.md',
     ]);
     const hooksPath = joinHome('.gemini/config/hooks.json');
-    const existingHooks = await readRemoteFileOrNull(hc, machine, hooksPath);
-    const merged = mergeGatedAgyHooks(existingHooks);
-    await syncRemoteFileIfChanged({
+    await safeMergeRemoteHookFile({
       hc,
       machine,
       remotePath: hooksPath,
-      content: `${JSON.stringify(merged, null, 2)}\n`,
+      merge: (existing) => `${JSON.stringify(mergeGatedAgyHooks(existing), null, 2)}\n`,
     });
     return assets;
   }
@@ -974,13 +1048,11 @@ export class KimiAdapter implements HarnessAdapter {
       '.kimi-code/skills/muho/SKILL.md',
     ]);
     const configPath = joinHome('.kimi-code/config.toml');
-    const existingToml = await readRemoteFileOrNull(hc, machine, configPath);
-    const mergedToml = mergeGatedKimiHooks(existingToml);
-    await syncRemoteFileIfChanged({
+    await safeMergeRemoteHookFile({
       hc,
       machine,
       remotePath: configPath,
-      content: mergedToml,
+      merge: (existing) => mergeGatedKimiHooks(existing),
     });
     assets.extraPathDirs = [joinHome('.kimi-code/bin')];
     return assets;

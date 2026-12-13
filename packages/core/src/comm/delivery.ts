@@ -212,12 +212,19 @@ export class DeliveryEngine {
     return matching.length;
   }
 
+  private sweepInFlight = false;
+
   start(): void {
     this.stopped = false;
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
-      void this.sweepAllPending();
+      if (this.sweepInFlight || this.stopped) return;
+      this.sweepInFlight = true;
+      void this.sweepAllPending().finally(() => {
+        this.sweepInFlight = false;
+      });
     }, this.sweepIntervalMs);
+    this.sweepTimer.unref?.();
   }
 
   stop(): void {
