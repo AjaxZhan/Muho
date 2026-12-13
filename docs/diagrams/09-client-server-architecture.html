@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <meta name="generator" content="archify 3.3.5">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>Muho 多设备核心名词与关系模型（6 大概念）</title>
+  <title>Muho 纯 Client / Server 三层无环架构与多 Server 物理隔离</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -6209,7 +6209,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="蓝图 / 修订 01"
            data-preset-badge-editorial="编辑风格 / 现场笔记">
         <div class="pulse-dot"></div>
-        <h1>Muho 多设备核心名词与关系模型（6 大概念）</h1>
+        <h1>Muho 纯 Client / Server 三层无环架构与多 Server 物理隔离</h1>
       </div>
     </div>
 
@@ -6220,9 +6220,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / 图版 04">
-      <svg viewBox="0 0 1086 470" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-class-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5">
-        <title id="archify-diagram-title">Muho 多设备核心名词与关系模型（6 大概念）</title>
-        <desc id="archify-diagram-description">由 Archify 生成的类与接口图。</desc>
+      <svg viewBox="0 0 1725 458" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
+        <title id="archify-diagram-title">Muho 纯 Client / Server 三层无环架构与多 Server 物理隔离</title>
+        <desc id="archify-diagram-description">由 Archify 生成的架构图。</desc>
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -6240,249 +6240,265 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
             <path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/>
           </pattern>
-          <!-- UML relationship markers -->
-          <marker id="cl-open" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse" class="cl-marker" stroke-width="1.5" stroke-linejoin="round">
-            <path d="M 1 1 L 11 6 L 1 11" fill="none"/>
-          </marker>
-          <marker id="cl-diamond-filled" markerWidth="20" markerHeight="12" refX="1" refY="6" orient="auto" markerUnits="userSpaceOnUse" class="cl-marker" stroke-width="1.5" stroke-linejoin="round">
-            <path d="M 1 6 L 10 1 L 19 6 L 10 11 Z" class="cl-marker-filled"/>
-          </marker>
         </defs>
         <style>
-          svg[data-class-ui] .cl-zebra { fill: color-mix(in srgb, var(--cl-hue) 6%, transparent); }
-          svg[data-class-ui] .cl-param { fill: color-mix(in srgb, var(--text) 72%, var(--text-muted)); }
-          svg[data-class-ui] .cl-hue-backend { --cl-hue: var(--backend-stroke); }
-          svg[data-class-ui] .cl-hue-frontend { --cl-hue: var(--frontend-stroke); }
-          svg[data-class-ui] .cl-hue-messagebus { --cl-hue: var(--messagebus-stroke); }
-          svg[data-class-ui] .cl-hue-database { --cl-hue: var(--database-stroke); }
-          svg[data-class-ui] .cl-type { fill: var(--mask); stroke: color-mix(in srgb, var(--cl-hue) 46%, var(--lane-stroke)); }
-          svg[data-class-ui] [data-class-kind="abstract"] .cl-type { stroke-dasharray: 5 3; stroke: color-mix(in srgb, var(--cl-hue) 64%, var(--lane-stroke)); }
-          svg[data-class-ui] .cl-header { stroke: none; }
-          svg[data-class-ui] .cl-cap { stroke: var(--cl-hue); pointer-events: none; }
-          svg[data-class-ui] .cl-badge-chip { fill: var(--cl-hue); }
-          svg[data-class-ui] .cl-badge-letter { fill: var(--mask); }
-          svg[data-class-ui] .cl-stereotype { fill: var(--text-muted); letter-spacing: .04em; }
-          svg[data-class-ui] .cl-rule { stroke: color-mix(in srgb, var(--cl-hue) 22%, var(--lane-stroke)); }
-          svg[data-class-ui] .cl-vis { font-weight: 700; }
-          svg[data-class-ui] .cl-vis-chip { fill: color-mix(in srgb, var(--text) 6%, transparent); }
-          svg[data-class-ui] .cl-type-ref { fill: var(--text-muted); }
-          svg[data-class-ui] .cl-punct { fill: var(--text-muted); opacity: .8; }
-          svg[data-class-ui] .cl-label-box { stroke: var(--lane-stroke); stroke-width: .8; }
-          svg[data-class-ui] .cl-member { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Microsoft YaHei', monospace; }
-          svg[data-class-ui] .cl-dashed { stroke-dasharray: 6 4; }
-          svg[data-class-ui] .cl-marker { stroke: var(--arrow); }
-          svg[data-class-ui] .cl-marker-hollow { fill: var(--mask); }
-          svg[data-class-ui] .cl-marker-filled { fill: var(--arrow); }
-          svg[data-class-ui] .cl-legend-hit { fill: transparent; transition: fill .15s; }
-          svg[data-class-ui] .cl-legend-hit:focus { outline: none; }
-          svg[data-class-ui] .cl-legend-hit:focus-visible { stroke: var(--arrow); stroke-width: 1.5; }
-          svg[data-class-ui] [data-legend-semantic-kind]:is(:hover, :focus-within) .cl-legend-hit { fill: var(--lane-fill); }
-          svg[data-class-ui] [data-class-relationship] { transition: opacity .15s; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="dependency"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="dependency"]) { opacity: .15; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="association"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="association"]) { opacity: .15; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="inheritance"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="inheritance"]) { opacity: .15; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="realization"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="realization"]) { opacity: .15; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="composition"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="composition"]) { opacity: .15; }
-          svg[data-class-ui]:has([data-legend-semantic-kind="aggregation"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="aggregation"]) { opacity: .15; }
-          svg[data-class-ui] [data-node-id][data-class-kind][data-emphasis] > .cl-type { stroke-width: 2.4; }
-          @media (prefers-reduced-motion: reduce) { svg[data-class-ui] * { transition: none !important; } }
+          svg[data-node-ui] [data-node-id] > rect:not(.c-mask) { stroke-width: 1.25px; }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-frontend { fill: color-mix(in srgb, var(--frontend-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--frontend-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-backend { fill: color-mix(in srgb, var(--backend-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--backend-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-database { fill: color-mix(in srgb, var(--database-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--database-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-cloud { fill: color-mix(in srgb, var(--cloud-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--cloud-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-security { fill: color-mix(in srgb, var(--security-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--security-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-messagebus { fill: color-mix(in srgb, var(--messagebus-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--messagebus-stroke) 72%, var(--mask)); }
+          :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-external { fill: color-mix(in srgb, var(--external-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--external-stroke) 72%, var(--mask)); }
+          svg[data-node-ui]:is([data-preset="classic"], [data-preset="signal-flow"], [data-preset="editorial"]) .c-region { fill: color-mix(in srgb, var(--cloud-stroke) 3%, transparent); stroke: color-mix(in srgb, var(--cloud-stroke) 42%, var(--lane-stroke)); stroke-dasharray: none; }
+          svg[data-node-ui] .c-security-group { stroke: color-mix(in srgb, var(--security-stroke) 58%, var(--lane-stroke)); }
+          svg[data-node-ui]:is([data-preset="classic"], [data-preset="signal-flow"], [data-preset="editorial"]) .c-security-group { stroke-dasharray: 4 3; }
+          svg[data-node-ui]:is([data-preset="classic"], [data-preset="signal-flow"], [data-preset="editorial"]) .c-lane { stroke: var(--lane-stroke); stroke-dasharray: none; }
+          svg[data-node-ui] [data-graph-role="structural-frame-label-mask"] { rx: 5px; fill: color-mix(in srgb, var(--cloud-stroke) 10%, var(--mask)); stroke: color-mix(in srgb, var(--cloud-stroke) 38%, var(--mask)); stroke-width: .8px; }
+          svg[data-node-ui] [data-composition-frame-kind="security-group"] > [data-graph-role="structural-frame-label-mask"] { fill: color-mix(in srgb, var(--security-stroke) 9%, var(--mask)); stroke: color-mix(in srgb, var(--security-stroke) 36%, var(--mask)); }
+          svg[data-node-ui] .phase-rule { opacity: .5; stroke-dasharray: none; }
+          svg[data-node-ui] .phase-chip { stroke: var(--lane-stroke); stroke-width: .75px; }
+          svg[data-node-ui] g[data-edge-from] > rect.c-mask { rx: 7px; stroke: var(--lane-stroke); stroke-width: .75px; }
+          svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 2px; }
+          svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 3px; }
         </style>
 
         <!-- Background Grid -->
         <rect width="100%" height="100%" fill="url(#grid)" />
 
-        <!-- Relationships (before types for correct z-order) -->
-        <path data-edge-from="desktop" data-edge-to="hub" data-edge-label="1:N 连接并聚合" data-edge-key="0" data-edge-id="desktop-hub" data-class-relationship="association" data-composition-points="297,117;423.5,117" d="M 297 117 L 423.5 117" class="a-default cl-relationship" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="desktop" data-edge-to="sync_group" data-edge-label="按组筛选视图" data-edge-key="1" data-edge-id="desktop-group" data-class-relationship="dependency" data-composition-points="164.5,194;164.5,288" d="M 164.5 194 L 164.5 288" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="hub" data-edge-to="host" data-edge-label="经 hc 调度多台" data-edge-key="2" data-edge-id="hub-host" data-class-relationship="association" data-composition-points="653.5,117;780,117" d="M 653.5 117 L 780 117" class="a-default cl-relationship" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="hub" data-edge-to="mission" data-edge-label="1:N 唯一主控" data-edge-key="3" data-edge-id="hub-mission" data-class-relationship="composition" data-composition-points="538.5,194;538.5,278" d="M 538.5 194 L 538.5 278" class="a-default cl-relationship" data-animate="edge" style="--step:3" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="mission" data-edge-to="sync_group" data-edge-label="0..1 加入同步组" data-edge-key="4" data-edge-id="mission-group" data-class-relationship="association" data-composition-points="415,345;297,345" d="M 415 345 L 297 345" class="a-default cl-relationship" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="mission" data-edge-to="node" data-edge-label="1:N 跨机节点树" data-edge-key="5" data-edge-id="mission-node" data-class-relationship="composition" data-composition-points="662,345;803,345" d="M 662 345 L 803 345" class="a-default cl-relationship" data-animate="edge" style="--step:5" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="node" data-edge-to="host" data-edge-label="N:1 物理运行于" data-edge-key="6" data-edge-id="node-host" data-class-relationship="dependency" data-composition-points="921,293;921,189" d="M 921 293 L 921 189" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <!-- Boundaries (behind everything) -->
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）" x="686.5" y="48" width="998" height="222" rx="12" class="c-region" stroke-width="1"/>
 
-        <!-- Types -->
-        <g id="node-desktop" data-node-id="desktop" data-node-label="Muho Desktop（桌面端）" tabindex="0" role="button" aria-label="聚焦Muho Desktop（桌面端），你面前打开的窗口外壳（可连多个 Hub）, 类" aria-pressed="false" data-node-kind="class" data-node-sublabel="你面前打开的窗口外壳（可连多个 Hub）" data-node-context="类" data-class-kind="class" class="cl-hue-backend">
-          <title>Muho Desktop（桌面端） · 你面前打开的窗口外壳（可连多个 Hub） · 类</title>
-          <rect x="32" y="40" width="265" height="154" rx="8" class="c-mask"/>
-          <rect x="32" y="40" width="265" height="154" rx="8" class="c-backend cl-type" data-animate="node" style="--step:1" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 40 40 H 289 A 8 8 0 0 1 297 48 V 74 H 32 V 48 A 8 8 0 0 1 40 40 Z"/>
-          <path class="cl-cap" d="M 44 41.4 H 285" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="44" y="49" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="52" y="60.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
-          </g>
-          
-          <text data-node-label="" x="164.5" y="62" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Muho Desktop（桌面端）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="32" y1="74" x2="297" y2="74" class="cl-rule" stroke-width="1"/>
-            <rect x="44" y="83.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="94" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="94" class="t-primary cl-member" font-size="11">client_machine_id</text><text data-detail="context" x="285" y="94" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="36" y="100" width="257" height="18" rx="4" class="cl-zebra"/><rect x="44" y="103.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="114" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="114" class="t-primary cl-member" font-size="11">connected_hubs</text><text data-detail="context" x="285" y="114" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Hub[]</text>
-            <rect x="44" y="123.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="134" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="134" class="t-primary cl-member" font-size="11">subscribed_groups</text><text data-detail="context" x="285" y="134" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string[]</text>
-          </g>
-          <g data-detail="context" data-class-compartment="methods">
-            <line x1="32" y1="144" x2="297" y2="144" class="cl-rule" stroke-width="1"/>
-            <rect x="36" y="150" width="257" height="18" rx="4" class="cl-zebra"/><rect x="44" y="153.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="164" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="64" y="164" class="t-primary cl-member" font-size="11">aggregateMissionList<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="285" y="164" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Mission[]</text>
-            <rect x="44" y="173.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="184" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="64" y="184" class="t-primary cl-member" font-size="11">openLocalFileOrUrl<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="285" y="184" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">void</text>
-          </g>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）" x="45" y="268" width="518.5" height="122" rx="8" class="c-security-group" stroke-width="1"/>
+
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="2" data-composition-frame-label="Layer 2 · 笔记本本机环境（离线自治）" x="614.3064408129032" y="268" width="258.3871183741935" height="122" rx="12" class="c-region" stroke-width="1"/>
+
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="3" data-composition-frame-label="Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）" x="930" y="268" width="522" height="122" rx="8" class="c-security-group" stroke-width="1"/>
+
+        <!-- Connection paths (before components for correct z-order) -->
+        <g data-graph-role="automatic-crossover" style="--step:0">
+          <path data-graph-role="automatic-crossover-underlay" d="M 716.5 114 L 445.5 114 Q 437.5 114 437.5 122 L 437.5 298" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="company_app" data-edge-to="company_server" data-edge-label="本机直连" data-edge-key="0" data-edge-id="capp-to-csrv" data-composition-points="716.5,114;437.5,114;437.5,298" data-composition-crossover="halo" data-composition-independent="true" d="M 716.5 114 L 445.5 114 Q 437.5 114 437.5 122 L 437.5 298" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
-
-        <g id="node-hub" data-node-id="hub" data-node-label="Muho Hub（主控机）" tabindex="0" role="button" aria-label="聚焦Muho Hub（主控机），运行 Muho Daemon 的大脑（唯一写者）, 类" aria-pressed="false" data-node-kind="class" data-node-sublabel="运行 Muho Daemon 的大脑（唯一写者）" data-node-context="类" data-class-kind="class" class="cl-hue-backend">
-          <title>Muho Hub（主控机） · 运行 Muho Daemon 的大脑（唯一写者） · 类</title>
-          <rect x="423.5" y="40" width="230" height="154" rx="8" class="c-mask"/>
-          <rect x="423.5" y="40" width="230" height="154" rx="8" class="c-backend cl-type" data-animate="node" style="--step:0" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 431.5 40 H 645.5 A 8 8 0 0 1 653.5 48 V 74 H 423.5 V 48 A 8 8 0 0 1 431.5 40 Z"/>
-          <path class="cl-cap" d="M 435.5 41.4 H 641.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="435.5" y="49" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="443.5" y="60.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
-          </g>
-          
-          <text data-node-label="" x="538.5" y="62" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Muho Hub（主控机）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="423.5" y1="74" x2="653.5" y2="74" class="cl-rule" stroke-width="1"/>
-            <rect x="435.5" y="83.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="442.5" y="94" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="455.5" y="94" class="t-primary cl-member" font-size="11">hub_id</text><text data-detail="context" x="641.5" y="94" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="427.5" y="100" width="222" height="18" rx="4" class="cl-zebra"/><rect x="435.5" y="103.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="442.5" y="114" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="455.5" y="114" class="t-primary cl-member" font-size="11">machine_id</text><text data-detail="context" x="641.5" y="114" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="435.5" y="123.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="442.5" y="134" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-detail="context" data-class-member="attributes" x="455.5" y="134" class="t-primary cl-member" font-size="11">store</text><text data-detail="context" x="641.5" y="134" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">muho.db + yaml</text>
-          </g>
-          <g data-detail="context" data-class-compartment="methods">
-            <line x1="423.5" y1="144" x2="653.5" y2="144" class="cl-rule" stroke-width="1"/>
-            <rect x="427.5" y="150" width="222" height="18" rx="4" class="cl-zebra"/><rect x="435.5" y="153.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="442.5" y="164" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="455.5" y="164" class="t-primary cl-member" font-size="11">reconcileAndSchedule<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="641.5" y="164" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">void</text>
-            <rect x="435.5" y="173.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="442.5" y="184" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="455.5" y="184" class="t-primary cl-member" font-size="11">proxyTerminalPty<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="641.5" y="184" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Stream</text>
-          </g>
+        <g data-graph-role="automatic-crossover" style="--step:1">
+          <path data-graph-role="automatic-crossover-underlay" d="M 716.5 234 L 525.5 234 Q 517.5 234 517.5 242 L 517.5 298" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="laptop_app" data-edge-to="company_server" data-edge-label="独立窗口 SSH -L + Bearer" data-edge-key="1" data-edge-id="lapp-to-csrv" data-composition-points="716.5,234;517.5,234;517.5,298" data-composition-crossover="halo" data-composition-independent="true" d="M 716.5 234 L 525.5 234 Q 517.5 234 517.5 242 L 517.5 298" class="a-security" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:2">
+          <path data-graph-role="automatic-crossover-underlay" d="M 815.45 250 L 815.45 298" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="laptop_app" data-edge-to="local_server" data-edge-label="本机断网回环" data-edge-key="2" data-edge-id="lapp-to-lsrv" data-composition-points="815.45,250;815.45,298" data-composition-crossover="halo" data-composition-independent="true" d="M 815.45 250 L 815.45 298" class="a-dashed" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:3">
+          <path data-graph-role="automatic-crossover-underlay" d="M 916.5 234 L 1246 234 Q 1254 234 1254 242 L 1254 298" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="laptop_app" data-edge-to="personal_server" data-edge-label="SSH -L / HTTPS + Bearer" data-edge-key="3" data-edge-id="lapp-to-psrv" data-composition-points="916.5,234;1254,234;1254,298" data-composition-crossover="halo" data-composition-independent="true" d="M 916.5 234 L 1246 234 Q 1254 234 1254 242 L 1254 298" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:4">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1339.1 150 L 1339.1 298" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="home_app" data-edge-to="personal_server" data-edge-label="本机直连" data-edge-key="4" data-edge-id="happ-to-psrv" data-composition-points="1339.1,150;1339.1,298" data-composition-crossover="halo" data-composition-independent="true" d="M 1339.1 150 L 1339.1 298" class="a-emphasis" data-animate="edge" style="--step:4" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:5">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1494.5 150 L 1494.5 306 Q 1494.5 314 1486.5 314 L 1422 314" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="cli_browser" data-edge-to="personal_server" data-edge-label="servers.yaml 直连" data-edge-key="5" data-edge-id="cli-to-psrv" data-composition-points="1494.5,150;1494.5,314;1422,314" data-composition-crossover="halo" data-composition-independent="true" d="M 1494.5 150 L 1494.5 306 Q 1494.5 314 1486.5 314 L 1422 314" class="a-dashed" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:6">
+          <path data-graph-role="automatic-crossover-underlay" d="M 341.5 334 L 259 334" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="company_server" data-edge-to="corp_hc" data-edge-label="hc 单向调度" data-edge-key="6" data-edge-id="csrv-to-chc" data-composition-points="341.5,334;259,334" data-composition-crossover="halo" data-composition-independent="true" d="M 341.5 334 L 259 334" class="a-dashed" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:7">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1238 334 L 1152 334" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="personal_server" data-edge-to="gpu_hc" data-edge-label="hc 单向调度" data-edge-key="7" data-edge-id="psrv-to-ghc" data-composition-points="1238,334;1152,334" data-composition-crossover="halo" data-composition-independent="true" d="M 1238 334 L 1152 334" class="a-emphasis" data-animate="edge" style="--step:7" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
 
-        <g id="node-host" data-node-id="host" data-node-label="Execution Host（执行机）" tabindex="0" role="button" aria-label="聚焦Execution Host（执行机），仅装 hc，只跑终端/算力（不存 Mission）, 接口" aria-pressed="false" data-node-kind="interface" data-node-sublabel="仅装 hc，只跑终端/算力（不存 Mission）" data-node-context="接口" data-class-kind="interface" class="cl-hue-frontend">
-          <title>Execution Host（执行机） · 仅装 hc，只跑终端/算力（不存 Mission） · 接口</title>
-          <rect x="780" y="45" width="282" height="144" rx="8" class="c-mask"/>
-          <rect x="780" y="45" width="282" height="144" rx="8" class="c-frontend cl-type" data-animate="node" style="--step:2" stroke-width="1.2"/>
-          <path class="cl-header c-frontend" stroke="none" d="M 788 45 H 1054 A 8 8 0 0 1 1062 53 V 89 H 780 V 53 A 8 8 0 0 1 788 45 Z"/>
-          <path class="cl-cap" d="M 792 46.4 H 1050" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="792" y="59" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="800" y="70.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
+        <!-- Components -->
+        <g id="node-company_app" data-node-id="company_app" data-node-label="公司电脑 Muho App" tabindex="0" role="button" aria-label="聚焦公司电脑 Muho App，仅配置公司 Server / 本机代理, Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="仅配置公司 Server / 本机代理" data-node-tag="零个人数据接触" data-node-context="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）">
+          <title>公司电脑 Muho App · 仅配置公司 Server / 本机代理 · Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介） · 零个人数据接触</title>
+          <rect x="716.5" y="78" width="200" height="72" rx="8" class="c-mask"/>
+          <rect x="716.5" y="78" width="200" height="72" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(722.5 84) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text x="921" y="61" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
-          <text data-node-label="" x="921" y="79" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Execution Host（执行机）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="780" y1="89" x2="1062" y2="89" class="cl-rule" stroke-width="1"/>
-            <rect x="792" y="98.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="799" y="109" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="812" y="109" class="t-primary cl-member" font-size="11">machine_id</text><text data-detail="context" x="1050" y="109" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="784" y="115" width="274" height="18" rx="4" class="cl-zebra"/><rect x="792" y="118.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="799" y="129" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="812" y="129" class="t-primary cl-member" font-size="11">hc_transport</text><text data-detail="context" x="1050" y="129" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">SSH | Tailscale</text>
-          </g>
-          <g data-detail="context" data-class-compartment="methods">
-            <line x1="780" y1="139" x2="1062" y2="139" class="cl-rule" stroke-width="1"/>
-            <rect x="792" y="148.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="799" y="159" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="812" y="159" class="t-primary cl-member" font-size="11" style="font-style: italic">runTerminal<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="1050" y="159" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end" style="font-style: italic">HcCoord</text>
-            <rect x="784" y="165" width="274" height="18" rx="4" class="cl-zebra"/><rect x="792" y="168.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="799" y="179" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="812" y="179" class="t-primary cl-member" font-size="11" style="font-style: italic">execGitDiff<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="1050" y="179" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end" style="font-style: italic">Diff</text>
-          </g>
+          <text data-node-label="" data-detail-anchor="" x="816.5" y="112" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">公司电脑 Muho App</text>
+        <text data-detail="context" x="816.5" y="128" class="t-muted" font-size="10.5" text-anchor="middle">仅配置公司 Server / 本机代理</text>
+        <text data-detail="fine" x="816.5" y="142" class="t-frontend" font-size="7" text-anchor="middle">零个人数据接触</text>
         </g>
 
-        <g id="node-sync_group" data-node-id="sync_group" data-node-label="Sync Group（跨端分组）" tabindex="0" role="button" aria-label="聚焦Sync Group（跨端分组），视图同步与降噪标签（非安全沙箱）, 记录类型" aria-pressed="false" data-node-kind="record" data-node-sublabel="视图同步与降噪标签（非安全沙箱）" data-node-context="记录类型" data-class-kind="record" class="cl-hue-database">
-          <title>Sync Group（跨端分组） · 视图同步与降噪标签（非安全沙箱） · 记录类型</title>
-          <rect x="32" y="288" width="265" height="114" rx="8" class="c-mask"/>
-          <rect x="32" y="288" width="265" height="114" rx="8" class="c-database cl-type" data-animate="node" style="--step:1" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 40 288 H 289 A 8 8 0 0 1 297 296 V 332 H 32 V 296 A 8 8 0 0 1 40 288 Z"/>
-          <path class="cl-cap" d="M 44 289.4 H 285" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="44" y="302" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="52" y="313.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+        <g id="node-laptop_app" data-node-id="laptop_app" data-node-label="外出笔记本 Muho App" tabindex="0" role="button" aria-label="聚焦外出笔记本 Muho App，多窗口 + 独立 LoopbackProxy, Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="多窗口 + 独立 LoopbackProxy" data-node-tag="本机剪贴板与 URL" data-node-context="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）">
+          <title>外出笔记本 Muho App · 多窗口 + 独立 LoopbackProxy · Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介） · 本机剪贴板与 URL</title>
+          <rect x="716.5" y="178" width="200" height="72" rx="8" class="c-mask"/>
+          <rect x="716.5" y="178" width="200" height="72" rx="8" class="c-frontend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(722.5 184) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text x="164.5" y="304" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="164.5" y="322" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Sync Group（跨端分组）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="32" y1="332" x2="297" y2="332" class="cl-rule" stroke-width="1"/>
-            <rect x="44" y="341.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="352" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="352" class="t-primary cl-member" font-size="11">slug</text><text data-detail="context" x="285" y="352" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="36" y="358" width="257" height="18" rx="4" class="cl-zebra"/><rect x="44" y="361.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="372" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="372" class="t-primary cl-member" font-size="11">display_name</text><text data-detail="context" x="285" y="372" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="44" y="381.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="392" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="64" y="392" class="t-primary cl-member" font-size="11">null_meaning</text><text data-detail="context" x="285" y="392" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">仅本机显示(默认)</text>
-          </g>
+          <text data-node-label="" data-detail-anchor="" x="816.5" y="212" class="t-primary" font-size="13.3" font-weight="600" text-anchor="middle">外出笔记本 Muho App</text>
+        <text data-detail="context" x="816.5" y="228" class="t-muted" font-size="10.5" text-anchor="middle">多窗口 + 独立 LoopbackProxy</text>
+        <text data-detail="fine" x="816.5" y="242" class="t-frontend" font-size="7" text-anchor="middle">本机剪贴板与 URL</text>
         </g>
 
-        <g id="node-mission" data-node-id="mission" data-node-label="Mission（任务/项目）" tabindex="0" role="button" aria-label="聚焦Mission（任务/项目），严格 1:1 绑定唯一主控机 Hub, 类" aria-pressed="false" data-node-kind="class" data-node-sublabel="严格 1:1 绑定唯一主控机 Hub" data-node-context="类" data-class-kind="class" class="cl-hue-backend">
-          <title>Mission（任务/项目） · 严格 1:1 绑定唯一主控机 Hub · 类</title>
-          <rect x="415" y="278" width="247" height="134" rx="8" class="c-mask"/>
-          <rect x="415" y="278" width="247" height="134" rx="8" class="c-backend cl-type" data-animate="node" style="--step:3" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 423 278 H 654 A 8 8 0 0 1 662 286 V 312 H 415 V 286 A 8 8 0 0 1 423 278 Z"/>
-          <path class="cl-cap" d="M 427 279.4 H 650" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="427" y="287" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="435" y="298.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+        <g id="node-home_app" data-node-id="home_app" data-node-label="Mac Mini Muho App" tabindex="0" role="button" aria-label="聚焦Mac Mini Muho App，仅连个人主基地 / 本机代理, Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="仅连个人主基地 / 本机代理" data-node-tag="与笔记本强一致" data-node-context="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）">
+          <title>Mac Mini Muho App · 仅连个人主基地 / 本机代理 · Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介） · 与笔记本强一致</title>
+          <rect x="1235.5" y="78" width="176" height="72" rx="8" class="c-mask"/>
+          <rect x="1235.5" y="78" width="176" height="72" rx="8" class="c-frontend" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(1241.5 84) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          
-          <text data-node-label="" x="538.5" y="300" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Mission（任务/项目）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="415" y1="312" x2="662" y2="312" class="cl-rule" stroke-width="1"/>
-            <rect x="427" y="321.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="434" y="332" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="447" y="332" class="t-primary cl-member" font-size="11">mission_id</text><text data-detail="context" x="650" y="332" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="419" y="338" width="239" height="18" rx="4" class="cl-zebra"/><rect x="427" y="341.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="434" y="352" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="447" y="352" class="t-primary cl-member" font-size="11">owner_hub</text><text data-detail="context" x="650" y="352" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Hub (1:1)</text>
-            <rect x="427" y="361.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="434" y="372" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="447" y="372" class="t-primary cl-member" font-size="11">sync_group</text><text data-detail="context" x="650" y="372" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string | null</text>
-          </g>
-          <g data-detail="context" data-class-compartment="methods">
-            <line x1="415" y1="382" x2="662" y2="382" class="cl-rule" stroke-width="1"/>
-            <rect x="419" y="388" width="239" height="18" rx="4" class="cl-zebra"/><rect x="427" y="391.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="434" y="402" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="methods" x="447" y="402" class="t-primary cl-member" font-size="11">manageKanbanShared<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text data-detail="context" x="650" y="402" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">void</text>
-          </g>
+          <text data-node-label="" data-detail-anchor="" x="1323.5" y="112" class="t-primary" font-size="12.5" font-weight="600" text-anchor="middle">Mac Mini Muho App</text>
+        <text data-detail="context" x="1323.5" y="128" class="t-muted" font-size="10.5" text-anchor="middle">仅连个人主基地 / 本机代理</text>
+        <text data-detail="fine" x="1323.5" y="142" class="t-frontend" font-size="7" text-anchor="middle">与笔记本强一致</text>
         </g>
 
-        <g id="node-node" data-node-id="node" data-node-label="Node（执行节点）" tabindex="0" role="button" aria-label="聚焦Node（执行节点），Mission 树内的 Agent 或纯终端, 类" aria-pressed="false" data-node-kind="class" data-node-sublabel="Mission 树内的 Agent 或纯终端" data-node-context="类" data-class-kind="class" class="cl-hue-backend">
-          <title>Node（执行节点） · Mission 树内的 Agent 或纯终端 · 类</title>
-          <rect x="803" y="293" width="236" height="104" rx="8" class="c-mask"/>
-          <rect x="803" y="293" width="236" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step:5" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 811 293 H 1031 A 8 8 0 0 1 1039 301 V 327 H 803 V 301 A 8 8 0 0 1 811 293 Z"/>
-          <path class="cl-cap" d="M 815 294.4 H 1027" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-          <g aria-hidden="true" class="cl-badge">
-            <rect x="815" y="302" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="823" y="313.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+        <g id="node-cli_browser" data-node-id="cli_browser" data-node-label="muho CLI / 浏览器" tabindex="0" role="button" aria-label="聚焦muho CLI / 浏览器，直连 SSH -L 或 HTTPS, Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）" aria-pressed="false" data-node-kind="external" data-node-sublabel="直连 SSH -L 或 HTTPS" data-node-tag="不经 Tauri 代理" data-node-context="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）">
+          <title>muho CLI / 浏览器 · 直连 SSH -L 或 HTTPS · Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介） · 不经 Tauri 代理</title>
+          <rect x="1478.5" y="78" width="176" height="72" rx="8" class="c-mask"/>
+          <rect x="1478.5" y="78" width="176" height="72" rx="8" class="c-external" data-animate="node" style="--step:5" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(1484.5 84) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          
-          <text data-node-label="" x="921" y="315" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Node（执行节点）</text>
-          <g data-detail="context" data-class-compartment="attributes">
-            <line x1="803" y1="327" x2="1039" y2="327" class="cl-rule" stroke-width="1"/>
-            <rect x="815" y="336.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="822" y="347" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="835" y="347" class="t-primary cl-member" font-size="11">node_id</text><text data-detail="context" x="1027" y="347" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="807" y="353" width="228" height="18" rx="4" class="cl-zebra"/><rect x="815" y="356.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="822" y="367" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="835" y="367" class="t-primary cl-member" font-size="11">parent_id</text><text data-detail="context" x="1027" y="367" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string | null</text>
-            <rect x="815" y="376.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="822" y="387" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-detail="context" data-class-member="attributes" x="835" y="387" class="t-primary cl-member" font-size="11">hc_coord</text><text data-detail="context" x="1027" y="387" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">(host, space, addr)</text>
-          </g>
+          <text data-node-label="" data-detail-anchor="" x="1566.5" y="112" class="t-primary" font-size="12.5" font-weight="600" text-anchor="middle">muho CLI / 浏览器</text>
+        <text data-detail="context" x="1566.5" y="128" class="t-muted" font-size="10.5" text-anchor="middle">直连 SSH -L 或 HTTPS</text>
+        <text data-detail="fine" x="1566.5" y="142" class="t-external" font-size="7" text-anchor="middle">不经 Tauri 代理</text>
         </g>
 
-        <!-- Relationship labels -->
-        <g data-detail="context" data-edge-from="desktop" data-edge-to="hub" data-edge-label="1:N 连接并聚合" data-edge-key="0" data-edge-id="desktop-hub" data-class-relationship="association">
-          <rect x="314.02" y="89" width="92.46" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="360.25" y="99" class="t-muted" font-size="9.5" text-anchor="middle">1:N 连接并聚合</text>
+        <g id="node-company_server" data-node-id="company_server" data-node-label="公司 Muho Server" tabindex="0" role="button" aria-label="聚焦公司 Muho Server，公司 SQLite + client_tokens, Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）" aria-pressed="false" data-node-kind="backend" data-node-sublabel="公司 SQLite + client_tokens" data-node-tag="独立控制面 A" data-node-context="Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）">
+          <title>公司 Muho Server · 公司 SQLite + client_tokens · Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离） · 独立控制面 A</title>
+          <rect x="341.5" y="298" width="192" height="72" rx="8" class="c-mask"/>
+          <rect x="341.5" y="298" width="192" height="72" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(347.5 304) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="437.5" y="332" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">公司 Muho Server</text>
+        <text data-detail="context" x="437.5" y="348" class="t-muted" font-size="10.5" text-anchor="middle">公司 SQLite + client_tokens</text>
+        <text data-detail="fine" x="437.5" y="362" class="t-backend" font-size="7" text-anchor="middle">独立控制面 A</text>
         </g>
-        <g data-detail="context" data-edge-from="desktop" data-edge-to="sync_group" data-edge-label="按组筛选视图" data-edge-key="1" data-edge-id="desktop-group" data-class-relationship="dependency">
-          <rect x="170.5" y="235" width="80.67999999999999" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="210.84" y="245" class="t-muted" font-size="9.5" text-anchor="middle">按组筛选视图</text>
+
+        <g id="node-corp_hc" data-node-id="corp_hc" data-node-label="公司内网 hc 执行机" tabindex="0" role="button" aria-label="聚焦公司内网 hc 执行机，仅公司 Server 下游, Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）" aria-pressed="false" data-node-kind="external" data-node-sublabel="仅公司 Server 下游" data-node-tag="只装 hc 无 Daemon" data-node-context="Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）">
+          <title>公司内网 hc 执行机 · 仅公司 Server 下游 · Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离） · 只装 hc 无 Daemon</title>
+          <rect x="75" y="298" width="184" height="72" rx="8" class="c-mask"/>
+          <rect x="75" y="298" width="184" height="72" rx="8" class="c-external" data-animate="node" style="--step:7" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(81 304) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="167" y="332" class="t-primary" font-size="12.5" font-weight="600" text-anchor="middle">公司内网 hc 执行机</text>
+        <text data-detail="context" x="167" y="348" class="t-muted" font-size="10.5" text-anchor="middle">仅公司 Server 下游</text>
+        <text data-detail="fine" x="167" y="362" class="t-external" font-size="7" text-anchor="middle">只装 hc 无 Daemon</text>
         </g>
-        <g data-detail="context" data-edge-from="hub" data-edge-to="host" data-edge-label="经 hc 调度多台" data-edge-key="2" data-edge-id="hub-host" data-class-relationship="association">
-          <rect x="670.52" y="89" width="92.46" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="716.75" y="99" class="t-muted" font-size="9.5" text-anchor="middle">经 hc 调度多台</text>
+
+        <g id="node-local_server" data-node-id="local_server" data-node-label="笔记本 Local Server" tabindex="0" role="button" aria-label="聚焦笔记本 Local Server，断网自治本机控制面, Layer 2 · 笔记本本机环境（离线自治）" aria-pressed="false" data-node-kind="backend" data-node-sublabel="断网自治本机控制面" data-node-tag="按需启动" data-node-context="Layer 2 · 笔记本本机环境（离线自治）">
+          <title>笔记本 Local Server · 断网自治本机控制面 · Layer 2 · 笔记本本机环境（离线自治） · 按需启动</title>
+          <rect x="647.5" y="298" width="192" height="72" rx="8" class="c-mask"/>
+          <rect x="647.5" y="298" width="192" height="72" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(653.5 304) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="743.5" y="332" class="t-primary" font-size="12.6" font-weight="600" text-anchor="middle">笔记本 Local Server</text>
+        <text data-detail="context" x="743.5" y="348" class="t-muted" font-size="10.5" text-anchor="middle">断网自治本机控制面</text>
+        <text data-detail="fine" x="743.5" y="362" class="t-backend" font-size="7" text-anchor="middle">按需启动</text>
         </g>
-        <g data-detail="context" data-edge-from="hub" data-edge-to="mission" data-edge-label="1:N 唯一主控" data-edge-key="3" data-edge-id="hub-mission" data-class-relationship="composition">
-          <rect x="544.5" y="230" width="80.67999999999999" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="584.84" y="240" class="t-muted" font-size="9.5" text-anchor="middle">1:N 唯一主控</text>
+
+        <g id="node-personal_server" data-node-id="personal_server" data-node-label="个人 Muho Server" tabindex="0" role="button" aria-label="聚焦个人 Muho Server，Mac Mini / 云端 --headless, Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Mac Mini / 云端 --headless" data-node-tag="独立控制面 B" data-node-context="Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）">
+          <title>个人 Muho Server · Mac Mini / 云端 --headless · Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离） · 独立控制面 B</title>
+          <rect x="1238" y="298" width="184" height="72" rx="8" class="c-mask"/>
+          <rect x="1238" y="298" width="184" height="72" rx="8" class="c-backend" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(1244 304) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="1330" y="332" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">个人 Muho Server</text>
+        <text data-detail="context" x="1330" y="348" class="t-muted" font-size="10.5" text-anchor="middle">Mac Mini / 云端 --headless</text>
+        <text data-detail="fine" x="1330" y="362" class="t-backend" font-size="7" text-anchor="middle">独立控制面 B</text>
         </g>
-        <g data-detail="context" data-edge-from="mission" data-edge-to="sync_group" data-edge-label="0..1 加入同步组" data-edge-key="4" data-edge-id="mission-group" data-class-relationship="association">
-          <rect x="306.825" y="317" width="98.35" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="356" y="327" class="t-muted" font-size="9.5" text-anchor="middle">0..1 加入同步组</text>
+
+        <g id="node-gpu_hc" data-node-id="gpu_hc" data-node-label="实验室 GPU hc 执行机" tabindex="0" role="button" aria-label="聚焦实验室 GPU hc 执行机，仅个人 Server 下游, Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）" aria-pressed="false" data-node-kind="external" data-node-sublabel="仅个人 Server 下游" data-node-tag="只装 hc 无 Daemon" data-node-context="Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）">
+          <title>实验室 GPU hc 执行机 · 仅个人 Server 下游 · Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离） · 只装 hc 无 Daemon</title>
+          <rect x="960" y="298" width="192" height="72" rx="8" class="c-mask"/>
+          <rect x="960" y="298" width="192" height="72" rx="8" class="c-external" data-animate="node" style="--step:8" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(966 304) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="1056" y="332" class="t-primary" font-size="12" font-weight="600" text-anchor="middle">实验室 GPU hc 执行机</text>
+        <text data-detail="context" x="1056" y="348" class="t-muted" font-size="10.5" text-anchor="middle">仅个人 Server 下游</text>
+        <text data-detail="fine" x="1056" y="362" class="t-external" font-size="7" text-anchor="middle">只装 hc 无 Daemon</text>
         </g>
-        <g data-detail="context" data-edge-from="mission" data-edge-to="node" data-edge-label="1:N 跨机节点树" data-edge-key="5" data-edge-id="mission-node" data-class-relationship="composition">
-          <rect x="686.27" y="329" width="92.46" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="732.5" y="339" class="t-muted" font-size="9.5" text-anchor="middle">1:N 跨机节点树</text>
+
+        <!-- Connection labels -->
+        <g data-detail="context" data-edge-from="company_app" data-edge-to="company_server" data-edge-label="本机直连" data-edge-key="0" data-edge-id="capp-to-csrv">
+          <rect x="460.8" y="99" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="485" y="109" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">本机直连</text>
         </g>
-        <g data-detail="context" data-edge-from="node" data-edge-to="host" data-edge-label="N:1 物理运行于" data-edge-key="6" data-edge-id="node-host" data-class-relationship="dependency">
-          <rect x="927" y="235" width="92.46" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="973.23" y="245" class="t-muted" font-size="9.5" text-anchor="middle">N:1 物理运行于</text>
+        <g data-detail="context" data-edge-from="laptop_app" data-edge-to="company_server" data-edge-label="独立窗口 SSH -L + Bearer" data-edge-key="1" data-edge-id="lapp-to-csrv">
+          <rect x="522.4" y="219" width="125.19999999999999" height="14" rx="3" class="c-mask"/>
+          <text x="585" y="229" class="t-edge-security" font-size="8.6" font-weight="500" text-anchor="middle">独立窗口 SSH -L + Bearer</text>
+        </g>
+        <g data-detail="context" data-edge-from="laptop_app" data-edge-to="local_server" data-edge-label="本机断网回环" data-edge-key="2" data-edge-id="lapp-to-lsrv">
+          <rect x="817.2910596026471" y="252" width="67.6" height="14" rx="3" class="c-mask"/>
+          <text x="851.0910596026471" y="262" class="t-edge-dashed" font-size="9.6" font-weight="500" text-anchor="middle">本机断网回环</text>
+        </g>
+        <g data-detail="context" data-edge-from="laptop_app" data-edge-to="personal_server" data-edge-label="SSH -L / HTTPS + Bearer" data-edge-key="3" data-edge-id="lapp-to-psrv">
+          <rect x="1057.05" y="219" width="120.39999999999999" height="14" rx="3" class="c-mask"/>
+          <text x="1117.25" y="229" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="116.39999999999999" lengthAdjust="spacingAndGlyphs" text-anchor="middle">SSH -L / HTTPS + Bearer</text>
+        </g>
+        <g data-detail="context" data-edge-from="home_app" data-edge-to="personal_server" data-edge-label="本机直连" data-edge-key="4" data-edge-id="happ-to-psrv">
+          <rect x="1284.6999999999998" y="217" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="1308.8999999999999" y="227" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">本机直连</text>
+        </g>
+        <g data-detail="context" data-edge-from="cli_browser" data-edge-to="personal_server" data-edge-label="servers.yaml 直连" data-edge-key="5" data-edge-id="cli-to-psrv">
+          <rect x="1396.9" y="225" width="91.6" height="14" rx="3" class="c-mask"/>
+          <text x="1442.7" y="235" class="t-edge-dashed" font-size="8.7" font-weight="500" text-anchor="middle">servers.yaml 直连</text>
+        </g>
+        <g data-detail="context" data-edge-from="company_server" data-edge-to="corp_hc" data-edge-label="hc 单向调度" data-edge-key="6" data-edge-id="csrv-to-chc">
+          <rect x="268.85" y="314" width="62.8" height="14" rx="3" class="c-mask"/>
+          <text x="300.25" y="324" class="t-edge-dashed" font-size="9.4" font-weight="500" text-anchor="middle">hc 单向调度</text>
+        </g>
+        <g data-detail="context" data-edge-from="personal_server" data-edge-to="gpu_hc" data-edge-label="hc 单向调度" data-edge-key="7" data-edge-id="psrv-to-ghc">
+          <rect x="1163.6" y="344" width="62.8" height="14" rx="3" class="c-mask"/>
+          <text x="1195" y="354" class="t-edge-emphasis" font-size="9.4" font-weight="500" text-anchor="middle">hc 单向调度</text>
+        </g>
+
+        <!-- Boundary labels (foreground masks keep routes out of titles) -->
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）">
+          <rect data-graph-role="structural-frame-label-mask" x="690.5" y="55" width="424.00003719999995" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="694.5" y="70.12903325806451" class="t-cloud" font-size="11.129033258064515" font-weight="600">Layer 1 · 客户端层（各端独立回环代理，不存真值、不作同步中介）</text>
+        </g>
+
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）">
+          <rect data-graph-role="structural-frame-label-mask" x="49" y="275" width="417.32261724516127" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="53" y="290.1290332580645" class="t-security" font-size="11.129033258064515" font-weight="600">Layer 2 &amp; 3 · 公司环境（独立 Muho Server + 下游 hc 物理隔离）</text>
+        </g>
+
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="2" data-composition-frame-kind="region" data-composition-frame-label="Layer 2 · 笔记本本机环境（离线自治）">
+          <rect data-graph-role="structural-frame-label-mask" x="618.3064408129032" y="275" width="250.3871183741935" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="622.3064408129032" y="290.1290332580645" class="t-cloud" font-size="11.129033258064515" font-weight="600">Layer 2 · 笔记本本机环境（离线自治）</text>
+        </g>
+
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="3" data-composition-frame-kind="security-group" data-composition-frame-label="Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）">
+          <rect data-graph-role="structural-frame-label-mask" x="934" y="275" width="430.6774571548387" height="19" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="938" y="290.1290332580645" class="t-security" font-size="11.129033258064515" font-weight="600">Layer 2 &amp; 3 · 个人主基地（独立 Muho Server + 下游 hc 物理隔离）</text>
         </g>
 
         <!-- Legend -->
-        <g data-legend="">
-          <text x="24" y="434" class="t-primary" font-size="12" font-weight="650">图例</text>
-          <g data-legend-semantic-kind="dependency" data-legend-x="24" data-legend-baseline="454" data-legend-width="72">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="依赖" x="18" y="439" width="84" height="22" rx="11"/><path d="M 26 450 L 56 450" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-open)"/>
-            <text x="66" y="454" class="t-muted" font-size="12" font-weight="500">依赖</text>
+        <g data-legend="" data-legend-bridge="">
+          <text x="40" y="422" class="t-primary" font-size="12" font-weight="650">图例</text>
+          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="前端" data-legend-x="40" data-legend-baseline="442" data-legend-width="68">
+            <rect x="40" y="433" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
+            <text x="62" y="442" class="t-muted" font-size="10" font-weight="500">前端</text>
           </g>
-          <g data-legend-semantic-kind="association" data-legend-x="118" data-legend-baseline="454" data-legend-width="72">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="关联" x="112" y="439" width="84" height="22" rx="11"/><path d="M 120 450 L 150 450" class="a-default cl-relationship" stroke-width="1.5" marker-end="url(#cl-open)"/>
-            <text x="160" y="454" class="t-muted" font-size="12" font-weight="500">关联</text>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="后端" data-legend-x="130" data-legend-baseline="442" data-legend-width="68">
+            <rect x="130" y="433" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
+            <text x="152" y="442" class="t-muted" font-size="10" font-weight="500">后端</text>
           </g>
-          <g data-legend-semantic-kind="composition" data-legend-x="212" data-legend-baseline="454" data-legend-width="72">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="组合" x="206" y="439" width="84" height="22" rx="11"/><path d="M 214 450 L 244 450" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-            <text x="254" y="454" class="t-muted" font-size="12" font-weight="500">组合</text>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="220" data-legend-baseline="442" data-legend-width="93">
+            <rect x="220" y="433" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="242" y="442" class="t-muted" font-size="10" font-weight="500">外部系统</text>
           </g>
         </g>
       </svg>
@@ -6687,33 +6703,33 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>添加设备二选一</h3>
+          <h3>绝对无环三层直线</h3>
         </div>
         <ul>
-          <li>Execution Host（执行机）：只装 hc，挂给 Hub 跑终端与算力（如 GPU）</li>
-          <li>Muho Hub（主控机）：跑着 Muho Daemon，有自己的 Mission 清单供跨端连入</li>
-        </ul>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-dot amber"></div>
-          <h3>诚实的 Sync Group</h3>
-        </div>
-        <ul>
-          <li>弃用误导性的 private：默认 sync_group = null 表示「仅本机显示」</li>
-          <li>加入自定义 Group 只控制「同步给哪些 Desktop 看」，不做虚假 OS 安全承诺</li>
+          <li>Client -&gt; Muho Server -&gt; hc Machines，无任何概念回环</li>
+          <li>遵循 GLOSSARY 规范命名，--server 零冲突现有 --workspace</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot rose"></div>
-          <h3>真正的安全边界</h3>
+          <h3>物理与代理双重安全</h3>
         </div>
         <ul>
-          <li>强隔离（公司 vs 个人）靠物理分立 Hub，绝不双向打通 hc</li>
-          <li>每个 Mission 绑定唯一 Hub，远端通过该 Hub 代理即可直接操作其下执行机</li>
+          <li>公司与个人 Server 物理分立，公司端无任何通往个人域连线</li>
+          <li>每窗口独立 LoopbackProxy 校验 Host/Origin/端口 Cookie 并剥离头</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot emerald"></div>
+          <h3>多端强一致与 Headless</h3>
+        </div>
+        <ul>
+          <li>多台电脑连同一 Server，Mission 清单 100% 强一致</li>
+          <li>CLI/浏览器直连 Server；服务器跑 muho serve --headless 无 GUI</li>
         </ul>
       </div>
     </div>
