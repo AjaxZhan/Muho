@@ -13,6 +13,7 @@ pub struct DesktopNotificationPayload {
     pub sound: Option<String>,
     pub mission_id: Option<String>,
     pub node_id: Option<String>,
+    pub server_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +30,7 @@ struct NotificationClickTarget {
     event_type: Option<String>,
     mission_id: Option<String>,
     node_id: Option<String>,
+    server_id: Option<String>,
 }
 
 fn dispatch_click_to_webview(app: &AppHandle, target: NotificationClickTarget) {
@@ -37,7 +39,18 @@ fn dispatch_click_to_webview(app: &AppHandle, target: NotificationClickTarget) {
         Err(_) => return,
     };
 
-    if let Some(win) = app.get_webview_window("main") {
+    // ADR-0010 D3 §3: Route notification click to the exact window bound to `server_id` (or main)
+    let preferred_label = target
+        .server_id
+        .as_deref()
+        .and_then(|sid| crate::resolve_window_label_for_server(app, sid))
+        .unwrap_or_else(|| "main".to_string());
+
+    let win = app
+        .get_webview_window(&preferred_label)
+        .or_else(|| app.get_webview_window("main"));
+
+    if let Some(win) = win {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -152,6 +165,7 @@ mod macos {
                 event_type: None,
                 mission_id: None,
                 node_id: None,
+                server_id: None,
             };
         }
         let notification: *mut AnyObject = msg_send![response, notification];
@@ -160,6 +174,7 @@ mod macos {
                 event_type: None,
                 mission_id: None,
                 node_id: None,
+                server_id: None,
             };
         }
         let request: *mut AnyObject = msg_send![notification, request];
@@ -168,6 +183,7 @@ mod macos {
                 event_type: None,
                 mission_id: None,
                 node_id: None,
+                server_id: None,
             };
         }
         let content: *mut AnyObject = msg_send![request, content];
@@ -176,6 +192,7 @@ mod macos {
                 event_type: None,
                 mission_id: None,
                 node_id: None,
+                server_id: None,
             };
         }
         let user_info: *mut NSDictionary<AnyObject, AnyObject> = msg_send![content, userInfo];
@@ -184,6 +201,7 @@ mod macos {
                 event_type: None,
                 mission_id: None,
                 node_id: None,
+                server_id: None,
             };
         }
         let dict = &*user_info;
@@ -191,6 +209,7 @@ mod macos {
             event_type: dict_string(dict, "eventType"),
             mission_id: dict_string(dict, "missionId"),
             node_id: dict_string(dict, "nodeId"),
+            server_id: dict_string(dict, "serverId"),
         }
     }
 
@@ -306,6 +325,13 @@ mod macos {
                     let _: () = msg_send![&*user_info, setObject: &*v, forKey: &*k];
                 }
             }
+            if let Some(ref sid) = payload.server_id {
+                if !sid.trim().is_empty() {
+                    let k = NSString::from_str("serverId");
+                    let v = NSString::from_str(sid);
+                    let _: () = msg_send![&*user_info, setObject: &*v, forKey: &*k];
+                }
+            }
             let _: () = msg_send![&*content, setUserInfo: &*user_info];
 
             let req_id = payload.id.unwrap_or_else(|| {
@@ -364,6 +390,10 @@ pub fn desktop_notification_status() -> DesktopNotificationStatus {
 
 #[tauri::command]
 pub fn send_desktop_notification(payload: DesktopNotificationPayload) -> Result<(), String> {
+    deliver_native_notification(payload)
+}
+
+pub fn deliver_native_notification(payload: DesktopNotificationPayload) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         return macos::send(payload);
@@ -374,4 +404,97 @@ pub fn send_desktop_notification(payload: DesktopNotificationPayload) -> Result<
         let _ = payload;
         Err("Native desktop notifications are not supported on this platform yet".to_string())
     }
+}
+
+/// Spawns a Rust-managed WebSocket listener on `/ws/system/events?desktop_notify=1` so the
+/// Tauri main process is the SOLE native notification owner per Server (ADR-0010 P1-6).
+pub fn spawn_server_notification_watcher(
+    server_id: String,
+    server_name: String,
+    base_url: String,
+    bearer_token: String,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let ws_base = base_url
+            .trim_end_matches('/')
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        let ws_url = format!("{ws_base}/ws/system/events?desktop_notify=1");
+
+        let mut backoff_ms: u64 = 1_000;
+        loop {
+            if *cancel.borrow() {
+                break;
+            }
+            let Ok(mut req) = ws_url.clone().into_client_request() else {
+                break;
+            };
+            if let Ok(hv) = format!("Bearer {bearer_token}").parse() {
+                req.headers_mut().insert("Authorization", hv);
+            }
+            match tokio_tungstenite::connect_async(req).await {
+                Ok((mut ws, _)) => {
+                    backoff_ms = 1_000;
+                    let mut cancel_rx = cancel.clone();
+                    loop {
+                        tokio::select! {
+                            _ = cancel_rx.changed() => {
+                                if *cancel_rx.borrow() {
+                                    let _ = ws.close(None).await;
+                                    return;
+                                }
+                            }
+                            msg = ws.next() => {
+                                match msg {
+                                    Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) => {
+                                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                                            if val.get("type").and_then(|v| v.as_str()) == Some("system.notification") {
+                                                if let Some(n) = val.get("notification") {
+                                                    let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("Muho").to_string();
+                                                    let raw_sub = n.get("subtitle").and_then(|v| v.as_str()).map(String::from);
+                                                    let subtitle = if server_id != "local" {
+                                                        Some(match raw_sub {
+                                                            Some(s) if !s.is_empty() => format!("[{server_name}] {s}"),
+                                                            _ => server_name.clone(),
+                                                        })
+                                                    } else {
+                                                        raw_sub
+                                                    };
+                                                    let body = n.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                    let payload = DesktopNotificationPayload {
+                                                        id: n.get("id").and_then(|v| v.as_str()).map(String::from),
+                                                        event_type: n.get("type").and_then(|v| v.as_str()).map(String::from),
+                                                        title,
+                                                        subtitle,
+                                                        body,
+                                                        sound: n.get("sound").and_then(|v| v.as_str()).map(String::from),
+                                                        mission_id: n.get("missionId").and_then(|v| v.as_str()).map(String::from),
+                                                        node_id: n.get("nodeId").and_then(|v| v.as_str()).map(String::from),
+                                                        server_id: Some(server_id.clone()),
+                                                    };
+                                                    let _ = deliver_native_notification(payload);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => break,
+                                    Some(Err(_)) => break,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            if *cancel.borrow() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+            backoff_ms = (backoff_ms * 2).min(15_000);
+        }
+    });
 }

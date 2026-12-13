@@ -408,7 +408,23 @@
         actionsEl.innerHTML = '';
         hintEl.innerHTML = '';
 
-        if (payload.kind === 'hc_stopped' || (payload.hcInstalled && !payload.hcRunning)) {
+        if (payload.kind && payload.kind.startsWith('remote_')) {
+          actionsEl.appendChild(
+            makeBtn('重试连接远端 Server', 'primary', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重新连接远端 Server…'),
+            ),
+          );
+          actionsEl.appendChild(
+            makeBtn('一键切回本机 (Local)', '', () => {
+              showLoading('正在切回本机 Muho Server…');
+              invokeTauri('switch_server', { serverId: 'local' }).catch((err) => {
+                window.__muhoSplashError(String(err));
+              });
+            }),
+          );
+          hintEl.innerHTML =
+            '远端 Muho Server 当前不可达或需要重新配对。可随时点击「一键切回本机 (Local)」或通过顶部菜单栏 <code>Server → 切回本机 Server</code> 离线自治。';
+        } else if (payload.kind === 'hc_stopped' || (payload.hcInstalled && !payload.hcRunning)) {
           actionsEl.appendChild(
             makeBtn('启动 hc-core 并重试', 'primary', () =>
               triggerRecovery({ restartDaemon: true, hcAction: 'start' }, '正在启动 hc-core 并重连…'),
