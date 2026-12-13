@@ -51,6 +51,11 @@ interface NodeTerminalPanelProps {
   onEditNode?: () => void;
   onToggleWindowClose: () => void;
   onRestartNode?: (options?: { fresh?: boolean }) => void;
+  onEnsureNodeAlive?: () => Promise<{
+    ok: boolean;
+    status: string;
+    error?: string;
+  }>;
   restarting?: boolean;
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
@@ -112,6 +117,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onEditNode,
   onToggleWindowClose,
   onRestartNode,
+  onEnsureNodeAlive,
   restarting = false,
   onDeleteNode,
   onOpenSessionMirror,
@@ -131,9 +137,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [autoRecovering, setAutoRecovering] = useState(false);
+  const [autoRecoverIssue, setAutoRecoverIssue] = useState<{
+    status: string;
+    error?: string;
+  } | null>(null);
 
   const moreRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XtermCanvasHandle>(null);
+  const wasVisibleRef = useRef(false);
+  const ensureFnRef = useRef(onEnsureNodeAlive);
+  ensureFnRef.current = onEnsureNodeAlive;
 
   const isTerminal = node.agent === null;
   const effectiveSessionId =
@@ -141,15 +155,19 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       ? node.agent.sessionId
       : discoveredSessionId;
   const hasRealSession = Boolean(effectiveSessionId);
+  const isAgentLost = Boolean(!isTerminal && node.agentLost);
   const isDisconnected =
-    node.status === 'disconnected' || node.reconcileState === 'stopped' || node.reconcileState === 'missing';
+    node.status === 'disconnected' ||
+    node.reconcileState === 'stopped' ||
+    node.reconcileState === 'missing' ||
+    isAgentLost;
   const isOffline = node.reconcileState === 'machine_offline';
   const diffCount = node.diffs?.lastTurn.length ?? 0;
   const fullCoord = `${node.hc.machine} · ${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'none'}`;
   const effectiveCwd = node.workspace.effectivePath ?? node.workspace.path;
   const harness = node.agent ? HARNESS_META[node.agent.client] : null;
   const liveWsUrl =
-    liveMode && !isDisconnected && !isOffline && node.hc.paneId
+    liveMode && !isDisconnected && !isOffline && !autoRecovering && !restarting && node.hc.paneId
       ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/nodes/${encodeURIComponent(node.id)}/terminal?mission=${encodeURIComponent(missionId)}`
       : undefined;
 
@@ -163,7 +181,56 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setLiveTail(false);
     setShowMeta(false);
     setShowMoreMenu(false);
+    setAutoRecovering(false);
+    setAutoRecoverIssue(null);
+    wasVisibleRef.current = false;
   }, [node.id, liveMode]);
+
+  useEffect(() => {
+    if (!isDisconnected && !isAgentLost) {
+      setAutoRecoverIssue(null);
+    }
+  }, [isDisconnected, isAgentLost]);
+
+  // On entering a visible Agent Node tab in live mode, verify live agent health and auto-recover if lost.
+  // Pure Terminal Nodes (`node.agent === null`) and `machine_offline` nodes are never auto-recovered.
+  useEffect(() => {
+    const entering = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!entering || !liveMode || isTerminal || isOffline || !ensureFnRef.current) {
+      return;
+    }
+    let cancelled = false;
+    const knownLost = isDisconnected || isAgentLost;
+    if (knownLost) {
+      setAutoRecovering(true);
+      setAutoRecoverIssue(null);
+    }
+    void ensureFnRef.current()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'circuit_open' || res.status === 'failed') {
+          setAutoRecoverIssue({ status: res.status, error: res.error });
+        } else {
+          setAutoRecoverIssue(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAutoRecoverIssue({
+          status: 'failed',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAutoRecovering(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, liveMode, isTerminal, isOffline, missionId, node.id]);
 
   useEffect(() => {
     if (node.agent?.sessionId && node.agent.sessionId !== 'pending') {
@@ -686,12 +753,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
         {/* Real xterm.js Terminal Canvas */}
         <div className="relative flex-1 min-h-0 flex flex-col bg-herdr-pane">
+          {(autoRecovering || restarting) && !isTerminal && !isOffline && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-herdr-pane/92 backdrop-blur-[1px] px-6 text-center">
+              <RotateCcw className="h-5 w-5 animate-spin text-emerald-500" />
+              <div className="text-[13px] font-medium text-primary">
+                正在自动恢复 {harness?.label ?? node.agent?.client} 会话…
+              </div>
+              <p className="max-w-md text-[11.5px] text-secondary">
+                {node.agentLostReason === 'shell_fallback'
+                  ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
+                  : hasRealSession
+                    ? `正在按原会话 ${effectiveSessionId} 恢复进程并同步环境`
+                    : '正在重新拉起 Agent 进程并同步环境'}
+              </p>
+            </div>
+          )}
+
           <XtermCanvas
             ref={xtermRef}
             node={node}
             theme={theme}
             visible={visible}
-            disabled={isDisconnected || isOffline}
+            disabled={isDisconnected || isOffline || autoRecovering || restarting}
             readOnly={liveWsUrl ? observeOnly : isTerminal && observeOnly}
             liveWsUrl={liveWsUrl}
             onModeSync={(obs) => setObserveOnly(obs)}
@@ -717,17 +800,36 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             </div>
           )}
 
-          {isDisconnected && !isOffline && (
+          {isDisconnected && !isOffline && !autoRecovering && !restarting && (
             <div className="shrink-0 border-t border-rose-500/25 bg-rose-500/10 px-4 py-2 flex items-center justify-between gap-2 text-[11.5px] text-rose-700 dark:text-rose-300">
-              <span>
-                进程已退出 ·{' '}
-                {node.agent
-                  ? hasRealSession
-                    ? `可原坐标恢复会话 (${node.agent.sessionId})`
-                    : `点击重新启动 ${harness?.label ?? node.agent.client}，或切换 Harness 后重启`
-                  : '可原坐标重建纯 Terminal'}
+              <span className="min-w-0 truncate">
+                {autoRecoverIssue?.status === 'circuit_open'
+                  ? `自动恢复已暂停（连续退出）· ${autoRecoverIssue.error ?? '请手动重试或全新启动'}`
+                  : autoRecoverIssue?.status === 'failed'
+                    ? `自动恢复失败 · ${autoRecoverIssue.error ?? '请手动重试'}`
+                    : node.agentLostReason === 'shell_fallback'
+                      ? `${harness?.label ?? node.agent?.client ?? 'Agent'} 进程已退出至裸终端 · ${hasRealSession ? `可恢复会话 (${effectiveSessionId})` : '可重新拉起'}`
+                      : `进程已退出 · ${
+                          node.agent
+                            ? hasRealSession
+                              ? `可原坐标恢复会话 (${effectiveSessionId})`
+                              : `点击重新启动 ${harness?.label ?? node.agent.client}，或切换 Harness 后重启`
+                            : '可原坐标重建纯 Terminal'
+                        }`}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
+                {node.agent && onRestartNode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoRecoverIssue(null);
+                      onRestartNode({ fresh: true });
+                    }}
+                    className="rounded-md border border-amber-500/35 bg-surface px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-elevated cursor-pointer"
+                  >
+                    全新启动
+                  </button>
+                )}
                 {node.agent && onEditNode && (
                   <button
                     type="button"
@@ -738,7 +840,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   </button>
                 )}
                 <button
-                  onClick={onToggleWindowClose}
+                  onClick={() => {
+                    setAutoRecoverIssue(null);
+                    onToggleWindowClose();
+                  }}
                   className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
                 >
                   {node.agent ? (hasRealSession ? '恢复会话' : '重新启动') : '重建 PTY'}

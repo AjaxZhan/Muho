@@ -34,7 +34,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 | :--- | :--- | :--- |
 | **`synced`** | 声明与 `hc` 活终端坐标、标签一致 | 绿色已对齐 |
 | **`missing`** | `mission.yaml` 有、`hc` 无 | 按拓扑先父后子调用 `terminal.run` 创建并回填 `hc.address` |
-| **`stopped`** | 终端退出/丢失（且所在机器在线） | 提示漂移；一键对齐时原坐标重建并按 `session_id` `--resume` |
+| **`stopped`** | 终端退出/丢失，或 **Agent Node 的 `keep: true` 终端重启后退化为裸 Shell**（`status === null` 且 `foreground` 为交互式 Shell，避开启动宽限期） | 诚实标为 `stopped`（`agent_lost_reason: shell_fallback`），绝不假报 `idle / 已对齐`；点击进入 Agent Node、后台 `DeliveryEngine` 投递前或一键对齐时，销毁旧裸 Shell 并原坐标重建 `--resume`（含失败熔断与 Pure Terminal 免疫） |
 | **`drifted`** | 配置与运行态不一致 | **热变更**（`parent`/`tag`/`space`）调 `terminal.label` 零重启对齐；**冷变更**（`workspace`/`model`）需用户确认重启 |
 | **`machine_offline`** | `hc machine.list()` 报告 `needs_login` / `unreachable` | **绝不标为 `stopped`**！暂停投递与镜像，向 Priority Inbox 推送 `hc machine login <m>` 卡片，机器恢复后自动重连隧道 |
 | **`orphaned`** | `hc` 有带 `muho.mission` 标签的活终端但 yaml 已删 | 绝不静默误杀，提供【收编回 yaml】或【终止】 |

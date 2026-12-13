@@ -322,6 +322,9 @@ export interface TopologyConsoleTabProps {
   onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
   onRestartNode?: (nodeId: string, options?: { fresh?: boolean }) => void;
+  onEnsureNodeAlive?: (
+    nodeId: string,
+  ) => Promise<{ ok: boolean; status: string; error?: string }>;
   restartingNodeIds?: Set<string>;
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
@@ -628,6 +631,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onDeleteNode,
   onToggleWindowClose,
   onRestartNode,
+  onEnsureNodeAlive,
   restartingNodeIds,
   onOpenSessionMirror,
   onJumpToDiff,
@@ -997,6 +1001,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onRestartNode={
                   onRestartNode
                     ? (opts) => onRestartNode(tabNode.id, opts)
+                    : undefined
+                }
+                onEnsureNodeAlive={
+                  onEnsureNodeAlive
+                    ? () => onEnsureNodeAlive(tabNode.id)
                     : undefined
                 }
                 restarting={restartingNodeIds?.has(tabNode.id) ?? false}

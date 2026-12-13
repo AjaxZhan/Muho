@@ -71,7 +71,12 @@ import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
 import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
-import { buildManagedLabels, reconcileMission, stripMuhoLabels } from '../reconciler.ts';
+import {
+  buildManagedLabels,
+  isAgentTerminalFallenBackToShell,
+  reconcileMission,
+  stripMuhoLabels,
+} from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
@@ -286,7 +291,10 @@ const WRAPPER_EXECUTABLES = new Set([
 export function normalizeAppExecutable(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
-  if (!trimmed || trimmed.startsWith('-') && !SHELL_EXECUTABLES.has(trimmed.slice(1).toLowerCase())) {
+  if (
+    !trimmed ||
+    (trimmed.startsWith('-') && !SHELL_EXECUTABLES.has(trimmed.slice(1).toLowerCase()))
+  ) {
     return null;
   }
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed)) return null;
@@ -303,7 +311,12 @@ export function normalizeAppExecutable(raw: string | null | undefined): string |
   if (base === 'kimi' || base === 'kimi-cli' || base === 'kimi-code') return 'kimi';
   if (base === 'bun' || base === 'bunx') return 'bun';
   if (base === 'node' || base === 'nodejs') return 'node';
-  if (base === 'python' || base === 'python2' || base === 'python3' || /^python3\.\d+$/.test(base)) {
+  if (
+    base === 'python' ||
+    base === 'python2' ||
+    base === 'python3' ||
+    /^python3\.\d+$/.test(base)
+  ) {
     return 'python';
   }
   if (base === 'neovim' || base === 'nvim') return 'nvim';
@@ -532,6 +545,42 @@ export class MuhoDaemon {
   /** Addresses intentionally killed by Muho (restart/delete/stop); suppresses spurious watchdog `finished` alerts. */
   private readonly intentionallyKilledAddresses = new Map<string, number>();
   private static readonly INTENTIONAL_KILL_TTL_MS = 60_000;
+  /** Timestamp (ms) of latest intentional launch/resume per Mission Node (`${missionId}:${nodeId}`). */
+  private readonly recentNodeLaunchAt = new Map<string, number>();
+  /** Timestamp (ms) of latest intentional launch/resume per Operator (`operatorId`). */
+  private readonly recentOperatorLaunchAt = new Map<string, number>();
+  /** In-flight auto-recovery promises deduplicated per Mission Node (`${missionId}:${nodeId}`). */
+  private readonly nodeRecoveryInflight = new Map<
+    string,
+    Promise<{
+      ok: boolean;
+      status: 'alive' | 'recovered' | 'not_agent' | 'machine_offline' | 'circuit_open' | 'failed';
+      address: string | null;
+      session_id: string | null;
+      action?: 'spawn' | 'resume';
+      reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+      error?: string;
+    }>
+  >();
+  /** In-flight auto-recovery promises deduplicated per Operator (`operatorId`). */
+  private readonly operatorRecoveryInflight = new Map<
+    string,
+    Promise<{
+      ok: boolean;
+      status: 'alive' | 'recovered' | 'not_agent' | 'circuit_open' | 'failed';
+      operator: ReturnType<MissionStore['getOperatorSession']>;
+      action?: 'spawn' | 'resume';
+      reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+      error?: string;
+    }>
+  >();
+  /** Per-target auto-recovery circuit breaker to avoid infinite respawn loops when a CLI exits immediately. */
+  private readonly recoveryCircuitState = new Map<
+    string,
+    { attempts: number; lastAttemptAt: number; lastError: string | null }
+  >();
+  private static readonly RECOVERY_CIRCUIT_WINDOW_MS = 2 * 60_000;
+  private static readonly RECOVERY_CIRCUIT_MAX_ATTEMPTS = 2;
   /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
   private readonly hcEventLocks = new Map<string, Promise<void>>();
   /** Cached git branch behind/ahead status per unique `(machine, cwd)` workspace. */
@@ -579,6 +628,11 @@ export class MuhoDaemon {
       hc: this.hc,
       onDeliveryUpdate: (ev) => {
         this.broadcastMissionEvent(ev.missionId, { type: 'delivery.updated', ...ev });
+      },
+      getRecentLaunchAt: (missionId, nodeId) =>
+        this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
+      onEnsureAgentAlive: async (missionId, nodeId) => {
+        await this.ensureAgentNodeAlive(missionId, nodeId, { trigger: 'delivery' });
       },
     });
     this.subs = new SubscriptionAndInboxService({
@@ -808,7 +862,11 @@ export class MuhoDaemon {
     };
   }
 
-  private buildMissionSnapshot(missionId: string, liveTerminals: HcTerminal[] = []) {
+  private buildMissionSnapshot(
+    missionId: string,
+    liveTerminals: HcTerminal[] = [],
+    options?: { liveQueried?: boolean },
+  ) {
     const row = this.store.getMissionRow(missionId);
     if (!row) return null;
 
@@ -841,6 +899,43 @@ export class MuhoDaemon {
       const live = (n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined) ?? liveByNode.get(n.id);
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
       const yamlNode = missionNodeById.get(n.id);
+      const isAgentNode = Boolean(parsedAgent?.client ?? n.client);
+      const isMachineOffline = n.reconcileState === 'machine_offline';
+      const shellFallback =
+        isAgentNode &&
+        !isMachineOffline &&
+        isAgentTerminalFallenBackToShell(live, {
+          recentLaunchAtMs: this.recentNodeLaunchAt.get(`${missionId}:${n.id}`),
+        });
+      const terminalFinished = Boolean(live && live.state !== 'live');
+      const terminalMissing = Boolean(options?.liveQueried && !live && !isMachineOffline);
+      const agentLostReason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null =
+        !isAgentNode || isMachineOffline
+          ? null
+          : shellFallback
+            ? 'shell_fallback'
+            : terminalFinished
+              ? 'terminal_finished'
+              : terminalMissing &&
+                  (Boolean(n.hcAddress) ||
+                    n.reconcileState === 'stopped' ||
+                    n.reconcileState === 'missing')
+                ? 'terminal_missing'
+                : !live && (n.reconcileState === 'stopped' || n.reconcileState === 'missing')
+                  ? 'terminal_missing'
+                  : null;
+      const agentLost = agentLostReason !== null;
+      const effectiveReconcileState = isMachineOffline
+        ? 'machine_offline'
+        : shellFallback || terminalFinished
+          ? 'stopped'
+          : terminalMissing && n.hcAddress
+            ? 'stopped'
+            : n.reconcileState;
+      const effectiveHcStatus =
+        isMachineOffline || shellFallback || terminalFinished || (terminalMissing && n.hcAddress)
+          ? null
+          : (live?.status?.state ?? n.hcStatus ?? (live ? 'idle' : null));
       const runningApp = detectNodeRunningApp({
         live,
         agentClient: parsedAgent?.client ?? n.client ?? null,
@@ -866,6 +961,8 @@ export class MuhoDaemon {
         },
         agent: parsedAgent,
         running_app: runningApp,
+        agent_lost: agentLost,
+        agent_lost_reason: agentLostReason,
         node_role: n.nodeRole ?? 'normal',
         lifecycle: n.lifecycle ?? 'normal',
         ownership: (n.ownership as 'managed' | 'adopted') ?? 'managed',
@@ -873,10 +970,10 @@ export class MuhoDaemon {
         interrupted_at: n.interruptedAt ?? null,
         auto_resume_attempts: n.autoResumeAttempts ?? 0,
         session_id: n.sessionId,
-        reconcile_state: n.reconcileState,
-        hc_status: live?.status?.state ?? n.hcStatus ?? (live ? 'idle' : null),
-        hc_status_detail: live?.status ?? null,
-        hc_live: live?.state === 'live',
+        reconcile_state: effectiveReconcileState,
+        hc_status: effectiveHcStatus,
+        hc_status_detail: shellFallback ? null : (live?.status ?? null),
+        hc_live: live?.state === 'live' && !shellFallback,
         last_turn: live?.turn ?? n.lastTurn,
         queued_messages: queuedCountByNode.get(n.id) ?? 0,
       };
@@ -948,10 +1045,7 @@ export class MuhoDaemon {
       }
     }, timeoutMs);
     try {
-      const [stdout, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        proc.exited,
-      ]);
+      const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       return { exitCode: timedOut ? 124 : exitCode, stdout };
     } catch {
       return { exitCode: 1, stdout: '' };
@@ -1061,10 +1155,7 @@ export class MuhoDaemon {
     missionId?: string;
     forceFetch: boolean;
   }): Promise<{
-    byNode: Record<
-      string,
-      GitWorkspaceSyncStatus & { machine: string; workspacePath: string }
-    >;
+    byNode: Record<string, GitWorkspaceSyncStatus & { machine: string; workspacePath: string }>;
     byMission: Record<
       string,
       {
@@ -1609,7 +1700,7 @@ export class MuhoDaemon {
   private async restartOrResumeNode(
     missionId: string,
     nodeId: string,
-    options?: { forceFresh?: boolean },
+    options?: { forceFresh?: boolean; killStaleTerminal?: boolean; resetCircuit?: boolean },
   ): Promise<{ address: string; action: 'spawn' | 'resume'; sessionId: string | null }> {
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow) {
@@ -1622,10 +1713,12 @@ export class MuhoDaemon {
     }
 
     const prevAddress = nodeRow.hcAddress;
-    // Kill old live managed PTY & strip muho.* labels before launching replacement
+    // Kill old live managed PTY (or stale bare-shell fallback PTY on adopted Agent Nodes) before launching replacement
     if (nodeRow.hcAddress) {
-      if (nodeCfg.ownership !== 'adopted') {
+      if (nodeCfg.ownership !== 'adopted' || options?.killStaleTerminal) {
         await this.killAndCleanManagedTerminal(nodeRow.hcAddress);
+      } else {
+        await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
       }
       this.terminalAddrToNode.delete(nodeRow.hcAddress);
     }
@@ -1752,7 +1845,210 @@ export class MuhoDaemon {
     });
     this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
+    this.recentNodeLaunchAt.set(`${missionId}:${nodeId}`, Date.now());
+    if (options?.resetCircuit !== false) {
+      this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
+    }
     return { address: spawned.address, action, sessionId: effectiveSessionId };
+  }
+
+  /**
+   * Idempotent on-demand recovery for Agent Nodes (triggered when clicking into a Node
+   * or right before DeliveryEngine sends a message). Pure Terminal Nodes are skipped.
+   * Guards against remote `machine_offline`, startup grace windows, concurrent calls,
+   * and rapid crash loops (via per-node circuit breaker).
+   */
+  async ensureAgentNodeAlive(
+    missionId: string,
+    nodeId: string,
+    options?: { trigger?: 'ui_enter' | 'delivery' },
+  ): Promise<{
+    ok: boolean;
+    status: 'alive' | 'recovered' | 'not_agent' | 'machine_offline' | 'circuit_open' | 'failed';
+    address: string | null;
+    session_id: string | null;
+    action?: 'spawn' | 'resume';
+    reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+    error?: string;
+  }> {
+    const nodeRow = this.store.getNodeRow(missionId, nodeId);
+    if (!nodeRow) {
+      throw new Error(`Node "${nodeId}" not found`);
+    }
+    if (nodeRow.client === null) {
+      return {
+        ok: true,
+        status: 'not_agent',
+        address: nodeRow.hcAddress,
+        session_id: null,
+      };
+    }
+
+    const key = `${missionId}:${nodeId}`;
+    const inflight = this.nodeRecoveryInflight.get(key);
+    if (inflight) {
+      return inflight;
+    }
+
+    const run = (async () => {
+      const missionFile = this.store.readMissionYaml(missionId);
+      const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
+      if (!nodeCfg || !nodeCfg.agent) {
+        return {
+          ok: true,
+          status: 'not_agent' as const,
+          address: nodeRow.hcAddress,
+          session_id: null,
+        };
+      }
+
+      if (nodeCfg.hc.machine !== 'local') {
+        const machines = await this.hc.machineList().catch(() => []);
+        const targetMachine = machines.find((m) => m.name === nodeCfg.hc.machine);
+        if (targetMachine?.state !== 'connected') {
+          if (nodeRow.reconcileState !== 'machine_offline') {
+            this.store.patchNodeRuntime(missionId, nodeId, { reconcileState: 'machine_offline' });
+          }
+          return {
+            ok: false,
+            status: 'machine_offline' as const,
+            address: nodeRow.hcAddress,
+            session_id: nodeRow.sessionId,
+            error: `Machine "${nodeCfg.hc.machine}" is ${targetMachine?.state ?? 'unreachable'}`,
+          };
+        }
+      }
+
+      let live: HcTerminal | null = null;
+      if (nodeRow.hcAddress) {
+        live = await this.hc.terminalGet(nodeRow.hcAddress).catch(() => null);
+      }
+      if (!live) {
+        const labeled = await this.hc
+          .terminalList({
+            all: true,
+            labels: { 'muho.mission': missionId, 'muho.node': nodeId },
+          })
+          .catch(() => []);
+        live = labeled.find((t) => t.state === 'live') ?? labeled[0] ?? null;
+      }
+
+      const recentLaunchAtMs = this.recentNodeLaunchAt.get(key);
+      let reason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null = null;
+      if (!live) {
+        reason = 'terminal_missing';
+      } else if (live.state !== 'live') {
+        reason = 'terminal_finished';
+      } else if (isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs })) {
+        reason = 'shell_fallback';
+      }
+
+      if (!reason && live) {
+        if (nodeRow.hcAddress !== live.address || nodeRow.reconcileState !== 'synced') {
+          this.store.patchNodeRuntime(missionId, nodeId, {
+            address: live.address,
+            reconcileState: 'synced',
+            hcStatus: live.status?.state ?? nodeRow.hcStatus ?? 'idle',
+          });
+          this.terminalAddrToNode.set(live.address, { missionId, nodeId });
+        }
+        if (live.status !== null) {
+          this.recoveryCircuitState.delete(`node:${key}`);
+        }
+        return {
+          ok: true,
+          status: 'alive' as const,
+          address: live.address,
+          session_id: nodeRow.sessionId,
+        };
+      }
+
+      const circuitKey = `node:${key}`;
+      const now = Date.now();
+      const prevCircuit = this.recoveryCircuitState.get(circuitKey);
+      const withinWindow =
+        prevCircuit && now - prevCircuit.lastAttemptAt < MuhoDaemon.RECOVERY_CIRCUIT_WINDOW_MS;
+      const attempts = withinWindow ? prevCircuit.attempts : 0;
+      if (attempts >= MuhoDaemon.RECOVERY_CIRCUIT_MAX_ATTEMPTS) {
+        return {
+          ok: false,
+          status: 'circuit_open' as const,
+          address: live?.address ?? nodeRow.hcAddress,
+          session_id: nodeRow.sessionId,
+          reason: reason ?? undefined,
+          error:
+            prevCircuit?.lastError ??
+            'Agent exited repeatedly after auto-recovery; retry manually or start a fresh session.',
+        };
+      }
+
+      this.recoveryCircuitState.set(circuitKey, {
+        attempts: attempts + 1,
+        lastAttemptAt: now,
+        lastError: null,
+      });
+
+      try {
+        const res = await this.restartOrResumeNode(missionId, nodeId, {
+          forceFresh: false,
+          killStaleTerminal: reason === 'shell_fallback',
+          resetCircuit: false,
+        });
+        const trigger = options?.trigger ?? 'ui_enter';
+        this.store.appendEvent({
+          missionId,
+          actorNode: trigger === 'delivery' ? 'system:delivery' : 'operator:web',
+          targetNode: nodeId,
+          kind: 'node.auto_recovered',
+          payload: {
+            address: res.address,
+            sessionId: res.sessionId,
+            action: res.action,
+            reason,
+            trigger,
+          },
+        });
+        this.broadcastMissionEvent(missionId, {
+          type: 'node.resumed',
+          nodeId,
+          address: res.address,
+          autoRecovered: true,
+          reason,
+        });
+        return {
+          ok: true,
+          status: 'recovered' as const,
+          address: res.address,
+          session_id: res.sessionId,
+          action: res.action,
+          reason: reason ?? undefined,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.recoveryCircuitState.set(circuitKey, {
+          attempts: attempts + 1,
+          lastAttemptAt: Date.now(),
+          lastError: message,
+        });
+        return {
+          ok: false,
+          status: 'failed' as const,
+          address: live?.address ?? nodeRow.hcAddress,
+          session_id: nodeRow.sessionId,
+          reason: reason ?? undefined,
+          error: message,
+        };
+      }
+    })();
+
+    this.nodeRecoveryInflight.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.nodeRecoveryInflight.get(key) === run) {
+        this.nodeRecoveryInflight.delete(key);
+      }
+    }
   }
 
   private buildDeveloperInstructions(
@@ -2087,6 +2383,54 @@ export class MuhoDaemon {
       .join('\n\n');
   }
 
+  private async captureOperatorSessionId(session: {
+    id: string;
+    client: string;
+    cwd: string;
+    sessionId?: string | null;
+  }): Promise<string | null> {
+    if (session.client === 'terminal') return null;
+    if (session.sessionId) return session.sessionId;
+    const client = session.client as HarnessClient;
+    const adapter = getHarnessAdapter(client);
+    if (!adapter.capabilities.supportsResume) return null;
+    const resolvedCwd = this.resolveLocalWorkspacePath(session.cwd || this.muhoHome);
+    const syntheticNode: NodeConfig = {
+      id: session.id,
+      description: 'Muho Global Operator',
+      parent: null,
+      hc: { machine: 'local', space: '_muho-operator', tag: session.id, address: null },
+      workspace: { path: resolvedCwd, isolation: 'none' },
+      agent: { client, session_id: null, role: 'Muho Global Operator', config: {} },
+      node_role: 'normal',
+      lifecycle: 'normal',
+      ownership: 'managed',
+    };
+    const discovered = await adapter
+      .discoverSessionFallback(
+        {
+          missionId: '_operator',
+          node: syntheticNode,
+          effectiveWorkspacePath: resolvedCwd,
+          nodeToken: '',
+          developerInstructions: '',
+          operatorMode: true,
+          muhoHome: this.muhoHome,
+        },
+        this.hc,
+      )
+      .catch(() => null);
+    if (!discovered?.sessionId) return null;
+    const missionOwner = this.store.findSessionOwner(discovered.sessionId, { machine: 'local' });
+    if (missionOwner) return null;
+    const otherOpOwner = this.store
+      .listOperatorSessions()
+      .find((o) => o.id !== session.id && o.sessionId === discovered.sessionId);
+    if (otherOpOwner) return null;
+    this.store.updateOperatorSession(session.id, { sessionId: discovered.sessionId });
+    return discovered.sessionId;
+  }
+
   private async launchOperatorTerminal(
     session: {
       id: string;
@@ -2097,21 +2441,32 @@ export class MuhoDaemon {
       hcSpace: string;
       hcTag: string;
       hcAddress: string | null;
+      sessionId?: string | null;
     },
-    options?: { initialMissionId?: string },
+    options?: { initialMissionId?: string; forceFresh?: boolean; resetCircuit?: boolean },
   ) {
     const prevAddress = session.hcAddress;
+    const client = (session.client === 'terminal' ? 'terminal' : session.client) as
+      | HarnessClient
+      | 'terminal';
+    const adapter = getHarnessAdapter(client);
+
+    // Best-effort session_id capture before killing a previously launched operator terminal
+    let effectiveSessionId: string | null = null;
+    if (!options?.forceFresh && client !== 'terminal') {
+      effectiveSessionId =
+        session.sessionId ?? (prevAddress ? await this.captureOperatorSessionId(session) : null);
+    }
+
     if (session.hcAddress) {
+      this.markAddressIntentionallyKilled(session.hcAddress);
+      await stripMuhoLabels(this.hc, session.hcAddress).catch(() => {});
       await this.hc.terminalKill(session.hcAddress).catch(() => {});
       this.terminalAddrToOperator.delete(session.hcAddress);
     }
 
     const resolvedCwd = this.resolveLocalWorkspacePath(session.cwd || this.muhoHome);
     mkdirSync(resolvedCwd, { recursive: true });
-    const client = (session.client === 'terminal' ? 'terminal' : session.client) as
-      | HarnessClient
-      | 'terminal';
-    const adapter = getHarnessAdapter(client);
     const devInstructions = this.buildOperatorDeveloperInstructions(options?.initialMissionId);
     const syntheticNode: NodeConfig = {
       id: session.id,
@@ -2132,7 +2487,7 @@ export class MuhoDaemon {
           ? null
           : {
               client,
-              session_id: null,
+              session_id: effectiveSessionId,
               role: 'Muho Global Operator',
               config: {
                 ...(session.model ? { model: session.model } : {}),
@@ -2157,19 +2512,20 @@ export class MuhoDaemon {
       assets.instructionsFilePath = instrPath;
     }
 
-    const built = adapter.buildLaunchArgv(
-      {
-        missionId: '_operator',
-        node: syntheticNode,
-        effectiveWorkspacePath: resolvedCwd,
-        nodeToken: '',
-        hubUrl: this.runtimeInfo?.url,
-        developerInstructions: devInstructions,
-        operatorMode: true,
-        muhoHome: this.muhoHome,
-      },
-      assets,
-    );
+    const launchCtx = {
+      missionId: '_operator',
+      node: syntheticNode,
+      effectiveWorkspacePath: resolvedCwd,
+      nodeToken: '',
+      hubUrl: this.runtimeInfo?.url,
+      developerInstructions: devInstructions,
+      operatorMode: true,
+      muhoHome: this.muhoHome,
+    };
+    const built =
+      effectiveSessionId && client !== 'terminal' && adapter.capabilities.supportsResume
+        ? adapter.buildResumeArgv(launchCtx, effectiveSessionId, assets)
+        : adapter.buildLaunchArgv(launchCtx, assets);
 
     const bgHex = this.activeDisplayFacts.bg ?? '#ffffff';
     const isLightBg = (() => {
@@ -2226,10 +2582,20 @@ export class MuhoDaemon {
         .catch(() => {});
     }
 
+    this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToOperator.set(spawned.address, session.id);
+    this.recentOperatorLaunchAt.set(session.id, Date.now());
+    if (options?.resetCircuit !== false) {
+      this.recoveryCircuitState.delete(`op:${session.id}`);
+    }
     return this.store.updateOperatorSession(session.id, {
       hcAddress: spawned.address,
       hcStatus: spawned.status?.state ?? 'idle',
+      ...(options?.forceFresh
+        ? { sessionId: null }
+        : effectiveSessionId
+          ? { sessionId: effectiveSessionId }
+          : {}),
     });
   }
 
@@ -2237,45 +2603,193 @@ export class MuhoDaemon {
     const rows = this.store.listOperatorSessions();
     if (rows.length === 0) return [];
     const liveTerms = await this.hc
-      .terminalList({ labels: { 'muho.role': 'operator' } })
+      .terminalList({ all: true, labels: { 'muho.role': 'operator' } })
       .catch(() => null);
     if (!liveTerms) {
-      return rows;
+      return rows.map((row) => ({ ...row, agentLost: false, agentLostReason: null }));
     }
     const byOperatorId = new Map<string, HcTerminal>();
     const byAddress = new Map<string, HcTerminal>();
     for (const t of liveTerms) {
       byAddress.set(t.address, t);
       const opId = t.labels['muho.operator_id'];
-      if (opId) {
+      if (opId && (t.state === 'live' || !byOperatorId.has(opId))) {
         byOperatorId.set(opId, t);
-        this.terminalAddrToOperator.set(t.address, opId);
+        if (t.state === 'live') {
+          this.terminalAddrToOperator.set(t.address, opId);
+        }
       }
     }
     return rows.map((row) => {
       const live =
         (row.hcAddress ? byAddress.get(row.hcAddress) : undefined) ?? byOperatorId.get(row.id);
-      if (live && live.state === 'live') {
+      const isAgentOp = row.client !== 'terminal';
+      const shellFallback =
+        isAgentOp &&
+        isAgentTerminalFallenBackToShell(live, {
+          recentLaunchAtMs: this.recentOperatorLaunchAt.get(row.id),
+        });
+      if (live && live.state === 'live' && !shellFallback) {
         const nextStatus = live.status?.state ?? 'idle';
-        if (row.hcAddress !== live.address || row.hcStatus !== nextStatus) {
-          return (
-            this.store.updateOperatorSession(row.id, {
-              hcAddress: live.address,
-              hcStatus: nextStatus,
-            }) ?? row
-          );
+        if (live.status !== null) {
+          this.recoveryCircuitState.delete(`op:${row.id}`);
         }
-        return row;
+        const updated =
+          row.hcAddress !== live.address || row.hcStatus !== nextStatus
+            ? (this.store.updateOperatorSession(row.id, {
+                hcAddress: live.address,
+                hcStatus: nextStatus,
+              }) ?? row)
+            : row;
+        return { ...updated, agentLost: false, agentLostReason: null };
       }
-      if (row.hcStatus !== 'stopped') {
-        return (
-          this.store.updateOperatorSession(row.id, {
-            hcStatus: 'stopped',
-          }) ?? row
-        );
-      }
-      return row;
+      const agentLostReason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null =
+        !isAgentOp
+          ? null
+          : shellFallback
+            ? 'shell_fallback'
+            : live
+              ? 'terminal_finished'
+              : 'terminal_missing';
+      const updated =
+        row.hcStatus !== 'stopped'
+          ? (this.store.updateOperatorSession(row.id, {
+              hcStatus: 'stopped',
+            }) ?? row)
+          : row;
+      return { ...updated, agentLost: isAgentOp, agentLostReason };
     });
+  }
+
+  /**
+   * Idempotent on-demand recovery for non-shell Global Operator sessions.
+   */
+  async ensureOperatorAlive(
+    operatorId: string,
+    options?: { missionId?: string },
+  ): Promise<{
+    ok: boolean;
+    status: 'alive' | 'recovered' | 'not_agent' | 'circuit_open' | 'failed';
+    operator: ReturnType<MissionStore['getOperatorSession']>;
+    action?: 'spawn' | 'resume';
+    reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+    error?: string;
+  }> {
+    const existing = this.store.getOperatorSession(operatorId);
+    if (!existing) {
+      throw new Error(`Operator "${operatorId}" not found`);
+    }
+    if (existing.client === 'terminal') {
+      return { ok: true, status: 'not_agent', operator: existing };
+    }
+    const inflight = this.operatorRecoveryInflight.get(operatorId);
+    if (inflight) return inflight;
+
+    const run = (async () => {
+      let live: HcTerminal | null = null;
+      if (existing.hcAddress) {
+        live = await this.hc.terminalGet(existing.hcAddress).catch(() => null);
+      }
+      if (!live) {
+        const labeled = await this.hc
+          .terminalList({
+            all: true,
+            labels: { 'muho.role': 'operator', 'muho.operator_id': operatorId },
+          })
+          .catch(() => []);
+        live = labeled.find((t) => t.state === 'live') ?? labeled[0] ?? null;
+      }
+
+      const recentLaunchAtMs = this.recentOperatorLaunchAt.get(operatorId);
+      let reason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null = null;
+      if (!live) {
+        reason = 'terminal_missing';
+      } else if (live.state !== 'live') {
+        reason = 'terminal_finished';
+      } else if (isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs })) {
+        reason = 'shell_fallback';
+      }
+
+      if (!reason && live) {
+        const nextStatus = live.status?.state ?? 'idle';
+        const updated =
+          existing.hcAddress !== live.address || existing.hcStatus !== nextStatus
+            ? (this.store.updateOperatorSession(operatorId, {
+                hcAddress: live.address,
+                hcStatus: nextStatus,
+              }) ?? existing)
+            : existing;
+        this.terminalAddrToOperator.set(live.address, operatorId);
+        if (live.status !== null) {
+          this.recoveryCircuitState.delete(`op:${operatorId}`);
+        }
+        return { ok: true, status: 'alive' as const, operator: updated };
+      }
+
+      const circuitKey = `op:${operatorId}`;
+      const now = Date.now();
+      const prevCircuit = this.recoveryCircuitState.get(circuitKey);
+      const withinWindow =
+        prevCircuit && now - prevCircuit.lastAttemptAt < MuhoDaemon.RECOVERY_CIRCUIT_WINDOW_MS;
+      const attempts = withinWindow ? prevCircuit.attempts : 0;
+      if (attempts >= MuhoDaemon.RECOVERY_CIRCUIT_MAX_ATTEMPTS) {
+        return {
+          ok: false,
+          status: 'circuit_open' as const,
+          operator: existing,
+          reason: reason ?? undefined,
+          error:
+            prevCircuit?.lastError ??
+            'Operator exited repeatedly after auto-recovery; retry manually or start a fresh session.',
+        };
+      }
+
+      this.recoveryCircuitState.set(circuitKey, {
+        attempts: attempts + 1,
+        lastAttemptAt: now,
+        lastError: null,
+      });
+
+      try {
+        const hadSessionBefore = Boolean(existing.sessionId);
+        const launched = await this.launchOperatorTerminal(existing, {
+          initialMissionId: options?.missionId,
+          forceFresh: false,
+          resetCircuit: false,
+        });
+        const resumed = Boolean(launched?.sessionId) || hadSessionBefore;
+        return {
+          ok: true,
+          status: 'recovered' as const,
+          operator: launched ?? existing,
+          action: resumed ? ('resume' as const) : ('spawn' as const),
+          reason: reason ?? undefined,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.recoveryCircuitState.set(circuitKey, {
+          attempts: attempts + 1,
+          lastAttemptAt: Date.now(),
+          lastError: message,
+        });
+        return {
+          ok: false,
+          status: 'failed' as const,
+          operator: existing,
+          reason: reason ?? undefined,
+          error: message,
+        };
+      }
+    })();
+
+    this.operatorRecoveryInflight.set(operatorId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.operatorRecoveryInflight.get(operatorId) === run) {
+        this.operatorRecoveryInflight.delete(operatorId);
+      }
+    }
   }
 
   private buildHonoApp(): Hono {
@@ -2436,7 +2950,10 @@ export class MuhoDaemon {
         };
         try {
           const res = await this.hcUpdater.updateLocal({
-            version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : undefined,
+            version:
+              typeof body.version === 'string' && body.version.trim()
+                ? body.version.trim()
+                : undefined,
             force: body.force === true,
             syncRemotes: body.syncRemotes === true,
           });
@@ -2444,7 +2961,10 @@ export class MuhoDaemon {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const status = message.includes('already in progress') ? 409 : 500;
-          return c.json({ error: { kind: status === 409 ? 'conflict' : 'hc_update_failed', message } }, status);
+          return c.json(
+            { error: { kind: status === 409 ? 'conflict' : 'hc_update_failed', message } },
+            status,
+          );
         }
       });
 
@@ -2498,7 +3018,10 @@ export class MuhoDaemon {
           return c.json(status, wait ? 200 : 202);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          return c.json({ error: { kind: 'update_failed', message }, status: this.updater.getStatus() }, 400);
+          return c.json(
+            { error: { kind: 'update_failed', message }, status: this.updater.getStatus() },
+            400,
+          );
         }
       });
 
@@ -2542,7 +3065,10 @@ export class MuhoDaemon {
 
       app.post(`${prefix}/system/daemon/restart`, async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as { reason?: unknown };
-        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'operator_requested';
+        const reason =
+          typeof body.reason === 'string' && body.reason.trim()
+            ? body.reason.trim()
+            : 'operator_requested';
         const oldPid = this.runtimeInfo?.pid ?? process.pid;
         const oldStartedAt = this.runtimeInfo?.startedAt ?? Date.now();
         if (this.restartScheduled) {
@@ -3030,7 +3556,12 @@ export class MuhoDaemon {
         const rawPath = (c.req.query('path') ?? '').trim();
         if (!rawPath) {
           return c.json(
-            { error: { kind: 'invalid_argument', message: 'Missing required `path` query parameter' } },
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: 'Missing required `path` query parameter',
+              },
+            },
             400,
           );
         }
@@ -3059,7 +3590,12 @@ export class MuhoDaemon {
             const mime = detectImageMime(bytes);
             if (!mime) {
               return c.json(
-                { error: { kind: 'unsupported_media_type', message: 'File is not a supported image format' } },
+                {
+                  error: {
+                    kind: 'unsupported_media_type',
+                    message: 'File is not a supported image format',
+                  },
+                },
                 415,
               );
             }
@@ -3073,7 +3609,8 @@ export class MuhoDaemon {
             });
           } catch (err) {
             const code = (err as NodeJS.ErrnoException)?.code;
-            const status = code === 'ENOENT' ? 404 : code === 'EACCES' || code === 'EPERM' ? 403 : 500;
+            const status =
+              code === 'ENOENT' ? 404 : code === 'EACCES' || code === 'EPERM' ? 403 : 500;
             return c.json(
               {
                 error: {
@@ -3099,7 +3636,9 @@ export class MuhoDaemon {
             timeout: 10,
           });
           if (execRes.code !== 0) {
-            const stderr = Buffer.from(execRes.stderr ?? '', 'base64').toString('utf8').trim();
+            const stderr = Buffer.from(execRes.stderr ?? '', 'base64')
+              .toString('utf8')
+              .trim();
             const status = /permission denied/i.test(stderr) ? 403 : 404;
             return c.json(
               {
@@ -3113,21 +3652,33 @@ export class MuhoDaemon {
           }
           if (execRes.truncated) {
             return c.json(
-              { error: { kind: 'payload_too_large', message: 'Remote image exceeds transfer limit' } },
+              {
+                error: {
+                  kind: 'payload_too_large',
+                  message: 'Remote image exceeds transfer limit',
+                },
+              },
               413,
             );
           }
           const bytes = Buffer.from(execRes.stdout ?? '', 'base64');
           if (bytes.length > MAX_FS_IMAGE_BYTES) {
             return c.json(
-              { error: { kind: 'payload_too_large', message: 'Remote image exceeds 16 MiB limit' } },
+              {
+                error: { kind: 'payload_too_large', message: 'Remote image exceeds 16 MiB limit' },
+              },
               413,
             );
           }
           const mime = detectImageMime(bytes);
           if (!mime) {
             return c.json(
-              { error: { kind: 'unsupported_media_type', message: 'Remote file is not a supported image format' } },
+              {
+                error: {
+                  kind: 'unsupported_media_type',
+                  message: 'Remote file is not a supported image format',
+                },
+              },
               415,
             );
           }
@@ -3149,9 +3700,11 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/missions`, async (c) => {
         const rows = this.store.listMissions();
-        const liveTerms = await this.hc.terminalList({ all: true }).catch(() => []);
+        const liveTerms = await this.hc.terminalList({ all: true }).catch(() => null);
         const snapshots = rows
-          .map((r) => this.buildMissionSnapshot(r.id, liveTerms))
+          .map((r) =>
+            this.buildMissionSnapshot(r.id, liveTerms ?? [], { liveQueried: liveTerms !== null }),
+          )
           .filter(Boolean);
         return c.json({ missions: snapshots });
       });
@@ -3208,8 +3761,10 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const liveTerms = await this.hc
           .terminalList({ all: true, labels: { 'muho.mission': id } })
-          .catch(() => []);
-        const snap = this.buildMissionSnapshot(id, liveTerms);
+          .catch(() => null);
+        const snap = this.buildMissionSnapshot(id, liveTerms ?? [], {
+          liveQueried: liveTerms !== null,
+        });
         if (!snap) {
           return c.json(
             { error: { kind: 'not_found', message: `Mission "${id}" not found` } },
@@ -4515,10 +5070,15 @@ export class MuhoDaemon {
             404,
           );
         }
-        const body = (await c.req.json().catch(() => ({}))) as { missionId?: string };
+        const body = (await c.req.json().catch(() => ({}))) as {
+          missionId?: string;
+          fresh?: boolean;
+        };
         try {
           const launched = await this.launchOperatorTerminal(existing, {
             initialMissionId: body.missionId?.trim() || undefined,
+            forceFresh: Boolean(body.fresh),
+            resetCircuit: true,
           });
           return c.json({ operator: launched ?? existing });
         } catch (err) {
@@ -4534,12 +5094,40 @@ export class MuhoDaemon {
         }
       });
 
-      app.post(`${prefix}/operators/:id/send`, async (c) => {
+      app.post(`${prefix}/operators/:id/ensure-alive`, async (c) => {
         const id = c.req.param('id');
         const existing = this.store.getOperatorSession(id);
-        if (!existing?.hcAddress) {
+        if (!existing) {
           return c.json(
-            { error: { kind: 'not_found', message: `Operator "${id}" has no live terminal` } },
+            { error: { kind: 'not_found', message: `Operator "${id}" not found` } },
+            404,
+          );
+        }
+        const body = (await c.req.json().catch(() => ({}))) as { missionId?: string };
+        try {
+          const res = await this.ensureOperatorAlive(id, {
+            missionId: body.missionId?.trim() || undefined,
+          });
+          return c.json(res);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/operators/:id/send`, async (c) => {
+        const id = c.req.param('id');
+        let existing = this.store.getOperatorSession(id);
+        if (!existing) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" not found` } },
             404,
           );
         }
@@ -4547,6 +5135,27 @@ export class MuhoDaemon {
         const text = body.text ?? '';
         if (!text.trim()) {
           return c.json({ error: { kind: 'invalid_params', message: 'text is required' } }, 400);
+        }
+        if (existing.client !== 'terminal') {
+          const ensured = await this.ensureOperatorAlive(id);
+          if (!ensured.ok || !ensured.operator?.hcAddress) {
+            return c.json(
+              {
+                error: {
+                  kind: 'unavailable',
+                  message: ensured.error ?? `Operator "${id}" is not running`,
+                },
+              },
+              503,
+            );
+          }
+          existing = ensured.operator;
+        }
+        if (!existing.hcAddress) {
+          return c.json(
+            { error: { kind: 'not_found', message: `Operator "${id}" has no live terminal` } },
+            404,
+          );
         }
         await this.hc.terminalSend({
           terminal: existing.hcAddress,
@@ -4979,6 +5588,11 @@ export class MuhoDaemon {
             );
           }
         }
+        const recentLaunchForMission = new Map<string, number>();
+        for (const node of missionFile.nodes) {
+          const ts = this.recentNodeLaunchAt.get(`${id}:${node.id}`);
+          if (ts !== undefined) recentLaunchForMission.set(node.id, ts);
+        }
         const result = await reconcileMission({
           missionId: id,
           desiredNodes: missionFile.nodes,
@@ -4988,8 +5602,18 @@ export class MuhoDaemon {
           effectiveWorkspaces,
           herdrSpaceByName,
           herdrSync: dryRun ? undefined : this.activeHerdrSync,
+          recentLaunchAtByNode: recentLaunchForMission,
+          onBeforeKillTerminal: (addr) => this.markAddressIntentionallyKilled(addr),
           resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
         });
+        if (!dryRun) {
+          for (const act of result.applied) {
+            if (act.action === 'spawn' || act.action === 'resume') {
+              this.recentNodeLaunchAt.set(`${id}:${act.nodeId}`, Date.now());
+              this.recoveryCircuitState.delete(`node:${id}:${act.nodeId}`);
+            }
+          }
+        }
 
         if (!dryRun) {
           const prevReconcileByNode = new Map(
@@ -5933,6 +6557,24 @@ export class MuhoDaemon {
         });
         this.broadcastMissionEvent(id, { type: 'node.removed', nodeId: nid });
         return c.json({ ok: true, removed: nid });
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/ensure-alive`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        try {
+          const res = await this.ensureAgentNodeAlive(id, nid, { trigger: 'ui_enter' });
+          return c.json(res);
+        } catch (err) {
+          return c.json(
+            { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
+            500,
+          );
+        }
       });
 
       app.post(`${prefix}/missions/:id/nodes/:nid/resume`, async (c) => {
@@ -8180,15 +8822,15 @@ export class MuhoDaemon {
     statusMsg: string | null;
   }): void {
     const missionName = this.store.getMissionRow(input.missionId)?.name ?? input.missionId;
-    const nodeLabel = this.store.getNodeRow(input.missionId, input.nodeId)?.name?.trim() || input.nodeId;
+    const nodeLabel =
+      this.store.getNodeRow(input.missionId, input.nodeId)?.name?.trim() || input.nodeId;
     const subtitle = `${missionName} / ${nodeLabel}`;
 
     // 1. Task / turn completion: working -> done|idle, or live -> finished
     const finishedTurn =
       input.previousStatus === 'working' &&
       (input.nextStatus === 'done' || input.nextStatus === 'idle');
-    const processFinished =
-      input.previousState === 'live' && input.nextState === 'finished';
+    const processFinished = input.previousState === 'live' && input.nextState === 'finished';
 
     if (finishedTurn || processFinished) {
       const body =
@@ -8299,7 +8941,16 @@ export class MuhoDaemon {
       this.terminalAddrToOperator.set(term.address, operatorId);
       const prevOp = this.store.getOperatorSession(operatorId);
       if (prevOp) {
-        const nextStatus = term.state === 'live' ? (term.status?.state ?? 'idle') : 'stopped';
+        const opShellFallback =
+          prevOp.client !== 'terminal' &&
+          isAgentTerminalFallenBackToShell(term, {
+            recentLaunchAtMs: this.recentOperatorLaunchAt.get(operatorId),
+          });
+        const nextStatus =
+          term.state === 'live' && !opShellFallback ? (term.status?.state ?? 'idle') : 'stopped';
+        if (term.state === 'live' && !opShellFallback && term.status !== null) {
+          this.recoveryCircuitState.delete(`op:${operatorId}`);
+        }
         if (prevOp.hcAddress !== term.address || prevOp.hcStatus !== nextStatus) {
           this.store.updateOperatorSession(operatorId, {
             hcAddress: term.address,
@@ -8322,8 +8973,16 @@ export class MuhoDaemon {
       return;
     }
     this.terminalAddrToNode.set(term.address, { missionId, nodeId });
-    const nextHcStatus = term.status?.state ?? null;
-    const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';
+    const shellFallback =
+      prevNode.client !== null &&
+      isAgentTerminalFallenBackToShell(term, {
+        recentLaunchAtMs: this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
+      });
+    const nextHcStatus = shellFallback ? null : (term.status?.state ?? null);
+    const nextReconcile = term.state === 'live' && !shellFallback ? 'synced' : 'stopped';
+    if (term.state === 'live' && !shellFallback && term.status !== null) {
+      this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
+    }
     if (
       prevNode.hcStatus === nextHcStatus &&
       prevNode.lastTurn === term.turn &&
@@ -8341,9 +9000,15 @@ export class MuhoDaemon {
       type: 'node.status',
       nodeId,
       hcStatus: nextHcStatus,
-      hcStatusDetail: term.status,
+      hcStatusDetail: shellFallback ? null : term.status,
       turn: term.turn,
-      state: term.state,
+      state: shellFallback ? 'finished' : term.state,
+      agentLost: shellFallback || (prevNode.client !== null && term.state !== 'live'),
+      agentLostReason: shellFallback
+        ? 'shell_fallback'
+        : prevNode.client !== null && term.state !== 'live'
+          ? 'terminal_finished'
+          : null,
     });
     this.maybeNotifyNodeTransition({
       missionId,
@@ -8351,8 +9016,8 @@ export class MuhoDaemon {
       previousStatus: prevNode.hcStatus,
       nextStatus: nextHcStatus,
       previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
-      nextState: term.state === 'live' ? 'live' : 'finished',
-      statusMsg: term.status?.msg ?? null,
+      nextState: term.state === 'live' && !shellFallback ? 'live' : 'finished',
+      statusMsg: shellFallback ? null : (term.status?.msg ?? null),
     });
   }
 
@@ -8406,16 +9071,21 @@ export class MuhoDaemon {
       return;
     }
 
-    // Fast path for `status` events: use payload directly without extra hc.terminalGet RPC round-trip
-    if (ev.type === 'status' && ev.data && 'status' in ev.data) {
+    // Fast path for non-null `status` events: use payload directly without extra hc.terminalGet RPC round-trip.
+    // When status clears to `null`, fall through to `terminalGet` so shell-fallback exits are detected immediately.
+    if (ev.type === 'status' && ev.data && 'status' in ev.data && ev.data.status !== null) {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
         const prevOp = this.store.getOperatorSession(cachedOperatorId);
         const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
         const nextOpStatus = statusObj?.state ?? 'idle';
+        this.recoveryCircuitState.delete(`op:${cachedOperatorId}`);
         this.store.updateOperatorSession(cachedOperatorId, {
           hcStatus: nextOpStatus,
         });
+        if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId) {
+          void this.captureOperatorSessionId(prevOp).catch(() => {});
+        }
         this.maybeNotifyOperatorTransition(
           cachedOperatorId,
           prevOp?.title ?? cachedOperatorId,
@@ -8436,6 +9106,7 @@ export class MuhoDaemon {
         if (prevNode) {
           const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
           const nextHcStatus = statusObj?.state ?? null;
+          this.recoveryCircuitState.delete(`node:${cached.missionId}:${cached.nodeId}`);
           this.store.patchNodeRuntime(cached.missionId, cached.nodeId, {
             hcStatus: nextHcStatus,
             reconcileState: 'synced',
@@ -8511,11 +9182,24 @@ export class MuhoDaemon {
     if (operatorId) {
       this.terminalAddrToOperator.set(term.address, operatorId);
       const prevOp = this.store.getOperatorSession(operatorId);
-      const nextStatus = term.state === 'live' ? (term.status?.state ?? 'idle') : 'stopped';
+      const opShellFallback =
+        prevOp != null &&
+        prevOp.client !== 'terminal' &&
+        isAgentTerminalFallenBackToShell(term, {
+          recentLaunchAtMs: this.recentOperatorLaunchAt.get(operatorId),
+        });
+      const nextStatus =
+        term.state === 'live' && !opShellFallback ? (term.status?.state ?? 'idle') : 'stopped';
+      if (term.state === 'live' && !opShellFallback && term.status !== null) {
+        this.recoveryCircuitState.delete(`op:${operatorId}`);
+      }
       this.store.updateOperatorSession(operatorId, {
         hcAddress: term.address,
         hcStatus: nextStatus,
       });
+      if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId && !opShellFallback) {
+        void this.captureOperatorSessionId(prevOp).catch(() => {});
+      }
       this.maybeNotifyOperatorTransition(
         operatorId,
         prevOp?.title ?? operatorId,
@@ -8539,8 +9223,16 @@ export class MuhoDaemon {
     }
     this.terminalAddrToNode.set(term.address, { missionId, nodeId });
     const prevTurn = prevNode.lastTurn;
-    const nextHcStatus = term.status?.state ?? null;
-    const nextReconcile = term.state === 'live' ? 'synced' : 'stopped';
+    const shellFallback =
+      prevNode.client !== null &&
+      isAgentTerminalFallenBackToShell(term, {
+        recentLaunchAtMs: this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
+      });
+    const nextHcStatus = shellFallback ? null : (term.status?.state ?? null);
+    const nextReconcile = term.state === 'live' && !shellFallback ? 'synced' : 'stopped';
+    if (term.state === 'live' && !shellFallback && term.status !== null) {
+      this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
+    }
 
     this.store.patchNodeRuntime(missionId, nodeId, {
       hcStatus: nextHcStatus,
@@ -8552,9 +9244,15 @@ export class MuhoDaemon {
       type: 'node.status',
       nodeId,
       hcStatus: nextHcStatus,
-      hcStatusDetail: term.status,
+      hcStatusDetail: shellFallback ? null : term.status,
       turn: term.turn,
-      state: term.state,
+      state: shellFallback ? 'finished' : term.state,
+      agentLost: shellFallback || (prevNode.client !== null && term.state !== 'live'),
+      agentLostReason: shellFallback
+        ? 'shell_fallback'
+        : prevNode.client !== null && term.state !== 'live'
+          ? 'terminal_finished'
+          : null,
     });
     this.maybeNotifyNodeTransition({
       missionId,
@@ -8562,12 +9260,16 @@ export class MuhoDaemon {
       previousStatus: prevNode.hcStatus,
       nextStatus: nextHcStatus,
       previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
-      nextState: term.state === 'live' ? 'live' : 'finished',
-      statusMsg: term.status?.msg ?? null,
+      nextState: term.state === 'live' && !shellFallback ? 'live' : 'finished',
+      statusMsg: shellFallback ? null : (term.status?.msg ?? null),
     });
 
     // Trigger state-aware delivery flush when target enters idle or done
-    if (term.state === 'live' && (nextHcStatus === 'idle' || nextHcStatus === 'done')) {
+    if (
+      term.state === 'live' &&
+      !shellFallback &&
+      (nextHcStatus === 'idle' || nextHcStatus === 'done')
+    ) {
       void this.delivery.flushTarget(missionId, nodeId);
       this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`, {
         actorNode: nodeId,
@@ -8873,12 +9575,15 @@ export class MuhoDaemon {
       if (typeof initialCheckTimer.unref === 'function') initialCheckTimer.unref();
       this.wakeFollowupTimers.add(initialCheckTimer);
 
-      this.updateCheckTimer = setInterval(() => {
-        if (this.updater.getStatus().config.autoCheck) {
-          void this.updater.checkForUpdates({ force: false }).catch(() => {});
-          void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
-        }
-      }, 6 * 60 * 60 * 1000);
+      this.updateCheckTimer = setInterval(
+        () => {
+          if (this.updater.getStatus().config.autoCheck) {
+            void this.updater.checkForUpdates({ force: false }).catch(() => {});
+            void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
+          }
+        },
+        6 * 60 * 60 * 1000,
+      );
       if (typeof this.updateCheckTimer.unref === 'function') {
         this.updateCheckTimer.unref();
       }

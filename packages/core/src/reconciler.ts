@@ -16,7 +16,120 @@ export interface ReconcileEntry {
     | 'cold_restart'
     | 'prompt_login'
     | 'adopt_or_kill';
+  reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
   detail: string;
+}
+
+export const INTERACTIVE_SHELL_NAMES = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'dash',
+  'ksh',
+  'csh',
+  'tcsh',
+  'ash',
+]);
+
+export const DEFAULT_AGENT_LAUNCH_GRACE_MS = 8_000;
+
+function extractExecutableBase(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  const base = trimmed.split('/').pop() ?? trimmed;
+  return base.replace(/^-+/, '').toLowerCase();
+}
+
+/**
+ * Returns true if `argv` represents a plain interactive/login shell prompt
+ * (e.g. `['/bin/zsh', '-l']` or `['-zsh']`), NOT a non-interactive `-c`/`-lc` wrapper
+ * such as `wrapArgvWithShellProfile`.
+ */
+export function isPlainInteractiveShellArgv(argv: string[] | undefined | null): boolean {
+  if (!argv || argv.length === 0) return false;
+  const first = extractExecutableBase(argv[0]);
+  if (!INTERACTIVE_SHELL_NAMES.has(first)) return false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const tok = argv[i]?.trim() ?? '';
+    if (!tok) continue;
+    if (/^-[a-z]*c$/i.test(tok) || tok === '--command') {
+      return false;
+    }
+    if (!tok.startsWith('-')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Detects when an `hc` terminal hosting an Agent (Mission Agent Node or Agent Operator)
+ * is still `state === 'live'` (e.g. because `hc --keep` recovered a lost terminal after
+ * reboot without an OSC 7577 resume command, or the agent exited back to a parent shell),
+ * leaving only a bare interactive shell prompt.
+ *
+ * Must NEVER be called for Pure Terminal Nodes (`agent === null` / `client === 'terminal'`).
+ */
+export function isAgentTerminalFallenBackToShell(
+  term: HcTerminal | null | undefined,
+  options?: {
+    nowMs?: number;
+    launchGraceMs?: number;
+    recentLaunchAtMs?: number | null;
+  },
+): boolean {
+  if (term?.state !== 'live') return false;
+  // Any OSC 7501 status object indicates a live TUI is reporting state.
+  if (term.status !== null) return false;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const graceMs = options?.launchGraceMs ?? DEFAULT_AGENT_LAUNCH_GRACE_MS;
+
+  if (typeof options?.recentLaunchAtMs === 'number' && nowMs - options.recentLaunchAtMs < graceMs) {
+    return false;
+  }
+
+  const plainTermArgv = isPlainInteractiveShellArgv(term.argv);
+  if (!plainTermArgv && typeof term.created_ms === 'number' && nowMs - term.created_ms < graceMs) {
+    return false;
+  }
+
+  const fg = term.foreground;
+  if (fg && (fg.name || (fg.argv && fg.argv.length > 0))) {
+    if (fg.argv && fg.argv.length > 0) {
+      return isPlainInteractiveShellArgv(fg.argv);
+    }
+    const fgBase = extractExecutableBase(fg.name);
+    if (!INTERACTIVE_SHELL_NAMES.has(fgBase)) return false;
+    if (term.argv && term.argv.length > 0 && !plainTermArgv) {
+      return false;
+    }
+    return true;
+  }
+
+  // Fallback when `foreground` is unavailable: only classify as shell fallback when
+  // `hc --keep` reset `term.argv` to a plain interactive shell.
+  return plainTermArgv;
+}
+
+/**
+ * Returns true if a live terminal currently has a shell process (interactive OR
+ * startup wrapper like `zsh -lc`) in the foreground with no OSC 7501 TUI status.
+ * Used by DeliveryEngine to ensure `<muho_msg>` is never injected into a shell prompt
+ * or during `.zshrc` startup before `exec <agent>` completes.
+ */
+export function isTerminalForegroundShell(term: HcTerminal | null | undefined): boolean {
+  if (term?.state !== 'live' || term.status !== null) return false;
+  const fg = term.foreground;
+  if (fg && (fg.name || (fg.argv && fg.argv.length > 0))) {
+    const first = extractExecutableBase(fg.argv?.[0] ?? fg.name);
+    if (INTERACTIVE_SHELL_NAMES.has(first)) {
+      return true;
+    }
+    return false;
+  }
+  return isPlainInteractiveShellArgv(term.argv);
 }
 
 export interface ReconcileLaunchSpec {
@@ -50,6 +163,10 @@ export interface ReconcileMissionOptions {
   herdrSpaceByName?: Record<string, string>;
   /** Optional Herdr App `herdr-app` document sync service to register Spaces/Tabs natively in Herdr App. */
   herdrSync?: HerdrSpaceSyncService;
+  /** Optional map of nodeId -> recent launch timestamp (ms) to suppress shell-fallback false positives during startup. */
+  recentLaunchAtByNode?: ReadonlyMap<string, number>;
+  /** Optional hook invoked right before Reconciler kills a stale bare-shell terminal during replacement. */
+  onBeforeKillTerminal?: (address: string) => void;
   /** Custom launch spec resolver; falls back to HarnessAdapter / plain shell when omitted. */
   resolveLaunch?: (ctx: {
     missionId: string;
@@ -187,6 +304,10 @@ export function computeReconcilePlan(
   desiredNodes: NodeConfig[],
   observedTerminals: HcTerminal[],
   machines: HcMachine[],
+  options?: {
+    recentLaunchAtByNode?: ReadonlyMap<string, number>;
+    nowMs?: number;
+  },
 ): ReconcileEntry[] {
   const machineMap = new Map(machines.map((m) => [m.name, m]));
   const terminalByAddr = new Map(observedTerminals.map((t) => [t.address, t]));
@@ -259,8 +380,11 @@ export function computeReconcilePlan(
           nodeId: node.id,
           state: 'stopped',
           hcAddress: node.hc.address,
-          action: 'none',
-          detail: `Adopted terminal ${node.hc.address ?? '(unknown)'} is no longer present in hc-core; detach from mission or recreate as a managed node`,
+          action: node.agent ? 'resume' : 'none',
+          reason: 'terminal_missing',
+          detail: node.agent
+            ? `Adopted agent terminal ${node.hc.address ?? '(unknown)'} is no longer present in hc-core; will respawn and --resume ${node.agent.session_id ?? 'latest'}`
+            : `Adopted terminal ${node.hc.address ?? '(unknown)'} is no longer present in hc-core; detach from mission or recreate as a managed node`,
         });
         continue;
       }
@@ -269,6 +393,7 @@ export function computeReconcilePlan(
         state: 'missing',
         hcAddress: null,
         action: 'spawn',
+        reason: 'terminal_missing',
         detail: `No terminal found on ${node.hc.machine}; will spawn in ${node.hc.space}/${node.hc.tag}`,
       });
       continue;
@@ -280,8 +405,11 @@ export function computeReconcilePlan(
           nodeId: node.id,
           state: 'stopped',
           hcAddress: matched.address,
-          action: 'none',
-          detail: `Adopted terminal ${matched.address} exited; detach from mission or recreate as a managed node`,
+          action: node.agent ? 'resume' : 'none',
+          reason: 'terminal_finished',
+          detail: node.agent
+            ? `Adopted agent terminal ${matched.address} exited; will respawn and --resume ${node.agent.session_id ?? 'latest'}`
+            : `Adopted terminal ${matched.address} exited; detach from mission or recreate as a managed node`,
         });
         continue;
       }
@@ -290,6 +418,7 @@ export function computeReconcilePlan(
         state: 'stopped',
         hcAddress: matched.address,
         action: node.agent ? 'resume' : 'spawn',
+        reason: 'terminal_finished',
         detail: node.agent
           ? `Terminal ${matched.address} exited; will respawn and --resume ${node.agent.session_id ?? 'latest'}`
           : `Pure terminal ${matched.address} exited; will respawn`,
@@ -298,6 +427,25 @@ export function computeReconcilePlan(
     }
 
     claimedLiveAddresses.add(matched.address);
+
+    // Agent Node whose hc terminal stayed `live` via `--keep` but fell back to a bare interactive shell
+    if (
+      node.agent !== null &&
+      isAgentTerminalFallenBackToShell(matched, {
+        nowMs: options?.nowMs,
+        recentLaunchAtMs: options?.recentLaunchAtByNode?.get(node.id),
+      })
+    ) {
+      results.push({
+        nodeId: node.id,
+        state: 'stopped',
+        hcAddress: matched.address,
+        action: 'resume',
+        reason: 'shell_fallback',
+        detail: `Agent process in ${matched.address} exited back to bare shell (likely after restart); will respawn and --resume ${node.agent.session_id ?? 'latest'}`,
+      });
+      continue;
+    }
 
     // Cold drift check: machine mismatch (e.g. local vs remote prefix)
     const observedMachine = matched.address.includes('/')
@@ -444,7 +592,9 @@ export async function reconcileMission(
     sortedNodes,
     offlineMachinesBefore,
   );
-  const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore);
+  const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore, {
+    recentLaunchAtByNode: options.recentLaunchAtByNode,
+  });
 
   // Resolve effective workspaces using live parent cwds when not explicitly provided
   const liveCwdByNodeId = new Map<string, string>();
@@ -484,6 +634,7 @@ export async function reconcileMission(
   }
 
   const applied: ReconcileAppliedAction[] = [];
+  const spawnedAtByNode = new Map<string, number>(options.recentLaunchAtByNode ?? []);
 
   for (const node of sortedNodes) {
     const entry = planByNodeId.get(node.id);
@@ -514,6 +665,13 @@ export async function reconcileMission(
       (entry.state === 'stopped' && respawnStopped && entry.action !== 'none');
     if (!shouldSpawn) continue;
 
+    // Clean up stale live bare-shell terminal before spawning replacement so no duplicate orphan lingers
+    if (entry.reason === 'shell_fallback' && entry.hcAddress) {
+      options.onBeforeKillTerminal?.(entry.hcAddress);
+      await stripMuhoLabels(hc, entry.hcAddress).catch(() => {});
+      await hc.terminalKill(entry.hcAddress).catch(() => {});
+    }
+
     const action: 'spawn' | 'resume' = entry.state === 'stopped' && node.agent ? 'resume' : 'spawn';
     const launch = await resolveLaunch({
       missionId,
@@ -542,6 +700,7 @@ export async function reconcileMission(
     });
 
     addressByNodeId.set(node.id, spawned.address);
+    spawnedAtByNode.set(node.id, Date.now());
 
     if (options.herdrSync && node.ownership !== 'adopted') {
       const tabName =
@@ -593,6 +752,7 @@ export async function reconcileMission(
     topologicalSortNodes(updatedNodes),
     observedAfter,
     machinesAfter,
+    { recentLaunchAtByNode: spawnedAtByNode },
   );
 
   return {

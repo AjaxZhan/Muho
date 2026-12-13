@@ -114,6 +114,9 @@ export interface MuhoNode {
   } | null;
   /** Detected active application running inside the node (e.g. `agy`, `codex`, `bun`, `python`); null means plain Terminal. */
   runningApp?: string | null;
+  /** True when an Agent Node's CLI process exited or fell back to a bare shell (e.g. after reboot). */
+  agentLost?: boolean;
+  agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
   nodeRole?: 'normal' | 'dispatcher' | 'review';
   lifecycle?: 'normal' | 'ephemeral';
   ownership?: 'managed' | 'adopted';
@@ -348,6 +351,8 @@ export interface OperatorSession {
   hcTag: string;
   hcAddress: string | null;
   hcStatus: 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'stopped';
+  agentLost?: boolean;
+  agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
   sessionId: string | null;
   createdAt: number;
   updatedAt: number;

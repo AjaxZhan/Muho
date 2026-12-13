@@ -521,6 +521,8 @@ export const App: React.FC = () => {
             hcStatus?: string | null;
             hcStatusDetail?: { state?: string; kind?: string | null; msg?: string } | null;
             state?: string;
+            agentLost?: boolean;
+            agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
           };
           if (parsed.type === 'connected') return;
           if (parsed.type === 'node.status' && parsed.nodeId) {
@@ -548,6 +550,14 @@ export const App: React.FC = () => {
                           ...n,
                           status: nextStatus,
                           reconcileState: nextReconcile,
+                          ...(typeof parsed.agentLost === 'boolean'
+                            ? {
+                                agentLost: parsed.agentLost,
+                                agentLostReason: parsed.agentLostReason ?? null,
+                              }
+                            : nextReconcile === 'synced'
+                              ? { agentLost: false, agentLostReason: null }
+                              : {}),
                           ...(nextReason ? { statusReason: nextReason } : {}),
                         }
                       : n
@@ -2117,6 +2127,36 @@ export const App: React.FC = () => {
     })();
   };
 
+  const handleEnsureNodeAlive = useCallback(
+    async (nodeId: string) => {
+      const missionId = activeMission.id;
+      if (!daemonConnected) {
+        return { ok: true, status: 'alive' };
+      }
+      const res = await daemonApi.ensureNodeAlive(missionId, nodeId);
+      if (res.status === 'recovered') {
+        await refreshActiveMissionFromDaemon(missionId);
+        const resumed = res.action === 'resume' && Boolean(res.session_id);
+        pushToast({
+          tone: 'success',
+          title: resumed ? `已自动恢复节点 ${nodeId} 会话` : `已自动拉起节点 ${nodeId}`,
+          description: resumed
+            ? `会话: ${res.session_id} · 新 hc 地址: ${res.address ?? ''}`
+            : `新 hc 地址: ${res.address ?? ''}`,
+        });
+      } else if (res.status === 'circuit_open' || res.status === 'failed') {
+        await refreshActiveMissionFromDaemon(missionId);
+        pushToast({
+          tone: 'warning',
+          title: `节点 ${nodeId} 自动恢复未成功`,
+          description: res.error ?? '请手动重试或全新启动会话',
+        });
+      }
+      return res;
+    },
+    [activeMission.id, daemonConnected, pushToast, refreshActiveMissionFromDaemon],
+  );
+
   // Close window or --resume (per-node reconcileState!)
   const handleToggleWindowClose = (nodeId: string) => {
     const missionId = activeMission.id;
@@ -3363,14 +3403,19 @@ export const App: React.FC = () => {
   );
 
   const handleRestartOperator = useCallback(
-    async (id: string) => {
+    async (id: string, options?: { fresh?: boolean }) => {
       if (!daemonConnected) return;
       try {
-        const res = await daemonApi.restartOperator(id, { missionId: activeMission?.id });
+        const res = await daemonApi.restartOperator(id, {
+          missionId: activeMission?.id,
+          fresh: Boolean(options?.fresh),
+        });
         setOperators((prev) => prev.map((o) => (o.id === id ? res.operator : o)));
         pushToast({
           tone: 'success',
-          title: `已重启总控会话 ${res.operator.title}`,
+          title: options?.fresh
+            ? `已全新重启总控会话 ${res.operator.title}`
+            : `已重启总控会话 ${res.operator.title}`,
         });
       } catch (err) {
         pushToast({
@@ -3379,6 +3424,33 @@ export const App: React.FC = () => {
           description: err instanceof Error ? err.message : String(err),
         });
       }
+    },
+    [daemonConnected, activeMission?.id, pushToast],
+  );
+
+  const handleEnsureOperatorAlive = useCallback(
+    async (id: string) => {
+      if (!daemonConnected) return { ok: true, status: 'alive' };
+      const res = await daemonApi.ensureOperatorAlive(id, { missionId: activeMission?.id });
+      if (res.operator) {
+        setOperators((prev) => prev.map((o) => (o.id === id ? res.operator! : o)));
+      }
+      if (res.status === 'recovered' && res.operator) {
+        pushToast({
+          tone: 'success',
+          title:
+            res.action === 'resume' && res.operator.sessionId
+              ? `已自动恢复总控会话 ${res.operator.title}`
+              : `已自动拉起总控会话 ${res.operator.title}`,
+        });
+      } else if (res.status === 'circuit_open' || res.status === 'failed') {
+        pushToast({
+          tone: 'warning',
+          title: '总控会话自动恢复未成功',
+          description: res.error ?? '请手动重试或全新启动',
+        });
+      }
+      return res;
     },
     [daemonConnected, activeMission?.id, pushToast],
   );
@@ -3862,6 +3934,7 @@ export const App: React.FC = () => {
                   onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
                   onRestartNode={handleRestartNode}
+                  onEnsureNodeAlive={handleEnsureNodeAlive}
                   restartingNodeIds={restartingNodeIds}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
@@ -3950,6 +4023,7 @@ export const App: React.FC = () => {
               onCreateOperator={handleCreateOperator}
               onUpdateOperator={handleUpdateOperator}
               onRestartOperator={handleRestartOperator}
+              onEnsureOperatorAlive={handleEnsureOperatorAlive}
               onDeleteOperator={handleDeleteOperator}
               onOpenOperatorSettings={() => openSettings('operator')}
               onExpandToFull={handleOpenOperatorFull}

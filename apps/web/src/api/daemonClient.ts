@@ -323,6 +323,8 @@ interface RawDaemonSnapshot {
       config?: { model?: string; effort?: string };
     } | null;
     running_app?: string | null;
+    agent_lost?: boolean;
+    agent_lost_reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
     session_id: string | null;
     reconcile_state: ReconcileState;
     hc_status: string | null;
@@ -621,6 +623,19 @@ function formatAuditSummary(
       return `删除看板卡片 ${cardId}${title ? `「${title}」` : ''}`.trim();
     case 'kanban.schema_updated':
       return '更新了看板字段结构';
+    case 'node.auto_recovered': {
+      const reasonText =
+        payload.reason === 'shell_fallback'
+          ? '终端回退至裸 Shell'
+          : payload.reason === 'terminal_finished'
+            ? '终端已退出'
+            : '终端丢失';
+      const actionText =
+        payload.action === 'resume' && payload.sessionId
+          ? `已恢复会话 ${String(payload.sessionId)}`
+          : '已重新拉起 Agent';
+      return `检测到${reasonText}，${actionText}`;
+    }
     case 'inbox.created':
       return title ? `待拍板：${title}` : '新增待确认事项';
     case 'inbox.resolved':
@@ -736,6 +751,8 @@ export function mapDaemonSnapshotToMission(
           }
         : null,
       runningApp: n.running_app ?? null,
+      agentLost: Boolean(n.agent_lost),
+      agentLostReason: n.agent_lost_reason ?? null,
       nodeRole: n.node_role ?? 'normal',
       lifecycle: n.lifecycle ?? 'normal',
       ownership: n.ownership ?? 'managed',
@@ -1308,6 +1325,30 @@ export const daemonApi = {
     );
   },
 
+  ensureNodeAlive(
+    missionId: string,
+    nodeId: string,
+  ): Promise<{
+    ok: boolean;
+    status:
+      | 'alive'
+      | 'recovered'
+      | 'not_agent'
+      | 'machine_offline'
+      | 'circuit_open'
+      | 'failed';
+    address: string | null;
+    session_id?: string | null;
+    action?: 'spawn' | 'resume';
+    reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+    error?: string;
+  }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/ensure-alive`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
   sendMessage(
     missionId: string,
     nodeId: string,
@@ -1802,9 +1843,26 @@ export const daemonApi = {
 
   restartOperator(
     id: string,
-    options?: { missionId?: string },
+    options?: { missionId?: string; fresh?: boolean },
   ): Promise<{ operator: OperatorSession }> {
     return daemonFetch(`/api/ui/operators/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  },
+
+  ensureOperatorAlive(
+    id: string,
+    options?: { missionId?: string },
+  ): Promise<{
+    ok: boolean;
+    status: 'alive' | 'recovered' | 'not_agent' | 'circuit_open' | 'failed';
+    operator: OperatorSession | null;
+    action?: 'spawn' | 'resume';
+    reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
+    error?: string;
+  }> {
+    return daemonFetch(`/api/ui/operators/${encodeURIComponent(id)}/ensure-alive`, {
       method: 'POST',
       body: JSON.stringify(options ?? {}),
     });

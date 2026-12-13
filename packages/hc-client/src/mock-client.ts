@@ -601,6 +601,39 @@ export class MockHcClient implements HcClient {
     return this.terminals.get(address)?.argv;
   }
 
+  /**
+   * Simulates `hc run --keep` recovering a terminal after reboot/restart without an OSC 7577
+   * resume command: terminal stays `live` with original labels/address, but `argv` & `foreground`
+   * fall back to a bare interactive login shell and `status` clears to `null`.
+   */
+  simulateShellFallback(
+    address: string,
+    options?: { shell?: string; emitEvent?: boolean; createdMs?: number },
+  ): HcTerminal {
+    const t = this.terminals.get(address);
+    if (!t) {
+      throw new Error(`Mock terminal "${address}" not found`);
+    }
+    const shell = options?.shell ?? '/bin/zsh';
+    const shellName = shell.split('/').pop() ?? 'zsh';
+    t.state = 'live';
+    t.status = null;
+    t.argv = [shell, '-l'];
+    t.reported = false;
+    t.pid = t.pid ?? 1175;
+    t.created_ms = options?.createdMs ?? Date.now() - 120_000;
+    t.foreground = {
+      argv: [shell, '-l'],
+      cwd: t.cwd,
+      name: shellName,
+      pid: t.pid,
+    };
+    if (options?.emitEvent) {
+      this.emitTerminalEvent('status', t, { status: null });
+    }
+    return t;
+  }
+
   async close(): Promise<void> {
     for (const sub of this.subscriptions) {
       sub.close();

@@ -64,7 +64,10 @@ interface OperatorWorkbenchProps {
   onSelectOperator: (id: string) => void;
   onCreateOperator: (payload: CreateOperatorPayload) => Promise<void>;
   onUpdateOperator: (id: string, patch: UpdateOperatorPayload) => Promise<void>;
-  onRestartOperator: (id: string) => Promise<void>;
+  onRestartOperator: (id: string, options?: { fresh?: boolean }) => Promise<void>;
+  onEnsureOperatorAlive?: (
+    id: string,
+  ) => Promise<{ ok: boolean; status: string; error?: string }>;
   onDeleteOperator: (id: string) => Promise<void>;
   onOpenOperatorSettings?: () => void;
   onExpandToFull?: () => void;
@@ -200,6 +203,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   onCreateOperator,
   onUpdateOperator,
   onRestartOperator,
+  onEnsureOperatorAlive,
   onDeleteOperator,
   onOpenOperatorSettings,
   onExpandToFull,
@@ -212,6 +216,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
 }) => {
   const [configModalOpId, setConfigModalOpId] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
+  const [recoveringOpId, setRecoveringOpId] = useState<string | null>(null);
+  const [recoverIssueByOp, setRecoverIssueByOp] = useState<
+    Record<string, { status: string; error?: string }>
+  >({});
   const [savingConfig, setSavingConfig] = useState(false);
   const [injectedHint, setInjectedHint] = useState(false);
   const [opTabMenu, setOpTabMenu] = useState<{ opId: string; x: number; y: number } | null>(null);
@@ -224,11 +232,79 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   const [editCwd, setEditCwd] = useState('');
 
   const xtermRefs = useRef<Map<string, XtermCanvasHandle | null>>(new Map());
+  const lastCheckedOpKeyRef = useRef<string | null>(null);
+  const ensureOpFnRef = useRef(onEnsureOperatorAlive);
+  ensureOpFnRef.current = onEnsureOperatorAlive;
 
   const activeOperator = useMemo(
     () => operators.find((o) => o.id === activeOperatorId) ?? operators[0] ?? null,
     [operators, activeOperatorId],
   );
+
+  // Auto-check and recover lost non-shell Operator sessions when entering/switching to them
+  useEffect(() => {
+    if (!visible || !liveMode || !activeOperator || activeOperator.client === 'terminal') {
+      if (!visible) {
+        lastCheckedOpKeyRef.current = null;
+      }
+      return;
+    }
+    const ensureFn = ensureOpFnRef.current;
+    if (!ensureFn) return;
+    const checkKey = activeOperator.id;
+    if (lastCheckedOpKeyRef.current === checkKey) return;
+    lastCheckedOpKeyRef.current = checkKey;
+
+    let cancelled = false;
+    const knownLost =
+      activeOperator.hcStatus === 'stopped' ||
+      Boolean(activeOperator.agentLost) ||
+      !activeOperator.hcAddress;
+    if (knownLost) {
+      setRecoveringOpId(activeOperator.id);
+      setRecoverIssueByOp((prev) => {
+        if (!(activeOperator.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[activeOperator.id];
+        return next;
+      });
+    }
+    void ensureFn(activeOperator.id)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'circuit_open' || res.status === 'failed') {
+          setRecoverIssueByOp((prev) => ({
+            ...prev,
+            [activeOperator.id]: { status: res.status, error: res.error },
+          }));
+        } else {
+          setRecoverIssueByOp((prev) => {
+            if (!(activeOperator.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[activeOperator.id];
+            return next;
+          });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRecoverIssueByOp((prev) => ({
+          ...prev,
+          [activeOperator.id]: {
+            status: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+          },
+        }));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRecoveringOpId((cur) => (cur === activeOperator.id ? null : cur));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, liveMode, activeOperator?.id, activeOperator?.client]);
 
   const editingOperator = useMemo(
     () => (configModalOpId ? operators.find((o) => o.id === configModalOpId) ?? null : null),
@@ -295,10 +371,16 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
     }
   };
 
-  const handleRestart = async (id: string) => {
+  const handleRestart = async (id: string, options?: { fresh?: boolean }) => {
     setRestartingId(id);
+    setRecoverIssueByOp((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     try {
-      await onRestartOperator(id);
+      await onRestartOperator(id, options);
     } finally {
       setRestartingId(null);
     }
@@ -454,15 +536,33 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               disabled={restartingId === targetOp.id}
               onClick={() => {
                 setOpTabMenu(null);
-                void handleRestart(targetOp.id);
+                void handleRestart(targetOp.id, { fresh: false });
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw
                 className={`h-3.5 w-3.5 text-emerald-500 ${restartingId === targetOp.id ? 'animate-spin' : ''}`}
               />
-              <span>重启终端并重载环境</span>
+              <span>
+                {targetOp.client !== 'terminal'
+                  ? '重启终端并重载环境（恢复会话）'
+                  : '重启终端并重载环境'}
+              </span>
             </button>
+            {targetOp.client !== 'terminal' && (
+              <button
+                type="button"
+                disabled={restartingId === targetOp.id}
+                onClick={() => {
+                  setOpTabMenu(null);
+                  void handleRestart(targetOp.id, { fresh: true });
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-amber-500" />
+                <span>全新重启（新建会话）</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -626,9 +726,11 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
       {operators.map((op) => {
         const isCurrent = activeOperator?.id === op.id;
         const isTabVisible = visible && isCurrent;
-        const isStopped = op.hcStatus === 'stopped' || !op.hcAddress;
+        const isRecoveringThis = recoveringOpId === op.id || restartingId === op.id;
+        const recoverIssue = recoverIssueByOp[op.id];
+        const isStopped = op.hcStatus === 'stopped' || Boolean(op.agentLost) || !op.hcAddress;
         const liveWsUrl =
-          liveMode && !isStopped
+          liveMode && !isStopped && !isRecoveringThis
             ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/operators/${encodeURIComponent(op.id)}/terminal`
             : undefined;
         const syntheticNode = buildSyntheticNode(op);
@@ -638,25 +740,61 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             key={op.id}
             className={isCurrent ? 'relative flex flex-1 min-h-0 flex-col' : 'hidden'}
           >
-            {isStopped && liveMode ? (
+            {isRecoveringThis && liveMode ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
+                <RotateCcw className="h-5 w-5 animate-spin text-emerald-500" />
+                <div className="text-[13.5px] font-medium text-primary">
+                  正在自动恢复总控会话（{op.title}）…
+                </div>
+                <p className="text-[12px] text-secondary max-w-sm">
+                  {op.agentLostReason === 'shell_fallback'
+                    ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
+                    : op.sessionId
+                      ? `正在按原会话 ${op.sessionId} 恢复进程`
+                      : '正在重新拉起总控进程'}
+                </p>
+              </div>
+            ) : isStopped && liveMode ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
                 <div className="text-[13.5px] font-medium text-primary">
                   该总控终端当前未运行（{op.title}）
                 </div>
-                <p className="text-[12px] text-secondary max-w-xs">
-                  进程已退出或被关闭，点击下方按钮即可按当前配置重新拉起。
+                <p className="text-[12px] text-secondary max-w-sm">
+                  {recoverIssue?.status === 'circuit_open'
+                    ? `自动恢复已暂停（连续退出）：${recoverIssue.error ?? '请手动重试或全新启动'}`
+                    : recoverIssue?.status === 'failed'
+                      ? `自动恢复失败：${recoverIssue.error ?? '请手动重试'}`
+                      : op.agentLostReason === 'shell_fallback'
+                        ? 'Agent 进程已退回裸终端（可能由重启导致），点击下方按钮即可恢复会话。'
+                        : '进程已退出或被关闭，点击下方按钮即可按当前配置重新拉起。'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => void handleRestart(op.id)}
-                  disabled={restartingId === op.id}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-                >
-                  <RotateCcw
-                    className={`h-3.5 w-3.5 ${restartingId === op.id ? 'animate-spin' : ''}`}
-                  />
-                  {restartingId === op.id ? '启动中...' : '重新启动'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleRestart(op.id, { fresh: false })}
+                    disabled={restartingId === op.id}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                  >
+                    <RotateCcw
+                      className={`h-3.5 w-3.5 ${restartingId === op.id ? 'animate-spin' : ''}`}
+                    />
+                    {restartingId === op.id
+                      ? '启动中...'
+                      : op.client !== 'terminal' && op.sessionId
+                        ? '恢复上次会话'
+                        : '重新启动'}
+                  </button>
+                  {op.client !== 'terminal' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRestart(op.id, { fresh: true })}
+                      disabled={restartingId === op.id}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      全新启动
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="flex flex-1 min-h-0 flex-col overflow-hidden">

@@ -8,6 +8,7 @@ import {
 } from '@muho/shared';
 import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
+import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 
@@ -73,6 +74,10 @@ export interface DeliveryEngineOptions {
     messageIds: string[];
     status: string;
   }) => void;
+  /** Optional lookup of recent node launch timestamp (ms) to suppress shell-fallback false positives during boot. */
+  getRecentLaunchAt?: (missionId: string, nodeId: string) => number | undefined;
+  /** Optional hook invoked when an Agent Node is missing, finished, or fallen back to bare shell during delivery. */
+  onEnsureAgentAlive?: (missionId: string, nodeId: string) => Promise<void>;
 }
 
 interface StoredMessagePayload {
@@ -136,6 +141,8 @@ export class DeliveryEngine {
   private readonly maxPingPongTurns: number;
   private readonly spilloverBytes: number;
   private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
+  private readonly getRecentLaunchAt?: DeliveryEngineOptions['getRecentLaunchAt'];
+  private readonly onEnsureAgentAlive?: DeliveryEngineOptions['onEnsureAgentAlive'];
   private beforeDeliverGuard?: (msg: {
     id: string;
     missionId: string;
@@ -157,6 +164,8 @@ export class DeliveryEngine {
     this.maxPingPongTurns = options.maxPingPongTurns ?? 4;
     this.spilloverBytes = options.spilloverBytes ?? 2048;
     this.onDeliveryUpdate = options.onDeliveryUpdate;
+    this.getRecentLaunchAt = options.getRecentLaunchAt;
+    this.onEnsureAgentAlive = options.onEnsureAgentAlive;
   }
 
   /**
@@ -439,6 +448,9 @@ export class DeliveryEngine {
         return { delivered: 0, status: 'empty' };
       }
       if (!nodeRow?.hcAddress) {
+        if (nodeRow && nodeRow.client !== null && nodeRow.reconcileState !== 'machine_offline') {
+          void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        }
         return { delivered: 0, status: 'deferred' };
       }
       if (nodeRow.reconcileState === 'machine_offline') {
@@ -449,10 +461,24 @@ export class DeliveryEngine {
       try {
         liveTerm = await this.hc.terminalGet(nodeRow.hcAddress);
       } catch {
+        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
         return { delivered: 0, status: 'deferred' };
       }
 
       if (liveTerm.state !== 'live') {
+        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      const recentLaunchAtMs = this.getRecentLaunchAt?.(missionId, toNode);
+      if (isAgentTerminalFallenBackToShell(liveTerm, { recentLaunchAtMs })) {
+        // Never inject `<muho_msg>` into a bare shell prompt; trigger auto-recovery and keep queued.
+        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        return { delivered: 0, status: 'deferred' };
+      }
+
+      if (isTerminalForegroundShell(liveTerm)) {
+        // Still booting inside login-shell wrapper (`.zshrc` before `exec <agent>`); wait for agent process.
         return { delivered: 0, status: 'deferred' };
       }
 
