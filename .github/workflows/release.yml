@@ -166,7 +166,7 @@ jobs:
           bun run --cwd apps/desktop prepare:sidecar
 
           if [ "$(uname -s)" = "Darwin" ]; then
-            bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app,dmg
+            bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app
           else
             bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
           fi
@@ -175,12 +175,28 @@ jobs:
           mkdir -p dist-release
           if [ "$(uname -s)" = "Darwin" ]; then
             MACOS_BUNDLE_DIR="${BUNDLE_ROOT}/macos"
-            DMG_DIR="${BUNDLE_ROOT}/dmg"
-            tar -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
-            DMG_FILE="$(find "${DMG_DIR}" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
-            if [ -n "${DMG_FILE}" ]; then
-              cp "${DMG_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.dmg"
+            APP_BUNDLE="${MACOS_BUNDLE_DIR}/Muho.app"
+
+            # Apply a consistent ad-hoc signature to embedded muho-daemon sidecar and outer Muho.app
+            # before packaging .app.tar.gz and .dmg (prevents mismatched-signature "damaged" errors on Apple Silicon).
+            if [ -f "${APP_BUNDLE}/Contents/MacOS/muho-daemon" ]; then
+              codesign --force --sign - "${APP_BUNDLE}/Contents/MacOS/muho-daemon"
             fi
+            codesign --force --deep --sign - "${APP_BUNDLE}"
+            codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+            tar -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
+
+            DMG_STAGE="$(mktemp -d)"
+            cp -R "${APP_BUNDLE}" "${DMG_STAGE}/Muho.app"
+            ln -s /Applications "${DMG_STAGE}/Applications"
+            hdiutil create \
+              -volname "Muho" \
+              -srcfolder "${DMG_STAGE}" \
+              -ov \
+              -format UDZO \
+              "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.dmg"
+            rm -rf "${DMG_STAGE}"
           else
             APPIMAGE_DIR="${BUNDLE_ROOT}/appimage"
             APPIMAGE_FILE="$(find "${APPIMAGE_DIR}" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"

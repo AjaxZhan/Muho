@@ -126,13 +126,19 @@
 
 ### 方式一：桌面客户端（推荐）
 
-前往 [GitHub Releases](https://github.com/AjaxZhan/muho/releases) 下载对应平台安装包：
+**macOS / Linux 一键安装**（自动校验 SHA-256、安装 `Muho.app` 并关联 `muho` CLI，避免 macOS 浏览器隔离弹窗）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
+```
+
+也可以前往 [GitHub Releases](https://github.com/AjaxZhan/muho/releases) 手动下载安装包：
 
 - **macOS (Apple Silicon)**：`muho-desktop-<version>-darwin-arm64.dmg`
 - **macOS (Intel)**：`muho-desktop-<version>-darwin-x64.dmg`
 - **Linux (x64)**：`muho-desktop-<version>-linux-x64.AppImage`
 
-桌面端内置 Daemon Sidecar，支持在 **设置 → 更新** 中一键无感升级，升级过程不中断运行中的 `hc` 终端与 Agent 会话。
+> **macOS `.dmg` 提示**：本项目暂未购买付费 Apple Developer 公证证书。如通过浏览器下载 `.dmg` 打开时提示「已损坏」，在终端执行一次 `xattr -cr /Applications/Muho.app` 即可（推荐直接使用上方一键安装命令）。安装后在 **设置 → 系统与更新** 中一键升级将自动无感完成，且不中断运行中的 `hc-core` 终端与 Agent 会话。
 
 ### 方式二：独立 CLI 与 Daemon 一键安装
 

@@ -126,13 +126,19 @@ Without a control plane, you end up juggling a dozen SSH tabs, tmux panes, and i
 
 ### Option 1: Desktop App (Recommended)
 
-Download the latest release from [GitHub Releases](https://github.com/AjaxZhan/muho/releases):
+**macOS & Linux one-line installer** (verifies SHA-256, installs `Muho.app` + `muho` CLI cleanly with no macOS browser quarantine warning):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
+```
+
+Or download installers directly from [GitHub Releases](https://github.com/AjaxZhan/muho/releases):
 
 - **macOS (Apple Silicon)**: `muho-desktop-<version>-darwin-arm64.dmg`
 - **macOS (Intel)**: `muho-desktop-<version>-darwin-x64.dmg`
 - **Linux (x64)**: `muho-desktop-<version>-linux-x64.AppImage`
 
-The desktop app bundles the daemon sidecar and supports one-click in-app updates (**Settings → Updates**) without interrupting running `hc` terminals or agent sessions.
+> **macOS `.dmg` note**: Muho is an independent open-source project without a paid Apple Developer notarization certificate. If downloading the `.dmg` via a browser shows *"Muho is damaged and can't be opened"*, run `xattr -cr /Applications/Muho.app` once (or use the one-line installer above). Future updates via **Settings → System & Updates** install seamlessly in-app without interrupting running `hc-core` terminals.
 
 ### Option 2: Standalone CLI & Daemon Installer
 
