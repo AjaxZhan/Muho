@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Send,
-  Zap,
-  ShieldCheck,
   PowerOff,
   RotateCcw,
   FileJson,
@@ -128,7 +126,6 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onCaptureGlossaryTerm,
 }) => {
   const [input, setInput] = useState('');
-  const [deliveryMode, setDeliveryMode] = useState<'aware' | 'steer'>('aware');
   const [copiedCoord, setCopiedCoord] = useState(false);
   const [copiedSessionState, setCopiedSessionState] = useState<'idle' | 'probing' | 'copied' | 'missing'>('idle');
   const [discoveredSessionId, setDiscoveredSessionId] = useState<string | null>(null);
@@ -173,7 +170,6 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
   useEffect(() => {
     setInput('');
-    setDeliveryMode('aware');
     setCopiedCoord(false);
     setCopiedSessionState('idle');
     setDiscoveredSessionId(null);
@@ -332,7 +328,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       if (!liveWsUrl && observeOnly) return;
       sendLiveOrDemoTerminalCommand(trimmed);
     } else {
-      onSendMessage(node.id, trimmed, deliveryMode);
+      onSendMessage(node.id, trimmed, 'aware');
     }
   };
 
@@ -898,13 +894,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           </div>
         )}
 
-        {/* Bottom Delivery Bar: omitted for Live Pure Terminal so xterm.js is native & full-bleed like Herdr/Orca */}
-        {!(isTerminal && liveMode) && (
-        <form
-          onSubmit={handleSubmit}
-          className="shrink-0 border-t border-hairline bg-surface px-3 py-2"
-        >
-          {isTerminal ? (
+        {/* Bottom Quick-Command Bar: only rendered for Demo Pure Terminal; Agent Nodes & Live Terminals are full-bleed interactive PTYs */}
+        {isTerminal && !liveMode && (
+          <form
+            onSubmit={handleSubmit}
+            className="shrink-0 border-t border-hairline bg-surface px-3 py-2"
+          >
             <div className="flex flex-wrap items-center gap-2">
               {!liveWsUrl && (
                 <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px] shrink-0">
@@ -943,25 +938,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   !liveWsUrl && observeOnly
                     ? '只读观察中，切换「输入」可在终端直接打字或在此执行命令…'
                     : liveWsUrl && observeOnly
-                    ? `快捷发送命令至 ${nodeDisplayName(node)}（回车将自动接管并执行）…`
-                    : `输入命令至 ${nodeDisplayName(node)}（或直接点击上方终端键入）…`
+                      ? `快捷发送命令至 ${nodeDisplayName(node)}（回车将自动接管并执行）…`
+                      : `输入命令至 ${nodeDisplayName(node)}（或直接点击上方终端键入）…`
                 }
                 className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />
 
               <div className="flex items-center gap-1 shrink-0">
-                {(liveMode
-                  ? [
-                      { label: 'pwd', cmd: 'pwd' },
-                      { label: 'git status', cmd: 'git status -s' },
-                      { label: '^C', cmd: 'Ctrl+C' },
-                    ]
-                  : [
-                      { label: 'nvidia-smi', cmd: 'nvidia-smi' },
-                      { label: 'tail', cmd: 'tail -n 20 logs/train.log' },
-                      { label: '^C', cmd: 'Ctrl+C' },
-                    ]
-                ).map((item) => (
+                {[
+                  { label: 'nvidia-smi', cmd: 'nvidia-smi' },
+                  { label: 'tail', cmd: 'tail -n 20 logs/train.log' },
+                  { label: '^C', cmd: 'Ctrl+C' },
+                ].map((item) => (
                   <button
                     key={item.label}
                     type="button"
@@ -977,7 +965,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 ))}
                 <button
                   type="submit"
-                  disabled={!input.trim() || isDisconnected || isOffline || (!liveWsUrl && observeOnly)}
+                  disabled={
+                    !input.trim() ||
+                    isDisconnected ||
+                    isOffline ||
+                    (!liveWsUrl && observeOnly)
+                  }
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
                   title="执行"
                 >
@@ -985,68 +978,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <div className="inline-flex shrink-0 rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setDeliveryMode('aware')}
-                  title="状态感知投递：忙碌自动排队不打断，空闲直接投递"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                    deliveryMode === 'aware'
-                      ? 'bg-surface text-primary shadow-2xs'
-                      : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                  排队
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDeliveryMode('steer')}
-                  title="紧急 Steer：跳过队列直接经 hc 注入窗口"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
-                    deliveryMode === 'steer'
-                      ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
-                      : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  <Zap className="h-3 w-3 text-amber-500" />
-                  Steer
-                </button>
-              </div>
-
-              <input
-                value={input}
-                disabled={isDisconnected || isOffline}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={
-                  isOffline
-                    ? '机器离线，请先执行 hc machine login 恢复…'
-                    : isDisconnected
-                    ? '窗口已关闭，点击上方「恢复」重建…'
-                    : deliveryMode === 'steer'
-                    ? `紧急 Steer：跳过队列直接注入 ${nodeDisplayName(node)}…`
-                    : node.status === 'working' || node.status === 'blocked'
-                    ? `${nodeDisplayName(node)} 忙碌中：发送后将自动排队，待空闲/完工合并投递…`
-                    : `${nodeDisplayName(node)} 就绪：发送后将立即直达（不打断）…`
-                }
-                className="flex-1 min-w-0 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
-              />
-
-              <button
-                type="submit"
-                disabled={!input.trim() || isDisconnected || isOffline}
-                title={`发送 (${deliveryMode === 'steer' ? '紧急 Steer' : '状态感知投递'})`}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-opacity cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                  deliveryMode === 'steer' ? 'bg-amber-500 text-zinc-950' : 'bg-accent'
-                }`}
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </form>
+          </form>
         )}
       </div>
     </div>

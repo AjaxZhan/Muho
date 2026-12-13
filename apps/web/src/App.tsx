@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
 import {
   ArchivedSessionItem,
@@ -6,6 +6,7 @@ import {
   ConsoleTab,
   DiffComment,
   GitSyncStatusMap,
+  GlobalLiveAttentionItem,
   GlossaryDefaults,
   GlossaryItem,
   InboxItem,
@@ -14,10 +15,12 @@ import {
   Mission,
   MuhoNode,
   NodeStatus,
-  OperatorDefaults,
-  OperatorSession,
   QueuedMessage,
   ReconcileState,
+  SuperAgentConfig,
+  SuperAgentEntry,
+  SuperAgentMention,
+  SuperAgentRuntimeState,
   TerminalTermCapture,
   ThemeId,
   ToastNotice,
@@ -64,11 +67,7 @@ import { EditMissionModal, EditMissionPayload } from './components/EditMissionMo
 import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
 import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
 import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
-import {
-  CreateOperatorPayload,
-  OperatorWorkbench,
-  UpdateOperatorPayload,
-} from './components/OperatorWorkbench';
+import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
 import { GlossaryDrawer, GlossaryDrawerTab } from './components/GlossaryDrawer';
 import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
@@ -83,6 +82,8 @@ import {
   buildWebSocketUrl,
   daemonApi,
   DaemonHealthResult,
+  normalizeSuperAgentEntry,
+  normalizeSuperAgentState,
 } from './api/daemonClient';
 
 export interface AppProps {
@@ -160,14 +161,30 @@ export const App: React.FC<AppProps> = ({
   const railWidthRef = useRef(railWidth);
   railWidthRef.current = railWidth;
 
-  // Global Operator Console & Split Drawer (above all Missions)
-  const [operators, setOperators] = useState<OperatorSession[]>([]);
-  const [activeOperatorId, setActiveOperatorId] = useState<string | null>(null);
-  const [operatorMuhoHome, setOperatorMuhoHome] = useState<string>('~/.muho');
-  const [operatorDefaults, setOperatorDefaults] = useState<OperatorDefaults>({ client: 'codex' });
+  // Global SuperAgent Console & Persistent Right-Side Sidebar (ADR-0011)
+  const [superAgentState, setSuperAgentState] = useState<SuperAgentRuntimeState>({
+    client: 'codex',
+    model: null,
+    effort: null,
+    cwd: '~/.muho/superagent',
+    hc_space: '_muho-superagent',
+    hc_tag: 'superagent',
+    hc_address: null,
+    hc_status: 'stopped',
+    session_id: null,
+    epoch_turns: 0,
+    auto_rotate_turns: 40,
+    proactive_callbacks: true,
+    active_tracks: 0,
+    agent_lost: false,
+    agent_lost_reason: null,
+  });
+  const [superAgentEntries, setSuperAgentEntries] = useState<SuperAgentEntry[]>([]);
+  const [liveGlobalAttention, setLiveGlobalAttention] = useState<GlobalLiveAttentionItem[]>([]);
+  const [superAgentSending, setSuperAgentSending] = useState(false);
+  const [cancellingMessageId, setCancellingMessageId] = useState<string | null>(null);
   const [operatorDrawerOpen, setOperatorDrawerOpen] = useState(false);
-  const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(520);
-  const [creatingOperator, setCreatingOperator] = useState(false);
+  const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(460);
   const [togglingScheduler, setTogglingScheduler] = useState(false);
   const operatorDrawerDraggingRef = useRef(false);
 
@@ -1039,6 +1056,15 @@ export const App: React.FC<AppProps> = ({
                 },
               }).catch(() => {});
             }
+          } else if (
+            parsed.type === 'inbox.updated' ||
+            parsed.type === 'node.status' ||
+            parsed.type === 'mission.updated'
+          ) {
+            void daemonApi
+              .listGlobalAttention()
+              .then((items) => setLiveGlobalAttention(items))
+              .catch(() => {});
           }
         } catch {
           // Ignore malformed WS payload
@@ -3340,20 +3366,19 @@ export const App: React.FC<AppProps> = ({
     [activeView, closeAllOverlays],
   );
 
-  // ---- Global Operator Console & Split Drawer logic ----
+  // ---- Global SuperAgent Console & Persistent Right Sidebar (ADR-0011) ----
 
-  const refreshOperators = useCallback(async () => {
+  const refreshSuperAgentData = useCallback(async () => {
     if (!daemonConnected) return;
     try {
-      const res = await daemonApi.listOperators();
-      setOperators(res.operators);
-      if (res.muhoHome) setOperatorMuhoHome(res.muhoHome);
-      if (res.defaults) setOperatorDefaults(res.defaults);
-      setActiveOperatorId((prev) =>
-        prev && res.operators.some((o) => o.id === prev)
-          ? prev
-          : res.operators[0]?.id ?? null,
-      );
+      const [saRes, entriesRes, attRes] = await Promise.all([
+        daemonApi.getSuperAgentState(),
+        daemonApi.listSuperAgentEntries({ limit: 140 }),
+        daemonApi.listGlobalAttention(),
+      ]);
+      setSuperAgentState(saRes.state);
+      setSuperAgentEntries(entriesRes);
+      setLiveGlobalAttention(attRes);
     } catch {
       // Ignore transient daemon polling errors
     }
@@ -3361,15 +3386,75 @@ export const App: React.FC<AppProps> = ({
 
   useEffect(() => {
     if (!daemonConnected) return;
-    void refreshOperators();
-    void daemonApi
-      .getOperatorDefaults()
-      .then((res) => {
-        if (res.defaults) setOperatorDefaults(res.defaults);
-        if (res.muhoHome) setOperatorMuhoHome(res.muhoHome);
-      })
-      .catch(() => {});
-  }, [daemonConnected, refreshOperators]);
+    void refreshSuperAgentData();
+  }, [daemonConnected, refreshSuperAgentData]);
+
+  // Persistent `/ws/superagent/stream` WebSocket for real-time Chat Thread & delivery_track updates
+  useEffect(() => {
+    if (!daemonConnected) return;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let retryCount = 0;
+
+    const openSaWs = () => {
+      if (closed) return;
+      ws = new WebSocket(buildWebSocketUrl('/ws/superagent/stream'));
+      ws.onopen = () => {
+        retryCount = 0;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as {
+            type?: string;
+            state?: unknown;
+            entry?: unknown;
+          };
+          if (parsed.type === 'superagent.state' && parsed.state) {
+            setSuperAgentState(normalizeSuperAgentState(parsed.state));
+          } else if (parsed.type === 'superagent.entry' && parsed.entry) {
+            const norm = normalizeSuperAgentEntry(parsed.entry);
+            if (norm) {
+              setSuperAgentEntries((prev) => {
+                if (prev.some((e) => e.id === norm.id)) {
+                  return prev.map((e) => (e.id === norm.id ? norm : e));
+                }
+                return [...prev, norm];
+              });
+            }
+          } else if (parsed.type === 'superagent.entry_updated' && parsed.entry) {
+            const norm = normalizeSuperAgentEntry(parsed.entry);
+            if (norm) {
+              setSuperAgentEntries((prev) =>
+                prev.some((e) => e.id === norm.id)
+                  ? prev.map((e) => (e.id === norm.id ? norm : e))
+                  : [...prev, norm],
+              );
+            }
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+      ws.onclose = (ev) => {
+        if (closed) return;
+        if (ev.code === 4001) {
+          closed = true;
+          return;
+        }
+        retryCount += 1;
+        const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
+        reconnectTimer = window.setTimeout(openSaWs, delayMs);
+      };
+    };
+    openSaWs();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [daemonConnected]);
 
   const refreshGlossary = useCallback(async () => {
     if (!daemonConnected) return;
@@ -3398,24 +3483,75 @@ export const App: React.FC<AppProps> = ({
     if (!daemonConnected || !operatorVisible) return;
     let cancelled = false;
     let inFlight = false;
-    const pollOperators = async () => {
+    const pollSuperAgent = async () => {
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
-        await refreshOperators();
+        const [saRes, attRes] = await Promise.all([
+          daemonApi.getSuperAgentState(),
+          daemonApi.listGlobalAttention(),
+        ]);
+        if (!cancelled) {
+          setSuperAgentState(saRes.state);
+          setLiveGlobalAttention(attRes);
+        }
+      } catch {
+        // Ignore transient polling failures
       } finally {
         inFlight = false;
       }
     };
-    void pollOperators();
+    void pollSuperAgent();
     const timer = window.setInterval(() => {
-      void pollOperators();
-    }, 4000);
+      void pollSuperAgent();
+    }, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [daemonConnected, operatorVisible, refreshOperators]);
+  }, [daemonConnected, operatorVisible]);
+
+  const effectiveAttentionItems = useMemo<GlobalLiveAttentionItem[]>(() => {
+    if (daemonConnected) {
+      return liveGlobalAttention;
+    }
+    const demoItems: GlobalLiveAttentionItem[] = [];
+    for (const m of missions) {
+      for (const it of m.inboxItems) {
+        if (it.resolved || it.autoResolved) continue;
+        const matchedNode = m.nodes.find((n) => n.id === it.nodeId);
+        demoItems.push({
+          id: it.id,
+          missionId: m.id,
+          missionName: m.name,
+          nodeId: it.nodeId || null,
+          nodeName: matchedNode?.name ?? null,
+          kind: it.kind ?? 'need_human',
+          title: it.title,
+          summary: it.summary,
+          question: it.detail,
+          options: it.quickActions
+            .filter((qa) => qa.replyText && !qa.openDiffNodeId)
+            .map((qa) => qa.label),
+          status: 'open',
+          autoResolved: false,
+          resolutionText: null,
+          createdAt: Date.now(),
+          resolvedAt: null,
+        });
+      }
+    }
+    return demoItems;
+  }, [daemonConnected, liveGlobalAttention, missions]);
+
+  const focusNodeForSuperAgent = useMemo<MuhoNode | null>(() => {
+    if (!activeMission) return null;
+    if (activeView === 'console' && activeTab === 'topology' && activePane !== 'topology') {
+      const fromPane = activeMission.nodes.find((n) => n.id === activePane);
+      if (fromPane) return fromPane;
+    }
+    return activeMission.nodes.find((n) => n.id === selectedNodeId) ?? null;
+  }, [activeMission, activeView, activeTab, activePane, selectedNodeId]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -3777,119 +3913,250 @@ export const App: React.FC<AppProps> = ({
     await refreshGlossary();
   }, [daemonConnected, activeView, activeMissionId, refreshGlossary]);
 
-  const handleCreateOperator = useCallback(
-    async (payload: CreateOperatorPayload) => {
-      setCreatingOperator(true);
+  const handleSendSuperAgentMessage = useCallback(
+    async (params: {
+      text: string;
+      mentions: SuperAgentMention[];
+      focusMissionId: string | null;
+      focusNodeId: string | null;
+    }) => {
+      setSuperAgentSending(true);
       try {
         if (daemonConnected) {
-          const res = await daemonApi.createOperator(payload);
-          setOperators((prev) => [...prev, res.operator]);
-          setActiveOperatorId(res.operator.id);
-          if (res.warning) {
+          const res = await daemonApi.sendSuperAgentMessage({
+            text: params.text,
+            focusMissionId: params.focusMissionId,
+            focusNodeId: params.focusNodeId,
+            mentions: params.mentions,
+          });
+          const created = res.entry;
+          if (created) {
+            setSuperAgentEntries((prev) =>
+              prev.some((e) => e.id === created.id) ? prev : [...prev, created],
+            );
+          }
+          void daemonApi
+            .getSuperAgentState()
+            .then((s) => setSuperAgentState(s.state))
+            .catch(() => {});
+          return;
+        }
+
+        // Demo mode response simulation
+        const now = Date.now();
+        const userEntry: SuperAgentEntry = {
+          id: `sae-demo-u-${now.toString(36)}`,
+          reply_to_id: null,
+          epoch_session_id: 'demo-epoch',
+          role: 'user',
+          kind: 'chat',
+          visibility: 'visible',
+          content: params.text,
+          focus_mission_id: params.focusMissionId,
+          focus_node_id: params.focusNodeId,
+          linked_message_id: null,
+          meta: { mentions: params.mentions },
+          created_at: now,
+        };
+        const demoAdditions: SuperAgentEntry[] = [userEntry];
+        if (params.mentions.length > 0) {
+          const firstMention = params.mentions[0];
+          if (firstMention) {
+            const msgId = `msg-demo-${now.toString(36)}`;
+            demoAdditions.push({
+              id: `sae-demo-t-${now.toString(36)}`,
+              reply_to_id: userEntry.id,
+              epoch_session_id: 'demo-epoch',
+              role: 'action',
+              kind: 'delivery_track',
+              visibility: 'visible',
+              content: `已将指令加入 @${firstMention.mission_id}/${firstMention.node_id} 状态感知队列`,
+              focus_mission_id: firstMention.mission_id,
+              focus_node_id: firstMention.node_id,
+              linked_message_id: msgId,
+              meta: {
+                mission_id: firstMention.mission_id,
+                to_node: firstMention.node_id,
+                status: 'queued',
+                preview: params.text,
+              },
+              created_at: now + 10,
+            });
+          }
+        }
+        demoAdditions.push({
+          id: `sae-demo-a-${now.toString(36)}`,
+          reply_to_id: userEntry.id,
+          epoch_session_id: 'demo-epoch',
+          role: 'assistant',
+          kind: 'chat',
+          visibility: 'visible',
+          content:
+            params.mentions.length > 0
+              ? `演示模式：已先静默读取提及节点上下文并生成协同投递卡片（可在送达前一键点击 **撤回**）。连接本地 Muho Server 后将由底层 **${superAgentState.client}** 进程实时执行。`
+              : `演示模式：已收到指令。连接本地 Muho Server 后，SuperAgent 将复用你本机的 **${superAgentState.client}** CLI 进行轻量直答与跨 Mission 异步委派。`,
+          focus_mission_id: params.focusMissionId,
+          focus_node_id: params.focusNodeId,
+          linked_message_id: null,
+          meta: {},
+          created_at: now + 20,
+        });
+        setSuperAgentEntries((prev) => [...prev, ...demoAdditions]);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: '发送给 SuperAgent 失败',
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setSuperAgentSending(false);
+      }
+    },
+    [daemonConnected, superAgentState.client, pushToast],
+  );
+
+  const handleCancelSuperAgentMessage = useCallback(
+    async (messageId: string, missionId?: string) => {
+      setCancellingMessageId(messageId);
+      try {
+        if (daemonConnected) {
+          const res = await daemonApi.cancelMessage(messageId, missionId);
+          if (res.cancelled) {
+            setSuperAgentEntries((prev) =>
+              prev.map((e) =>
+                e.linked_message_id === messageId
+                  ? { ...e, meta: { ...e.meta, status: 'cancelled' } }
+                  : e,
+              ),
+            );
+            if (missionId && missionId === activeMissionId) {
+              void refreshActiveMissionFromDaemon(missionId);
+            }
             pushToast({
-              tone: 'warning',
-              title: `已创建总控会话 ${res.operator.title}，但启动终端有告警`,
-              description: res.warning,
+              tone: 'success',
+              title: '已撤回尚未投递的协同指令',
             });
           } else {
             pushToast({
-              tone: 'success',
-              title: `已启动总控会话 ${res.operator.title}`,
-              description: `工作目录：${res.operator.cwd}`,
+              tone: 'info',
+              title: '该消息已进入目标终端，无法撤回',
+              description: res.currentStatus ? `当前状态：${res.currentStatus}` : undefined,
             });
           }
           return;
         }
-        // Demo fallback
-        const effectiveClient = payload.client ?? operatorDefaults.client ?? 'codex';
-        const id = `op-demo-${Date.now().toString(36).slice(-4)}`;
-        const demoOp: OperatorSession = {
-          id,
-          title: payload.title?.trim() || `${effectiveClient.toUpperCase()} 总控`,
-          client: effectiveClient,
-          model: payload.model !== undefined ? payload.model : (operatorDefaults.model ?? null),
-          effort: payload.effort !== undefined ? payload.effort : (operatorDefaults.effort ?? null),
-          cwd: payload.cwd?.trim() || operatorDefaults.cwd || '~/.muho',
-          hcSpace: '_muho-operator',
-          hcTag: id,
-          hcAddress: null,
-          hcStatus: 'idle',
-          sessionId: null,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        setOperators((prev) => [...prev, demoOp]);
-        setActiveOperatorId(demoOp.id);
+        setSuperAgentEntries((prev) =>
+          prev.map((e) =>
+            e.linked_message_id === messageId
+              ? { ...e, meta: { ...e.meta, status: 'cancelled' } }
+              : e,
+          ),
+        );
+        pushToast({ tone: 'success', title: '已撤回协同指令（演示模式）' });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '启动总控会话失败',
+          title: '撤回消息失败',
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
-        setCreatingOperator(false);
+        setCancellingMessageId(null);
       }
     },
-    [daemonConnected, operatorDefaults, pushToast],
+    [daemonConnected, activeMissionId, refreshActiveMissionFromDaemon, pushToast],
   );
 
-  const handleUpdateOperator = useCallback(
-    async (id: string, patch: UpdateOperatorPayload) => {
+  const handleUpdateSuperAgentConfig = useCallback(
+    async (patch: Partial<SuperAgentConfig> & { restart?: boolean }) => {
       if (daemonConnected) {
         try {
-          const res = await daemonApi.updateOperator(id, patch);
-          setOperators((prev) => prev.map((o) => (o.id === id ? res.operator : o)));
+          const res = await daemonApi.updateSuperAgentConfig(patch);
+          setSuperAgentState(res.state);
           pushToast({
             tone: 'success',
-            title: res.restarted ? `已切换并重启 ${res.operator.title}` : `已更新 ${res.operator.title}`,
+            title: '已更新 SuperAgent 路由配置',
+            description: `${res.config.client}${res.config.model ? ` · ${res.config.model}` : ''}`,
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '更新总控会话失败',
+            title: '更新 SuperAgent 配置失败',
             description: err instanceof Error ? err.message : String(err),
           });
         }
         return;
       }
-      setOperators((prev) =>
-        prev.map((o) =>
-          o.id === id
-            ? {
-                ...o,
-                title: patch.title ?? o.title,
-                client: patch.client ?? o.client,
-                model: patch.model !== undefined ? patch.model : o.model,
-                effort: patch.effort !== undefined ? patch.effort : o.effort,
-                cwd: patch.cwd ?? o.cwd,
-                updatedAt: Date.now(),
-              }
-            : o,
-        ),
-      );
+      setSuperAgentState((prev) => ({
+        ...prev,
+        client: patch.client ?? prev.client,
+        model: patch.model !== undefined ? (patch.model || null) : prev.model,
+        effort: patch.effort !== undefined ? (patch.effort || null) : prev.effort,
+        auto_rotate_turns: patch.auto_rotate_turns ?? prev.auto_rotate_turns,
+        proactive_callbacks: patch.proactive_callbacks ?? prev.proactive_callbacks,
+      }));
     },
     [daemonConnected, pushToast],
   );
 
-  const handleRestartOperator = useCallback(
-    async (id: string, options?: { fresh?: boolean }) => {
+  const handleRotateSuperAgent = useCallback(async () => {
+    if (!daemonConnected) {
+      const now = Date.now();
+      setSuperAgentEntries((prev) => [
+        ...prev,
+        {
+          id: `sae-rot-${now.toString(36)}`,
+          reply_to_id: null,
+          epoch_session_id: 'demo-epoch-2',
+          role: 'event',
+          kind: 'system',
+          visibility: 'visible',
+          content: '记忆已提炼归档至 MEMORY.md · 开启新 Epoch（演示模式）',
+          focus_mission_id: null,
+          focus_node_id: null,
+          linked_message_id: null,
+          meta: {},
+          created_at: now,
+        },
+      ]);
+      setSuperAgentState((prev) => ({ ...prev, epoch_turns: 0 }));
+      return;
+    }
+    try {
+      const res = await daemonApi.rotateSuperAgent();
+      setSuperAgentState(res.state);
+      const entries = await daemonApi.listSuperAgentEntries({ limit: 140 });
+      setSuperAgentEntries(entries);
+      pushToast({
+        tone: 'success',
+        title: '已完成 SuperAgent 记忆提炼与 Epoch 轮转',
+        description: '底层上下文已轻装重启，对话历史完整保留',
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'warning',
+        title: '记忆轮转失败',
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [daemonConnected, pushToast]);
+
+  const handleRestartSuperAgent = useCallback(
+    async (options?: { fresh?: boolean }) => {
       if (!daemonConnected) return;
       try {
-        const res = await daemonApi.restartOperator(id, {
-          missionId: activeMission?.id,
+        const res = await daemonApi.restartSuperAgent({
           fresh: Boolean(options?.fresh),
+          missionId: activeMission?.id,
         });
-        setOperators((prev) => prev.map((o) => (o.id === id ? res.operator : o)));
+        setSuperAgentState(res.state);
         pushToast({
           tone: 'success',
-          title: options?.fresh
-            ? `已全新重启总控会话 ${res.operator.title}`
-            : `已重启总控会话 ${res.operator.title}`,
+          title: options?.fresh ? '已全新启动 SuperAgent 进程' : '已重启 SuperAgent 进程',
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '重启总控会话失败',
+          title: '重启 SuperAgent 失败',
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -3897,54 +4164,95 @@ export const App: React.FC<AppProps> = ({
     [daemonConnected, activeMission?.id, pushToast],
   );
 
-  const handleEnsureOperatorAlive = useCallback(
-    async (id: string) => {
-      if (!daemonConnected) return { ok: true, status: 'alive' };
-      const res = await daemonApi.ensureOperatorAlive(id, { missionId: activeMission?.id });
-      if (res.operator) {
-        setOperators((prev) => prev.map((o) => (o.id === id ? res.operator! : o)));
-      }
-      if (res.status === 'recovered' && res.operator) {
-        pushToast({
-          tone: 'success',
-          title:
-            res.action === 'resume' && res.operator.sessionId
-              ? `已自动恢复总控会话 ${res.operator.title}`
-              : `已自动拉起总控会话 ${res.operator.title}`,
-        });
-      } else if (res.status === 'circuit_open' || res.status === 'failed') {
-        pushToast({
-          tone: 'warning',
-          title: '总控会话自动恢复未成功',
-          description: res.error ?? '请手动重试或全新启动',
-        });
-      }
-      return res;
-    },
-    [daemonConnected, activeMission?.id, pushToast],
-  );
+  const handleEnsureSuperAgentAlive = useCallback(async () => {
+    if (!daemonConnected) return { ok: true, status: 'alive' };
+    const res = await daemonApi.ensureSuperAgentAlive(activeMission?.id);
+    setSuperAgentState(res.state);
+    return { ok: res.ok, status: res.status, error: res.error };
+  }, [daemonConnected, activeMission?.id]);
 
-  const handleDeleteOperator = useCallback(
-    async (id: string) => {
+  const handleResolveGlobalAttention = useCallback(
+    async (item: GlobalLiveAttentionItem, replyText: string, deliver: boolean) => {
       if (daemonConnected) {
         try {
-          await daemonApi.deleteOperator(id, true);
+          if (deliver) {
+            await daemonApi.resolveInboxItem(item.missionId, item.id, replyText);
+          } else {
+            await daemonApi.dismissInboxItem(item.missionId, item.id, replyText);
+          }
+          const [nextAtt] = await Promise.all([
+            daemonApi.listGlobalAttention(),
+            item.missionId === activeMissionId
+              ? refreshActiveMissionFromDaemon(item.missionId)
+              : Promise.resolve(),
+          ]);
+          setLiveGlobalAttention(nextAtt);
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '关闭总控会话失败',
+            title: '处理待关注事项失败',
             description: err instanceof Error ? err.message : String(err),
           });
-          return;
         }
+        return;
       }
-      setOperators((prev) => {
-        const next = prev.filter((o) => o.id !== id);
-        setActiveOperatorId((curr) => (curr === id ? next[0]?.id ?? null : curr));
-        return next;
-      });
+      updateMissionById(item.missionId, (m) => ({
+        ...m,
+        inboxItems: m.inboxItems.map((i) =>
+          i.id === item.id ? { ...i, resolved: true, resolvedNote: replyText } : i,
+        ),
+      }));
     },
-    [daemonConnected, pushToast],
+    [daemonConnected, activeMissionId, refreshActiveMissionFromDaemon, pushToast, updateMissionById],
+  );
+
+  const handleMarkAllGlobalAttentionRead = useCallback(
+    async (items: GlobalLiveAttentionItem[]) => {
+      const missionIds = Array.from(new Set(items.map((it) => it.missionId)));
+      if (missionIds.length === 0) return;
+      if (daemonConnected) {
+        try {
+          await Promise.all(missionIds.map((mid) => daemonApi.markAllInboxRead(mid)));
+          const nextAtt = await daemonApi.listGlobalAttention();
+          setLiveGlobalAttention(nextAtt);
+          if (activeMissionId && missionIds.includes(activeMissionId)) {
+            void refreshActiveMissionFromDaemon(activeMissionId);
+          }
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: '全部标为已读失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      for (const mid of missionIds) {
+        updateMissionById(mid, (m) => ({
+          ...m,
+          inboxItems: m.inboxItems.map((i) =>
+            i.resolved ? i : { ...i, resolved: true, resolvedNote: '已读' },
+          ),
+        }));
+      }
+    },
+    [daemonConnected, activeMissionId, refreshActiveMissionFromDaemon, pushToast, updateMissionById],
+  );
+
+  const handleSuperAgentJumpToNode = useCallback(
+    (missionId: string, nodeId: string | null) => {
+      // If user was in full-screen SuperAgent view, dock SuperAgent to the right sidebar
+      // so the target Mission/Node opens in the center workspace while keeping SuperAgent visible!
+      if (activeView === 'operator') {
+        setOperatorDrawerOpen(true);
+      }
+      if (nodeId) {
+        handleJumpToNode(nodeId, missionId);
+      } else {
+        handleSelectMission(missionId);
+      }
+    },
+    [activeView, handleJumpToNode, handleSelectMission],
   );
 
   const handleToggleScheduler = useCallback(async () => {
@@ -4001,25 +4309,9 @@ export const App: React.FC<AppProps> = ({
     if (activeView === 'operator') {
       setActiveView(prevNonOperatorView);
     }
+    setGlossaryDrawerOpen(false);
     setOperatorDrawerOpen(true);
-    if (operators.length === 0 && !creatingOperator) {
-      void handleCreateOperator({
-        client: operatorDefaults.client,
-        model: operatorDefaults.client === 'terminal' ? null : operatorDefaults.model,
-        effort: operatorDefaults.client === 'terminal' ? null : operatorDefaults.effort,
-        cwd: operatorDefaults.cwd,
-        missionId: activeMission?.id,
-      });
-    }
-  }, [
-    activeView,
-    prevNonOperatorView,
-    operators.length,
-    creatingOperator,
-    operatorDefaults,
-    activeMission?.id,
-    handleCreateOperator,
-  ]);
+  }, [activeView, prevNonOperatorView]);
 
   const handleSaveMissionEdit = async (missionId: string, payload: EditMissionPayload) => {
     const existing = missions.find((m) => m.id === missionId);
@@ -4261,7 +4553,7 @@ export const App: React.FC<AppProps> = ({
           activeTab={displayActiveTab}
           activeMissionId={displayActiveMission?.id ?? ''}
           activePane={displayActivePane}
-          operatorCount={operators.length}
+          operatorCount={effectiveAttentionItems.length}
           machineStats={
             machineStats ??
             (daemonHealth?.machines
@@ -4352,7 +4644,20 @@ export const App: React.FC<AppProps> = ({
               onClose={() => setActiveView(prevNonSettingsView)}
               onEditMission={(mid) => setEditMissionId(mid)}
               onRestoreArchive={(arc) => setRestoreTargetArchive(arc)}
-              onOperatorDefaultsSaved={setOperatorDefaults}
+              onSuperAgentConfigSaved={(cfg, nextState) => {
+                if (nextState) {
+                  setSuperAgentState(nextState);
+                } else {
+                  setSuperAgentState((prev) => ({
+                    ...prev,
+                    client: cfg.client,
+                    model: cfg.model ?? null,
+                    effort: cfg.effort ?? null,
+                    auto_rotate_turns: cfg.auto_rotate_turns,
+                    proactive_callbacks: cfg.proactive_callbacks,
+                  }));
+                }
+              }}
               glossaryDefaults={glossaryDefaults}
               onGlossaryDefaultsSaved={(next) => {
                 setGlossaryDefaults(next);
@@ -4407,6 +4712,14 @@ export const App: React.FC<AppProps> = ({
                 liveMode={displayLiveMode}
                 onOpenInbox={() => setShowInbox(true)}
                 onEditMission={() => setEditMissionId(displayActiveMission.id)}
+                superAgentSidebarOpen={operatorDrawerOpen}
+                onToggleSuperAgentSidebar={() =>
+                  setOperatorDrawerOpen((v) => {
+                    const next = !v;
+                    if (next) setGlossaryDrawerOpen(false);
+                    return next;
+                  })
+                }
                 glossaryDrawerOpen={glossaryDrawerOpen}
                 glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
                 glossaryExplaining={glossaryExplaining}
@@ -4504,17 +4817,17 @@ export const App: React.FC<AppProps> = ({
           )}
         </main>
 
-        {/* Resize Handle when Global Operator is docked as right-side split drawer */}
+        {/* Resize Handle when SuperAgent is docked as persistent right-side sidebar */}
         {!isTourActive && displayEffectiveView !== 'operator' && operatorDrawerOpen && (
           <div
             onMouseDown={startOperatorDrawerResize}
-            title="拖拽调整总控台宽度"
+            title="拖拽调整 SuperAgent 侧边栏宽度"
             className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/40 transition-colors"
           />
         )}
 
-        {/* Persistent Global Operator Workbench (0ms switch between Full <-> Split Drawer <-> Hidden) */}
-        {(displayEffectiveView === 'operator' || (!isTourActive && operatorDrawerOpen) || operators.length > 0) && (
+        {/* Global SuperAgent Router: Dual-mode (Full Console View OR Persistent Right-Side Sidebar) */}
+        {(displayEffectiveView === 'operator' || (!isTourActive && operatorDrawerOpen)) && (
           <section
             style={
               !isTourActive && displayEffectiveView !== 'operator' && operatorDrawerOpen
@@ -4524,35 +4837,39 @@ export const App: React.FC<AppProps> = ({
             className={
               displayEffectiveView === 'operator'
                 ? 'flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden'
-                : !isTourActive && operatorDrawerOpen
-                  ? 'flex shrink-0 max-w-[46vw] min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
-                  : 'hidden'
+                : 'flex shrink-0 max-w-[46vw] min-h-0 flex-col overflow-hidden border-l border-hairline bg-canvas'
             }
           >
-            <OperatorWorkbench
-              mode={displayEffectiveView === 'operator' ? 'full' : 'drawer'}
+            <SuperAgentPanel
+              mode={displayEffectiveView === 'operator' ? 'full' : 'sidebar'}
               visible={!isTourActive && (displayEffectiveView === 'operator' || operatorDrawerOpen)}
               liveMode={isLiveSession}
               theme={theme}
-              muhoHome={operatorMuhoHome}
-              operators={operators}
-              activeOperatorId={activeOperatorId}
-              activeMission={activeMission ?? null}
-              operatorDefaults={operatorDefaults}
-              creating={creatingOperator}
-              onSelectOperator={setActiveOperatorId}
-              onCreateOperator={handleCreateOperator}
-              onUpdateOperator={handleUpdateOperator}
-              onRestartOperator={handleRestartOperator}
-              onEnsureOperatorAlive={handleEnsureOperatorAlive}
-              onDeleteOperator={handleDeleteOperator}
-              onOpenOperatorSettings={() => openSettings('operator')}
+              state={superAgentState}
+              entries={superAgentEntries}
+              attentionItems={effectiveAttentionItems}
+              missions={missions}
+              focusMission={activeMission ?? null}
+              focusNode={focusNodeForSuperAgent}
+              sending={superAgentSending}
+              cancellingMessageId={cancellingMessageId}
+              onSendMessage={handleSendSuperAgentMessage}
+              onCancelMessage={handleCancelSuperAgentMessage}
+              onUpdateConfig={handleUpdateSuperAgentConfig}
+              onRotateMemory={handleRotateSuperAgent}
+              onRestart={handleRestartSuperAgent}
+              onEnsureAlive={handleEnsureSuperAgentAlive}
+              onResolveAttentionItem={handleResolveGlobalAttention}
+              onMarkAllAttentionRead={handleMarkAllGlobalAttentionRead}
+              onJumpToNode={handleSuperAgentJumpToNode}
+              onOpenSettings={() => openSettings('operator')}
               onExpandToFull={handleOpenOperatorFull}
-              onSwitchToDrawer={() => {
+              onSwitchToSidebar={() => {
                 setActiveView(prevNonOperatorView);
+                setGlossaryDrawerOpen(false);
                 setOperatorDrawerOpen(true);
               }}
-              onCloseDrawer={() => setOperatorDrawerOpen(false)}
+              onCloseSidebar={() => setOperatorDrawerOpen(false)}
               glossaryEnabled={glossaryDefaults.enabled}
               glossaryTrigger={glossaryDefaults.trigger_modifier}
               glossaryContextLines={glossaryDefaults.context_lines}

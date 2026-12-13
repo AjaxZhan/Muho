@@ -33,7 +33,8 @@ import {
   GlossaryTriggerModifier,
   HarnessClient,
   Mission,
-  OperatorDefaults,
+  SuperAgentConfig,
+  SuperAgentRuntimeState,
   ThemeId,
 } from '../types/muho';
 import {
@@ -74,8 +75,8 @@ const NAV_ITEMS: SettingsNavItem[] = [
   {
     id: 'operator',
     group: '总控',
-    label: '默认配置',
-    keywords: 'operator 总控 全局 默认 harness model effort cwd codex claude agy kimi',
+    label: 'SuperAgent 路由',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
@@ -169,7 +170,10 @@ interface SettingsViewProps {
   onClose: () => void;
   onEditMission?: (missionId: string) => void;
   onRestoreArchive?: (archive: ArchivedSessionItem) => void;
-  onOperatorDefaultsSaved?: (defaults: OperatorDefaults) => void;
+  onSuperAgentConfigSaved?: (
+    config: SuperAgentConfig,
+    state?: SuperAgentRuntimeState,
+  ) => void;
   glossaryDefaults?: GlossaryDefaults;
   onGlossaryDefaultsSaved?: (defaults: GlossaryDefaults) => void;
   onOpenMachinesSkills?: () => void;
@@ -212,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClose,
   onEditMission,
   onRestoreArchive,
-  onOperatorDefaultsSaved,
+  onSuperAgentConfigSaved,
   glossaryDefaults,
   onGlossaryDefaultsSaved,
   onOpenMachinesSkills,
@@ -224,12 +228,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [navSearch, setNavSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // Global Operator Defaults state
-  const [opClient, setOpClient] = useState<HarnessClient | 'terminal'>('codex');
-  const [opModel, setOpModel] = useState('');
-  const [opEffort, setOpEffort] = useState('');
-  const [opCwd, setOpCwd] = useState('');
-  const [savingOpDefaults, setSavingOpDefaults] = useState(false);
+  // Global SuperAgent Router config state
+  const [saClient, setSaClient] = useState<HarnessClient>('codex');
+  const [saModel, setSaModel] = useState('');
+  const [saEffort, setSaEffort] = useState('');
+  const [saAutoRotateTurns, setSaAutoRotateTurns] = useState(40);
+  const [saProactiveCallbacks, setSaProactiveCallbacks] = useState(true);
+  const [savingSaConfig, setSavingSaConfig] = useState(false);
 
   // Glossary Defaults state (opt-in feature, off by default)
   const [glEnabled, setGlEnabled] = useState<boolean>(glossaryDefaults?.enabled ?? false);
@@ -317,12 +322,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!daemonConnected) return;
     setLoadingModels(true);
     try {
-      const [mRes, hRes, agRes, skRes, opRes, glRes] = await Promise.all([
+      const [mRes, hRes, agRes, skRes, saRes, glRes] = await Promise.all([
         daemonApi.listModels(),
         daemonApi.getHarnesses(),
         daemonApi.getGlobalAgentsMd(),
         daemonApi.getGlobalSkill(),
-        daemonApi.getOperatorDefaults().catch(() => null),
+        daemonApi.getSuperAgentState().catch(() => null),
         daemonApi.getGlossaryDefaults().catch(() => null),
       ]);
       setModels(mRes?.models ?? []);
@@ -331,11 +336,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setDefaultDispModel(mRes.dispatcher_defaults.model ?? '');
         setDefaultDispEffort(mRes.dispatcher_defaults.effort ?? '');
       }
-      if (opRes?.defaults) {
-        setOpClient(opRes.defaults.client);
-        setOpModel(opRes.defaults.model ?? '');
-        setOpEffort(opRes.defaults.effort ?? '');
-        setOpCwd(opRes.defaults.cwd ?? '');
+      if (saRes?.config) {
+        setSaClient(saRes.config.client);
+        setSaModel(saRes.config.model ?? '');
+        setSaEffort(saRes.config.effort ?? '');
+        setSaAutoRotateTurns(saRes.config.auto_rotate_turns);
+        setSaProactiveCallbacks(saRes.config.proactive_callbacks);
       }
       if (glRes?.defaults) {
         setGlEnabled(glRes.defaults.enabled);
@@ -771,67 +777,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-8 py-7 select-text">
           <div className="mx-auto max-w-3xl space-y-6">
-            {/* OPERATOR -> DEFAULTS */}
+            {/* OPERATOR -> SUPERAGENT ROUTER CONFIG */}
             {section === 'operator' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">总控默认配置</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">SuperAgent 路由配置</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    新建总控台会话时的默认工具与目录。
+                    全局常驻 SuperAgent 复用本地 CLI Harness 驱动（固定运行于{' '}
+                    <span className="font-mono-code text-[12px] text-primary">
+                      {muhoHome}/superagent
+                    </span>
+                    ），支持主视图与右侧常驻栏双形态。
                   </p>
                 </div>
 
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    const nextDefaults: OperatorDefaults = {
-                      client: opClient,
-                      ...(opClient !== 'terminal' && opModel.trim()
-                        ? { model: opModel.trim() }
-                        : {}),
-                      ...(opClient !== 'terminal' && opEffort.trim()
-                        ? { effort: opEffort.trim() }
-                        : {}),
-                      ...(opCwd.trim() ? { cwd: opCwd.trim() } : {}),
+                    const nextConfig: SuperAgentConfig = {
+                      client: saClient,
+                      ...(saModel.trim() ? { model: saModel.trim() } : {}),
+                      ...(saEffort.trim() ? { effort: saEffort.trim() } : {}),
+                      auto_rotate_turns: Math.min(200, Math.max(10, Number(saAutoRotateTurns) || 40)),
+                      proactive_callbacks: saProactiveCallbacks,
                     };
                     if (!daemonConnected) {
-                      onOperatorDefaultsSaved?.(nextDefaults);
-                      onNotify?.('已保存总控默认配置（演示模式）', undefined, 'success');
+                      onSuperAgentConfigSaved?.(nextConfig);
+                      onNotify?.('已保存 SuperAgent 路由配置（演示模式）', undefined, 'success');
                       return;
                     }
-                    setSavingOpDefaults(true);
+                    setSavingSaConfig(true);
                     try {
-                      const res = await daemonApi.saveOperatorDefaults(nextDefaults);
-                      onOperatorDefaultsSaved?.(res.defaults);
+                      const res = await daemonApi.updateSuperAgentConfig({
+                        ...nextConfig,
+                        restart: true,
+                      });
+                      onSuperAgentConfigSaved?.(res.config, res.state);
                       onNotify?.(
-                        '已保存总控默认配置',
-                        `新建总控会话将默认使用 ${res.defaults.client}${res.defaults.model ? ` · ${res.defaults.model}` : ''}`,
+                        '已保存 SuperAgent 路由配置',
+                        `当前驱动：${res.config.client}${res.config.model ? ` · ${res.config.model}` : ''}`,
                         'success',
                       );
                     } catch (err) {
                       onNotify?.(
-                        '保存总控默认配置失败',
+                        '保存 SuperAgent 配置失败',
                         err instanceof Error ? err.message : String(err),
                         'warning',
                       );
                     } finally {
-                      setSavingOpDefaults(false);
+                      setSavingSaConfig(false);
                     }
                   }}
                   className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5 space-y-4"
                 >
                   <div>
                     <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                      默认 Harness
+                      底层 Harness
                     </label>
                     <Select
                       size="sm"
-                      value={opClient}
+                      value={saClient}
                       onChange={(val) => {
-                        const next = val as HarnessClient | 'terminal';
-                        setOpClient(next);
-                        setOpModel('');
-                        setOpEffort('');
+                        const next = val as HarnessClient;
+                        setSaClient(next);
+                        setSaModel('');
+                        setSaEffort('');
                       }}
                       options={[
                         { value: 'codex', label: 'Codex CLI', meta: '--yolo' },
@@ -840,44 +850,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
                         { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
                         { value: 'opencode', label: 'OpenCode', meta: 'allow' },
-                        { value: 'terminal', label: '纯终端 (Shell)', meta: '无 Agent' },
                       ]}
                     />
                   </div>
 
-                  {opClient !== 'terminal' && (
-                    <ModelEffortFields
-                      client={opClient}
-                      model={opModel}
-                      effort={opEffort}
-                      liveMode={daemonConnected}
-                      size="sm"
-                      onChangeModel={setOpModel}
-                      onChangeEffort={setOpEffort}
-                    />
-                  )}
+                  <ModelEffortFields
+                    client={saClient}
+                    model={saModel}
+                    effort={saEffort}
+                    liveMode={daemonConnected}
+                    size="sm"
+                    onChangeModel={setSaModel}
+                    onChangeEffort={setSaEffort}
+                  />
 
-                  <div>
-                    <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                      默认工作目录
-                    </label>
-                    <input
-                      type="text"
-                      value={opCwd}
-                      onChange={(e) => setOpCwd(e.target.value)}
-                      placeholder={`留空默认 ${muhoHome}`}
-                      className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                    <div>
+                      <label className="block text-[12px] font-medium text-secondary mb-1.5">
+                        Epoch 自动轮转轮数阈值
+                      </label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={200}
+                        value={saAutoRotateTurns}
+                        onChange={(e) => setSaAutoRotateTurns(Number(e.target.value) || 40)}
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-muted">
+                        达到轮数后提炼归档至 MEMORY.md，UI 历史不断流
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-primary">
+                          委派收敛主动汇报
+                        </div>
+                        <div className="text-[11px] text-muted">
+                          仅在总控委派节点完成时安静唤醒
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={saProactiveCallbacks}
+                        label="委派收敛主动汇报"
+                        onChange={setSaProactiveCallbacks}
+                      />
+                    </div>
                   </div>
 
                   <div className="flex justify-end pt-2 border-t border-hairline">
                     <button
                       type="submit"
-                      disabled={savingOpDefaults}
+                      disabled={savingSaConfig}
                       className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                     >
                       <Save className="h-3.5 w-3.5" />
-                      <span>{savingOpDefaults ? '保存中…' : '保存'}</span>
+                      <span>{savingSaConfig ? '保存中…' : '保存'}</span>
                     </button>
                   </div>
                 </form>

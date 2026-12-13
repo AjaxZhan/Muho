@@ -14,8 +14,18 @@ import {
 } from './components/OnboardingTour';
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
 import { StatusBar } from './components/StatusBar';
+import { NodeTerminalPanel } from './components/NodeTerminalPanel';
+import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
 import { ONBOARDING_MISSION } from './data/onboardingMission';
-import { Mission, MuhoNode, NodeStatus, ReconcileState } from './types/muho';
+import {
+  GlobalLiveAttentionItem,
+  Mission,
+  MuhoNode,
+  NodeStatus,
+  ReconcileState,
+  SuperAgentEntry,
+  SuperAgentRuntimeState,
+} from './types/muho';
 
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {
   return {
@@ -317,5 +327,246 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(html).toContain('gpu-trainer');
     expect(html).toContain('gpu-01');
     expect(html).not.toContain('>local<');
+  });
+
+  test('SuperAgentPanel renders cleanly in full & sidebar modes with 0 Missions, folded trunk entries, delivery cancel card, and LiveAttentionBar while LeftRail stays visible', () => {
+    const noop = () => {};
+    const baseState: SuperAgentRuntimeState = {
+      client: 'codex',
+      model: 'gpt-5.4',
+      effort: 'high',
+      cwd: '~/.muho/superagent',
+      hc_space: '_muho-superagent',
+      hc_tag: 'superagent',
+      hc_address: null,
+      hc_status: 'idle',
+      session_id: null,
+      epoch_turns: 3,
+      auto_rotate_turns: 40,
+      proactive_callbacks: true,
+      active_tracks: 1,
+      agent_lost: false,
+      agent_lost_reason: null,
+    };
+
+    // 1. 0 Missions / 0 Entries in both modes
+    for (const mode of ['full', 'sidebar'] as const) {
+      const emptyHtml = renderToStaticMarkup(
+        React.createElement(SuperAgentPanel, {
+          mode,
+          visible: true,
+          liveMode: true,
+          theme: 'porcelain',
+          state: baseState,
+          entries: [],
+          attentionItems: [],
+          missions: [],
+          focusMission: null,
+          focusNode: null,
+          onSendMessage: noop,
+          onUpdateConfig: noop,
+          onRotateMemory: noop,
+          onRestart: noop,
+          onResolveAttentionItem: noop,
+          onSwitchToSidebar: noop,
+          onExpandToFull: noop,
+          onCloseSidebar: noop,
+        }),
+      );
+      expect(emptyHtml).toContain('SuperAgent');
+      expect(emptyHtml).toContain('SuperAgent 全局总控路由');
+    }
+
+    // 2. Populated stream + LiveAttentionBar (open item shown, autoResolved ghost hidden)
+    const sampleMission = makeEmptyMission('m-sa', [makeMinimalNode('worker-1', null)]);
+    const sampleEntries: SuperAgentEntry[] = [
+      {
+        id: 'e-user',
+        reply_to_id: null,
+        epoch_session_id: 'ep-1',
+        role: 'user',
+        kind: 'chat',
+        visibility: 'visible',
+        content: '请让 @worker-1 跑一下集成测试',
+        focus_mission_id: 'm-sa',
+        focus_node_id: 'worker-1',
+        linked_message_id: null,
+        meta: {},
+        created_at: 1700000000000,
+      },
+      {
+        id: 'e-tool-1',
+        reply_to_id: 'e-user',
+        epoch_session_id: 'ep-1',
+        role: 'action',
+        kind: 'tool_loop',
+        visibility: 'folded',
+        content: '已静默读取 @m-sa/worker-1 最近会话输出',
+        focus_mission_id: 'm-sa',
+        focus_node_id: 'worker-1',
+        linked_message_id: null,
+        meta: {},
+        created_at: 1700000001000,
+      },
+      {
+        id: 'e-track',
+        reply_to_id: 'e-user',
+        epoch_session_id: 'ep-1',
+        role: 'action',
+        kind: 'delivery_track',
+        visibility: 'visible',
+        content: '已加入队列',
+        focus_mission_id: 'm-sa',
+        focus_node_id: 'worker-1',
+        linked_message_id: 'msg-queued-1',
+        meta: {
+          mission_id: 'm-sa',
+          to_node: 'worker-1',
+          status: 'queued',
+          preview: '请执行 bun run test 并汇报失败用例',
+        },
+        created_at: 1700000002000,
+      },
+      {
+        id: 'e-assistant',
+        reply_to_id: 'e-user',
+        epoch_session_id: 'ep-1',
+        role: 'assistant',
+        kind: 'chat',
+        visibility: 'visible',
+        content: '已先确认 `@worker-1` 状态并下发测试指令。',
+        focus_mission_id: 'm-sa',
+        focus_node_id: 'worker-1',
+        linked_message_id: null,
+        meta: {},
+        created_at: 1700000003000,
+      },
+    ];
+    const sampleAttention: GlobalLiveAttentionItem[] = [
+      {
+        id: 'att-open',
+        missionId: 'm-sa',
+        missionName: 'Empty Mission',
+        nodeId: 'worker-1',
+        nodeName: null,
+        kind: 'need_human',
+        title: '需要确认数据库迁移方案',
+        summary: '是否执行非破坏性索引重建？',
+        question: '',
+        options: ['同意执行', '暂缓'],
+        status: 'open',
+        autoResolved: false,
+        resolutionText: null,
+        createdAt: 1700000004000,
+        resolvedAt: null,
+      },
+      {
+        id: 'att-ghost',
+        missionId: 'm-sa',
+        missionName: 'Empty Mission',
+        nodeId: 'worker-1',
+        nodeName: null,
+        kind: 'blocked_dialog',
+        title: 'GHOST_AUTO_RESOLVED_SHOULD_NOT_RENDER',
+        summary: '',
+        question: '',
+        options: [],
+        status: 'open',
+        autoResolved: true,
+        resolutionText: null,
+        createdAt: 1700000005000,
+        resolvedAt: 1700000006000,
+      },
+    ];
+
+    const populatedHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'full',
+        visible: true,
+        liveMode: true,
+        theme: 'porcelain',
+        state: baseState,
+        entries: sampleEntries,
+        attentionItems: sampleAttention,
+        missions: [sampleMission],
+        focusMission: sampleMission,
+        focusNode: sampleMission.nodes[0] ?? null,
+        onSendMessage: noop,
+        onCancelMessage: noop,
+        onUpdateConfig: noop,
+        onRotateMemory: noop,
+        onRestart: noop,
+        onResolveAttentionItem: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(populatedHtml).toContain('实时待关注');
+    expect(populatedHtml).toContain('需要确认数据库迁移方案');
+    expect(populatedHtml).not.toContain('GHOST_AUTO_RESOLVED_SHOULD_NOT_RENDER');
+    expect(populatedHtml).toContain('1 步静默只读巡检');
+    expect(populatedHtml).toContain('等待节点空闲');
+    expect(populatedHtml).toContain('撤回');
+
+    // 3. LeftRail Mission & Node list MUST stay visible when App is in 'operator' view
+    const appInOperatorHtml = renderToStaticMarkup(
+      React.createElement(App, {
+        initialMissions: [sampleMission],
+        initialView: 'operator',
+      }),
+    );
+    expect(appInOperatorHtml).toContain('Empty Mission');
+    expect(appInOperatorHtml).toContain('worker-1');
+    expect(appInOperatorHtml).toContain('SuperAgent');
+  });
+
+  test('NodeTerminalPanel omits unused 排队/Steer bottom bar on Agent nodes while keeping Demo Pure Terminal quick commands', () => {
+    const noop = () => {};
+    const agentNode: MuhoNode = {
+      ...makeMinimalNode('agent-dev', null),
+      agent: {
+        client: 'codex',
+        sessionId: 'sess-1',
+        role: 'Developer',
+      },
+    };
+    const agentHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-1',
+        node: agentNode,
+        theme: 'porcelain',
+        liveMode: false,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(agentHtml).not.toContain('>排队<');
+    expect(agentHtml).not.toContain('>Steer<');
+
+    const pureTerminalNode = makeMinimalNode('pure-shell', null);
+    const termHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-1',
+        node: pureTerminalNode,
+        theme: 'porcelain',
+        liveMode: false,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(termHtml).toContain('nvidia-smi');
   });
 });

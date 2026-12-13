@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   BookMarked,
+  Sparkles,
 } from 'lucide-react';
 import { ConsoleTab, Mission } from '../types/muho';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
@@ -26,6 +27,8 @@ interface ConsoleHeaderProps {
   liveMode?: boolean;
   onOpenInbox?: () => void;
   onEditMission?: () => void;
+  superAgentSidebarOpen?: boolean;
+  onToggleSuperAgentSidebar?: () => void;
   glossaryDrawerOpen?: boolean;
   glossaryBasketCount?: number;
   glossaryExplaining?: boolean;
@@ -43,6 +46,8 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   liveMode = false,
   onOpenInbox,
   onEditMission,
+  superAgentSidebarOpen = false,
+  onToggleSuperAgentSidebar,
   glossaryDrawerOpen = false,
   glossaryBasketCount = 0,
   glossaryExplaining = false,
@@ -312,6 +317,22 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                 {openInboxCount}
               </span>
             )}
+          </button>
+        )}
+
+        {onToggleSuperAgentSidebar && (
+          <button
+            type="button"
+            onClick={onToggleSuperAgentSidebar}
+            title="展开/收起右侧 SuperAgent 常驻栏 (⌘J)"
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              superAgentSidebarOpen
+                ? 'border border-strong bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="hidden @[740px]/header:inline">SuperAgent</span>
           </button>
         )}
 
