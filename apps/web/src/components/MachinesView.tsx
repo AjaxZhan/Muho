@@ -361,7 +361,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleAddMachine = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可添加远端设备', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可添加远端执行机', 'info');
       return;
     }
     setAddingMachine(true);
@@ -395,7 +395,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleConnectMachine = async (name: string) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可重连设备', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可重连执行机', 'info');
       return;
     }
     setConnectingMachine(name);
@@ -455,7 +455,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleUpdateMachineHc = async (name: string) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可更新远端 hc', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可更新远端 hc-core', 'info');
       return;
     }
     setUpdatingHcMachine(name);
@@ -541,7 +541,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleSyncAll = async (options?: { machine?: string; skill_id?: string; force?: boolean }) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可执行跨设备同步', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可执行跨执行机同步', 'info');
       return;
     }
     if (options?.machine) setSyncingMachine(options.machine);
@@ -645,7 +645,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const handleInspectGit = async () => {
     if (!gitUrl.trim()) return;
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可扫描 Git 仓库', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可扫描 Git 仓库', 'info');
       return;
     }
     setInspectingGit(true);
@@ -690,7 +690,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleConfirmImport = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可导入 Skill', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可导入 Skill', 'info');
       return;
     }
     setImporting(true);

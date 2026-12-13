@@ -261,7 +261,7 @@
       <div class="title">MUHO</div>
       <div class="status" id="status">
         <span class="spinner"></span>
-        <span id="status-text">正在连接本地 Daemon…</span>
+        <span id="status-text">正在连接本机 Server…</span>
       </div>
       <div class="error-card" id="error-card">
         <div class="error-head" id="error-title">启动失败</div>
@@ -295,7 +295,7 @@
 
       function showLoading(text) {
         errorCardEl.style.display = 'none';
-        statusTextEl.textContent = text || '正在连接本地 Daemon…';
+        statusTextEl.textContent = text || '正在连接本机 Server…';
         statusEl.style.display = 'inline-flex';
       }
 
@@ -363,7 +363,7 @@
           typeof input === 'string'
             ? {
                 kind: 'daemon_timeout',
-                title: '本地 Muho Daemon 启动失败',
+                title: '本机 Muho Server 启动失败',
                 message: input,
                 hcInstalled: true,
                 hcRunning: false,
@@ -432,7 +432,7 @@
           );
           actionsEl.appendChild(
             makeBtn('仅重试连接', '', () =>
-              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本地 Daemon…'),
+              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本机 Server…'),
             ),
           );
         } else if (payload.kind === 'hc_missing') {
@@ -453,19 +453,19 @@
             '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://github.com/AjaxZhan/herdr</code>)，确保 <code>hc</code> 位于 <code>~/.local/bin</code> 或 <code>PATH</code> 中后点击「重新检测并启动」。';
         } else {
           actionsEl.appendChild(
-            makeBtn('重启 Daemon 并重试', 'primary', () =>
-              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重启本地 Muho Daemon…'),
+            makeBtn('重启本机 Server 并重试', 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重启本机 Muho Server…'),
             ),
           );
           actionsEl.appendChild(
             makeBtn('重试连接', '', () =>
-              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本地 Daemon…'),
+              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本机 Server…'),
             ),
           );
           if (payload.hcInstalled) {
             actionsEl.appendChild(
               makeBtn('重启 hc-core 并重试', '', () =>
-                triggerRecovery({ restartDaemon: true, hcAction: 'restart' }, '正在重启 hc-core 与 Daemon…'),
+                triggerRecovery({ restartDaemon: true, hcAction: 'restart' }, '正在重启 hc-core 与本机 Server…'),
               ),
             );
           }

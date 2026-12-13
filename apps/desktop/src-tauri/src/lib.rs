@@ -587,7 +587,7 @@ fn emit_splash_status(app: &tauri::AppHandle, text: &str) {
 fn emit_splash_error(app: &tauri::AppHandle, payload: &StartupErrorPayload) {
     if let Some(win) = app.get_webview_window("main") {
         let serialized = serde_json::to_string(payload)
-            .unwrap_or_else(|_| "\"本地 Muho Daemon 启动失败\"".to_string());
+            .unwrap_or_else(|_| "\"本机 Muho Server 启动失败\"".to_string());
         let _ = win.eval(&format!(
             "window.__muhoSplashError && window.__muhoSplashError({serialized});"
         ));
@@ -721,7 +721,7 @@ fn ensure_daemon_login_url(
     }
 
     if force_restart_daemon {
-        emit_splash_status(app, "正在重启本地 Muho Daemon…");
+        emit_splash_status(app, "正在重启本机 Muho Server…");
         managed.kill_owned_child();
         if let Some(existing) = read_daemon_json() {
             terminate_pid_gracefully(existing.pid);
@@ -731,7 +731,7 @@ fn ensure_daemon_login_url(
             }
         }
     } else {
-        emit_splash_status(app, "正在连接本地 Daemon…");
+        emit_splash_status(app, "正在连接本机 Server…");
         // Reuse already-running local daemon if healthy
         if let Some(existing) = read_daemon_json() {
             if check_daemon_alive(&existing) {
@@ -752,7 +752,7 @@ fn ensure_daemon_login_url(
         }
     }
 
-    emit_splash_status(app, "正在启动本地 Muho Daemon…");
+    emit_splash_status(app, "正在启动本机 Muho Server…");
     let prev_pid = read_daemon_json().map(|d| d.pid);
     managed.clear_stderr();
 
@@ -762,7 +762,7 @@ fn ensure_daemon_login_url(
             let port_in_use = is_local_port_in_use(DEFAULT_DAEMON_PORT);
             return Err(build_startup_error(
                 "spawn_failed",
-                "无法拉起本地 Muho Daemon",
+                "无法拉起本机 Muho Server",
                 err,
                 &hc_probe,
                 port_in_use,
@@ -801,14 +801,14 @@ fn ensure_daemon_login_url(
                             "port_in_use",
                             format!("端口 {DEFAULT_DAEMON_PORT} 已被占用"),
                             format!(
-                                "本地端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Daemon 无法监听。可点击下方按钮重启本地 Daemon 或释放端口后重试。"
+                                "本机端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Server 无法监听。可点击下方按钮重启本机 Server 或释放端口后重试。"
                             ),
                         )
                     } else {
                         (
                             "daemon_exited",
-                            "本地 Muho Daemon 启动失败".to_string(),
-                            format!("本地 Muho Daemon 进程意外退出（{status}）。"),
+                            "本机 Muho Server 启动失败".to_string(),
+                            format!("本机 Muho Server 进程意外退出（{status}）。"),
                         )
                     };
                     return Err(build_startup_error(
@@ -841,28 +841,28 @@ fn ensure_daemon_login_url(
     let (kind, title, message) = if !final_hc.installed {
         (
             "hc_missing",
-            "未检测到 hc-core，且 Daemon 响应超时",
-            "本地 Muho Daemon 启动超时，同时系统未检测到 `hc` (Herdr Core) 命令行工具。请先安装 Herdr 或重启 Daemon 重试。".to_string(),
+            "未检测到 hc-core，且本机 Server 响应超时",
+            "本机 Muho Server 启动超时，同时系统未检测到 `hc` (Herdr Core) 命令行工具。请先安装 Herdr 或重启本机 Server 重试。".to_string(),
         )
     } else if !final_hc.running {
         (
             "hc_stopped",
-            "hc-core 未运行，Daemon 启动超时",
+            "hc-core 未运行，本机 Server 启动超时",
             "检测到 `hc-core` 当前未启动。可点击下方「启动 hc-core 并重试」自动拉起并连接。".to_string(),
         )
     } else if port_in_use {
         (
             "daemon_timeout",
-            "本地 Muho Daemon 响应超时",
+            "本机 Muho Server 响应超时",
             format!(
-                "hc-core 运行正常，但本地端口 {DEFAULT_DAEMON_PORT} 上的 Muho Daemon 未在预期时间内完成就绪响应。可点击「重启 Daemon 并重试」自动清理并重新启动。"
+                "hc-core 运行正常，但本机端口 {DEFAULT_DAEMON_PORT} 上的 Muho Server 未在预期时间内完成就绪响应。可点击「重启本机 Server 并重试」自动清理并重新启动。"
             ),
         )
     } else {
         (
             "daemon_timeout",
-            "本地 Muho Daemon 启动超时",
-            "hc-core 运行正常，但本地 Muho Daemon 未能在 15 秒内完成启动。请查看下方日志或点击「重启 Daemon 并重试」。".to_string(),
+            "本机 Muho Server 启动超时",
+            "hc-core 运行正常，但本机 Muho Server 未能在 15 秒内完成启动。请查看下方日志或点击「重启本机 Server 并重试」。".to_string(),
         )
     };
 
@@ -1275,7 +1275,7 @@ fn connect_window_to_server_blocking(
         let Some(state) = handle.try_state::<ManagedDaemon>() else {
             return Err(build_startup_error(
                 "daemon_unavailable",
-                "本地 Daemon 管理器未初始化",
+                "本机 Server 管理器未初始化",
                 "内部状态异常，请重启 Muho Desktop。",
                 &HcProbe::default(),
                 false,
@@ -1321,7 +1321,7 @@ fn connect_window_to_server_blocking(
                     Err(build_startup_error(
                         "daemon_missing",
                         "未找到本机 daemon.json",
-                        "本机 Muho Daemon 已启动但无法读取运行态信息。",
+                        "本机 Muho Server 已启动但无法读取运行态信息。",
                         &probe_hc_core(),
                         false,
                         None,
@@ -2100,7 +2100,7 @@ mod tests {
         };
         let payload = build_startup_error(
             "daemon_timeout",
-            "本地 Muho Daemon 响应超时",
+            "本机 Muho Server 响应超时",
             "detail",
             &hc,
             true,

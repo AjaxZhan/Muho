@@ -52,9 +52,19 @@ _Avoid_: Async Mail, Raw Send-Keys
 Any control-plane entry outside a Mission's worker workspaces—the Web Workbench, human CLI usage, or a Meta Agent opened at a Mission's `root_path` (`.muho/missions/<id>/`) with global visibility to inspect state, mutate topology, and send audited messages via `muho` CLI and skills.
 _Avoid_: Internal Subagent, Hardcoded Orchestrator Bot
 
-**Muho Server**:
-A standalone Muho control-plane daemon instance (`muho serve`, running either locally or headless on a remote always-on host) that exclusively owns its SQLite store, Mission topologies, async delivery queues, schedulers, and downstream `hc` execution machines.
-_Avoid_: Hub Federation Node, Workspace Server
+### Deployment & Runtime Roles (Canonical 3-Layer Stack)
+
+**Muho Client（客户端）**:
+Any pure client surface used to view or operate a `Muho Server` — Muho Desktop, `muho` CLI, or Web Browser. Clients hold only connection bookmarks (`Server Profile`) and never store authoritative Mission state.
+_Avoid_: Peer Hub, Sync Client
+
+**Muho Server（服务端）**:
+The standalone Muho control-plane service (`muho serve`, running either as **本机 Server** bundled inside Muho Desktop or as **远端 Server** on a remote always-on host/workstation) that exclusively owns its SQLite store, Mission topologies, async delivery queues, schedulers, and downstream execution machines. User-facing UI and documentation always call this **Muho Server** (not "Daemon"); `daemon.json` and `muho daemon` are kept strictly as backward-compatible internal/CLI artifacts.
+_Avoid_: Daemon (in user-facing UI), 大脑机, Hub Federation Node, Workspace Server
+
+**Execution Machine（执行机 / Machine）**:
+Any local or remote host managed under a `Muho Server` via `hc-core` to run Agent Nodes and Pure Terminal Nodes (the Server host itself is registered as its default `local` Execution Machine). Its lightweight terminal engine is always referred to specifically as **`hc-core`** rather than "lightweight daemon".
+_Avoid_: 算力机, 轻量 Daemon, Worker Host
 
 **Server Profile**:
 A client-side connection entry in `$MUHO_HOME/servers.yaml` (shared by Muho Desktop and `muho` CLI) targeting a specific `Muho Server` over local loopback, `ssh-tunnel`, or direct HTTPS, paired with a revocable `client_token`.

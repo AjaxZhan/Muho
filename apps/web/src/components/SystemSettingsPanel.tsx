@@ -475,7 +475,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
   const heroStatusText = (() => {
     if (!daemonConnected) {
-      return '当前处于离线预览模式，连接本地 Daemon 后可管理更新、服务与远程配对。';
+      return '当前处于离线预览模式，连接 Muho Server 后可管理更新、服务与远程配对。';
     }
     if (isMuhoReadyToRestart) {
       return `新版本 v${muhoUpdate?.installedVersion ?? muhoUpdate?.latestVersion ?? ''} 已安装就位，重启后即可生效（运行中的终端不受影响）。`;
@@ -756,7 +756,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         <div className="space-y-4">
           {!daemonConnected ? (
             <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
-              连接本地 Muho Daemon 后可检查并更新 Muho 与 hc-core 终端引擎。
+              连接 Muho Server 后可检查并更新 Muho 与 hc-core 终端引擎。
             </div>
           ) : (
             <>
@@ -1330,7 +1330,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             </div>
 
             <div className="divide-y divide-hairline">
-              {/* Service 1: Muho Daemon */}
+              {/* Service 1: Muho Server */}
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div className="flex items-start gap-3 min-w-0">
                   <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-secondary">
@@ -1338,7 +1338,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[14px] font-semibold text-primary">Muho Daemon</span>
+                      <span className="text-[14px] font-semibold text-primary">Muho Server</span>
                       <span className="inline-flex items-center gap-1 text-[11.5px] text-emerald-600 dark:text-emerald-400">
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${

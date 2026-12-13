@@ -12,6 +12,7 @@ import {
   FileCode2,
 } from 'lucide-react';
 import { Mission } from '../types/muho';
+import { shortHost } from './StatusBadge';
 import { DaemonHealthResult } from '../api/daemonClient';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
 
@@ -104,7 +105,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 font-semibold text-primary">
                   <Server className="h-3.5 w-3.5 text-secondary" />
-                  <span>{liveMode ? 'Muho Central Daemon' : '离线 Demo 模式'}</span>
+                  <span>{liveMode ? 'Muho Server' : '离线 Demo 模式'}</span>
                 </div>
                 <button
                   type="button"
@@ -149,14 +150,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-hairline bg-rail px-2.5 py-1.5 text-[11.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                     >
                       <RotateCcw className={`h-3 w-3 ${restartingDaemon ? 'animate-spin' : ''}`} />
-                      <span>{restartingDaemon ? '正在重启 Daemon…' : '重启 Muho Daemon（不中断终端）'}</span>
+                      <span>{restartingDaemon ? '正在重启 Server…' : '重启 Muho Server（不中断终端）'}</span>
                     </button>
                   )}
 
                   <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-muted">机器连接</div>
+                    <div className="text-[11px] font-medium text-muted">执行机连接</div>
                     <div className="flex items-center justify-between rounded-lg border border-hairline bg-surface px-2.5 py-1.5 font-mono-code text-[11px]">
-                      <span className="text-primary">local</span>
+                      <span className="text-primary">{shortHost('local')}</span>
                       <span className="text-emerald-600 dark:text-emerald-400">connected</span>
                     </div>
                     {(daemonHealth?.machines ?? []).map((m) => (

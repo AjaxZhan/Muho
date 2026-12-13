@@ -553,7 +553,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           <div className="p-5 space-y-3.5 text-[13px] max-h-[75vh] overflow-y-auto">
             {!liveMode ? (
               <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-[12.5px] text-amber-800 dark:text-amber-300">
-                当前处于离线演示模式，需要连接本地 Muho Daemon 与 hc-core 后才能扫描并接入现有终端。
+                当前处于离线演示模式，需要连接 Muho Server 与 hc-core 后才能扫描并接入现有终端。
               </div>
             ) : (
               <>

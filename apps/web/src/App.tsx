@@ -291,7 +291,7 @@ export const App: React.FC = () => {
             tone: 'success',
             title: isRemoteServerContext()
               ? `已连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
-              : '已连接本地 Muho Central Daemon',
+              : '已连接本机 Muho Server',
             description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
           });
         }
@@ -309,8 +309,8 @@ export const App: React.FC = () => {
           pushToast({
             tone: 'info',
             title: manualBootstrapCode
-              ? '连接 Daemon 失败'
-              : '未检测到本地 Muho Daemon，保持 Demo 模式',
+              ? '连接 Muho Server 失败'
+              : '未检测到本机 Muho Server，保持 Demo 模式',
             description:
               manualBootstrapCode && err instanceof Error
                 ? err.message
@@ -327,7 +327,7 @@ export const App: React.FC = () => {
     setRestartingDaemon(true);
     pushToast({
       tone: 'info',
-      title: '正在重启 Muho Daemon…',
+      title: '正在重启 Muho Server…',
       description: '运行中的 hc 终端与 Agent 会话不会中断，重启完成后将自动重连',
     });
     try {
@@ -355,19 +355,19 @@ export const App: React.FC = () => {
         await connectToDaemon(true);
         pushToast({
           tone: 'success',
-          title: 'Muho Daemon 已重启并重新连接',
+          title: 'Muho Server 已重启并重新连接',
         });
       } else {
         pushToast({
           tone: 'warning',
-          title: '等待 Daemon 重启超时',
+          title: '等待 Muho Server 重启超时',
           description: '请检查后台服务状态后点击左下角刷新重连',
         });
       }
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '重启 Daemon 失败',
+        title: '重启 Muho Server 失败',
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -3101,7 +3101,7 @@ export const App: React.FC = () => {
               return {
                 ...item,
                 status: 'done',
-                summary: `${item.term} 的演示释义：连接本地 Muho Daemon 后将调用 ${glossaryDefaults.client} 单轮只读模型结合终端上下文生成真实解释。`,
+                summary: `${item.term} 的演示释义：连接 Muho Server 后将调用 ${glossaryDefaults.client} 单轮只读模型结合终端上下文生成真实解释。`,
                 context_meaning: item.context_snippet
                   ? '已携带你划选位置的终端上下文切片。'
                   : '当前未附带终端上下文切片。',
@@ -3678,7 +3678,7 @@ export const App: React.FC = () => {
 
   const handleTickScheduler = async (missionId: string) => {
     if (!daemonConnected) {
-      pushToast({ tone: 'info', title: '演示模式', description: '连接 Daemon 后可触发真实调度巡检' });
+      pushToast({ tone: 'info', title: '演示模式', description: '连接 Muho Server 后可触发真实调度巡检' });
       return;
     }
     try {
@@ -3745,7 +3745,7 @@ export const App: React.FC = () => {
     payload: RestoreArchivePayload,
   ) => {
     if (!daemonConnected) {
-      pushToast({ tone: 'info', title: '演示模式', description: '连接 Daemon 后可真实重建并 Resume 节点' });
+      pushToast({ tone: 'info', title: '演示模式', description: '连接 Muho Server 后可真实重建并 Resume 节点' });
       return;
     }
     try {

@@ -524,7 +524,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveDispatcherDefaults = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可保存默认 Dispatcher 配置', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可保存默认 Dispatcher 配置', 'info');
       return;
     }
     setSavingDispDefaults(true);
@@ -551,7 +551,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveGlobalDocs = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Daemon 后可落盘保存', 'info');
+      onNotify?.('演示模式', '连接真实 Muho Server 后可落盘保存', 'info');
       return;
     }
     setSavingGlobalDocs(true);
@@ -1693,7 +1693,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {!daemonConnected ? (
                   <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
-                    连接本地 Muho Daemon 后可配置并启用系统通知。
+                    连接 Muho Server 后可配置并启用系统通知。
                   </div>
                 ) : notifStatus ? (
                   <div className="space-y-4">
@@ -1833,7 +1833,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                       {notifStatus.recent.length === 0 ? (
                         <div className="text-[12.5px] text-muted py-2">
-                          本次 Daemon 运行期间尚未触发系统通知。可点击右上角「发送测试通知」验证 macOS 通知权限。
+                          本次 Server 运行期间尚未触发系统通知。可点击右上角「发送测试通知」验证 macOS 通知权限。
                         </div>
                       ) : (
                         <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">

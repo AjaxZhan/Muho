@@ -295,7 +295,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                         看板自动调度 (scheduler)
                       </div>
                       <div className="text-[12px] text-muted">
-                        Daemon 0 Token 守门并发与依赖，按需唤醒常驻 dispatcher_node 派发与验收
+                        Server 0 Token 守门并发与依赖，按需唤醒常驻 dispatcher_node 派发与验收
                       </div>
                     </div>
                     <input
