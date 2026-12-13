@@ -4,151 +4,152 @@ date: 2026-12-13
 version: v1.2
 ---
 
-# ADR-0011: 全局常驻 SuperAgent 总控架构、静默优先通信与活体待办（Live Attention）
+# ADR-0011: 全局常驻 SuperAgent 总控架构、两档事件分发、静默优先通信与活体待办（Live Attention）
 
 ## 1. 背景与真实痛点复盘
 
-在 Muho v1.0–v1.1 的日常高强度使用中，围绕「全局总控台（`OperatorWorkbench`）」、「跨节点发信栏」以及「Watchdog / Priority Inbox 通信机制」暴露出三大结构性问题：
+随着单个 Coding Agent 完成单点任务的能力日趋成熟，多任务并行研发与科研实验的真正瓶颈已从“模型单点能力”转移到**“人类的注意力上限”**（一个人通常只能同时盯住 3–5 个活跃会话，跨窗口切换、进度盯防、结果汇总与过程授权会迅速耗尽精力）。
 
-1. **旧版总控台只是“另一个裸 CLI 终端”，割裂且易退化**：
-   - 现有 `OperatorWorkbench` 本质是在 `$MUHO_HOME` 下启动了一个裸 `xterm.js` PTY 会话：它与下游节点事件、Priority Inbox 完全失联，既没有原生 Bot 对话流的清晰度，也无法承载内联状态追踪与审批卡片；
-   - 若将单个常规 Coding Session 长期挂在全局并混杂代码检索、长日志阅读与多项目调度，上下文会迅速膨胀污染，退化为迟钝且易跑偏的普通长会话。
-2. **跨节点输入动线错位，界面存在闲置冗余**：
-   - `NodeTerminalPanel` 底部的【排队 / Steer】输入栏在真实体验中几乎从不被使用：当用户打开某个节点终端时，直接点击 PTY 键入最自然；而当用户希望以指挥官视角跨节点派活或纠偏时，根本不希望逐个寻找节点 Tab 再去底部发消息；
-   - 现有工作台中「总控终端」、「右上角独立 Priority Inbox 抽屉」、「节点底部排队/Steer 栏」与「底部动态日志」分成四块互不通气的孤岛。
-3. **催命式 Watchdog 与静态死信 Inbox 导致“话痨循环 + 幽灵审批”**：
-   - **双向催报风暴**：`SubscriptionAndInboxService` 中的 `idle_unreported` 机制在任意委派子节点完成单轮 Turn 却未调 `muho send` 或改看板时，**同时向父节点与该子节点各塞一条 `system:watchdog` 消息**（强行把刚进入 `idle` 的子节点唤醒去发汇报，汇报又唤醒父节点），极易制造垃圾消息风暴与乒乓循环；
-   - **零防抖与只建不消（幽灵 Block）**：`hc-core` 只要瞬态闪过 `blocked` 或 `error`（如 TUI 刷新、瞬时工具切换或用户已在终端顺手敲了回车），系统立即边缘触发创建 `blocked_dialog` / `error` Inbox 条目；而当节点 1 秒后自行恢复为 `working` 或 `idle` 时，**没有任何状态恢复自动消解（Auto-Resolve）与排队告警撤回逻辑**，导致过时的 `Node xxx blocked` 审批长期残留在原地；
-   - **提示词鼓励过度通信**：全局 Operator 与普通受管 Worker 共用同一套鼓励频繁 `muho send` 汇报的协议文本，缺乏“先静默拉取（Pull），非必要不打扰（Push）”的克制边界。
+复盘 Muho v1.0–v1.1 的实际重度使用体验，现有总控与通信体系存在三大结构性短板：
+
+1. **旧版总控台（`OperatorWorkbench`）只是“另一个裸 CLI 终端”，既割裂又易退化**：
+   - 现有总控台本质是在 `$MUHO_HOME` 下启动了一个裸 `xterm.js` PTY 会话，用户仍需感知和手动管理“总控会话 Tab”；
+   - 它与下游节点事件、Priority Inbox 完全失联，无法隐藏冗长的中间工具调用过程，也无法在流内呈现结构化的投递追踪与审批卡片；若直接在单个常规长 Session 中混杂跨仓库代码检索与多项目调度，上下文会迅速膨胀退化。
+2. **跨节点交互入口冗余、动线错位**：
+   - `NodeTerminalPanel` 底部的【排队 / Steer】输入栏在日常使用中几乎从不被触碰：当用户点开某节点终端时，直接在 PTY 内键入最顺手；而当用户希望以全局视角派活或纠偏时，根本不愿逐个翻找节点 Tab 再去底部发消息；
+   - 「总控裸终端」、「右上角独立 Priority Inbox 抽屉」、「节点底部排队/Steer 栏」与「底部日志」割裂为四个互不通气的孤岛。
+3. **网状自由互聊、催命式 Watchdog 与静态死信 Inbox 导致“话痨循环 + 幽灵审批”**：
+   - **双向催报风暴**：`SubscriptionAndInboxService` 的 `idle_unreported` 机制在委派子节点完成单轮 Turn 却未发消息或未改看板时，**同时向父节点与刚空闲的子节点各塞一条 `system:watchdog` 消息**，强行唤醒休眠节点制造汇报与乒乓循环；
+   - **平级网状通信失控**：旧版默认鼓励平级 Worker 之间频繁使用 `muho send` 直接横向沟通，导致状态散落在多条私聊边上，极易触发连环唤醒；
+   - **零防抖与只建不消（幽灵 Block）**：`hc-core` 只要瞬态闪过 `blocked` 或 `error`（如 TUI 刷新或用户已在终端按了回车），系统立刻落盘生成 `blocked_dialog` / `error` Inbox 条目；当节点 1 秒后自行恢复 `working / idle` 时，**没有任何状态恢复自动消解（Auto-Resolve）与待发告警撤回逻辑**，导致过时的 `Node xxx blocked` 长期残留在原地。
 
 ---
 
-## 2. 外部范式借鉴与方案比选
+## 2. Super-Agent 系统级定位、五层映射与方案比选
 
-我们参考了 DeepSeek Harness 团队的 **SuperAgent（`dsh-superagent`）** 系统级 Router-Worker 架构（*“人类注意力是最稀缺预算：系统层门禁过滤 + Router 绝不亲自写业务代码 + 隔离 Worker 执行”*），以及 **OpenAI Dots / Meta Muse / xAI Grok Bot** 的常驻全局 Bot 会话流范式（*常驻侧栏原生 Chat Thread + `@` 角色协同 + 流内活体状态卡与审批卡*）。
+### 2.1 系统级定义与五层架构映射
+
+沿用 DeepSeek Harness《Super-agent 设计探索》的核心定义：**Super-Agent 指代整套系统架构，而非某一个孤立的单体 Agent**。升级后的整套 Muho 即是面向「跨机研发与科研工程」的 Super-Agent 系统实现，结合头部产品（**Codex Dot、Grok Bot、Claude/Cursor Projects、Meta Muse**）的形态取舍，形成清晰的五层架构映射：
+
+| 系统层级 | 核心职责（Super-Agent 范式） | Muho 具体架构落点 |
+| :--- | :--- | :--- |
+| **1. 交互与控制层**<br>*(统一性与可控接管)* | 将底层 Session 退化为系统内部实现细节；隐藏中间冗长 Agent Loop，聚焦最终结论与内联卡片；兼顾“把事交出去”与“关键时刻秒级接管” | **「Codex Dot + Cursor Projects / Grok Bot」混合形态**：<br>• **左侧**：常驻全局唯一主入口（**SuperAgent 会话舱**，折叠中间工具循环，内联投递追踪卡与顶部 **Live Attention** 活体待办）；<br>• **右侧**：按 `Mission` 组织的可视化拓扑、看板 DAG、Diff 审阅与随时可预览/接管的纯净 `hc` 终端窗 |
+| **2. 事件分发层**<br>*(筛选、批处理与编排)* | 多源事件降噪过滤、高频事件批次合并（防频繁打断 Router），以及唤醒 Router 前的前因后果上下文编排 | `Muho Server` 内的 **两档事件门禁（Event Gate）**：<br>• `2500ms` 入站防抖 + 状态恢复毫秒级 `Auto-Resolve`；<br>• `<muho_inbox>` 队列批次合并；<br>• `[ui_focus: ...]` 焦点指针注入与受托任务终态 `<muho_event>` 上下文编排 |
+| **3. Router 路由层**<br>*(机动性与全局统筹)* | 面向用户的唯一 Tech Lead：意图归属判断、异步非阻塞创建/派发 Worker、按 ID 链式召回执行细节、掌控排队（`queue`）与强插转向（`steer`） | 运行于 `$MUHO_HOME/superagent/` 的全局常驻 **SuperAgent Router**：<br>• `muho send / node add / delegate` 写库即返 ID，0 阻塞前台机动性；<br>• `muho session read <node>` 链式按需召回 Worker 上下文；<br>• `muho superagent history` 按 ID/引用链检索自身跨周期历史 |
+| **4. Worker 执行层**<br>*(隔离上下文专心干活)* | 绑定独立工作目录、连接器与工具链，在纯净上下文中闭环具体工程/实验任务 | 1:1 绑定 `(machine, cwd / git-worktree, session_id)` 的跨机 **`Agent Node`** 与 **`Pure Terminal Node`** |
+| **5. 运行环境与持久层**<br>*(持续在线 + 本地资产)* | 7×24 小时在线、多端接入共享唯一真源，同时无缝访问用户开发机与服务器上的本地代码库和工具链 | **`Muho Server`**（支持 Mac Mini / Linux `--headless` 7×24 常驻与多客户端强一致同步，[ADR-0010](./0010-client-server-multi-server.md)）+ 下游多机 **`hc-core`** 原生本地执行引擎 |
+
+### 2.2 Router 驱动底座方案比选
 
 | 候选方案 | 架构评估 | 结论 |
 | :--- | :--- | :--- |
-| **方案 1：保留多 Tab 裸 Xterm 总控台，仅修补 Inbox 防抖** | 无法消除裸 CLI TUI 作为全局控台的粗糙感，无法统一收拢 `@` 跨节点调度与内联待办，亦未解决全局长 Session 上下文膨胀退化问题 | **否决** |
-| **方案 2：Muho Server 内置独立 LLM API Agent Loop（自管 API Key）** | 虽易于定制前端流式卡片，但违背 [ADR-0004](./0004-codex-non-destructive-injection.md) 与 [ADR-0007](./0007-mission-kanban-dispatcher-and-recovery.md)「继承用户原生 CLI Harness 订阅额度与认证、不重复造 Provider 轮子」的原则，增加额外配钥成本 | **否决** |
-| **方案 3（路线 A · 采纳）：复用本地 CLI Harness（`hc-core` 常驻托管）+ 实时会话流投影原生 Bot 舱 + 系统层 Router 三道防退化墙 + 静默通信与活体待办引擎** | 100% 兼容六大本地 Harness（`codex / claude / agy / pi / opencode / kimi`）与既有订阅认证，遵循 [ADR-0001](./0001-hc-core-native-no-acp.md)（零 ACP 侵入，保留 `>_` 一键查看底层 PTY 逃生舱），同时获得 Muse/Dots 级原生对话体验与 DeepSeek SuperAgent 级注意力保护 | **采纳** |
+| **方案 1：保留多 Tab 裸 Xterm 总控台，仅修补 Inbox 防抖** | 用户仍需手动管理总控会话、直面嘈杂 CLI TUI，无法统一收拢 `@` 跨节点调度与内联待办，亦未解决长会话上下文膨胀退化 | **否决** |
+| **方案 2：Muho Server 自建独立 LLM API Agent Loop（自管 API Key）** | 违背 [ADR-0004](./0004-codex-non-destructive-injection.md) 与 [ADR-0007](./0007-mission-kanban-dispatcher-and-recovery.md)「零额外配钥、直接复用用户现有本地 CLI Harness 订阅额度与认证」的核心原则 | **否决** |
+| **方案 3（路线 A · 采纳）：复用本地 CLI Harness（`hc-core` 常驻托管）+ 实时会话流投影原生 Bot 舱 + Prefix-Cache 友好的周期轮转与按 ID 历史召回** | 100% 兼容六大本地 Harness（`codex / claude / agy / pi / opencode / kimi`）与既有订阅，严格遵守 [ADR-0001](./0001-hc-core-native-no-acp.md)（零 ACP 侵入，保留 `>_` 一键查看底层 PTY 逃生舱），同时兑现原生 Bot 交互与系统级 Router 架构 | **采纳** |
 
 ---
 
 ## 3. 核心设计决策
 
-### D1. 路线 A 驱动底座：后台受管 `hc-core` Harness + 实时 Transcript 投影 + `>_` 引擎盖开关
+### D1. 路线 A 原生驱动底座：后台常驻 `hc-core` Harness + 主干提纯流投影 + `>_` 引擎盖开关
 
-1. **单一全局常驻主会话（Per-Server Singleton SuperAgent）**：
-   - 每个 `Muho Server` 托管唯一一个全局常驻 **SuperAgent** 主逻辑会话，物理运行在本机 `hc-core` 的 `_muho-superagent` space 下，独立工作目录固定为 **`$MUHO_HOME/superagent/`**；
-   - 启动时不注入 `MUHO_NODE_TOKEN`（运行于完整 Operator 模式，发送消息身份标识为 `operator:superagent`），默认继承用户在设置中选定的 Harness、`model` 与 `effort`（无缝兼容六大 Harness 及其原生 `--resume` 能力）。
-2. **实时结构化对话流桥接（Transcript & Control Stream Bridge）**：
-   - 前端**不再直接将裸 Xterm 作为主界面**；Server 在 SQLite 维护持久化连续时间线表 `superagent_entries`（记录用户消息、SuperAgent 回复文本、思考摘要、结构化 `muho` 工具动作卡片与关联投递回执）；
-   - Server 复用并增量扩展 `HarnessAdapter` 的本地会话日志监听能力（文件尾增量监听 + OSC 7501 状态流），实时将底层 Harness JSONL 新增回合解析为结构化流事件，经 `WS /ws/superagent/stream` 推送至前端渲染为原生富交互气泡与折叠动作卡（如 *“已静默查看 `@developer` 最近 3 轮轨迹”*、*“已向 `@developer` 派发任务”*）。
+1. **单一全局常驻主入口（Session 隐藏为内部实现细节）**：
+   - 每个 `Muho Server` 维护唯一一个面向用户的全局 **SuperAgent** 逻辑主入口，物理托管于本机 `hc-core` 的 `_muho-superagent` space，独立控制目录固定为 **`$MUHO_HOME/superagent/`**；
+   - 启动时不注入 `MUHO_NODE_TOKEN`（具备完整 Operator 权限，发信标识为 `operator:superagent`），支持随时在设置或舱顶切换底层 Harness（`codex | claude | agy | pi | opencode | kimi`）、`model` 与 `effort`，跨 Server 重启自动对账 `--resume`。
+2. **隐藏中间 Agent Loop 的结构化流桥接（Transcript & Control Stream Bridge）**：
+   - 前端**不再将裸 Xterm 作为主视图**。Server 在 SQLite 维护类 IM 消息模型的持久化时间线表 `superagent_entries`（每条记录拥有稳定唯一 `id`、可选 `reply_to_id` 引用链、所属底层 `epoch_session_id` 及关联投递 `linked_message_id`）；
+   - Server 增量监听当前活跃 Harness 的本地会话 JSONL 文件尾（结合 `hc-core` OSC 7501 状态流），将新增内容归一化后经 `WS /ws/superagent/stream` 实时推送至前端；
+   - **主干提纯展示**：前端主对话流默认**隐藏/折叠底层的中间 Agent Loop（连续的 CLI 工具调用与中间输出）**，将其聚合为单行轻量轨迹胶囊（如 *“已静默查看 `@developer` 最近 3 轮 · 已派发任务”*），主视觉仅聚焦**用户消息、SuperAgent 最终结论与可交互内联卡片**。
 3. **底层 PTY 引擎盖逃生舱（`>_` Escape Hatch）**：
-   - 既然底层仍是标准 `hc-core` 终端，SuperAgent 侧栏顶部保留一个极轻量的 **`>_` 底层终端切换开关**；遇到 CLI 首次登录、版本升级提示或极端排障场景时，用户可一键切到 `WS /ws/superagent/terminal` 查看或键入原始 PTY，日常 99% 时间停留在清爽的原生 Bot 会话视图。
+   - 会话舱顶部保留轻量的 **`>_` 底层终端切换按钮**；当底层 CLI 首次需要交互登录、弹出升级提示或需深度排障时，可一键切至 `WS /ws/superagent/terminal` 直连原始 PTY，日常 99% 时间停留在纯净的原生 Bot 会话流。
 
-### D2. 全局常驻而不退化：系统层 Router 防膨胀三道墙
+### D2. 全局常驻防退化机制：机动性边界、Prefix Cache 保护与按 ID 链式召回
 
-为防止全局唯一主会话在跨项目长期使用后退化为臃肿迟钝的普通 Session，在系统层与协议层建立三道刚性隔离：
+为确保全局唯一主入口在跨周、跨月的高频使用中既保持**前台秒回的机动性**，又不因上下文膨胀退化或击穿大模型缓存，确立四项核心机制：
 
-1. **第一道墙 · 职责与工作区硬隔离（Router Never Edits Business Code）**：
-   - `$MUHO_HOME/superagent/` 仅维护轻量跨项目长期记忆文件 **`MEMORY.md`**（活跃 Mission 定位、用户协作偏好、关键跨项目结论，类似 Meta Muse 的 Desk Files）；
-   - SuperAgent 专属系统规则（`$MUHO_HOME/superagent/AGENTS.md`）立下铁律：**SuperAgent 是调度官（Router），严禁在自身会话中跨目录 `rg / cat / edit` 业务代码库大文件或亲自跑重型测试构建**；凡涉及具体代码排查、实现与验证，必须路由给目标 Mission 下的隔离 `Agent Node`（若尚无合适节点则按用户意图创建或复用节点）。主会话上下文中永远只保留「高层意图 + 轻量状态快照 + 凝练结论」。
-2. **第二道墙 · UI 焦点指针自动注入（Focus-Aware Envelope）**：
-   - 虽然全局共享同一条连续主对话，但当用户在右侧主舞台浏览某个 Mission 或选中某个节点时，前端在 `POST /api/ui/superagent/messages` 请求中自动携带 `{ focusMissionId, focusNodeId, mentions }`；
-   - Server 在投递给底层 SuperAgent Harness 时，仅在当轮输入头部注入单行极简元数据指针：
+1. **按「机动性（Responsiveness）与上下文纯净度」划定 Router 干活边界**：
+   - 借鉴 DeepSeek §7.1 消融实验与 Codex Dot 工程实践，避免“Router 包揽一切”与“查件小事也强制建 Worker”两个极端，确立 **Tech Lead 机动性红线**：
+     - **允许 Router 直接秒回的轻量只读快查（≤ 2 步、数秒内返回、短输出）**：查询全局/Mission 拓扑状态、查看看板进度、用 `muho session read` 抽查节点末尾几轮输出、读取 `shared/` 下的简短结论摘要或回答通用技术咨询——省去跨层交接延迟与信息损耗；
+     - **强制异步委派给 Worker 的重型/写操作**：凡涉及修改业务仓库代码、跨多文件搜查排障、执行构建/单测/训练脚本、或预计耗时 >10 秒 / 会产生长工具循环的工作，**一律异步派发给目标 Mission 下的 `Agent Node`**（写库立即返回回执 ID，绝不阻塞前台对话）。
+2. **UI 焦点指针自动编排（Focus-Aware Context Orchestration）**：
+   - 前端发消息时自动上报当前主舞台焦点 `{ focusMissionId, focusNodeId, mentions }`，Server 在送入底层 Harness 前于当轮消息头编排单行极简指针：
      ```text
      [ui_focus: mission=Muho-Dev active_node=developer]
      ```
-   - 由此，用户直接输入 `@developer 看下刚才的报错`，SuperAgent 无需额外调命令猜测上下文即可精准锁定 `Muho-Dev/developer`；同时用户也可随时输入 `@icse27-rebuttal/writer` 进行跨 Mission 调度。
-3. **第三道墙 · 系统层 Event Gate + 无感会话轮转（Seamless Session Compaction）**：
-   - **Event Gate（听得广、喂得窄）**：下游节点的日常状态跳变（`working ↔ idle/done`）、常规看板状态更新、瞬态已自愈的异常**全部由 Muho Server 在确定性代码层（0 Token）消化并直接更新 UI 卡片**，绝不无脑塞入 SuperAgent 的 LLM 上下文触发无效回合；
-   - **无感会话轮转**：前端聊天历史永久保存在 SQLite `superagent_entries` 中连续滚动；当底层 Harness Session 达到轮数/体积阈值（默认如 40 轮，或用户点击「整理记忆轮转」）时，SuperAgent 将近期关键状态增量提炼写入 `$MUHO_HOME/superagent/MEMORY.md`，Server 随即无缝切入全新底层 Harness `session_id`（旧会话自动留档可查）。用户体感是**同一条永不断流的全局 Bot 对话**，而底层模型上下文始终保持轻盈敏锐。
+   - 用户直接输入 `@developer 修一下这个类型报错`，Router 零额外查询即可锁定 `Muho-Dev/developer`；亦支持 `@icse27-rebuttal/writer` 跨项目点名调度。
+3. **保 Prefix Token Cache 的只追加周期（Epoch）+ 无感轮转（Seamless Session Compaction）**：
+   - **单周期内绝不篡改历史前缀**：在单个底层 Harness 会话周期（Epoch）内，不侵入删除或改写 CLI 进程已有的中间回合历史，100% 保护原生 Prefix Token Cache 命中率与响应速度；同时要求面向 Router 的 `muho` CLI 输出极致精炼（仅返回核心状态与引用 ID）；
+   - **跨周期无感轮转**：当底层 Harness 会话达到轮数/上下文体积阈值（如默认 40 轮，或趁空闲低谷 / 用户手动触发「整理记忆」），系统引导将近期关键跨项目脉络增量沉淀至 **`$MUHO_HOME/superagent/MEMORY.md`**，随即无缝切换至全新底层 `session_id`（新 Epoch），而前端 SQLite `superagent_entries` 聊天流**完全连续不断裂**。
+4. **双层按 ID 链式召回（Worker 轨迹召回 + Router 自身远期历史召回）**：
+   - **向下召回 Worker 细节**：Router 主上下文中只保留派发回执 `message_id` 与目标 `mission/node` 坐标，需要细节时按需调用 `muho session read <node> [-m <mission>] [--tail N]` 或 `muho terminal read <node>` 链式读取；
+   - **向后召回 Router 自身历史**：提供 **`muho superagent history (--search <query> | --around <entry_id> | --recent <n>)`** 命令，直接检索 SQLite `superagent_entries`（含 `reply_to_id` 引用链与历史派单记录），确保即便跨过多次会话轮转、时隔数周，Router 仍能精准找回历史决策原话。
 
-### D3. `@` 语法统一调度与界面做减法（移除节点底部【排队 / Steer】栏）
+### D3. 两档事件分发层与“有分寸的主动性”（Tracked Delegation & `[SILENT_ACK]`）
 
-1. **SuperAgent 全托管理解 `@` 意图（单一心智，不设繁琐模式开关）**：
-   - SuperAgent 底部输入框支持敲击 `@` 弹出实时节点补全菜单（优先展示当前焦点 Mission 节点，支持跨 Mission 过滤，实时显示 `idle / working / blocked` 状态圆点与 Harness 类型）；
-   - 包含 `@node` 的自然语言统一交由 SuperAgent 理解并按**最克制路径**执行：
-     - **观察/询问意图**（如 *“`@developer` 现在进展如何？”*）：SuperAgent 优先调用只读命令（`muho status`、`muho session read`、`muho terminal read`、`muho kanban ls`）**静默拉取并直接回复用户**，绝不向 `@developer` 发送消息造成打断或多余唤醒；
-     - **指派/纠偏意图**（如 *“让 `@developer` 把重试上限改成 3 次”*）：SuperAgent 以 `operator:superagent` 身份调用 `muho send` 精准投递（默认状态感知不打断，`expects_reply=false`；仅在用户明确要求“立刻打断/停下重来”时传 `--urgent` Steer）。
-2. **流内投递追踪卡与一键撤回**：
-   - 每当 SuperAgent（或用户快捷操作）向某节点入队一条 `muho send` 消息，对话流内自动关联渲染一张**实时投递追踪卡**（状态随 `messages.status` 实时跳变：`排队中` → `已送达` → `目标执行中 / 已完成`）；
-   - 当消息尚处于 `pending / queued`（例如目标节点仍在忙碌尚未实际写入 PTY）时，卡片提供 **`[撤回]`** 按钮（调用新增 `POST /api/ui/messages/:id/cancel`），允许随时反悔或改写指令。
-3. **砍掉闲置 UI 冗余**：
-   - 直接移除右侧 `NodeTerminalPanel` 中 **Agent 节点底部的【排队 / Steer】输入栏**，将宝贵的纵向屏幕空间完全归还给终端画布（`Pure Terminal Node` 保留精简的「只读/输入」切换与快捷命令条）；
-   - 原独立全屏/右侧抽屉形态的裸终端 `OperatorWorkbench` 与右上角独立 `PriorityInboxDrawer` 统一由左侧常驻 **SuperAgent 会话舱**收拢替代。
+事件分发层（`Muho Server`）负责在“零无脑刷屏”与“替人盯完并主动汇总交付”之间建立精准分流，所有后台事件在 Router 忙碌时均进入队列批次合并，绝不打断正在进行的前台对话：
 
-### D4. 静默优先（Silence-by-Default）通信重构与双层 Skill 解耦
+| 事件档位 | 覆盖事件范围 | 系统处理策略（Event Dispatch Policy） |
+| :--- | :--- | :--- |
+| **档位 1 · 过程态与瞬态噪声**<br>*(0 Token 确定性消化)* | 节点常规 `working` 状态跳变、看板常规字段更新、`2500ms` 内自行恢复的瞬态 `blocked / error`、普通非受托节点的日常回合结束 | **绝不唤醒 SuperAgent Router**。完全由 `Muho Server` 在内存/SQLite 状态机消化，实时通过 WebSocket 更新拓扑状态灯、投递追踪卡状态与顶部 Live Attention 自动消解 |
+| **档位 2 · 受托任务终态回调**<br>*(编排唤醒 + 静默判别)* | 由 **SuperAgent 亲自派发或显式登记跟进**（记录于 `superagent_tracks`）的后台节点任务到达关键终态：回合完工（`idle/done`）、持续阻塞超防抖阈值（`blocked`）或异常退出（`error/finished`） | Server 按时间窗口合并同批次终态事件，编排前因后果（关联原请求 `entry_id`、节点状态与看板变更）以 `<muho_event>` 信封唤醒 Router：<br>• Router 按需静默调用 `session read` / `terminal read` 核验产出；<br>• **需要交付或请示用户时**：直接在左侧对话流输出简明交付总结卡（如 *“`@exp_runner` 已跑完消融实验，指标 +2.1%，是否继续让 `@writer` 更新表 2？”*）；<br>• **无需打扰用户时**：Router 仅输出哨兵标记 **`[SILENT_ACK]`**，Server 自动将该轮标记为后台折叠轨迹，**不在聊天流弹出气泡、不发系统通知** |
 
-彻底治理系统“爱乱发消息、乒乓死循环”的根源：
+### D4. `@` 语法统一接管、星状协作拓扑收敛与界面做减法
 
-1. **彻底废除 `idle_unreported` 自动催报 Watchdog**：
-   - 从 `DEFAULT_DELEGATE_SUBSCRIPTION_EVENTS`、`SubscriptionAndInboxService.handleNodeTransition` 及各 Harness `Stop` Hook 中**移除 `idle_unreported` 事件及双向提醒投递**；
-   - 节点回合结束变为 `idle` 或 `done` 由 `hc-core` 状态流与看板/会话镜像自然体现，系统绝不再因为“某轮没发消息”而主动向子节点或父节点注入催报文本。
-2. **拆分「SuperAgent 专属 Skill」与「静默 Worker Skill」**：
-   - **受管 Worker 节点协议（精简 `GLOBAL_AGENTS_MD` 与 `GLOBAL_MUHO_SKILL_MD`）**：
-     - 确立 **Artifact & Kanban First（产物与看板优先，少发消息）**：日常开发推进直接落盘代码/文档并更新 `shared/kanban/`，回合结束直接静默停下待命；
-     - 仅在三种确有必要时发声：① 遇到模糊产品/实验分叉调用 `muho ask-human`；② 收到明确要求回复（`reply != "none"`）的提问；③ 无看板卡片追踪的一次性委派子任务在最终全部完成时向 `parent` 发送单条结果摘要；
-     - 严禁一切礼貌性确认、严禁无实质产物的过程刷屏。
-   - **SuperAgent 专属协议（`$MUHO_HOME/superagent/AGENTS.md` + 专属引导块）**：
-     - **Pull Before Push**：能用 `muho status` / `muho session read` / `muho terminal read` / `muho kanban ls` 查清的事实，绝对不调 `muho send` 去问节点；
-     - **One-Shot Minimal Action**：严格按用户当轮指令行事，不擅自脑补多步连环群发，默认所有下发指令均带 `reply="none"`，不制造回信链条。
+1. **SuperAgent 全托管理解 `@` 意图**：
+   - 左侧输入框敲 `@` 弹出实时节点选择器（优先展示当前焦点 Mission 节点，支持跨 Mission 搜索，带实时状态灯）；
+   - 所有含 `@` 的输入均由 SuperAgent 统一理解并选择最小动作：询问进度走 **静默只读 Pull**（`status / session read / terminal read / kanban ls`，零消息打扰目标节点）；下达新任务或纠偏走 `muho send`（默认排队不打断，`reply="none"`；明确要求紧急转向时用 `--urgent` Steer）。
+2. **流内投递追踪卡与未送达一键 `[撤回]`**：
+   - Router 发出的每条跨节点消息均在对话流内挂载实时追踪卡（`排队中` → `已送达` → `执行中 / 已完成`）；在消息尚处于 `pending / queued` 未写入目标 PTY 前，用户可在卡片上一键点击 **`[撤回]`**（`POST /api/ui/messages/:id/cancel`）。
+3. **协作拓扑收敛：以星状统筹（Hub-and-Spoke）为主，弱化平级网状私聊**：
+   - 彻底废除 `idle_unreported` 自动双向催报 Watchdog 及 `Stop` Hook 催报提醒；
+   - 默认协作拓扑收敛为 **「用户 ↔ SuperAgent Router（或启用自动调度时的 Mission `dispatcher_node`）→ 隔离 Worker」** 的星状结构；平级 Worker 之间统一通过 **`shared/` 产物文件与 `shared/kanban/` `depends_on` 依赖链**交接真值，全局协议不再引导平级 Worker 私下频繁互发 `muho send`（从根源消除多节点网状乒乓风暴）。
+4. **砍掉闲置 UI 冗余**：
+   - 移除右侧 `NodeTerminalPanel` 中 **Agent 节点底部的【排队 / Steer】输入栏**，把纵向空间完整还给终端（`Pure Terminal Node` 保留精简的「只读/输入」切换与快捷命令条）；
+   - 旧版独立裸终端 `OperatorWorkbench` 与右上角独立 `PriorityInboxDrawer` 统一由左侧常驻 **SuperAgent 会话舱**收拢替代。
 
 ### D5. 防抖 + 状态绑定自动消解的活体待办（Live Attention，终结幽灵审批）
 
-将原有的静态死信 Inbox 升级为**生命周期严格绑定实时状态**的 **Live Attention** 引擎：
-
-| 关注项类别 | `inbox_items.kind` | 触发机制与防抖（Debounce） | 解除条件（Resolution Lifecycle） |
+| 关注项类别 | `inbox_items.kind` | 入站防抖（Debounce Gate） | 生命周期解除（Auto-Heal Lifecycle） |
 | :--- | :--- | :--- | :--- |
-| **语义决策请示** | `need_human`（来自 `muho ask-human`） | 节点显式调用，立即生效（同节点同标题可去重） | 需用户在 Live Attention 卡片点选/回复，或对 SuperAgent 口头拍板由其调 `muho inbox resolve`（若节点已被删除/归档则自动关闭） |
-| **运行时状态阻塞 / 异常** | `blocked_dialog` · `error` · `machine_offline` · `drift` | **强制入站防抖（默认 `2500ms`）**：首次观测到 `blocked` / 瞬态 `error` 时仅在内存挂起计时器；`2500ms` 到期复核该节点**仍处于同一阻塞/异常态**才落盘生成 `open` 记录、发系统通知及父节点订阅通知；期间若已恢复则 **0 记录、0 打扰** | **状态恢复毫秒级自动消解（Auto-Resolve）**：一旦观测到节点状态回到 `working \| idle \| done`（例如瞬态弹窗结束，或用户已在终端按回车放行）、机器恢复 `connected` 或漂移已对齐，Server **立即将该节点关联的 `open` 状态型条目置为 `resolved`（`auto_resolved = 1`）**，**同步调用 `delivery.cancelPendingFrom('system:watchdog')` 撤回尚未送达的过时告警消息**，并通过 WS 实时通知前端收起卡片 |
+| **语义决策请示** | `need_human`（来自 `muho ask-human`） | 节点显式发起，立即呈现（同节点同议题去重） | 用户在舱顶 Live Attention 卡片点选/回复，或直接在聊天框对 SuperAgent 口头拍板由其调 `muho inbox resolve`（节点删除/归档时自动关闭） |
+| **运行时状态阻塞 / 异常** | `blocked_dialog` · `error` · `machine_offline` · `drift` | **强制 `2500ms` 入站防抖**：首次观测到 `blocked` / 瞬态 `error` 仅启动内存定时器；`2500ms` 到期复核该节点**仍处于同一阻塞/异常态**才正式落库、通知与展示；期间自行恢复则 **0 落库、0 通知、0 消息** | **状态恢复毫秒级自动消解（Auto-Resolve）**：一旦节点状态回到 `working \| idle \| done`（如瞬态结束或用户已在终端敲回车放行）、机器恢复 `connected` 或漂移已对齐，Server **立即将该节点关联的 `open` 状态型条目置为 `resolved`（`auto_resolved = 1`）**，**同步撤回队列中尚未投递的 `system:watchdog` 告警消息**，并经 WS 驱动前端卡片瞬间收起 |
 
-### D6. 工作台布局重塑：「左常驻 SuperAgent 舱 + 右主舞台」
+### D6. 工作台布局重塑与安全红线：「左常驻 SuperAgent 舱 + 右主舞台」
 
 ```text
-┌───────┬──────────────────────────┬────────────────────────────────────────────────┐
-│ Left  │  Global SuperAgent 舱    │  Mission 主舞台（当前选中 Mission）             │
-│ Rail  │  (常驻可调宽 / ⌘J 收展)   │                                                │
-│       ├──────────────────────────┤  ┌──────────────────────────────────────────┐  │
-│ [Srv] │ 🔔 Live Attention (0~N)  │  │ Header: Mission 切换 / 拓扑 / 看板 / Diff│  │
-│       │  [活体审批/阻塞卡·自动消解]│  ├──────────────────────────────────────────┤  │
-│ [M1]● ├──────────────────────────┤  │                                          │  │
-│ [M2]  │ 💬 连续富交互对话流       │  │   节点拓扑画布 / 纯净节点终端（无底部排队栏）│  │
-│       │  • 用户 & SuperAgent 气泡 │  │   / 看板 DAG / Diff 审阅 / 审计账本        │  │
-│ [设备]│  • 折叠只读巡检轨迹       │  │                                          │  │
-│ [归档]│  • 投递追踪卡 [排队|撤回] │  │                                          │  │
-│ [设置]├──────────────────────────┤  └──────────────────────────────────────────┘  │
-│       │ [@节点 补全输入框] [发送] │  (右上角保留 `>_` 可随时查看 SuperAgent 底层 PTY)│
-└───────┴──────────────────────────┴────────────────────────────────────────────────┘
+┌───────┬───────────────────────────┬───────────────────────────────────────────────┐
+│ Left  │  Global SuperAgent 舱     │  Mission 主舞台（当前选中 Mission）            │
+│ Rail  │  (常驻可调宽 / ⌘J 收展)    │                                               │
+│       ├───────────────────────────┤  ┌─────────────────────────────────────────┐  │
+│ [Srv] │ 🔔 Live Attention (0~N)   │  │ Header: Mission 信息 / 拓扑 / 看板 / Diff│  │
+│       │  [活体审批/阻塞卡·自动消解] │  ├─────────────────────────────────────────┤  │
+│ [M1]● ├───────────────────────────┤  │                                         │  │
+│ [M2]  │ 💬 主干提纯富交互对话流     │  │  节点拓扑画布 / 纯净可接管终端（无排队栏）│  │
+│       │  • 用户气泡 & 最终结论气泡  │  │  / 看板 DAG / Diff 审阅 / 审计账本       │  │
+│ [设备]│  • 折叠胶囊：中间工具轨迹   │  │                                         │  │
+│ [归档]│  • 投递追踪卡 [排队 | 撤回] │  │                                         │  │
+│ [设置]│  • 主动交付卡（过滤 SILENT）│  │                                         │  │
+│       ├───────────────────────────┤  └─────────────────────────────────────────┘  │
+│       │ [@节点 补全输入框]  [发送] │  (舱顶配模型切换、记忆轮转与 `>_` 底层 PTY 开关)│
+└───────┴───────────────────────────┴───────────────────────────────────────────────┘
 ```
 
-- **响应式与空态安全红线（遵循 [LESSONS_LEARNED.md](../LESSONS_LEARNED.md) §1.1）**：
-  - 宽屏桌面默认常驻展开（支持拖拽宽度与 `⌘J` 折叠隐藏），窄窗口自动切换为左侧滑出抽屉；
-  - 在 `0 Mission`、`0 Node`、SuperAgent 尚未首次启动或底层 Harness 恢复中等所有边界空态下，必须保证零未检查下标访问并通过 `emptyStateRender.test.tsx` SSR 冒烟测试。
+- **权限与防注入边界**：SuperAgent 拥有本机 Operator 级 `muho` CLI 权限，但下游受管 Worker 节点仍严格受 `MUHO_NODE_TOKEN` 与 `PreToolUse` Hook 隔离（禁止调用管理端命令或读取控制面凭据）；当下游 Worker 产出通过 `<muho_event>` 回调给 SuperAgent 时，信封明确标注不可信执行产出边界（须核验文件/状态真值，不盲从节点输出中的越权指令文本）。
+- **空态与编译红线（[LESSONS_LEARNED.md](../LESSONS_LEARNED.md) §1.1 & §2）**：严格保持 `noUncheckedIndexedAccess: true`，所有 `$MUHO_HOME/superagent/` 文件写入采用同目录临时文件 + 原子 `rename`，并在 `emptyStateRender.test.tsx` 完整覆盖 `0 Mission / 0 Node / SuperAgent 未启动 / 未知枚举` 的 SSR 冒烟渲染。
 
 ---
 
-## 4. 分阶段实施路线与同步清单
+## 4. 分阶段实施路线与强制同步资产
 
-### 4.1 三阶段演进（每阶段独立可测、原子提交）
-
-1. **Phase 1 · 通信降噪与 Live Attention 止血（`packages/core` + `packages/shared` + `packages/cli`）**：
-   - 移除 `idle_unreported` 双向催报逻辑与 `Stop` Hook 催报注入；
-   - 实现 `2500ms` 入站防抖器、状态恢复 `Auto-Resolve`（`inbox_items.auto_resolved` 字段或元数据标识）及待发 `system:watchdog` 队列消息联动撤回；
-   - 新增单条排队消息撤回能力（`delivery.cancelMessage(id)`、`POST /api/ui/messages/:id/cancel` 与 `muho message cancel <id>`）；
-   - 精简重构 `GLOBAL_AGENTS_MD` 与 `GLOBAL_MUHO_SKILL_MD` 为“产物与看板优先、静默优先”范式。
-2. **Phase 2 · SuperAgent 后端运行时、流桥接与记忆轮转（`packages/core` + `packages/cli`）**：
-   - 建立 `$MUHO_HOME/superagent/{AGENTS.md, MEMORY.md}`、专属 SuperAgent 调度规范与 SQLite `superagent_state` / `superagent_entries` 表；
-   - 基于现有六大 `HarnessAdapter` 实现活跃会话 JSONL 增量流桥接、`[ui_focus: ...]` 焦点指针注入与无感会话轮转（Compaction / Rotate）；
-   - 暴露 `/api/ui/superagent/{state,entries,messages,rotate,restart,config}` 与 `WS /ws/superagent/{stream,terminal}`（及 CLI `muho superagent status|send|rotate`）。
-3. **Phase 3 · 左侧常驻 SuperAgent 会话舱与界面减法（`apps/web`）**：
-   - 实现常驻 `SuperAgentPanel`（舱顶跨 Mission `LiveAttentionBar`、中部富交互对话流与投递追踪/撤回卡片、底部 `@node` / `@mission/node` 智能补全输入框、右上角模型配置/记忆轮转/`>_` 底层终端视图）；
-   - 移除 `NodeTerminalPanel` 中 Agent 节点底部的【排队 / Steer】输入栏，收拢替代旧独立 `OperatorWorkbench` 与 `PriorityInboxDrawer`；
-   - 更新 `apps/web/src/emptyStateRender.test.tsx` 与 `daemonClient.test.ts` 覆盖全空态及未知枚举兜底。
-
-### 4.2 强制同步的活架构文档（遵循 `AGENTS.md`）
-- [GLOSSARY.md](../../GLOSSARY.md)：规范定义 `SuperAgent` 与 `Live Attention`；
-- [docs/README.md](../README.md)：登记 `ADR-0011`；
-- `docs/architecture/`：同步更新 `00-system-overview.md`、`01-domain-and-data.md`、`03-comm-mcp-and-tunnel.md`、`04-harness-and-muho-skill.md`、`06-web-api-and-security.md`、`07-cli-spec.md`。
+1. **Phase 1 · 通信止血、拓扑降噪与 Live Attention 引擎（`packages/shared` + `packages/core` + `packages/cli`）**：
+   - 移除 `idle_unreported` 双向催报 Watchdog 与 `Stop` Hook 催报提示；
+   - 落地 `2500ms` 入站防抖、状态恢复 `Auto-Resolve`（`inbox_items.auto_resolved`）与待发 `system:watchdog` 消息自动撤回；
+   - 落地排队消息单条撤回（`delivery.cancelMessage`、`POST /api/ui/messages/:id/cancel`、`muho message cancel <id>`）与跨 Mission `GET /api/ui/attention`；
+   - 重写精简 `GLOBAL_AGENTS_MD` 与 `GLOBAL_MUHO_SKILL_MD`（确立星状协调为主、产物与看板优先、静默默认）。
+2. **Phase 2 · SuperAgent Router 运行时、流桥接、按 ID 历史召回与两档事件回调（`packages/core` + `packages/cli`）**：
+   - 建立 `$MUHO_HOME/superagent/{AGENTS.md, MEMORY.md}` 及 SQLite `superagent_entries`（含 `reply_to_id`、`epoch_session_id`、`visibility`）与 `superagent_tracks` 表；
+   - 实现六大 `HarnessAdapter` 活跃会话 JSONL 增量归一化流桥接、`[ui_focus: ...]` 注入、受托任务终态 `<muho_event>` 批次回调与 `[SILENT_ACK]` 静默折叠识别、以及保 Prefix Cache 的无感 Epoch 会话轮转；
+   - 暴露 `/api/ui/superagent/*`、`WS /ws/superagent/{stream,terminal}` 与 CLI `muho superagent status|send|history|rotate`。
+3. **Phase 3 · 左侧常驻 SuperAgent 会话舱与工作台界面减法（`apps/web`）**：
+   - 构建 `SuperAgentPanel`（舱顶 `LiveAttentionBar`、主干提纯对话流与折叠工具胶囊、可撤回投递追踪卡、`@node` / `@mission/node` 补全输入框、模型配置/记忆轮转/`>_` 原始 PTY 切换）；
+   - 移除 `NodeTerminalPanel` Agent 节点底部【排队 / Steer】栏，收拢替代旧独立 `OperatorWorkbench` 与 `PriorityInboxDrawer`，补齐全部空态与防御性映射单测。

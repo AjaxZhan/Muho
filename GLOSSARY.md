@@ -52,8 +52,8 @@ _Avoid_: Async Mail, Raw Send-Keys
 Any control-plane entry outside a Mission's worker workspaces—the Web Workbench, the Global **SuperAgent**, human CLI usage, or a Meta Agent opened at a Mission's `root_path` (`.muho/missions/<id>/`) with global visibility to inspect state, mutate topology, and send audited messages via `muho` CLI and skills.
 _Avoid_: Internal Subagent, Vendor-Locked API Bot
 
-**SuperAgent（全局总控 SuperAgent）**:
-The single persistent, always-on control-plane Router hosted by a `Muho Server` above all Missions (`$MUHO_HOME/superagent/`), backed by a user-selected native CLI Harness on `hc-core` and projected into the Web Workbench's left persistent Bot chat thread. It mediates human `@node` / `@mission/node` intent, enforces strict Router discipline (observing and dispatching without directly editing business repos), and rotates underlying Harness sessions seamlessly via `MEMORY.md` while keeping the UI thread continuous.
+**SuperAgent（全局总控 SuperAgent / Router）**:
+The persistent, always-on control-plane Router (`$MUHO_HOME/superagent/`) at the top of Muho's 5-layer Super-Agent architecture (`UI & Control → Event Dispatch Gate → SuperAgent Router → Isolated Node Workers → Muho Server + hc-core Runtime`). Backed by a user-selected native CLI Harness on `hc-core` and projected into the Web Workbench's left Bot chat thread (with intermediate Agent Loops folded into compact pills), it answers lightweight read-only checks immediately, delegates repo edits and heavy execution asynchronously to Mission `Agent Nodes`, recalls Worker or past Router context on demand by ID (`muho session read` / `muho superagent history`), and delivers proactive settlement summaries (or `[SILENT_ACK]`) without bloating context.
 _Avoid_: Raw Operator PTY Tab, Monolithic Coding Session
 
 **Live Attention（活体待办 / 实时关注栏）**:

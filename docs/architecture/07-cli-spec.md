@@ -122,10 +122,11 @@ muho inbox ls [-m <id> | --all-missions] [--all]
 muho inbox resolve <item_id> <reply | -> [-m <id>]
 muho message cancel <message_id> [-m <id>]       # 撤回尚处于 pending/queued 未写入目标 PTY 的消息
 
-# 全局常驻 SuperAgent 控制（Operator-Only，ADR-0011）
-muho superagent status                           # 查看 SuperAgent 底层 Harness、活跃 session_id、轮数与 MEMORY.md 状态
-muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>]
-muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮转底层 Harness 会话（UI 聊天流保持连续）
+# 全局常驻 SuperAgent 控制与历史按 ID 链式召回（Operator-Only，ADR-0011）
+muho superagent status                           # 查看 SuperAgent 底层 Harness、活跃 session_id、当前 Epoch 轮数与跟进中任务数
+muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]
+muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]  # 跨 Epoch 按 ID/引用链检索自身历史对话与派单上下文
+muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮转至新底层 Harness 会话（UI 聊天流保持连续）
 ```
 
 ---

@@ -73,9 +73,13 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 2. **正文闭合标签转义**：序列化前若正文包含 `</muho_msg>` 或 `</muho_inbox>` 字面量，自动转义为 `&lt;/muho_msg&gt;` / `&lt;/muho_inbox&gt;`，防止正文提前闭合信封导致提示词注入。
 3. **长消息自动溢写**：正文超过 `2 KB` 时自动落盘至 `shared/.messages/<id>.md`，信封正文仅粘贴前 500 字符摘要并附文件路径，防止向 PTY 粘贴超长文本导致终端卡顿或撑爆上下文。
 
-## 5. 静默优先订阅、活体待办（Live Attention）与安全首条投递（ADR-0011）
-- **废除 `idle_unreported` 双向催报**：`muho delegate` 仅订阅 `["finished", "blocked", "error"]`。节点正常完成单轮 Turn 进入 `idle/done` 由状态流与看板自然呈现，**严禁**系统因节点未发文字消息而向子节点或父节点注入催报消息，杜绝无意义唤醒与乒乓循环。
-- **先拉后推（Pull Before Push）**：SuperAgent 处理进度询问与态势巡检时，优先静默调用 `muho status`、`muho session read`、`muho terminal read` 与 `muho kanban ls` 读取事实，非下达新指令绝不调用 `muho send` 打扰目标节点。
+## 5. 星状拓扑收敛、两档事件分发、活体待办（Live Attention）与安全首条投递（ADR-0011）
+- **星状统筹为主（Hub-and-Spoke First）与废除 `idle_unreported` 催报**：
+  - `muho delegate` 仅订阅 `["finished", "blocked", "error"]`，彻底移除 `idle_unreported` 双向催报；
+  - 默认协作拓扑收敛为「用户 ↔ SuperAgent Router（或 Mission `dispatcher_node`）→ 隔离 Worker」星状结构，平级 Worker 之间统一以 `shared/` 文件与 `shared/kanban/` `depends_on` 依赖链交接，默认不引导平级 Worker 私下网状互聊。
+- **先拉后推（Pull Before Push）与两档事件分发（Tracked Delegation Callback）**：
+  - Router 处理进度询问时优先静默调用 `muho status`、`muho session read`、`muho terminal read` 与 `muho kanban ls` 链式读取事实，非下达新指令不调 `muho send` 打扰节点；
+  - **档位 1（过程与瞬态噪声）** 由 Server 0-Token 确定性消化；**档位 2（`superagent_tracks` 登记的受托任务到达完工/持续异常终态）** 由 Server 批次合并后以 `<muho_event>` 信封唤醒 Router 静默核验——若需向用户汇总交付或请示则输出简明卡片，若无需打扰则仅回复 `[SILENT_ACK]` 由系统静默折叠。
 - **防抖 + 状态绑定自动消解（Live Attention）**：
   - 节点进入 `blocked` 或瞬态 `error` 时先经过 **`2500ms` 入站防抖确认**，仅当持续处于异常态才落盘创建关注项并发出订阅通知，彻底过滤 TUI 瞬态闪烁；
   - 一旦目标节点恢复为 `working | idle | done`（或离线设备重连、漂移对齐），Server **立即将该节点名下 `open` 的状态绑定型条目（`blocked_dialog | error | machine_offline | drift`）自动置为 `resolved`（`auto_resolved = 1`）**，并同步 `cancel` 队列中尚未送达的 `system:watchdog` 告警，终结“幽灵审批残留”；唯独显式 `muho ask-human`（`need_human`）保持打开直至人工或 SuperAgent 授权答复。

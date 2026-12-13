@@ -31,9 +31,9 @@ $MUHO_HOME/
 ├── .trash/                         # Mission 安全软删暂存区
 ├── bin/muho                        # 自动下发至远端节点的单文件薄客户端
 ├── AGENTS.md                       # 全局受管 Worker 静默协作准则（< 18 行，ADR-0011）
-├── superagent/                     # 全局常驻 SuperAgent 专属控制空间（ADR-0011，绝不混入业务仓库）
-│   ├── AGENTS.md                   # SuperAgent Router 铁律（先 Pull 后 Push、不直接读写业务代码）
-│   └── MEMORY.md                   # 跨 Mission 轻量长期记忆（支撑底层 Harness 无感会话轮转）
+├── superagent/                     # 全局常驻 SuperAgent Router 专属控制空间（ADR-0011）
+│   ├── AGENTS.md                   # Router 机动性边界与统筹规则（轻量只读秒回，重活异步派 Worker）
+│   └── MEMORY.md                   # 跨 Mission 轻量长期记忆（配合 superagent_entries 按 ID 链式召回）
 ├── skills/                         # 全局精选 Skill 权威库（ADR-0009，单向同步至各设备与 Harness）
 │   ├── registry.yaml               # 托管清单与元数据（source / enabled / tree_hash / target_machines）
 │   ├── muho/SKILL.md               # 内置全局 Muho Skill（不可删除，可编辑）
@@ -68,7 +68,8 @@ $MUHO_HOME/
 | **`kanban_cards`** | `id`, `mission_id`, `title`, `status`, `priority`, `assignee_node`, `complexity`, `t_machine`, `t_workspace`, `depends_on_json`, `acceptance_type`, `acceptance_criteria`, `lifecycle`, `rework_count`, `fields_json`, `artifacts_json`, `version`, `updated_at` | 乐观锁 `version` 索引 `shared/kanban/cards/*.yaml`，内置 ADR-0007 调度字段 |
 | **`session_mirrors`** | `mission_id`, `node_id`, `machine`, `remote_path`, `session_id`, `line_offset`, `last_synced_at` | 追踪 1-based `line_offset` 断点续传镜像 |
 | **`archived_sessions`** | `archive_id (PK)`, `mission_id`, `origin_mission_deleted`, `title`, `summary`, `tags_json`, `origin_node_id`, `kanban_card_id`, `client`, `session_id`, `rollout_path`, `mirror_path`, `machine`, `workspace_path`, `effective_workspace_path`, `isolation`, `worktree_preserved`, `model`, `effort`, `resume_mode`, `archived_at` | ADR-0008 会话级归档中心索引（支持跨 Mission 全局搜索与多 Harness 原生 Resume / 降级恢复） |
-| **`superagent_entries`** | `id (PK)`, `epoch_session_id`, `role` (`user\|assistant\|action\|notice`), `kind`, `content`, `focus_mission_id`, `focus_node_id`, `linked_message_id`, `meta_json`, `created_at` | ADR-0011 全局常驻 SuperAgent 连续对话与结构化动作时间线（前端永久连贯滚动，底层 Harness `session_id` 可依托 `superagent/MEMORY.md` 无感轮转） |
+| **`superagent_entries`** | `id (PK)`, `reply_to_id`, `epoch_session_id`, `role` (`user\|assistant\|action\|event`), `kind`, `visibility` (`visible\|folded`), `content`, `focus_mission_id`, `focus_node_id`, `linked_message_id`, `meta_json`, `created_at` | ADR-0011 全局常驻 SuperAgent 类 IM 消息与动作时间线：支持引用链 `reply_to_id`、中间工具循环/静默回调 `[SILENT_ACK]` 折叠（`visibility='folded'`）以及跨 Epoch 按 ID 检索召回（`muho superagent history`） |
+| **`superagent_tracks`** | `id (PK)`, `mission_id`, `node_id`, `origin_entry_id`, `linked_message_id`, `baseline_turn`, `status` (`watching\|settled\|cancelled`), `created_at`, `settled_at` | ADR-0011 受托任务终态跟进表：记录由 SuperAgent 派发或显式盯防的后台节点任务，驱动两档事件门禁在目标节点回合完成/持续异常时编排 `<muho_event>` 回调 Router 验收汇总 |
 | **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 全局总控进程运行态存储（ADR-0011 起 UI 主入口收敛为单一常驻 SuperAgent 主会话 `_muho-superagent`，底层兼容保留 Operator 终端托管与 `>_` 原始 PTY 逃生舱） |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |
