@@ -5,6 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { AlertCircle, BookMarked, Check, ExternalLink, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
+import { DAEMON_RECONNECTED_EVENT } from '../utils/daemonConnection';
 import {
   getCachedDesktopBridge,
   getRuntimeServerDisplayName,
@@ -1758,6 +1759,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     let prefixFlushTimer: number | null = null;
     let reconnectAttempt = 0;
     let intentionalPtyClosed = false;
+    let revokedBy4001 = false;
     const MAX_RECONNECT_ATTEMPTS = 8;
     const kittySplitter = new KittyApcStreamSplitter();
 
@@ -1936,6 +1938,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (disposed || currentWs !== ws) return;
         // ADR-0010 D3 §2: 4001 = client token revoked -> halt auto-reconnect and prompt user
         if (ev.code === 4001) {
+          revokedBy4001 = true;
           setReconnectingAttempt(0);
           setRevokedReason(ev.reason || '当前客户端令牌已被远端 Muho Server 吊销');
           term.writeln(
@@ -1964,12 +1967,27 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         } else {
           setReconnectingAttempt(0);
           term.writeln(
-            `\r\n${YELLOW}[连接已断开] 自动重连多次未恢复，请检查网络或 SSH 隧道后刷新。${RST}`,
+            `\r\n${YELLOW}[连接已断开] 等待 Muho Server 恢复后将自动续接终端，也可点击左下角手动重连。${RST}`,
           );
           latestRef.current.onWsStatusChange?.('closed');
         }
       };
     };
+
+    const onDaemonReconnected = () => {
+      if (disposed || intentionalPtyClosed || revokedBy4001) return;
+      if (
+        currentWs &&
+        (currentWs.readyState === WebSocket.OPEN || currentWs.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+      clearReconnectTimer();
+      reconnectAttempt = 0;
+      setReconnectingAttempt(0);
+      openSocket(true);
+    };
+    window.addEventListener(DAEMON_RECONNECTED_EVENT, onDaemonReconnected);
 
     // Wait for Tauri Desktop bridge info so the very first attach uses the authoritative `window_id`
     void waitForDesktopBridge().then(() => {
@@ -1978,6 +1996,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     return () => {
       disposed = true;
+      window.removeEventListener(DAEMON_RECONNECTED_EVENT, onDaemonReconnected);
       clearReconnectTimer();
       clearPrefixFlushTimer();
       kittySplitter.reset();

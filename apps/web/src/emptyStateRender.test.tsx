@@ -141,6 +141,36 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(barHtml).toContain('Demo');
     expect(barHtml).not.toContain('Agent 引导');
 
+    const reconnectingBarHtml = renderToStaticMarkup(
+      React.createElement(StatusBar, {
+        mission: undefined,
+        liveMode: false,
+        connectionState: 'reconnecting',
+        daemonHealth: null,
+        onReconnectDaemon: noop,
+        onOpenReconcileModal: noop,
+        onOpenInbox: noop,
+        onOpenMissionTree: noop,
+      }),
+    );
+    expect(reconnectingBarHtml).toContain('重连中…');
+    expect(reconnectingBarHtml).not.toContain('Demo');
+
+    const revokedBarHtml = renderToStaticMarkup(
+      React.createElement(StatusBar, {
+        mission: undefined,
+        liveMode: false,
+        connectionState: 'revoked',
+        daemonHealth: null,
+        onReconnectDaemon: noop,
+        onOpenReconcileModal: noop,
+        onOpenInbox: noop,
+        onOpenMissionTree: noop,
+      }),
+    );
+    expect(revokedBarHtml).toContain('认证失效');
+    expect(revokedBarHtml).not.toContain('Demo');
+
     const overviewHtml = renderToStaticMarkup(
       React.createElement(MissionOverview, {
         missions: [],

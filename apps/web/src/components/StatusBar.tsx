@@ -13,11 +13,13 @@ import {
 import { Mission } from '../types/muho';
 import { shortHost } from './StatusBadge';
 import { DaemonHealthResult } from '../api/daemonClient';
+import { DaemonConnectionState } from '../utils/daemonConnection';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
 
 interface StatusBarProps {
   mission?: Mission;
   liveMode: boolean;
+  connectionState?: DaemonConnectionState;
   daemonHealth: DaemonHealthResult | null;
   restartingDaemon?: boolean;
   onReconnectDaemon: (bootstrapCode?: string) => void;
@@ -30,6 +32,7 @@ interface StatusBarProps {
 export const StatusBar: React.FC<StatusBarProps> = ({
   mission,
   liveMode,
+  connectionState,
   daemonHealth,
   restartingDaemon = false,
   onReconnectDaemon,
@@ -38,6 +41,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onOpenInbox,
   onOpenMissionTree,
 }) => {
+  const effectiveState: DaemonConnectionState =
+    connectionState ?? (liveMode ? 'connected' : 'demo');
+  const isConnected = effectiveState === 'connected';
+  const isReconnecting = effectiveState === 'reconnecting';
+  const isRevoked = effectiveState === 'revoked';
   const [connMenuOpen, setConnMenuOpen] = useState(false);
   const [bootstrapDraft, setBootstrapDraft] = useState('');
   const [copiedMachine, setCopiedMachine] = useState<string | null>(null);
@@ -77,20 +85,32 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                restartingDaemon
+                restartingDaemon || isReconnecting
                   ? 'bg-amber-500 animate-pulse'
-                  : liveMode
+                  : isConnected
                     ? 'bg-emerald-500'
-                    : 'bg-zinc-400'
+                    : isRevoked
+                      ? 'bg-rose-500'
+                      : 'bg-zinc-400'
               }`}
             />
-            <span>{restartingDaemon ? '重启中…' : liveMode ? 'Live' : 'Demo'}</span>
-            {liveMode && !restartingDaemon && daemonHealth?.daemon?.version && (
+            <span>
+              {restartingDaemon
+                ? '重启中…'
+                : isReconnecting
+                  ? '重连中…'
+                  : isConnected
+                    ? 'Live'
+                    : isRevoked
+                      ? '认证失效'
+                      : 'Demo'}
+            </span>
+            {isConnected && !restartingDaemon && daemonHealth?.daemon?.version && (
               <span className="font-mono-code text-[12px] text-muted">
                 v{daemonHealth.daemon.version}
               </span>
             )}
-            {liveMode && !restartingDaemon && daemonHealth?.hc?.version && (
+            {isConnected && !restartingDaemon && daemonHealth?.hc?.version && (
               <span className="font-mono-code text-[12px] text-muted">
                 · hc {daemonHealth.hc.version}
               </span>
@@ -102,7 +122,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 font-semibold text-primary">
                   <Server className="h-3.5 w-3.5 text-secondary" />
-                  <span>{liveMode ? 'Muho Server' : '离线 Demo 模式'}</span>
+                  <span>
+                    {isConnected
+                      ? 'Muho Server'
+                      : isReconnecting
+                        ? '正在重连 Muho Server…'
+                        : isRevoked
+                          ? '客户端认证已失效'
+                          : '离线 Demo 模式'}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -113,11 +141,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <RefreshCw className="h-3 w-3" />
-                  刷新
+                  {isReconnecting ? '立即重连' : '刷新'}
                 </button>
               </div>
 
-              {liveMode ? (
+              {isConnected ? (
                 <div className="space-y-2">
                   <div className="rounded-lg border border-hairline bg-rail px-2.5 py-2 font-mono-code text-[11px] text-secondary space-y-0.5">
                     {daemonHealth?.daemon && (
@@ -195,6 +223,23 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                     ))}
                   </div>
                 </div>
+              ) : isReconnecting ? (
+                <div className="space-y-2.5">
+                  <p className="text-[11.5px] text-secondary leading-relaxed">
+                    与 Muho Server 的连接暂时中断（例如服务端正在重启或网络抖动），后台正在自动重连，恢复后将自动续接所有终端。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnMenuOpen(false);
+                      onReconnectDaemon();
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>立即尝试重连</span>
+                  </button>
+                </div>
               ) : (
                 <form
                   onSubmit={(e) => {
@@ -206,7 +251,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   className="space-y-2.5"
                 >
                   <p className="text-[11.5px] text-secondary leading-relaxed">
-                    终端运行 <code className="font-mono-code text-primary">muho serve</code> 后点击连接，或粘贴一次性登录码：
+                    {isRevoked ? (
+                      '当前客户端令牌已失效或被远端吊销，请重新配对 Server 或粘贴新的一次性登录码：'
+                    ) : (
+                      <>
+                        终端运行 <code className="font-mono-code text-primary">muho serve</code> 后点击连接，或粘贴一次性登录码：
+                      </>
+                    )}
                   </p>
                   <div className="flex gap-1.5">
                     <div className="relative flex-1">

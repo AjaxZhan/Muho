@@ -72,6 +72,13 @@ import {
 import { GlossaryDrawer, GlossaryDrawerTab } from './components/GlossaryDrawer';
 import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
+  DaemonConnectionState,
+  dispatchDaemonReconnectedEvent,
+  isAuthRejectionError,
+  nextReconnectDelayMs,
+  resolveConnectionFailureState,
+} from './utils/daemonConnection';
+import {
   AdoptTerminalInput,
   buildWebSocketUrl,
   daemonApi,
@@ -176,8 +183,11 @@ export const App: React.FC<AppProps> = ({
   const [deletingNode, setDeletingNode] = useState(false);
   const [mirrorNodeId, setMirrorNodeId] = useState<string | null>(null);
 
-  // Live Daemon connection state (falls back seamlessly to Demo mode when Daemon isn't running)
-  const [daemonConnected, setDaemonConnected] = useState(false);
+  // Live Daemon connection state (falls back to Demo only if never connected outside Desktop;
+  // transient drops from a live Server enter 'reconnecting' and auto-recover without wiping terminals)
+  const [daemonState, setDaemonState] = useState<DaemonConnectionState>('demo');
+  const daemonConnected = daemonState === 'connected';
+  const isLiveSession = daemonState !== 'demo';
   const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [hasSystemUpdate, setHasSystemUpdate] = useState(false);
   const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
@@ -187,6 +197,11 @@ export const App: React.FC<AppProps> = ({
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
   const missionsRef = useRef<Mission[]>(missions);
   missionsRef.current = missions;
+  const daemonStateRef = useRef<DaemonConnectionState>(daemonState);
+  daemonStateRef.current = daemonState;
+  const everConnectedRef = useRef<boolean>(false);
+  const restartingDaemonRef = useRef<boolean>(restartingDaemon);
+  restartingDaemonRef.current = restartingDaemon;
   const daemonConnectedRef = useRef<boolean>(daemonConnected);
   daemonConnectedRef.current = daemonConnected;
   const refreshSeqRef = useRef(0);
@@ -356,10 +371,16 @@ export const App: React.FC<AppProps> = ({
 
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
+        const wasReconnecting = daemonStateRef.current === 'reconnecting';
         setRuntimeServerDisplayName(health.serverIdentity?.display_name ?? null);
-        const liveMissions = await daemonApi.listMissions(daemonConnectedRef.current ? missionsRef.current : []);
+        const liveMissions = await daemonApi.listMissions(
+          daemonConnectedRef.current || everConnectedRef.current ? missionsRef.current : []
+        );
+        everConnectedRef.current = true;
+        daemonStateRef.current = 'connected';
+        daemonConnectedRef.current = true;
         setDaemonHealth(health);
-        setDaemonConnected(true);
+        setDaemonState('connected');
         const firstMission = liveMissions[0];
         if (firstMission) {
           setMissions(liveMissions);
@@ -383,38 +404,72 @@ export const App: React.FC<AppProps> = ({
           setActivePane('topology');
           setActiveView('overview');
         }
-        if (!silent) {
+        if (wasReconnecting) {
+          dispatchDaemonReconnectedEvent();
+        }
+        if (!silent || (wasReconnecting && !restartingDaemonRef.current)) {
           const remoteSrvName =
             getCachedDesktopBridge()?.activeServerName ?? health.serverIdentity?.display_name;
           pushToast({
             tone: 'success',
-            title: isRemoteServerContext()
-              ? `已连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
-              : '已连接本机 Muho Server',
+            title: wasReconnecting
+              ? isRemoteServerContext()
+                ? `已重新连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
+                : '已重新连接本机 Muho Server'
+              : isRemoteServerContext()
+                ? `已连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
+                : '已连接本机 Muho Server',
             description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
           });
         }
       } catch (err) {
-        setDaemonConnected(false);
-        setDaemonHealth(null);
-        setRuntimeServerDisplayName(null);
+        const nextState = resolveConnectionFailureState({
+          everConnected: everConnectedRef.current,
+          isDesktop: isTauriDesktop(),
+          isAuthRejected: isAuthRejectionError(err),
+        });
+        daemonStateRef.current = nextState;
+        daemonConnectedRef.current = false;
+        setDaemonState(nextState);
+        if (nextState !== 'reconnecting') {
+          setDaemonHealth(null);
+          setRuntimeServerDisplayName(null);
+        }
         if (urlBootstrapFailed) {
           pushToast({
             tone: 'warning',
             title: '一次性登录链接已过期或无效',
-            description: '请重新从终端 `muho serve` 输出复制最新链接，或点击右上角 Demo 粘贴登录码',
+            description: '请重新从终端 `muho serve` 输出复制最新链接，或点击左下角粘贴登录码',
           });
         } else if (!silent) {
-          pushToast({
-            tone: 'info',
-            title: manualBootstrapCode
-              ? '连接 Muho Server 失败'
-              : '未检测到本机 Muho Server，保持 Demo 模式',
-            description:
-              manualBootstrapCode && err instanceof Error
-                ? err.message
-                : '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
-          });
+          if (nextState === 'reconnecting') {
+            pushToast({
+              tone: 'info',
+              title: '暂时无法连接 Muho Server，正在后台自动重连…',
+              description:
+                err instanceof Error ? err.message : '服务端恢复后将自动重连并恢复终端',
+            });
+          } else if (nextState === 'revoked') {
+            pushToast({
+              tone: 'warning',
+              title: '客户端认证已失效',
+              description:
+                manualBootstrapCode && err instanceof Error
+                  ? err.message
+                  : '请重新配对或粘贴新的一次性登录码',
+            });
+          } else {
+            pushToast({
+              tone: 'info',
+              title: manualBootstrapCode
+                ? '连接 Muho Server 失败'
+                : '未检测到本机 Muho Server，保持 Demo 模式',
+              description:
+                manualBootstrapCode && err instanceof Error
+                  ? err.message
+                  : '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
+            });
+          }
         }
       } finally {
         setInitialConnecting(false);
@@ -481,6 +536,90 @@ export const App: React.FC<AppProps> = ({
     void connectToDaemon(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Background auto-reconnect when a live Server connection drops transiently (e.g. daemon restart / SSH blip)
+  useEffect(() => {
+    if (daemonState !== 'reconnecting') return;
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+    let attempt = 0;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      clearTimer();
+      const delayMs = nextReconnectDelayMs(attempt);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void probe();
+      }, delayMs);
+    };
+
+    const probe = async () => {
+      if (cancelled || inFlight) return;
+      if (document.visibilityState === 'hidden') {
+        scheduleNext();
+        return;
+      }
+      inFlight = true;
+      try {
+        const health = await daemonApi.checkHealth();
+        if (cancelled) return;
+        if (health.ok) {
+          await connectToDaemon(true);
+          if (!cancelled && daemonStateRef.current === 'reconnecting') {
+            attempt += 1;
+            scheduleNext();
+          }
+          return;
+        }
+        attempt += 1;
+        scheduleNext();
+      } catch (err) {
+        if (cancelled) return;
+        if (isAuthRejectionError(err)) {
+          daemonStateRef.current = 'revoked';
+          daemonConnectedRef.current = false;
+          setDaemonState('revoked');
+          setDaemonHealth(null);
+          pushToast({
+            tone: 'warning',
+            title: '客户端认证已失效',
+            description: '当前令牌已被远端 Server 拒绝或吊销，请重新配对或输入新登录码',
+          });
+          return;
+        }
+        attempt += 1;
+        scheduleNext();
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const triggerImmediate = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      clearTimer();
+      void probe();
+    };
+
+    scheduleNext();
+    window.addEventListener('online', triggerImmediate);
+    document.addEventListener('visibilitychange', triggerImmediate);
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      window.removeEventListener('online', triggerImmediate);
+      document.removeEventListener('visibilitychange', triggerImmediate);
+    };
+  }, [daemonState, connectToDaemon, pushToast]);
 
   // Quietly check cached update status to light up Settings badge (notify-only)
   useEffect(() => {
@@ -638,7 +777,12 @@ export const App: React.FC<AppProps> = ({
         buildWebSocketUrl(`/ws/missions/${encodeURIComponent(activeMission.id)}/events`)
       );
       ws.onopen = () => {
+        const wasRetrying = retryCount > 0;
         retryCount = 0;
+        if (wasRetrying) {
+          void refreshActiveMissionFromDaemon(activeMission.id);
+          dispatchDaemonReconnectedEvent();
+        }
       };
       ws.onmessage = (ev) => {
         try {
@@ -703,9 +847,10 @@ export const App: React.FC<AppProps> = ({
         if (closed) return;
         if (ev.code === 4001) {
           closed = true;
-          if (daemonConnectedRef.current) {
+          if (daemonConnectedRef.current || daemonStateRef.current === 'reconnecting') {
+            daemonStateRef.current = 'revoked';
             daemonConnectedRef.current = false;
-            setDaemonConnected(false);
+            setDaemonState('revoked');
             setDaemonHealth(null);
             pushToast({
               tone: 'warning',
@@ -717,9 +862,19 @@ export const App: React.FC<AppProps> = ({
         }
         retryCount += 1;
         if (retryCount >= 4) {
-          void daemonApi.checkHealth().catch(() => {
-            setDaemonConnected(false);
-            setDaemonHealth(null);
+          void daemonApi.checkHealth().catch((err) => {
+            if (closed) return;
+            const nextState = resolveConnectionFailureState({
+              everConnected: everConnectedRef.current,
+              isDesktop: isTauriDesktop(),
+              isAuthRejected: isAuthRejectionError(err),
+            });
+            daemonStateRef.current = nextState;
+            daemonConnectedRef.current = false;
+            setDaemonState(nextState);
+            if (nextState !== 'reconnecting') {
+              setDaemonHealth(null);
+            }
           });
         }
         const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
@@ -815,7 +970,11 @@ export const App: React.FC<AppProps> = ({
       const query = desktopNativeNotifReady ? '?desktop_notify=1' : '';
       ws = new WebSocket(buildWebSocketUrl(`/ws/system/events${query}`));
       ws.onopen = () => {
+        const wasRetrying = retryCount > 0;
         retryCount = 0;
+        if (wasRetrying) {
+          dispatchDaemonReconnectedEvent();
+        }
       };
       ws.onmessage = (ev) => {
         try {
@@ -863,9 +1022,10 @@ export const App: React.FC<AppProps> = ({
         if (closed) return;
         if (ev.code === 4001) {
           closed = true;
-          if (daemonConnectedRef.current) {
+          if (daemonConnectedRef.current || daemonStateRef.current === 'reconnecting') {
+            daemonStateRef.current = 'revoked';
             daemonConnectedRef.current = false;
-            setDaemonConnected(false);
+            setDaemonState('revoked');
             setDaemonHealth(null);
             pushToast({
               tone: 'warning',
@@ -876,6 +1036,22 @@ export const App: React.FC<AppProps> = ({
           return;
         }
         retryCount += 1;
+        if (retryCount >= 4) {
+          void daemonApi.checkHealth().catch((err) => {
+            if (closed) return;
+            const nextState = resolveConnectionFailureState({
+              everConnected: everConnectedRef.current,
+              isDesktop: isTauriDesktop(),
+              isAuthRejected: isAuthRejectionError(err),
+            });
+            daemonStateRef.current = nextState;
+            daemonConnectedRef.current = false;
+            setDaemonState(nextState);
+            if (nextState !== 'reconnecting') {
+              setDaemonHealth(null);
+            }
+          });
+        }
         const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
         reconnectTimer = window.setTimeout(openSystemWs, delayMs);
       };
@@ -3972,7 +4148,7 @@ export const App: React.FC<AppProps> = ({
   const displayActivePane = isTourActive ? 'topology' : activePane;
   const displaySelectedNodeId = isTourActive ? 'lead' : selectedNodeId;
   const displayDiffNodeId = isTourActive ? 'worker-api' : diffNodeId;
-  const displayLiveMode = isTourActive ? false : daemonConnected;
+  const displayLiveMode = isTourActive ? false : isLiveSession;
   const editMissionTarget = editMissionId
     ? missions.find((m) => m.id === editMissionId) ?? null
     : null;
@@ -4281,7 +4457,7 @@ export const App: React.FC<AppProps> = ({
             <OperatorWorkbench
               mode={displayEffectiveView === 'operator' ? 'full' : 'drawer'}
               visible={!isTourActive && (displayEffectiveView === 'operator' || operatorDrawerOpen)}
-              liveMode={daemonConnected}
+              liveMode={isLiveSession}
               theme={theme}
               muhoHome={operatorMuhoHome}
               operators={operators}
@@ -4348,6 +4524,7 @@ export const App: React.FC<AppProps> = ({
       <StatusBar
         mission={displayActiveMission}
         liveMode={daemonConnected}
+        connectionState={daemonState}
         daemonHealth={daemonHealth}
         restartingDaemon={restartingDaemon}
         onReconnectDaemon={(code) => void connectToDaemon(false, code)}
