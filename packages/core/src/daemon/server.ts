@@ -108,7 +108,7 @@ import {
 import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
-import { DaemonAuthManager, type DaemonRuntimeInfo } from './auth.ts';
+import { DaemonAuthManager, type DaemonRuntimeInfo, isLoopbackIp } from './auth.ts';
 import { loadOrCreateServerIdentity } from './identity.ts';
 
 export interface MuhoDaemonOptions {
@@ -561,6 +561,7 @@ export class MuhoDaemon {
   private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
   private readonly desktopNotifySockets = new Set<ServerWebSocket<WsData>>();
   private readonly socketsByTokenId = new Map<string, Set<ServerWebSocket<WsData>>>();
+  private readonly requestPeerIps = new WeakMap<Request, string>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
   private readonly terminalSocketsByNode = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly terminalAddrToNode = new Map<string, { missionId: string; nodeId: string }>();
@@ -2855,10 +2856,18 @@ export class MuhoDaemon {
           401,
         );
       }
-      const reqProto =
-        c.req.header('x-forwarded-proto')?.toLowerCase() ??
-        (c.req.url.startsWith('https://') ? 'https' : 'http');
-      c.header('Set-Cookie', this.auth.buildSessionCookieHeader({ secure: reqProto === 'https' }));
+      const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
+      const isHttps =
+        c.req.url.startsWith('https://') ||
+        (isLoopbackIp(peerIp) && c.req.header('x-forwarded-proto')?.toLowerCase() === 'https');
+      // Under HTTPS remote browser login, mint a revocable client token instead of putting master uiToken in Cookie (ADR-0010 D2 §3)
+      const sessionToken = isHttps
+        ? this.auth.createClientToken({ name: 'Browser Session' }).token
+        : undefined;
+      c.header(
+        'Set-Cookie',
+        this.auth.buildSessionCookieHeader({ secure: isHttps, token: sessionToken }),
+      );
       return c.json({ ok: true });
     };
 
@@ -2866,7 +2875,7 @@ export class MuhoDaemon {
     app.post('/api/auth/bootstrap', handleBootstrap);
     app.post('/api/ui/auth/bootstrap', handleBootstrap);
 
-    // ADR-0010 D2: High-entropy one-time pairing exchange (rate-limited, 3-miss lockout, TLS/Tailscale/loopback enforced)
+    // ADR-0010 D2: High-entropy one-time pairing exchange (real socket peer IP, rate-limited, 3-miss lockout, TLS/Tailscale/loopback enforced)
     app.post('/api/auth/pair', async (c) => {
       const origin = c.req.header('origin');
       if (origin && !this.auth.isOriginAllowed(origin)) {
@@ -2888,16 +2897,22 @@ export class MuhoDaemon {
         (typeof body.client_machine_id === 'string' && body.client_machine_id.trim()) ||
         (typeof body.clientMachineId === 'string' && body.clientMachineId.trim()) ||
         null;
+      const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
+      // Only trust X-Forwarded-For / X-Real-IP when the direct TCP peer is a local reverse proxy (loopback)
       const clientIp =
-        c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
-        c.req.header('x-real-ip')?.trim() ||
-        'direct';
+        (isLoopbackIp(peerIp)
+          ? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+            c.req.header('x-real-ip')?.trim()
+          : null) ||
+        peerIp ||
+        'unknown';
 
       const result = this.auth.consumePairingCode({
         code,
         clientName,
         clientMachineId,
         clientIp,
+        peerIp,
         requestUrl: c.req.url,
         forwardedProto: c.req.header('x-forwarded-proto'),
         allowInsecureHttp: this.allowInsecureHttpPairing,
@@ -3020,6 +3035,7 @@ export class MuhoDaemon {
           hc: hcStatus,
           machines,
           herdrSpaces,
+          serverIdentity: this.identity,
           cwd: process.cwd() === '/' ? homedir() : process.cwd(),
           homeDir: homedir(),
         });
@@ -4324,11 +4340,16 @@ export class MuhoDaemon {
         return c.json({ ok: true, sha256: hash });
       });
 
-      // ADR-0009: Top-level Device / Machine domain endpoints (Operator-only)
+      // ADR-0009 + ADR-0010: Top-level Device / Machine domain endpoints (Operator-only)
       app.get(`${prefix}/machines`, async (c) => {
         const refresh = c.req.query('refresh') === 'true' || c.req.query('refresh') === '1';
         const machines = await this.machines.listMachines({ refresh });
-        return c.json({ machines });
+        return c.json({
+          machines,
+          server_identity: this.identity,
+          server_machine_id: this.identity.machine_id,
+          server_display_name: this.identity.display_name,
+        });
       });
 
       app.get(`${prefix}/machines/ssh-hosts`, async (c) => {
@@ -9655,6 +9676,11 @@ export class MuhoDaemon {
         'Refusing to bind Muho Server to 0.0.0.0 without explicit --allow-insecure-bind. Prefer 127.0.0.1 with SSH tunnel or bind your Tailscale/LAN interface IP.',
       );
     }
+    if (this.host === '0.0.0.0' && this.allowInsecureBind) {
+      console.error(
+        '[muho-server] WARNING: Binding to 0.0.0.0 (--allow-insecure-bind). Place behind TLS/reverse proxy or Tailscale firewall.',
+      );
+    }
     const requestedPort = portOverride ?? 3721;
     this.ensureLocalCliBin();
 
@@ -9662,6 +9688,10 @@ export class MuhoDaemon {
       hostname: this.host,
       port: requestedPort,
       fetch: (req, server) => {
+        const peerAddr = server.requestIP(req)?.address;
+        if (peerAddr) {
+          this.requestPeerIps.set(req, peerAddr);
+        }
         const url = new URL(req.url);
         if (url.pathname.startsWith('/ws/')) {
           const origin = req.headers.get('origin');
@@ -9966,7 +9996,8 @@ export class MuhoDaemon {
 
     const currentController = this.terminalControllers.get(key);
     const sameWindowReconnect = Boolean(
-      currentController &&
+      !observe &&
+        currentController &&
         currentController !== ws &&
         ws.data.windowId &&
         (currentController.data.kind === 'node_terminal' ||

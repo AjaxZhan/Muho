@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   normalizeServersConfig,
@@ -140,6 +142,56 @@ export function deterministicPortForServer(serverId: string, base = 47200, span 
   return base + (Math.abs(hash) % span);
 }
 
+/** Validates an SSH host target against option injection (`-o...`) and whitespace/control chars. */
+export function validateSshHost(raw: string): string {
+  const host = raw.trim();
+  if (!host) throw new Error('SSH host cannot be empty');
+  if (host.startsWith('-')) {
+    throw new Error(`Invalid SSH host "${host}": cannot start with "-"`);
+  }
+  if (/[\s\x00-\x1f\x7f]/.test(host)) {
+    throw new Error(`Invalid SSH host "${host}": whitespace or control characters are forbidden`);
+  }
+  return host;
+}
+
+/** Safe POSIX single-quote shell escaping (prevents $(...), `...`, and $VAR expansion). */
+export function posixSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** Private 0700 ControlPath under `$MUHO_HOME/ssh-control` (falling back to per-uid tmpdir if >95 bytes). */
+export function privateSshControlPath(muhoHome: string, serverId: string): string {
+  const digest = createHash('sha256').update(serverId).digest('hex').slice(0, 12);
+  let dir = join(muhoHome, 'ssh-control');
+  const candidate = join(dir, `${digest}.sock`);
+  if (Buffer.byteLength(candidate, 'utf8') > 95) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
+    dir = join(tmpdir(), `muho-ssh-${uid}`);
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Best effort on non-POSIX filesystems
+  }
+  return join(dir, `${digest}.sock`);
+}
+
+function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function systemdQuote(value: string): string {
+  if (/^[a-zA-Z0-9._/:=-]+$/.test(value)) return value;
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
 export function renderServiceTemplate(options: {
   platform: NodeJS.Platform;
   muhoBin: string;
@@ -155,13 +207,15 @@ export function renderServiceTemplate(options: {
     options.host,
     '--port',
     String(options.port),
+    ...(options.host === '0.0.0.0' ? ['--allow-insecure-bind'] : []),
     ...(options.publicUrl ? ['--public-url', options.publicUrl] : []),
   ];
 
   if (options.platform === 'darwin') {
     const plistArgs = [options.muhoBin, ...args]
-      .map((a) => `      <string>${a.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</string>`)
+      .map((a) => `      <string>${xmlEscape(a)}</string>`)
       .join('\n');
+    const escapedHome = xmlEscape(options.muhoHome);
     const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -175,7 +229,7 @@ ${plistArgs}
     <key>EnvironmentVariables</key>
     <dict>
       <key>MUHO_HOME</key>
-      <string>${options.muhoHome}</string>
+      <string>${escapedHome}</string>
       <key>MUHO_SUPERVISED</key>
       <string>1</string>
     </dict>
@@ -184,9 +238,9 @@ ${plistArgs}
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>${options.muhoHome}/server.stdout.log</string>
+    <string>${escapedHome}/server.stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>${options.muhoHome}/server.stderr.log</string>
+    <string>${escapedHome}/server.stderr.log</string>
   </dict>
 </plist>
 `;
@@ -199,14 +253,14 @@ ${plistArgs}
     };
   }
 
-  const execStart = [options.muhoBin, ...args].join(' ');
+  const execStart = [options.muhoBin, ...args].map(systemdQuote).join(' ');
   const content = `[Unit]
 Description=Muho Headless Server (ADR-0010)
 After=network-online.target
 
 [Service]
 Type=simple
-Environment=MUHO_HOME=${options.muhoHome}
+Environment=${systemdQuote(`MUHO_HOME=${options.muhoHome}`)}
 Environment=MUHO_SUPERVISED=1
 ExecStart=${execStart}
 Restart=always

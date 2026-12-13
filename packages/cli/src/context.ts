@@ -104,15 +104,21 @@ export function resolveCliContext(options: {
     }
     token = nodeToken;
   } else {
-    // Operator mode: explicit/active remote Server Profile takes priority over local daemon.json
-    if (env.MUHO_HUB_SOCK?.trim()) {
+    // Operator mode precedence (ADR-0010 P1-5):
+    // Explicit --server > MUHO_HUB_SOCK > MUHO_HUB_URL > active/MUHO_SERVER profile > local daemon.json
+    // Never attach a remote Server Profile token to an unrelated MUHO_HUB_URL!
+    if (options.explicitServer?.trim() && resolvedServer && resolvedServer.id !== 'local') {
+      transport = { kind: 'http', url: resolvedServer.url };
+      token = resolvedServer.token;
+      serverId = resolvedServer.id;
+    } else if (env.MUHO_HUB_SOCK?.trim()) {
       transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
       token = daemonInfo?.token ?? null;
       serverId = 'local';
     } else if (env.MUHO_HUB_URL?.trim()) {
       transport = { kind: 'http', url: env.MUHO_HUB_URL.trim() };
-      token = resolvedServer?.token ?? daemonInfo?.token ?? null;
-      serverId = resolvedServer?.id ?? 'local';
+      token = daemonInfo?.token ?? null;
+      serverId = 'local';
     } else if (resolvedServer && resolvedServer.id !== 'local') {
       transport = { kind: 'http', url: resolvedServer.url };
       token = resolvedServer.token;

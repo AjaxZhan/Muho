@@ -9,8 +9,10 @@ import { type CliIo, parseArgv, runCli } from '../src/runner.ts';
 import {
   deterministicPortForServer,
   loadServersConfig,
+  posixSingleQuote,
   renderServiceTemplate,
   serverCredentialsPath,
+  validateSshHost,
 } from '../src/servers-store.ts';
 
 function createTempDir(prefix: string): string {
@@ -206,5 +208,41 @@ describe('ADR-0010 CLI: --server context, zero --workspace collision, pairing & 
     expect(linux.filename).toBe('muho-server.service');
     expect(linux.content).toContain('ExecStart=/usr/local/bin/muho serve --headless');
     expect(linux.content).toContain('--public-url https://srv.ts.net:3721');
+
+    // P0-2 & P1-8 regressions: SSH option/shell injection guards & XML/systemd escaping
+    expect(() => validateSshHost('-oProxyCommand=evil')).toThrow();
+    expect(() => validateSshHost('host with space')).toThrow();
+    expect(validateSshHost('user@mac-mini.ts.net')).toBe('user@mac-mini.ts.net');
+    expect(posixSingleQuote(`$(id)'foo`)).toBe(`'$(id)'\\''foo'`);
+
+    const linuxBindAll = renderServiceTemplate({
+      platform: 'linux',
+      muhoBin: '/usr/local/bin/muho',
+      muhoHome: '/home/a b/.muho',
+      host: '0.0.0.0',
+      port: 3721,
+    });
+    expect(linuxBindAll.content).toContain('--allow-insecure-bind');
+    expect(linuxBindAll.content).toContain('Environment="MUHO_HOME=/home/a b/.muho"');
+
+    // P1-5 regression: MUHO_HUB_URL never leaks an unrelated Server Profile token, and explicit --server wins!
+    const ctxHubUrl = resolveCliContext({
+      cwd: '/tmp',
+      env: { MUHO_HUB_URL: 'http://127.0.0.1:4444' },
+      daemonInfo: { url: 'http://127.0.0.1:3721', token: 'local_tok' },
+      resolvedServer: { id: 'office', url: 'https://office.internal:3721', token: 'office_secret' },
+    });
+    expect(ctxHubUrl.transport).toEqual({ kind: 'http', url: 'http://127.0.0.1:4444' });
+    expect(ctxHubUrl.token).toBe('local_tok');
+
+    const ctxExplicitSrv = resolveCliContext({
+      explicitServer: 'office',
+      cwd: '/tmp',
+      env: { MUHO_HUB_URL: 'http://127.0.0.1:4444' },
+      daemonInfo: { url: 'http://127.0.0.1:3721', token: 'local_tok' },
+      resolvedServer: { id: 'office', url: 'https://office.internal:3721', token: 'office_secret' },
+    });
+    expect(ctxExplicitSrv.transport).toEqual({ kind: 'http', url: 'https://office.internal:3721' });
+    expect(ctxExplicitSrv.token).toBe('office_secret');
   });
 });

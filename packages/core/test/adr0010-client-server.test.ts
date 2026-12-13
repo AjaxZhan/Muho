@@ -112,6 +112,26 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     expect(
       isSecurePairingRequest('http://192.168.1.20:3721/api/auth/pair', { allowInsecureHttp: true }),
     ).toBe(true);
+    // P0-1 regression: spoofed Host=127.0.0.1 or X-Forwarded-Proto=https from LAN peerIp MUST be rejected!
+    expect(
+      isSecurePairingRequest('http://127.0.0.1:3721/api/auth/pair', {
+        peerIp: '192.168.1.50',
+        forwardedProto: 'https',
+      }),
+    ).toBe(false);
+    // Loopback reverse proxy with X-Forwarded-Proto=https IS allowed
+    expect(
+      isSecurePairingRequest('http://127.0.0.1:3721/api/auth/pair', {
+        peerIp: '127.0.0.1',
+        forwardedProto: 'https',
+      }),
+    ).toBe(true);
+    // Tailscale CGNAT peerIp IS allowed
+    expect(
+      isSecurePairingRequest('http://100.64.1.2:3721/api/auth/pair', {
+        peerIp: '100.64.9.10',
+      }),
+    ).toBe(true);
   });
 
   test('enforces pairing 3-miss lockout, single-use, SHA-256 storage, CSWSH Origin check, and WS 4001 revocation', async () => {
@@ -349,14 +369,14 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     });
     daemon.store.patchNodeRuntime('m1', 'n1', { address: 't1', reconcileState: 'synced' });
 
-    const connectPty = (windowId: string) =>
+    const connectPty = (windowId: string, observe = false) =>
       new Promise<{
         ws: WebSocket;
         attached: { observe: boolean };
         closed: Promise<{ code: number; reason: string }>;
       }>((resolveConn, rejectConn) => {
         const ws = new WebSocket(
-          `${info.url.replace('http://', 'ws://')}/ws/nodes/n1/terminal?mission=m1&observe=false&window_id=${encodeURIComponent(windowId)}`,
+          `${info.url.replace('http://', 'ws://')}/ws/nodes/n1/terminal?mission=m1&observe=${observe ? 'true' : 'false'}&window_id=${encodeURIComponent(windowId)}`,
           { headers: { Authorization: `Bearer ${info.token}` } } as unknown as string[],
         );
         let closeResolve!: (v: { code: number; reason: string }) => void;
@@ -378,6 +398,12 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     // 1. Window A acquires interactive control
     const winA1 = await connectPty('win-laptop-main');
     expect(winA1.attached.observe).toBe(false);
+
+    // 1b. P1-1 regression: read-only observer with SAME window_id must NOT evict winA1!
+    const winAObs = await connectPty('win-laptop-main', true);
+    expect(winAObs.attached.observe).toBe(true);
+    expect(winA1.ws.readyState).toBe(WebSocket.OPEN);
+    winAObs.ws.close();
 
     // 2. Different Window B falls back to observe: true
     const winB = await connectPty('win-home-mini');

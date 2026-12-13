@@ -123,15 +123,49 @@ export function isLoopbackOrTailscaleHost(hostRaw: string): boolean {
   return false;
 }
 
+export function normalizeIpAddress(raw: string | null | undefined): string {
+  const s = (raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (s.startsWith('::ffff:')) return s.slice('::ffff:'.length);
+  return s;
+}
+
+export function isLoopbackIp(raw: string | null | undefined): boolean {
+  const ip = normalizeIpAddress(raw);
+  return ip === '127.0.0.1' || ip === '::1' || ip.startsWith('127.');
+}
+
 export function isSecurePairingRequest(
   requestUrl: string,
-  options?: { allowInsecureHttp?: boolean; forwardedProto?: string | null },
+  options?: {
+    peerIp?: string | null;
+    allowInsecureHttp?: boolean;
+    forwardedProto?: string | null;
+  },
 ): boolean {
   if (options?.allowInsecureHttp) return true;
+  const peerIp = normalizeIpAddress(options?.peerIp);
+  const peerIsLoopback = isLoopbackIp(peerIp);
+
+  // Only trust X-Forwarded-Proto when the direct TCP peer is a local reverse proxy (loopback)
+  if (peerIsLoopback && options?.forwardedProto?.toLowerCase() === 'https') {
+    return true;
+  }
+
+  // If we have a real socket peer IP, check it directly (never trust spoofable Host header!)
+  if (peerIp) {
+    if (isLoopbackOrTailscaleHost(peerIp)) return true;
+    try {
+      const u = new URL(requestUrl);
+      return u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  // Fallback for synthetic unit-test calls without peerIp
   try {
     const u = new URL(requestUrl);
     if (u.protocol === 'https:') return true;
-    if (options?.forwardedProto?.toLowerCase() === 'https') return true;
     return isLoopbackOrTailscaleHost(u.hostname);
   } catch {
     return false;
@@ -152,7 +186,9 @@ export class DaemonAuthManager {
   readonly secrets: AuthSecrets;
   readonly allowedOrigins: Set<string>;
   private readonly sqlite?: Database;
-  private bootstrapCodes = new Set<string>();
+  private bootstrapCodes = new Map<string, number>();
+  private static readonly BOOTSTRAP_CODE_TTL_MS = 10 * 60_000;
+  private static readonly MAX_BOOTSTRAP_CODES = 128;
   private readonly nodeTokens = new Map<string, NodeTokenIdentity>();
   private readonly tokenByNodeKey = new Map<string, string>();
   private readonly memoryClientTokens = new Map<string, StoredClientTokenRow>();
@@ -232,13 +268,27 @@ export class DaemonAuthManager {
 
   /** Issues a one-time bootstrap code for Web UI login (exchanged for HttpOnly cookie). */
   createBootstrapCode(): string {
+    const now = Date.now();
+    for (const [k, exp] of this.bootstrapCodes) {
+      if (exp <= now) this.bootstrapCodes.delete(k);
+    }
+    while (this.bootstrapCodes.size >= DaemonAuthManager.MAX_BOOTSTRAP_CODES) {
+      const oldest = this.bootstrapCodes.keys().next().value;
+      if (!oldest) break;
+      this.bootstrapCodes.delete(oldest);
+    }
     const code = randomBytes(24).toString('hex');
-    this.bootstrapCodes.add(code);
+    this.bootstrapCodes.set(code, now + DaemonAuthManager.BOOTSTRAP_CODE_TTL_MS);
     return code;
   }
 
   consumeBootstrapCode(code: string): boolean {
-    for (const candidate of this.bootstrapCodes) {
+    const now = Date.now();
+    for (const [candidate, exp] of this.bootstrapCodes) {
+      if (exp <= now) {
+        this.bootstrapCodes.delete(candidate);
+        continue;
+      }
       if (constantTimeEquals(candidate, code)) {
         this.bootstrapCodes.delete(candidate);
         return true;
@@ -412,6 +462,7 @@ export class DaemonAuthManager {
     clientName: string;
     clientMachineId?: string | null;
     clientIp: string;
+    peerIp?: string | null;
     requestUrl: string;
     forwardedProto?: string | null;
     allowInsecureHttp?: boolean;
@@ -421,6 +472,7 @@ export class DaemonAuthManager {
 
     if (
       !isSecurePairingRequest(input.requestUrl, {
+        peerIp: input.peerIp,
         allowInsecureHttp: input.allowInsecureHttp,
         forwardedProto: input.forwardedProto,
       })
@@ -434,8 +486,18 @@ export class DaemonAuthManager {
       };
     }
 
+    // Prune stale IP rate-limit buckets to prevent unbounded memory growth
+    for (const [k, timestamps] of this.pairIpAttempts) {
+      const fresh = timestamps.filter((ts) => now - ts < DaemonAuthManager.PAIR_RATE_WINDOW_MS);
+      if (fresh.length === 0) {
+        this.pairIpAttempts.delete(k);
+      } else if (fresh.length !== timestamps.length) {
+        this.pairIpAttempts.set(k, fresh);
+      }
+    }
+
     // Per-IP sliding window rate limit
-    const ipKey = input.clientIp || 'unknown';
+    const ipKey = normalizeIpAddress(input.clientIp) || 'unknown';
     const recent = (this.pairIpAttempts.get(ipKey) ?? []).filter(
       (ts) => now - ts < DaemonAuthManager.PAIR_RATE_WINDOW_MS,
     );

@@ -25,9 +25,12 @@ import {
   findLiveTunnelForServer,
   loadServerCredentials,
   loadServersConfig,
+  posixSingleQuote,
+  privateSshControlPath,
   renderServiceTemplate,
   saveServerCredential,
   saveServersConfig,
+  validateSshHost,
 } from './servers-store.ts';
 
 export interface CliIo {
@@ -119,6 +122,7 @@ const VALUE_FLAGS = new Set([
   'token',
   'tls-sha256',
   'client-machine-id',
+  'machine-id',
   'display-name',
 ]);
 
@@ -857,42 +861,54 @@ async function ensureCliSshTunnel(
     return candidateUrl;
   }
   const remotePort = profile.transport.remote_port ?? 3721;
-  const sshHost = profile.transport.ssh_host;
-  const controlPath = `/tmp/muho-cli-ssh-${profile.id.replace(/[^a-zA-Z0-9._-]/g, '_')}.sock`;
-  const proc = Bun.spawn(
-    [
-      'ssh',
-      '-f',
-      '-N',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'ConnectTimeout=8',
-      '-o',
-      'ServerAliveInterval=10',
-      '-o',
-      'ServerAliveCountMax=2',
-      '-o',
-      'ExitOnForwardFailure=yes',
-      '-o',
-      'ControlMaster=auto',
-      '-o',
-      'ControlPersist=5m',
-      '-o',
-      `ControlPath=${controlPath}`,
-      '-L',
-      `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
-      sshHost,
-    ],
-    { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
-  );
-  const [code, errText] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-  if (code !== 0) {
-    throw new Error(
-      `Failed to open SSH tunnel to ${sshHost}: ${errText.trim() || `exit code ${code}`}`,
+  const sshHost = validateSshHost(profile.transport.ssh_host);
+  const controlPath = privateSshControlPath(muhoHome, profile.id);
+  const tryBindPort = async (port: number): Promise<{ ok: boolean; errText: string }> => {
+    const proc = Bun.spawn(
+      [
+        'ssh',
+        '-f',
+        '-N',
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=8',
+        '-o',
+        'ServerAliveInterval=10',
+        '-o',
+        'ServerAliveCountMax=2',
+        '-o',
+        'ExitOnForwardFailure=yes',
+        '-o',
+        'StrictHostKeyChecking=accept-new',
+        '-o',
+        'ControlMaster=auto',
+        '-o',
+        'ControlPersist=5m',
+        '-o',
+        `ControlPath=${controlPath}`,
+        '-L',
+        `127.0.0.1:${port}:127.0.0.1:${remotePort}`,
+        '--',
+        sshHost,
+      ],
+      { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
     );
+    const [code, errText] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    return { ok: code === 0, errText: errText.trim() || `exit code ${code}` };
+  };
+
+  const firstTry = await tryBindPort(localPort);
+  if (firstTry.ok) return candidateUrl;
+
+  // Fallback to a fresh ephemeral port if deterministic port was occupied by an unrelated process
+  if (/address already in use|cannot listen to port/i.test(firstTry.errText)) {
+    const fallbackPort = 49200 + Math.floor(Math.random() * 10000);
+    const secondTry = await tryBindPort(fallbackPort);
+    if (secondTry.ok) return `http://127.0.0.1:${fallbackPort}`;
+    throw new Error(`Failed to open SSH tunnel to ${sshHost}: ${secondTry.errText}`);
   }
-  return candidateUrl;
+  throw new Error(`Failed to open SSH tunnel to ${sshHost}: ${firstTry.errText}`);
 }
 
 async function resolveOperatorServerTarget(
@@ -1035,7 +1051,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     ['ls', 'add', 'use', 'rm', 'install-service'].includes(parsed.positionals[1] ?? '');
 
   let resolvedServer: { id: string; url: string; token: string | null } | null = null;
-  if (!isNodeMode && cmd !== 'serve' && !localProfileManagementCmd) {
+  const skipProfileResolution =
+    isNodeMode ||
+    cmd === 'serve' ||
+    localProfileManagementCmd ||
+    (!explicitServer && Boolean(effectiveEnv.MUHO_HUB_URL?.trim() || effectiveEnv.MUHO_HUB_SOCK?.trim()));
+  if (!skipProfileResolution) {
     try {
       resolvedServer = await resolveOperatorServerTarget(muhoHome, effectiveEnv, explicitServer, {
         allowStartTunnel: cmd !== 'whoami',
@@ -1477,12 +1498,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         let issuedToken: string;
 
         if (sshHost) {
-          // SSH one-shot pairing: enrich remote PATH so non-login SSH shells find muho
+          let safeSshHost: string;
+          try {
+            safeSshHost = validateSshHost(sshHost);
+          } catch (err) {
+            emitError(io, 'invalid_args', err instanceof Error ? err.message : String(err));
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          // SSH one-shot pairing: POSIX single-quote escaped, --server local forced, enriched PATH
           const remoteCmd = [
             'PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
-            'muho server token create',
-            `--name ${JSON.stringify(clientLabel)}`,
-            `--client-machine-id ${JSON.stringify(localIdentity.machine_id)}`,
+            'muho server token create --server local',
+            `--name ${posixSingleQuote(clientLabel)}`,
+            `--client-machine-id ${posixSingleQuote(localIdentity.machine_id)}`,
             '--json',
           ].join(' ');
           const proc = Bun.spawn(
@@ -1494,7 +1522,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
               'ConnectTimeout=8',
               '-o',
               'StrictHostKeyChecking=accept-new',
-              sshHost,
+              '--',
+              safeSshHost,
               remoteCmd,
             ],
             { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
@@ -1508,15 +1537,28 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             emitError(
               io,
               'daemon_unreachable',
-              `SSH pairing failed on "${sshHost}": ${stderrText.trim() || `exit ${exitCode}`}`,
+              `SSH pairing failed on "${safeSshHost}": ${stderrText.trim() || `exit ${exitCode}`}`,
               'Ensure SSH key auth is loaded (`ssh-add`) and `muho serve` is running on the remote host',
             );
             return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
           }
-          const resp = JSON.parse(stdoutText) as {
-            client_token?: string;
-            identity?: ServerIdentity;
-          };
+          let resp: { client_token?: string; identity?: ServerIdentity };
+          try {
+            const trimmed = stdoutText.trim();
+            const jsonStart = trimmed.indexOf('{');
+            resp = JSON.parse(jsonStart >= 0 ? trimmed.slice(jsonStart) : trimmed) as {
+              client_token?: string;
+              identity?: ServerIdentity;
+            };
+          } catch {
+            emitError(
+              io,
+              'daemon_unreachable',
+              `Remote host "${safeSshHost}" returned non-JSON pairing output`,
+              'Check remote shell startup files for unexpected stdout output',
+            );
+            return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
+          }
           if (!resp.client_token) {
             emitError(io, 'daemon_unreachable', 'Remote host did not return a client_token');
             return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
@@ -1524,9 +1566,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           issuedToken = resp.client_token;
           profile = {
             id,
-            name: strFlag(parsed.flags, 'name') || resp.identity?.display_name || sshHost,
+            name: strFlag(parsed.flags, 'name') || resp.identity?.display_name || safeSshHost,
             kind: 'remote',
-            transport: { mode: 'ssh-tunnel', ssh_host: sshHost, remote_port: remotePort },
+            transport: { mode: 'ssh-tunnel', ssh_host: safeSshHost, remote_port: remotePort },
             credential_ref: `cred_${id}`,
             server_id: resp.identity?.server_id,
             machine_id: resp.identity?.machine_id,
@@ -1590,6 +1632,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             display_name: body.identity?.display_name ?? payload.display_name,
           };
         } else if (directUrl && explicitToken) {
+          let normalizedUrl: string;
+          try {
+            normalizedUrl = new URL(directUrl).toString().replace(/\/$/, '');
+          } catch {
+            emitError(io, 'invalid_args', `Invalid --url "${directUrl}"`);
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
           issuedToken = explicitToken;
           profile = {
             id,
@@ -1597,7 +1646,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             kind: 'remote',
             transport: {
               mode: 'direct',
-              url: directUrl.replace(/\/$/, ''),
+              url: normalizedUrl,
               ...(tlsSha256 ? { tls_sha256: tlsSha256 } : {}),
             },
             credential_ref: `cred_${id}`,
@@ -1630,7 +1679,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
         const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
         const publicUrl = strFlag(parsed.flags, 'public-url');
-        const muhoBin = process.execPath.endsWith('muho') ? process.execPath : 'muho';
+        const muhoBin =
+          process.execPath.endsWith('muho')
+            ? process.execPath
+            : (Bun.which('muho') ?? '/usr/local/bin/muho');
         const tpl = renderServiceTemplate({
           platform: process.platform,
           muhoBin,
@@ -1706,7 +1758,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         }
         if (action === 'create') {
           const name = strFlag(parsed.flags, 'name') ?? parsed.positionals[3] ?? 'Remote Client';
-          const clientMachineId = strFlag(parsed.flags, 'client-machine-id');
+          const clientMachineId = strFlag(parsed.flags, 'client-machine-id', 'machine-id');
           const { data } = await apiRequest(ctx, 'POST', '/api/ui/server/tokens', {
             name,
             ...(clientMachineId ? { client_machine_id: clientMachineId } : {}),
