@@ -530,13 +530,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       </div>
 
       {/* Unified Overview Hero Card */}
-      <div className="rounded-2xl border border-hairline bg-surface p-5">
+      <div className="rounded-2xl border border-hairline bg-rail/60 p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-hairline bg-canvas">
+            <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-hairline bg-surface">
               <Server className="h-5 w-5 text-primary" />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--bg-surface)] ${
+                className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--bg-rail)] ${
                   !daemonConnected
                     ? 'bg-zinc-400'
                     : isMuhoReadyToRestart
@@ -695,7 +695,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       <div
         role="tablist"
         aria-label="系统与更新分区"
-        className="inline-flex items-center gap-1 rounded-xl border border-hairline bg-rail p-1"
+        className="inline-flex items-center gap-1 rounded-xl bg-rail p-1"
       >
         {(
           [
@@ -1038,7 +1038,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         稳定版适合日常使用；预览版可提前体验新功能。
                       </div>
                     </div>
-                    <div className="inline-flex items-center rounded-lg border border-hairline bg-rail p-0.5 text-[12px]">
+                    <div className="inline-flex items-center rounded-lg bg-rail p-0.5 text-[12px]">
                       {(
                         [
                           { id: 'stable', label: '稳定版' },
@@ -1321,15 +1321,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       {activeTab === 'runtime' && (
         <div className="space-y-4">
           {/* Managed Background Services */}
-          <div className="rounded-xl border border-hairline bg-surface overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-hairline bg-canvas/60 px-5 py-2.5 text-[12px] text-secondary">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>
-                所有 Agent 与纯终端均由底层引擎独立保活，重启以下服务不会中断运行中的终端会话。
-              </span>
-            </div>
-
-            <div className="divide-y divide-hairline">
+          <div className="space-y-2">
+            <div className="rounded-xl border border-hairline bg-surface divide-y divide-hairline overflow-hidden">
               {/* Service 1: Muho Server */}
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div className="flex items-start gap-3 min-w-0">
@@ -1413,23 +1406,26 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            <div className="flex items-center gap-1.5 px-1 text-[11.5px] text-muted">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>所有 Agent 与纯终端均由底层引擎独立保活，重启上述服务不会中断运行中的会话。</span>
+            </div>
           </div>
 
-          {/* Environment & Diagnostics Key-Value Table */}
-          <div className="rounded-xl border border-hairline bg-surface overflow-hidden">
-            <div className="border-b border-hairline px-5 py-3">
-              <h3 className="text-[13px] font-semibold text-primary">运行环境与诊断信息</h3>
-            </div>
+          {/* Environment & Diagnostics Key-Value Card */}
+          <div className="rounded-xl border border-hairline bg-surface p-5 space-y-3.5">
+            <h3 className="text-[13px] font-semibold text-primary">运行环境与诊断信息</h3>
 
             {!daemonConnected ? (
-              <div className="px-5 py-4 text-[12.5px] text-muted">
+              <div className="text-[12.5px] text-muted">
                 当前处于离线模式，未获取到本机运行环境信息。
               </div>
             ) : !systemInfo ? (
-              <div className="px-5 py-4 text-[12.5px] text-muted">正在加载运行环境信息…</div>
+              <div className="text-[12.5px] text-muted">正在加载运行环境信息…</div>
             ) : (
-              <dl className="divide-y divide-hairline text-[12.5px]">
-                <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+              <dl className="space-y-2.5 text-[12.5px]">
+                <div className="flex items-center justify-between gap-4">
                   <dt className="text-muted shrink-0">当前版本</dt>
                   <dd className="font-mono-code text-primary text-right">
                     v{systemInfo.version}
@@ -1441,7 +1437,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </dd>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+                <div className="flex items-center justify-between gap-4">
                   <dt className="text-muted shrink-0">运行模式</dt>
                   <dd className="text-primary text-right">
                     {formatRuntimeModeLabel(systemInfo.runtimeMode)}
@@ -1451,14 +1447,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </dd>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+                <div className="flex items-center justify-between gap-4">
                   <dt className="text-muted shrink-0">系统平台</dt>
                   <dd className="font-mono-code text-primary text-right">
                     {muhoUpdate?.target ?? `${systemInfo.platform}/${systemInfo.arch}`}
                   </dd>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+                <div className="flex items-center justify-between gap-4">
                   <dt className="text-muted shrink-0">监听地址</dt>
                   <dd className="flex items-center gap-2 min-w-0">
                     <span className="font-mono-code text-primary truncate">{systemInfo.url}</span>
@@ -1477,7 +1473,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </dd>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+                <div className="flex items-center justify-between gap-4">
                   <dt className="text-muted shrink-0">数据目录 (MUHO_HOME)</dt>
                   <dd className="flex items-center gap-2 min-w-0">
                     <span
@@ -1502,7 +1498,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
 
                 {systemInfo.serverDisplayName && (
-                  <div className="flex items-center justify-between gap-4 px-5 py-2.5">
+                  <div className="flex items-center justify-between gap-4">
                     <dt className="text-muted shrink-0">服务端名称</dt>
                     <dd className="font-mono-code text-primary text-right">
                       {systemInfo.serverDisplayName}

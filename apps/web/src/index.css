@@ -170,6 +170,16 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
 .bg-herdr-pane { background-color: var(--bg-herdr-pane); }
 .border-hairline { border-color: var(--border-hairline); }
 .border-strong { border-color: var(--border-strong); }
+@utility divide-hairline {
+  :where(& > :not(:last-child)) {
+    border-color: var(--border-hairline);
+  }
+}
+@utility divide-strong {
+  :where(& > :not(:last-child)) {
+    border-color: var(--border-strong);
+  }
+}
 .text-primary { color: var(--text-primary); }
 .text-secondary { color: var(--text-secondary); }
 .text-muted { color: var(--text-muted); }
