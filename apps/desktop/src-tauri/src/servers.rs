@@ -128,19 +128,55 @@ pub fn random_hex(bytes_len: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+use std::sync::{Mutex, OnceLock};
+
+fn config_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn write_atomic_private(path: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
-    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex(4)));
-    fs::write(&tmp, content).map_err(|e| format!("写入文件失败: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex(6)));
+    let write_res: Result<(), String> = (|| {
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| format!("创建临时文件失败: {e}"))?
+        };
+        #[cfg(not(unix))]
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("写入文件失败: {e}"))?;
+        let _ = file.sync_data();
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("设置文件权限 0600 失败: {e}"))?;
+        }
+        fs::rename(&tmp, path).map_err(|e| format!("原子替换文件失败: {e}"))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path).map_err(|e| format!("原子替换文件失败: {e}"))?;
-    Ok(())
+    write_res
 }
 
 pub fn load_or_create_identity(muho_home: &Path) -> ServerIdentity {
@@ -189,6 +225,7 @@ pub fn load_servers_config(muho_home: &Path) -> ServersConfig {
 }
 
 pub fn save_servers_config(muho_home: &Path, cfg: ServersConfig) -> Result<ServersConfig, String> {
+    let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     let normalized = normalize_servers_config(cfg);
     let yaml = serde_yaml::to_string(&normalized).map_err(|e| format!("序列化 servers.yaml 失败: {e}"))?;
     write_atomic_private(&muho_home.join("servers.yaml"), &yaml)?;
@@ -204,8 +241,20 @@ pub fn load_credentials(muho_home: &Path) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+fn load_credentials_strict(muho_home: &Path) -> Result<HashMap<String, String>, String> {
+    let path = muho_home.join("server-credentials.json");
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("读取凭据文件失败: {e}"))?;
+    let parsed: CredentialsFile =
+        serde_json::from_str(&raw).map_err(|e| format!("解析凭据文件失败（拒绝覆盖）: {e}"))?;
+    Ok(parsed.credentials)
+}
+
 pub fn save_credential(muho_home: &Path, key: &str, token: &str) -> Result<(), String> {
-    let mut creds = load_credentials(muho_home);
+    let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut creds = load_credentials_strict(muho_home)?;
     creds.insert(key.to_string(), token.to_string());
     let payload = CredentialsFile {
         version: 1,
@@ -216,7 +265,8 @@ pub fn save_credential(muho_home: &Path, key: &str, token: &str) -> Result<(), S
 }
 
 pub fn delete_credential(muho_home: &Path, key: &str) -> Result<(), String> {
-    let mut creds = load_credentials(muho_home);
+    let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut creds = load_credentials_strict(muho_home)?;
     if creds.remove(key).is_none() {
         return Ok(());
     }

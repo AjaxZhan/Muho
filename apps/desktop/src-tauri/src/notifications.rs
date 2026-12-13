@@ -214,7 +214,7 @@ mod macos {
     }
 
     pub fn has_bundle() -> bool {
-        NSBundle::mainBundle().bundleIdentifier().is_some()
+        objc2::rc::autoreleasepool(|_| NSBundle::mainBundle().bundleIdentifier().is_some())
     }
 
     fn current_center() -> Option<*mut AnyObject> {
@@ -255,6 +255,11 @@ mod macos {
     }
 
     pub fn send(payload: DesktopNotificationPayload) -> Result<(), String> {
+        // Wrap in autoreleasepool so Tokio worker threads never leak autoreleased Objective-C objects
+        objc2::rc::autoreleasepool(|_| send_inner(payload))
+    }
+
+    fn send_inner(payload: DesktopNotificationPayload) -> Result<(), String> {
         let center = current_center().ok_or_else(|| {
             "UNUserNotificationCenter unavailable (app is not running from a macOS .app bundle)"
                 .to_string()
@@ -417,7 +422,7 @@ pub fn spawn_server_notification_watcher(
     cancel: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
-        use futures_util::StreamExt;
+        use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let ws_base = base_url
             .trim_end_matches('/')
@@ -437,9 +442,10 @@ pub fn spawn_server_notification_watcher(
             None
         };
 
+        let mut cancel_rx = cancel;
         let mut backoff_ms: u64 = 1_000;
         loop {
-            if *cancel.borrow() {
+            if *cancel_rx.borrow() {
                 break;
             }
             let Ok(mut req) = ws_url.clone().into_client_request() else {
@@ -448,72 +454,107 @@ pub fn spawn_server_notification_watcher(
             if let Ok(hv) = format!("Bearer {bearer_token}").parse() {
                 req.headers_mut().insert("Authorization", hv);
             }
-            match tokio_tungstenite::connect_async_tls_with_config(
-                req,
-                None,
-                false,
-                tls_connector.clone(),
-            )
-            .await
-            {
-                Ok((mut ws, _)) => {
-                    backoff_ms = 1_000;
-                    let mut cancel_rx = cancel.clone();
-                    loop {
-                        tokio::select! {
-                            _ = cancel_rx.changed() => {
-                                if *cancel_rx.borrow() {
-                                    let _ = ws.close(None).await;
-                                    return;
-                                }
+            let connect_res = tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        return;
+                    }
+                    continue;
+                }
+                res = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    tokio_tungstenite::connect_async_tls_with_config(
+                        req,
+                        None,
+                        false,
+                        tls_connector.clone(),
+                    ),
+                ) => res,
+            };
+            if let Ok(Ok((mut ws, _))) = connect_res {
+                backoff_ms = 1_000;
+                let mut ping_interval =
+                    tokio::time::interval(std::time::Duration::from_secs(30));
+                ping_interval.tick().await;
+                let mut awaiting_pong = false;
+                loop {
+                    tokio::select! {
+                        _ = cancel_rx.changed() => {
+                            if *cancel_rx.borrow() {
+                                let _ = ws.close(None).await;
+                                return;
                             }
-                            msg = ws.next() => {
-                                match msg {
-                                    Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) => {
-                                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
-                                            if val.get("type").and_then(|v| v.as_str()) == Some("system.notification") {
-                                                if let Some(n) = val.get("notification") {
-                                                    let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("Muho").to_string();
-                                                    let raw_sub = n.get("subtitle").and_then(|v| v.as_str()).map(String::from);
-                                                    let subtitle = if server_id != "local" {
-                                                        Some(match raw_sub {
-                                                            Some(s) if !s.is_empty() => format!("[{server_name}] {s}"),
-                                                            _ => server_name.clone(),
-                                                        })
-                                                    } else {
-                                                        raw_sub
-                                                    };
-                                                    let body = n.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                                    let payload = DesktopNotificationPayload {
-                                                        id: n.get("id").and_then(|v| v.as_str()).map(String::from),
-                                                        event_type: n.get("type").and_then(|v| v.as_str()).map(String::from),
-                                                        title,
-                                                        subtitle,
-                                                        body,
-                                                        sound: n.get("sound").and_then(|v| v.as_str()).map(String::from),
-                                                        mission_id: n.get("missionId").and_then(|v| v.as_str()).map(String::from),
-                                                        node_id: n.get("nodeId").and_then(|v| v.as_str()).map(String::from),
-                                                        server_id: Some(server_id.clone()),
-                                                    };
-                                                    let _ = deliver_native_notification(payload);
-                                                }
+                        }
+                        _ = ping_interval.tick() => {
+                            if awaiting_pong {
+                                // Half-open socket after sleep/NAT drop -> reconnect
+                                break;
+                            }
+                            awaiting_pong = true;
+                            if ws.send(tokio_tungstenite::tungstenite::Message::Ping(Vec::new().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        msg = ws.next() => {
+                            match msg {
+                                Some(Ok(tokio_tungstenite::tungstenite::Message::Pong(_))) => {
+                                    awaiting_pong = false;
+                                }
+                                Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(p))) => {
+                                    awaiting_pong = false;
+                                    let _ = ws.send(tokio_tungstenite::tungstenite::Message::Pong(p)).await;
+                                }
+                                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) => {
+                                    awaiting_pong = false;
+                                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                                        if val.get("type").and_then(|v| v.as_str()) == Some("system.notification") {
+                                            if let Some(n) = val.get("notification") {
+                                                let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("Muho").to_string();
+                                                let raw_sub = n.get("subtitle").and_then(|v| v.as_str()).map(String::from);
+                                                let subtitle = if server_id != "local" {
+                                                    Some(match raw_sub {
+                                                        Some(s) if !s.is_empty() => format!("[{server_name}] {s}"),
+                                                        _ => server_name.clone(),
+                                                    })
+                                                } else {
+                                                    raw_sub
+                                                };
+                                                let body = n.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let payload = DesktopNotificationPayload {
+                                                    id: n.get("id").and_then(|v| v.as_str()).map(String::from),
+                                                    event_type: n.get("type").and_then(|v| v.as_str()).map(String::from),
+                                                    title,
+                                                    subtitle,
+                                                    body,
+                                                    sound: n.get("sound").and_then(|v| v.as_str()).map(String::from),
+                                                    mission_id: n.get("missionId").and_then(|v| v.as_str()).map(String::from),
+                                                    node_id: n.get("nodeId").and_then(|v| v.as_str()).map(String::from),
+                                                    server_id: Some(server_id.clone()),
+                                                };
+                                                let _ = deliver_native_notification(payload);
                                             }
                                         }
                                     }
-                                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => break,
-                                    Some(Err(_)) => break,
-                                    _ => {}
                                 }
+                                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => break,
+                                Some(Err(_)) => break,
+                                _ => {}
                             }
                         }
                     }
                 }
-                Err(_) => {}
             }
-            if *cancel.borrow() {
+            if *cancel_rx.borrow() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+            tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)) => {}
+            }
             backoff_ms = (backoff_ms * 2).min(15_000);
         }
     });

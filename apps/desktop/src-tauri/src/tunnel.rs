@@ -15,6 +15,8 @@ struct TunnelRecord {
     remote_port: u16,
     local_port: u16,
     started_at: u64,
+    next_retry_at: Instant,
+    consecutive_failures: u32,
     child: Option<Child>,
     stderr_tail: Arc<Mutex<String>>,
 }
@@ -34,6 +36,7 @@ pub struct SshTunnelSupervisor {
     muho_home: PathBuf,
     tunnels: Arc<Mutex<HashMap<String, TunnelRecord>>>,
     monitor_started: Arc<std::sync::atomic::AtomicBool>,
+    shutting_down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,7 +121,9 @@ fn spawn_ssh_forward(
     stderr_sink: Arc<Mutex<String>>,
 ) -> Result<Child, String> {
     let safe_host = validate_ssh_host(ssh_host)?;
+    let path_env = crate::enriched_path();
     let mut child = Command::new("ssh")
+        .env("PATH", &path_env)
         .args([
             "-N",
             "-o",
@@ -177,6 +182,7 @@ impl SshTunnelSupervisor {
             muho_home,
             tunnels: Arc::new(Mutex::new(HashMap::new())),
             monitor_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -189,10 +195,19 @@ impl SshTunnelSupervisor {
         }
         let tunnels = self.tunnels.clone();
         let muho_home = self.muho_home.clone();
+        let shutting_down = self.shutting_down.clone();
         thread::spawn(move || {
             let mut last_tick = SystemTime::now();
             loop {
-                thread::sleep(Duration::from_secs(5));
+                for _ in 0..10 {
+                    if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                }
+                if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 let now = SystemTime::now();
                 let woke_from_sleep = now
                     .duration_since(last_tick)
@@ -216,39 +231,102 @@ impl SshTunnelSupervisor {
                     }
                 }
 
-                let mut changed = false;
+                // Step 1: Collect dead/stale entries & detach old Children WITHOUT holding mutex during blocking kill/wait/spawn
+                struct RespawnTask {
+                    server_id: String,
+                    ssh_host: String,
+                    local_port: u16,
+                    remote_port: u16,
+                    stderr_tail: Arc<Mutex<String>>,
+                    old_child: Option<Child>,
+                }
+                let mut tasks: Vec<RespawnTask> = Vec::new();
+                let mut snapshot_dirty = false;
+                let now_inst = Instant::now();
                 if let Ok(mut guard) = tunnels.lock() {
                     for rec in guard.values_mut() {
-                        // Treat child == None (previous respawn failure) as dead so we keep retrying!
-                        let dead = rec
+                        let exited_now = rec
                             .child
                             .as_mut()
-                            .map_or(true, |c| c.try_wait().ok().flatten().is_some());
-                        let need_respawn = dead || failed_probe.contains(&rec.server_id);
-                        if need_respawn {
-                            if let Some(mut old) = rec.child.take() {
-                                let _ = old.kill();
-                                let _ = old.wait();
+                            .map(|c| c.try_wait().ok().flatten().is_some())
+                            .unwrap_or(false);
+                        if exited_now {
+                            rec.child = None;
+                            snapshot_dirty = true;
+                        }
+                        let dead = rec.child.is_none();
+                        let stale = failed_probe.contains(&rec.server_id);
+                        if stale || (dead && now_inst >= rec.next_retry_at) {
+                            let old_child = rec.child.take();
+                            if old_child.is_some() {
+                                snapshot_dirty = true;
                             }
-                            if let Ok(mut s) = rec.stderr_tail.lock() {
-                                s.clear();
+                            tasks.push(RespawnTask {
+                                server_id: rec.server_id.clone(),
+                                ssh_host: rec.ssh_host.clone(),
+                                local_port: rec.local_port,
+                                remote_port: rec.remote_port,
+                                stderr_tail: rec.stderr_tail.clone(),
+                                old_child,
+                            });
+                        }
+                    }
+                }
+
+                // Step 2: Reap old children & spawn replacements OUTSIDE mutex
+                let mut respawned: Vec<(String, Result<Child, String>)> = Vec::new();
+                for mut task in tasks {
+                    if let Some(mut old) = task.old_child.take() {
+                        let _ = old.kill();
+                        let _ = old.wait();
+                    }
+                    if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Ok(mut s) = task.stderr_tail.lock() {
+                        s.clear();
+                    }
+                    let res = spawn_ssh_forward(
+                        &task.ssh_host,
+                        task.local_port,
+                        task.remote_port,
+                        task.stderr_tail,
+                    );
+                    respawned.push((task.server_id, res));
+                }
+
+                // Step 3: Commit results & update tunnels.json outside mutex
+                let mut snapshot_to_write: Option<Vec<ActiveTunnelEntry>> = None;
+                if let Ok(mut guard) = tunnels.lock() {
+                    for (sid, res) in respawned {
+                        match res {
+                            Ok(mut child) => {
+                                if let Some(rec) = guard.get_mut(&sid) {
+                                    rec.child = Some(child);
+                                    rec.started_at = unix_now_ms();
+                                    rec.consecutive_failures = 0;
+                                    rec.next_retry_at = Instant::now();
+                                    snapshot_dirty = true;
+                                } else {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                }
                             }
-                            if let Ok(child) = spawn_ssh_forward(
-                                &rec.ssh_host,
-                                rec.local_port,
-                                rec.remote_port,
-                                rec.stderr_tail.clone(),
-                            ) {
-                                rec.child = Some(child);
-                                rec.started_at = unix_now_ms();
-                                changed = true;
+                            Err(_) => {
+                                if let Some(rec) = guard.get_mut(&sid) {
+                                    rec.consecutive_failures = rec.consecutive_failures.saturating_add(1);
+                                    let backoff_secs = (2u64 << rec.consecutive_failures.min(4)).min(30);
+                                    rec.next_retry_at = Instant::now() + Duration::from_secs(backoff_secs);
+                                }
                             }
                         }
                     }
-                    if changed {
-                        let snapshot = snapshot_entries(&guard);
-                        let _ = write_tunnels_file(&muho_home, &snapshot);
+                    if snapshot_dirty {
+                        snapshot_to_write = Some(snapshot_entries(&guard));
                     }
+                }
+                if let Some(snapshot) = snapshot_to_write {
+                    let _ = write_tunnels_file(&muho_home, &snapshot);
                 }
             }
         });
@@ -330,21 +408,32 @@ impl SshTunnelSupervisor {
             ));
         }
 
-        if let Ok(mut guard) = self.tunnels.lock() {
-            // Replacing old entry drops it cleanly, killing any superseded ssh child
-            guard.insert(
-                server_id.to_string(),
-                TunnelRecord {
-                    server_id: server_id.to_string(),
-                    ssh_host: safe_host,
-                    remote_port,
-                    local_port,
-                    started_at: unix_now_ms(),
-                    child: Some(child),
-                    stderr_tail,
-                },
-            );
-            let snapshot = snapshot_entries(&guard);
+        let snapshot_to_write = match self.tunnels.lock() {
+            Ok(mut guard) => {
+                // Replacing old entry drops it cleanly, killing any superseded ssh child
+                guard.insert(
+                    server_id.to_string(),
+                    TunnelRecord {
+                        server_id: server_id.to_string(),
+                        ssh_host: safe_host,
+                        remote_port,
+                        local_port,
+                        started_at: unix_now_ms(),
+                        next_retry_at: Instant::now(),
+                        consecutive_failures: 0,
+                        child: Some(child),
+                        stderr_tail,
+                    },
+                );
+                Some(snapshot_entries(&guard))
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Tunnel lock poisoned".to_string());
+            }
+        };
+        if let Some(snapshot) = snapshot_to_write {
             let _ = write_tunnels_file(&self.muho_home, &snapshot);
         }
 
@@ -352,18 +441,22 @@ impl SshTunnelSupervisor {
     }
 
     pub fn stop_tunnel(&self, server_id: &str) {
-        if let Ok(mut guard) = self.tunnels.lock() {
+        let snapshot = self.tunnels.lock().ok().map(|mut guard| {
             guard.remove(server_id);
-            let snapshot = snapshot_entries(&guard);
-            let _ = write_tunnels_file(&self.muho_home, &snapshot);
+            snapshot_entries(&guard)
+        });
+        if let Some(snap) = snapshot {
+            let _ = write_tunnels_file(&self.muho_home, &snap);
         }
     }
 
     pub fn stop_all(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut guard) = self.tunnels.lock() {
             guard.clear();
-            let _ = write_tunnels_file(&self.muho_home, &[]);
         }
+        let _ = write_tunnels_file(&self.muho_home, &[]);
     }
 }
 
@@ -399,20 +492,24 @@ pub fn pair_via_ssh(
          if [ -z \"$MUHO_BIN\" ]; then echo 'muho executable not found on remote host (install Muho Desktop or muho CLI)' >&2; exit 127; fi; \
          \"$MUHO_BIN\" server token create --server local --name {name_arg} --client-machine-id {mid_arg} --json"
     );
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "--",
-            &safe_host,
-            &remote_cmd,
-        ])
-        .stdin(Stdio::null())
-        .output()
+    let path_env = crate::enriched_path();
+    let mut cmd = Command::new("ssh");
+    cmd.env("PATH", &path_env).args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=10",
+        "-o",
+        "ServerAliveCountMax=2",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "--",
+        &safe_host,
+        &remote_cmd,
+    ]);
+    let out = crate::run_command_with_timeout(&mut cmd, Duration::from_secs(20))
         .map_err(|e| format!("执行 ssh 配对失败: {e}"))?;
 
     if !out.status.success() {

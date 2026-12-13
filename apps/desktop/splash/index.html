@@ -341,8 +341,18 @@
       async function copyText(text, btn, doneLabel) {
         const orig = btn.textContent;
         try {
-          await navigator.clipboard.writeText(text);
-          btn.textContent = doneLabel || '已复制';
+          let copied = false;
+          try {
+            await invokeTauri('write_local_clipboard', { text });
+            copied = true;
+          } catch {
+            // Fall back to Web Clipboard API
+          }
+          if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          }
+          btn.textContent = copied ? (doneLabel || '已复制') : '复制失败';
           setTimeout(() => {
             btn.textContent = orig;
           }, 1600);

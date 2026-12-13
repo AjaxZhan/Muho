@@ -35,13 +35,6 @@ struct DaemonRuntimeInfo {
     port: u16,
     url: String,
     token: String,
-    #[serde(rename = "bootstrapCode")]
-    bootstrap_code: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct BootstrapCodeResponse {
-    code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,9 +64,10 @@ struct StartupErrorPayload {
 struct ManagedDaemon {
     child: Arc<Mutex<Option<Child>>>,
     stderr_tail: Arc<Mutex<String>>,
-    last_error: Arc<Mutex<Option<StartupErrorPayload>>>,
+    last_errors: Arc<Mutex<HashMap<String, StartupErrorPayload>>>,
     shutting_down: Arc<AtomicBool>,
     supervisor_started: Arc<AtomicBool>,
+    boot_in_progress: Arc<AtomicBool>,
     local_boot_lock: Arc<Mutex<()>>,
 }
 
@@ -82,19 +76,28 @@ impl ManagedDaemon {
         Self {
             child: Arc::new(Mutex::new(None)),
             stderr_tail: Arc::new(Mutex::new(String::new())),
-            last_error: Arc::new(Mutex::new(None)),
+            last_errors: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             supervisor_started: Arc::new(AtomicBool::new(false)),
+            boot_in_progress: Arc::new(AtomicBool::new(false)),
             local_boot_lock: Arc::new(Mutex::new(())),
         }
     }
 
     fn kill_owned_child(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+        let taken = self.child.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut child) = taken {
+            // Send SIGTERM first so muho-daemon checkpoints SQLite WAL cleanly; escalate to SIGKILL after 1.5s
+            terminate_pid_gracefully(child.id());
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
             }
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -161,7 +164,7 @@ fn read_daemon_json() -> Option<DaemonRuntimeInfo> {
     serde_json::from_str(&raw).ok()
 }
 
-fn enriched_path() -> String {
+pub(crate) fn enriched_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let current = std::env::var("PATH").unwrap_or_default();
     let extras = [
@@ -195,7 +198,33 @@ fn find_executable_in_path(name: &str, path_env: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+fn spawn_capped_pipe_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    cap: usize,
+) -> (Arc<Mutex<Vec<u8>>>, Arc<AtomicBool>) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let buf_clone = buf.clone();
+    let done_clone = done.clone();
+    thread::spawn(move || {
+        let mut chunk = [0u8; 2048];
+        while let Ok(n) = reader.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut guard) = buf_clone.lock() {
+                if guard.len() < cap {
+                    let take = (cap - guard.len()).min(n);
+                    guard.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        done_clone.store(true, Ordering::SeqCst);
+    });
+    (buf, done)
+}
+
+pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -203,13 +232,37 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Outp
         .spawn()
         .map_err(|e| format!("无法执行命令: {e}"))?;
 
+    // Drain stdout & stderr concurrently so >64 KiB output never deadlocks on pipe buffer,
+    // and daemonized grandchildren inheriting FDs never hang exit collection forever.
+    let (stdout_buf, stdout_done) = child
+        .stdout
+        .take()
+        .map(|r| spawn_capped_pipe_reader(r, 64 * 1024))
+        .unwrap_or_else(|| (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(true))));
+    let (stderr_buf, stderr_done) = child
+        .stderr
+        .take()
+        .map(|r| spawn_capped_pipe_reader(r, 64 * 1024))
+        .unwrap_or_else(|| (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(true))));
+
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("读取命令输出失败: {e}"));
+            Ok(Some(status)) => {
+                // Brief grace period for reader threads to finish draining remaining bytes
+                let drain_deadline = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < drain_deadline
+                    && !(stdout_done.load(Ordering::SeqCst) && stderr_done.load(Ordering::SeqCst))
+                {
+                    thread::sleep(Duration::from_millis(15));
+                }
+                let stdout = stdout_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                let stderr = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -219,7 +272,11 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Outp
                 }
                 thread::sleep(Duration::from_millis(40));
             }
-            Err(e) => return Err(format!("等待命令退出失败: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待命令退出失败: {e}"));
+            }
         }
     }
 }
@@ -426,26 +483,6 @@ fn check_daemon_alive(info: &DaemonRuntimeInfo) -> bool {
     }
 }
 
-fn mint_fresh_bootstrap_code(info: &DaemonRuntimeInfo) -> String {
-    if let Some((200, body)) = loopback_http_request(
-        &info.host,
-        info.port,
-        "POST",
-        "/api/ui/auth/bootstrap-code",
-        &info.token,
-        3000,
-    ) {
-        if let Ok(parsed) = serde_json::from_str::<BootstrapCodeResponse>(&body) {
-            if let Some(code) = parsed.code {
-                if !code.is_empty() {
-                    return code;
-                }
-            }
-        }
-    }
-    info.bootstrap_code.clone()
-}
-
 fn detect_desktop_app_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -478,7 +515,16 @@ fn detect_desktop_app_path() -> Option<PathBuf> {
 }
 
 #[tauri::command]
-fn relaunch_desktop_app(app: tauri::AppHandle) -> Result<(), String> {
+fn relaunch_desktop_app(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    if let Some(hub) = app.try_state::<DesktopServerHub>() {
+        if hub.bridge_info_for_window(window.label()).is_remote_server {
+            return Err("远端 Server 窗口不允许重启本机桌面端应用".to_string());
+        }
+        hub.shutdown_all();
+    }
     let app_path = detect_desktop_app_path()
         .ok_or_else(|| "当前不是打包桌面端应用，请手动重启".to_string())?;
 
@@ -698,13 +744,13 @@ fn build_startup_error(
     }
 }
 
-fn ensure_daemon_login_url(
+fn ensure_local_daemon_running(
     app: &tauri::AppHandle,
     managed: &ManagedDaemon,
     resource_dir: Option<&Path>,
     force_restart_daemon: bool,
     hc_action: Option<&str>,
-) -> Result<String, StartupErrorPayload> {
+) -> Result<DaemonRuntimeInfo, StartupErrorPayload> {
     if let Some(action) = hc_action {
         let label = if action == "restart" {
             "正在重启 hc-core…"
@@ -738,10 +784,13 @@ fn ensure_daemon_login_url(
         emit_splash_status(app, "正在重启本机 Muho Server…");
         managed.kill_owned_child();
         if let Some(existing) = read_daemon_json() {
-            terminate_pid_gracefully(existing.pid);
-            let wait_deadline = Instant::now() + Duration::from_millis(1800);
-            while Instant::now() < wait_deadline && is_local_port_in_use(existing.port) {
-                thread::sleep(Duration::from_millis(120));
+            // Only send SIGTERM if daemon.json still points to a live Muho Server (prevents PID-reuse kill)
+            if check_daemon_alive(&existing) {
+                terminate_pid_gracefully(existing.pid);
+                let wait_deadline = Instant::now() + Duration::from_millis(1800);
+                while Instant::now() < wait_deadline && is_local_port_in_use(existing.port) {
+                    thread::sleep(Duration::from_millis(120));
+                }
             }
         }
     } else {
@@ -749,8 +798,7 @@ fn ensure_daemon_login_url(
         // Reuse already-running local daemon if healthy
         if let Some(existing) = read_daemon_json() {
             if check_daemon_alive(&existing) {
-                let code = mint_fresh_bootstrap_code(&existing);
-                return Ok(format!("{}/?bootstrap={code}", existing.url));
+                return Ok(existing);
             }
         }
     }
@@ -792,56 +840,65 @@ fn ensure_daemon_login_url(
     // Wait up to 15s for daemon.json & lightweight /api/ui/system/info readiness
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
-        // Detect early exit immediately instead of waiting for full timeout
-        if let Ok(mut guard) = managed.child.lock() {
+        // Detect early exit immediately, clear managed.child, and release lock BEFORE sleeping/probing
+        let exited_status = if let Ok(mut guard) = managed.child.lock() {
             if let Some(child_ref) = guard.as_mut() {
                 if let Ok(Some(status)) = child_ref.try_wait() {
-                    // Brief pause so the stderr reader thread flushes final bytes
-                    thread::sleep(Duration::from_millis(80));
-                    let stderr_tail = managed.read_stderr_tail();
-                    let port_in_use = is_local_port_in_use(DEFAULT_DAEMON_PORT);
-                    let is_port_conflict = stderr_tail
-                        .as_deref()
-                        .map(|s| {
-                            s.contains("EADDRINUSE")
-                                || s.contains("address already in use")
-                                || s.contains("Failed to start server")
-                        })
-                        .unwrap_or(false)
-                        && port_in_use;
-
-                    let (kind, title, message) = if is_port_conflict {
-                        (
-                            "port_in_use",
-                            format!("端口 {DEFAULT_DAEMON_PORT} 已被占用"),
-                            format!(
-                                "本机端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Server 无法监听。可点击下方按钮重启本机 Server 或释放端口后重试。"
-                            ),
-                        )
-                    } else {
-                        (
-                            "daemon_exited",
-                            "本机 Muho Server 启动失败".to_string(),
-                            format!("本机 Muho Server 进程意外退出（{status}）。"),
-                        )
-                    };
-                    return Err(build_startup_error(
-                        kind,
-                        title,
-                        message,
-                        &hc_probe,
-                        port_in_use,
-                        stderr_tail,
-                    ));
+                    *guard = None;
+                    Some(status)
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(status) = exited_status {
+            // Brief pause so the stderr reader thread flushes final bytes
+            thread::sleep(Duration::from_millis(80));
+            let stderr_tail = managed.read_stderr_tail();
+            let port_in_use = is_local_port_in_use(DEFAULT_DAEMON_PORT);
+            let is_port_conflict = stderr_tail
+                .as_deref()
+                .map(|s| {
+                    s.contains("EADDRINUSE")
+                        || s.contains("address already in use")
+                        || s.contains("Failed to start server")
+                })
+                .unwrap_or(false)
+                && port_in_use;
+
+            let (kind, title, message) = if is_port_conflict {
+                (
+                    "port_in_use",
+                    format!("端口 {DEFAULT_DAEMON_PORT} 已被占用"),
+                    format!(
+                        "本机端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Server 无法监听。可点击下方按钮重启本机 Server 或释放端口后重试。"
+                    ),
+                )
+            } else {
+                (
+                    "daemon_exited",
+                    "本机 Muho Server 启动失败".to_string(),
+                    format!("本机 Muho Server 进程意外退出（{status}）。"),
+                )
+            };
+            return Err(build_startup_error(
+                kind,
+                title,
+                message,
+                &hc_probe,
+                port_in_use,
+                stderr_tail,
+            ));
         }
         if let Some(info) = read_daemon_json() {
             let is_fresh =
                 prev_pid.map(|p| p != info.pid).unwrap_or(true) || info.pid == spawned_pid;
             if is_fresh && check_daemon_alive(&info) {
-                let code = mint_fresh_bootstrap_code(&info);
-                return Ok(format!("{}/?bootstrap={code}", info.url));
+                return Ok(info);
             }
         }
         thread::sleep(Duration::from_millis(150));
@@ -895,6 +952,7 @@ fn spawn_daemon_supervisor(
     stderr_tail: Arc<Mutex<String>>,
     shutting_down: Arc<AtomicBool>,
     supervisor_started: Arc<AtomicBool>,
+    boot_in_progress: Arc<AtomicBool>,
     resource_dir: Option<PathBuf>,
 ) {
     if supervisor_started.swap(true, Ordering::SeqCst) {
@@ -909,6 +967,9 @@ fn spawn_daemon_supervisor(
                 break;
             }
             thread::sleep(Duration::from_millis(250));
+            if boot_in_progress.load(Ordering::SeqCst) {
+                continue;
+            }
 
             let exited_code = {
                 let mut guard = match managed.lock() {
@@ -1296,51 +1357,43 @@ fn connect_window_to_server_blocking(
                 None,
             ));
         };
-        // Serialize concurrent local daemon boot requests instead of dropping the second window
+        // Serialize concurrent local daemon boot requests and pause supervisor while booting
         let _boot_guard = state
             .local_boot_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut err_guard) = state.last_error.lock() {
-            *err_guard = None;
+        state.boot_in_progress.store(true, Ordering::SeqCst);
+        if let Ok(mut err_guard) = state.last_errors.lock() {
+            err_guard.remove(window_label);
         }
-        let local_res = ensure_daemon_login_url(
+        let local_res = ensure_local_daemon_running(
             handle,
             &state,
             resource_dir.as_deref(),
             force_restart_daemon,
             hc_action,
         );
+        state.boot_in_progress.store(false, Ordering::SeqCst);
         match local_res {
-            Ok(_legacy_url) => {
+            Ok(info) => {
                 spawn_daemon_supervisor(
                     state.child.clone(),
                     state.stderr_tail.clone(),
                     state.shutting_down.clone(),
                     state.supervisor_started.clone(),
+                    state.boot_in_progress.clone(),
                     resource_dir,
                 );
-                if let Some(info) = read_daemon_json() {
-                    Ok((
-                        ProxyUpstream {
-                            server_id: "local".to_string(),
-                            server_name: "本机 (Local)".to_string(),
-                            base_url: info.url,
-                            bearer_token: info.token,
-                            tls_sha256: None,
-                        },
-                        "local".to_string(),
-                    ))
-                } else {
-                    Err(build_startup_error(
-                        "daemon_missing",
-                        "未找到本机 daemon.json",
-                        "本机 Muho Server 已启动但无法读取运行态信息。",
-                        &probe_hc_core(),
-                        false,
-                        None,
-                    ))
-                }
+                Ok((
+                    ProxyUpstream {
+                        server_id: "local".to_string(),
+                        server_name: "本机 (Local)".to_string(),
+                        base_url: info.url,
+                        bearer_token: info.token,
+                        tls_sha256: None,
+                    },
+                    "local".to_string(),
+                ))
             }
             Err(err_payload) => Err(err_payload),
         }
@@ -1444,9 +1497,18 @@ fn connect_window_to_server_blocking(
 
     match result {
         Ok((upstream, server_mode)) => {
+            // If window was closed while SSH tunnel/local boot was in flight, clean up immediately (no leak!)
+            if handle.get_webview_window(window_label).is_none() {
+                hub.cleanup_unused_server_resources(handle, server_id);
+                return Ok(());
+            }
             let server_name = upstream.server_name.clone();
             match hub.ensure_proxy_and_watcher(upstream) {
                 Ok((proxy_port, boot_url)) => {
+                    if handle.get_webview_window(window_label).is_none() {
+                        hub.cleanup_unused_server_resources(handle, server_id);
+                        return Ok(());
+                    }
                     let prev_server_id = {
                         let mut guard = hub.windows.lock().unwrap_or_else(|e| e.into_inner());
                         let prev_sid = guard.get(window_label).map(|b| b.server_id.clone());
@@ -1466,6 +1528,11 @@ fn connect_window_to_server_blocking(
                         );
                         prev_sid
                     };
+                    if let Some(state) = handle.try_state::<ManagedDaemon>() {
+                        if let Ok(mut err_guard) = state.last_errors.lock() {
+                            err_guard.remove(window_label);
+                        }
+                    }
                     if let Some(old_sid) = prev_server_id {
                         if old_sid != server_id {
                             hub.cleanup_unused_server_resources(handle, &old_sid);
@@ -1504,8 +1571,8 @@ fn connect_window_to_server_blocking(
         }
         Err(err_payload) => {
             if let Some(state) = handle.try_state::<ManagedDaemon>() {
-                if let Ok(mut err_guard) = state.last_error.lock() {
-                    *err_guard = Some(err_payload.clone());
+                if let Ok(mut err_guard) = state.last_errors.lock() {
+                    err_guard.insert(window_label.to_string(), err_payload.clone());
                 }
             }
             if emit_splash_on_error {
@@ -1929,8 +1996,10 @@ fn remove_server(
 }
 
 #[tauri::command]
-fn write_local_clipboard(text: String) -> Result<usize, String> {
-    local_ops::write_local_clipboard(&text)
+async fn write_local_clipboard(text: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || local_ops::write_local_clipboard(&text))
+        .await
+        .map_err(|e| format!("剪贴板任务异常: {e}"))?
 }
 
 #[tauri::command]
@@ -1948,14 +2017,22 @@ fn open_local_path(
 }
 
 #[tauri::command]
-fn get_startup_error(app: tauri::AppHandle) -> Option<StartupErrorPayload> {
+fn get_startup_error(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<StartupErrorPayload> {
     let state = app.try_state::<ManagedDaemon>()?;
-    state.last_error.lock().ok().and_then(|g| g.clone())
+    state
+        .last_errors
+        .lock()
+        .ok()
+        .and_then(|g| g.get(window.label()).cloned())
 }
 
 #[tauri::command]
 fn retry_desktop_startup(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     restart_daemon: Option<bool>,
     hc_action: Option<String>,
 ) -> Result<(), String> {
@@ -1964,7 +2041,21 @@ fn retry_desktop_startup(
         Some("restart") => Some("restart".to_string()),
         _ => None,
     };
-    launch_bootstrap_task(app, restart_daemon.unwrap_or(false), sanitized_hc);
+    let force_restart = restart_daemon.unwrap_or(false);
+    let label = window.label().to_string();
+    let target_server = if force_restart || sanitized_hc.is_some() {
+        "local".to_string()
+    } else if let Some(hub) = app.try_state::<DesktopServerHub>() {
+        let bound = hub.bridge_info_for_window(&label).active_server_id;
+        if label == "main" {
+            load_servers_config(&muho_home_dir()).active_server
+        } else {
+            bound
+        }
+    } else {
+        load_servers_config(&muho_home_dir()).active_server
+    };
+    connect_window_to_server_async(app, label, target_server, force_restart, sanitized_hc);
     Ok(())
 }
 
@@ -1999,11 +2090,18 @@ pub fn run() {
                 if let Some(hub) = app.try_state::<DesktopServerHub>() {
                     hub.release_window(&app, window.label());
                 }
+                if let Some(state) = app.try_state::<ManagedDaemon>() {
+                    if let Ok(mut errs) = state.last_errors.lock() {
+                        errs.remove(window.label());
+                    }
+                }
             }
         })
-        .on_page_load(|window, _payload| {
-            let app = window.app_handle().clone();
-            inject_bridge_into_window(&app, window.label());
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let app = window.app_handle().clone();
+                inject_bridge_into_window(&app, window.label());
+            }
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2151,7 +2249,6 @@ mod tests {
             port,
             url: format!("http://127.0.0.1:{port}"),
             token: "test-token".to_string(),
-            bootstrap_code: "boot".to_string(),
         };
         assert!(check_daemon_alive(&info));
         let req = handle.join().unwrap();
@@ -2193,7 +2290,6 @@ mod tests {
             port,
             url: format!("http://127.0.0.1:{port}"),
             token: "test-token".to_string(),
-            bootstrap_code: "boot".to_string(),
         };
         assert!(check_daemon_alive(&info));
         let seen = handle.join().unwrap();

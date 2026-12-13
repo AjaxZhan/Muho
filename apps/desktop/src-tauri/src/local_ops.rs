@@ -36,25 +36,21 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
         if cmd_args.len() > 1 {
             cmd.args(&cmd_args[1..]);
         }
+        // Use Stdio::null() for stderr so background-forking clipboard tools like xclip never hang wait()
         match cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
         {
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {
                     let _ = stdin.write_all(bytes);
                 }
-                match child.wait_with_output() {
-                    Ok(out) if out.status.success() => return Ok(bytes.len()),
-                    Ok(out) => {
-                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        last_err = if stderr.is_empty() {
-                            format!("{} 退出码 {:?}", cmd_args[0], out.status.code())
-                        } else {
-                            stderr
-                        };
+                match child.wait() {
+                    Ok(status) if status.success() => return Ok(bytes.len()),
+                    Ok(status) => {
+                        last_err = format!("{} 退出码 {:?}", cmd_args[0], status.code());
                     }
                     Err(e) => last_err = e.to_string(),
                 }
@@ -227,7 +223,7 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("open");
-        c.arg(arg);
+        c.arg("--").arg(arg);
         c
     };
     #[cfg(target_os = "windows")]
@@ -243,12 +239,17 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
         c
     };
 
-    cmd.stdin(Stdio::null())
+    let mut child = cmd
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("无法打开目标: {e}"))
+        .map_err(|e| format!("无法打开目标: {e}"))?;
+    // Reap child asynchronously so macOS `open` / Linux `xdg-open` never accumulate <defunct> zombies
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(test)]

@@ -13,19 +13,21 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
 
 type BoxBody = Full<Bytes>;
 
 const MAX_WS_HEADERS: usize = 128;
 const MAX_WS_HEADER_BYTES: usize = 32 * 1024;
+const MAX_BOOTSTRAP_CODES: usize = 16;
+const BOOTSTRAP_CODE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct ProxyUpstream {
@@ -40,22 +42,36 @@ struct ProxyState {
     proxy_port: u16,
     cookie_name: String,
     cookie_secret: String,
-    bootstrap_codes: Mutex<HashSet<String>>,
+    bootstrap_codes: Mutex<HashMap<String, Instant>>,
     upstream: Mutex<ProxyUpstream>,
     cached_tls: Mutex<(Option<String>, Option<TlsConnector>)>,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
 pub struct LoopbackProxyHandle {
     pub proxy_port: u16,
     state: Arc<ProxyState>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: Option<watch::Sender<bool>>,
 }
 
 impl LoopbackProxyHandle {
     pub fn mint_bootstrap_url(&self) -> String {
         let code = random_hex(32);
+        let now = Instant::now();
         if let Ok(mut guard) = self.state.bootstrap_codes.lock() {
-            guard.insert(code.clone());
+            guard.retain(|_, exp| *exp > now);
+            while guard.len() >= MAX_BOOTSTRAP_CODES {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, exp)| **exp)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
+            guard.insert(code.clone(), now + BOOTSTRAP_CODE_TTL);
         }
         format!("http://127.0.0.1:{}/?__muho_pboot={code}", self.proxy_port)
     }
@@ -74,7 +90,7 @@ impl LoopbackProxyHandle {
 
     pub fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
     }
 }
@@ -437,33 +453,42 @@ pub async fn start_loopback_proxy(
         .map_err(|e| format!("获取代理端口失败: {e}"))?
         .port();
 
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let initial_pin = upstream.tls_sha256.clone();
     let state = Arc::new(ProxyState {
         proxy_port,
         cookie_name: format!("__muho_p_{proxy_port}"),
         cookie_secret: random_hex(32),
-        bootstrap_codes: Mutex::new(HashSet::new()),
+        bootstrap_codes: Mutex::new(HashMap::new()),
         upstream: Mutex::new(upstream),
         cached_tls: Mutex::new((initial_pin, None)),
+        shutdown_rx: shutdown_rx.clone(),
     });
 
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let state_loop = state.clone();
 
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = &mut shutdown_rx => break,
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     let st = state_loop.clone();
+                    let mut conn_cancel = shutdown_rx.clone();
                     tokio::spawn(async move {
                         let io = TokioIo::new(stream);
                         let svc = service_fn(move |req| handle_proxy_request(req, st.clone()));
-                        let _ = hyper::server::conn::http1::Builder::new()
+                        let conn = hyper::server::conn::http1::Builder::new()
                             .serve_connection(io, svc)
-                            .with_upgrades()
-                            .await;
+                            .with_upgrades();
+                        tokio::select! {
+                            _ = conn => {}
+                            _ = conn_cancel.changed() => {}
+                        }
                     });
                 }
             }
@@ -517,17 +542,19 @@ async fn handle_proxy_request(
                 if req_path.starts_with("//") || req_path.contains('\\') {
                     return Ok(text_response(StatusCode::BAD_REQUEST, "Invalid bootstrap path"));
                 }
+                let now = Instant::now();
                 let consumed = state
                     .bootstrap_codes
                     .lock()
                     .ok()
-                    .map(|mut set| {
-                        let matched = set
-                            .iter()
+                    .map(|mut map| {
+                        map.retain(|_, exp| *exp > now);
+                        let matched = map
+                            .keys()
                             .find(|c| constant_time_eq(c.as_bytes(), code.as_bytes()))
                             .cloned();
                         if let Some(m) = matched {
-                            set.remove(&m);
+                            map.remove(&m);
                             true
                         } else {
                             false
@@ -726,14 +753,24 @@ async fn handle_http_proxy(
         }
     };
 
-    let up_res = match sender.send_request(out_req).await {
-        Ok(r) => r,
-        Err(e) => {
+    let up_res = match tokio::time::timeout(Duration::from_secs(30), sender.send_request(out_req))
+        .await
+    {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
             let msg = format!("Upstream request failed: {e}");
             return if is_root_doc {
                 recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &msg)
             } else {
                 text_response(StatusCode::BAD_GATEWAY, &msg)
+            };
+        }
+        Err(_) => {
+            let msg = "Upstream request timed out (30s)".to_string();
+            return if is_root_doc {
+                recovery_html_response(StatusCode::GATEWAY_TIMEOUT, &upstream.server_name, &msg)
+            } else {
+                text_response(StatusCode::GATEWAY_TIMEOUT, &msg)
             };
         }
     };
@@ -748,12 +785,20 @@ async fn handle_http_proxy(
     }
 
     let up_headers = up_res.headers().clone();
-    let res_bytes = match up_res.into_body().collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
+    let res_bytes = match tokio::time::timeout(Duration::from_secs(60), up_res.into_body().collect())
+        .await
+    {
+        Ok(Ok(c)) => c.to_bytes(),
+        Ok(Err(e)) => {
             return text_response(
                 StatusCode::BAD_GATEWAY,
                 &format!("Upstream body read failed: {e}"),
+            )
+        }
+        Err(_) => {
+            return text_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Upstream body read timed out (60s)",
             )
         }
     };
@@ -836,14 +881,20 @@ async fn handle_websocket_proxy(
         return text_response(StatusCode::BAD_GATEWAY, "WS upstream write failed or timed out");
     }
 
-    // Read upstream HTTP status line and headers with bounded timeout & size limits (ADR-0010 P0-4)
+    // Read upstream HTTP status line and headers with bounded timeout & per-line byte caps (ADR-0010 P0-4)
     let mut reader = BufReader::new(up_stream);
     let handshake_res = tokio::time::timeout(Duration::from_secs(10), async {
         let mut status_line = String::new();
-        reader
-            .read_line(&mut status_line)
-            .await
-            .map_err(|e| format!("WS upstream read failed: {e}"))?;
+        {
+            let mut limited = (&mut reader).take((MAX_WS_HEADER_BYTES + 1) as u64);
+            limited
+                .read_line(&mut status_line)
+                .await
+                .map_err(|e| format!("WS upstream read failed: {e}"))?;
+        }
+        if status_line.len() > MAX_WS_HEADER_BYTES {
+            return Err("WS upstream status line exceeded safety limit".to_string());
+        }
         let status_code = status_line
             .split_whitespace()
             .nth(1)
@@ -854,11 +905,15 @@ async fn handle_websocket_proxy(
         let mut resp_headers: Vec<(String, String)> = Vec::new();
         let mut total_bytes = status_line.len();
         loop {
+            let remaining = MAX_WS_HEADER_BYTES.saturating_sub(total_bytes) + 1;
             let mut line = String::new();
-            let n = reader
-                .read_line(&mut line)
-                .await
-                .map_err(|e| format!("WS header read failed: {e}"))?;
+            let n = {
+                let mut limited = (&mut reader).take(remaining as u64);
+                limited
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|e| format!("WS header read failed: {e}"))?
+            };
             if n == 0 {
                 break;
             }
@@ -915,6 +970,7 @@ async fn handle_websocket_proxy(
     };
 
     let on_upgrade = hyper::upgrade::on(&mut req);
+    let mut ws_cancel = state.shutdown_rx.clone();
     tokio::spawn(async move {
         if let Ok(upgraded) = on_upgrade.await {
             let mut client_io = TokioIo::new(upgraded);
@@ -923,7 +979,10 @@ async fn handle_websocket_proxy(
             if !buffered.is_empty() && client_io.write_all(&buffered).await.is_err() {
                 return;
             }
-            let _ = tokio::io::copy_bidirectional(&mut client_io, &mut raw_upstream).await;
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut client_io, &mut raw_upstream) => {}
+                _ = ws_cancel.changed() => {}
+            }
         }
     });
 
