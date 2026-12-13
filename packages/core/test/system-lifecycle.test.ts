@@ -358,6 +358,7 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
       muhoHome,
       hc,
       enableBackgroundLoops: true,
+      blockedDebounceMs: 20,
       notificationPlatform: 'darwin',
       notificationSender: async (n) => {
         sent.push(n);

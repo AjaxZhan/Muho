@@ -437,7 +437,7 @@ describe('@muho/core M2 engine', () => {
       });
       expect(resBlocked.notifiedParents).toEqual(['exp_manager']);
 
-      // Child finishes turn without reporting -> notifies parent + reminds child
+      // ADR-0011 D4: Child finishes turn without reporting -> quiet (zero nagging messages to parent or child!)
       const resSilent = await env.subs.handleNodeTransition({
         missionId: 'icse27',
         nodeId: 'exp_r2',
@@ -445,10 +445,10 @@ describe('@muho/core M2 engine', () => {
         status: { state: 'done' },
         previousTurn: 0,
         currentTurn: 1,
-        turnStartedAtMs: Date.now() + 10_000, // guarantees no report after turn start
+        turnStartedAtMs: Date.now() + 10_000,
       });
-      expect(resSilent.notifiedParents).toEqual(['exp_manager']);
-      expect(resSilent.remindedChild).toBe(true);
+      expect(resSilent.notifiedParents).toEqual([]);
+      expect(resSilent.remindedChild).toBe(false);
 
       // Root node (writer, parent=null) blocked -> escalates to Priority Inbox
       const resRoot = await env.subs.handleNodeTransition({

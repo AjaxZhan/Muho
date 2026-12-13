@@ -369,7 +369,7 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     expect(agyMerged.muho.SessionStart).toHaveLength(1);
     expect(agyMerged.muho.PreToolUse?.[0].matcher).toBe('run_command');
     expect(agyMerged.muho.PreToolUse?.[0].hooks[0].command).toContain('MUHO_NODE_TOKEN');
-    expect(agyMerged.muho.Stop).toHaveLength(1);
+    expect(agyMerged.muho.Stop).toBeUndefined();
 
     // Kimi config.toml merge preserves top-level keys + tables and is idempotent
     const kimiInput = [

@@ -45,8 +45,9 @@ export interface AgyHookSpec {
 export type AgyHooksFile = Record<string, AgyHookSpec>;
 
 /**
- * Non-destructively merges Muho's token-gated hooks (`SessionStart`, `PreToolUse`, `Stop`)
- * into an existing `~/.claude/settings.json`, preserving all user settings and third-party hooks.
+ * Non-destructively merges Muho's token-gated hooks (`SessionStart`, `PreToolUse`)
+ * into an existing `~/.claude/settings.json`, preserving all user settings and third-party hooks
+ * while stripping obsolete Muho `Stop` entries (ADR-0011 D4).
  * Maps CLI forbidden exit code 4 -> exit code 2 so Claude Code deterministically blocks the tool call.
  */
 export function mergeGatedClaudeHooks(existingRaw?: string | null): ClaudeSettingsFile {
@@ -110,28 +111,21 @@ fi`,
     ],
   };
 
-  const stopHook: ClaudeHookEntry = {
-    hooks: [
-      {
-        type: 'command',
-        _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
-if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
-  ${RESOLVE_BIN_SNIPPET}
-  [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook stop || true
-fi`,
-      },
-    ],
+  const preservedStop = stripOldMuhoEntries(existingHooks.Stop);
+  const nextHooks: NonNullable<ClaudeSettingsFile['hooks']> = {
+    ...existingHooks,
+    SessionStart: [...stripOldMuhoEntries(existingHooks.SessionStart), sessionStartHook],
+    PreToolUse: [...stripOldMuhoEntries(existingHooks.PreToolUse), preToolUseHook],
   };
+  if (preservedStop.length > 0) {
+    nextHooks.Stop = preservedStop;
+  } else {
+    delete nextHooks.Stop;
+  }
 
   return {
     ...doc,
-    hooks: {
-      ...existingHooks,
-      SessionStart: [...stripOldMuhoEntries(existingHooks.SessionStart), sessionStartHook],
-      PreToolUse: [...stripOldMuhoEntries(existingHooks.PreToolUse), preToolUseHook],
-      Stop: [...stripOldMuhoEntries(existingHooks.Stop), stopHook],
-    },
+    hooks: nextHooks,
   };
 }
 
@@ -202,23 +196,6 @@ fi`,
         ],
       },
     ],
-    Stop: [
-      {
-        type: 'command',
-        timeout: 10,
-        command: `${MUHO_HOOK_MARKER}
-if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
-  ${RESOLVE_BIN_SNIPPET}
-  if [ -x "$MUHO_BIN" ]; then
-    "$MUHO_BIN" _hook stop || printf '{}'
-  else
-    printf '{}'
-  fi
-else
-  printf '{}'
-fi`,
-      },
-    ],
   };
 
   return doc;
@@ -239,7 +216,6 @@ export function mergeGatedKimiHooks(existingRaw?: string | null): string {
 
   const sessionStartCmd = `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true; fi'`;
   const preToolUseCmd = `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; if [ -x "$MUHO_BIN" ]; then "$MUHO_BIN" _hook pre-tool-use; rc=$?; [ "$rc" -eq 4 ] && exit 2; exit "$rc"; fi; fi'`;
-  const stopCmd = `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook stop || true; fi'`;
 
   const managedBlock = [
     MUHO_TOML_HOOK_BEGIN,
@@ -252,11 +228,6 @@ export function mergeGatedKimiHooks(existingRaw?: string | null): string {
     'event = "PreToolUse"',
     'matcher = "Shell|Bash|shell|bash"',
     `command = ${JSON.stringify(preToolUseCmd)}`,
-    'timeout = 10',
-    '',
-    '[[hooks]]',
-    'event = "Stop"',
-    `command = ${JSON.stringify(stopCmd)}`,
     'timeout = 10',
     MUHO_TOML_HOOK_END,
   ].join('\n');

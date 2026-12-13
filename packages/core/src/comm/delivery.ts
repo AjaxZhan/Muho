@@ -194,7 +194,7 @@ export class DeliveryEngine {
       conditions.push(eq(schema.messages.toNode, toNode));
     }
     const matching = this.store.db
-      .select({ id: schema.messages.id })
+      .select({ id: schema.messages.id, toNode: schema.messages.toNode })
       .from(schema.messages)
       .where(and(...conditions))
       .all();
@@ -209,6 +209,166 @@ export class DeliveryEngine {
         ),
       )
       .run();
+    const byTarget = new Map<string, string[]>();
+    for (const m of matching) {
+      const list = byTarget.get(m.toNode) ?? [];
+      list.push(m.id);
+      byTarget.set(m.toNode, list);
+    }
+    for (const [target, ids] of byTarget) {
+      this.onDeliveryUpdate?.({
+        missionId,
+        toNode: target,
+        messageIds: ids,
+        status: 'cancelled',
+      });
+    }
+    return matching.length;
+  }
+
+  /**
+   * Cancels a single pending/queued message before it is written to the target PTY (ADR-0011 D3/D4).
+   * Messages already in `delivering` or `delivered` state are not modified.
+   */
+  cancelMessage(
+    messageId: string,
+    options?: { missionId?: string; actorNode?: string },
+  ): {
+    cancelled: boolean;
+    messageId: string;
+    missionId?: string;
+    toNode?: string;
+    currentStatus?: string;
+  } {
+    const conditions = [eq(schema.messages.id, messageId)];
+    if (options?.missionId) {
+      conditions.push(eq(schema.messages.missionId, options.missionId));
+    }
+    const existing = this.store.db
+      .select()
+      .from(schema.messages)
+      .where(and(...conditions))
+      .get();
+    if (!existing) {
+      return { cancelled: false, messageId };
+    }
+    if (existing.status !== 'pending' && existing.status !== 'queued') {
+      return {
+        cancelled: false,
+        messageId: existing.id,
+        missionId: existing.missionId,
+        toNode: existing.toNode,
+        currentStatus: existing.status,
+      };
+    }
+
+    const updatedRows = this.store.db
+      .update(schema.messages)
+      .set({ status: 'cancelled' })
+      .where(
+        and(
+          eq(schema.messages.id, existing.id),
+          inArray(schema.messages.status, ['pending', 'queued']),
+        ),
+      )
+      .returning({ id: schema.messages.id })
+      .all();
+    if (updatedRows.length === 0) {
+      const fresh = this.store.db
+        .select({ status: schema.messages.status })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, existing.id))
+        .get();
+      return {
+        cancelled: false,
+        messageId: existing.id,
+        missionId: existing.missionId,
+        toNode: existing.toNode,
+        currentStatus: fresh?.status ?? existing.status,
+      };
+    }
+
+    this.store.appendEvent({
+      missionId: existing.missionId,
+      actorNode: options?.actorNode ?? 'user:web',
+      targetNode: existing.toNode,
+      kind: 'message.cancelled',
+      payload: {
+        messageId: existing.id,
+        fromNode: existing.fromNode,
+      },
+    });
+    this.onDeliveryUpdate?.({
+      missionId: existing.missionId,
+      toNode: existing.toNode,
+      messageIds: [existing.id],
+      status: 'cancelled',
+    });
+    return {
+      cancelled: true,
+      messageId: existing.id,
+      missionId: existing.missionId,
+      toNode: existing.toNode,
+      currentStatus: 'cancelled',
+    };
+  }
+
+  /**
+   * Cancels any undelivered `system:watchdog` alerts referencing `childNodeId` (ADR-0011 D5)
+   * when that node self-heals from a transient `blocked` or `error` state.
+   */
+  cancelPendingWatchdogAlertsForNode(missionId: string, childNodeId: string): number {
+    const pendingWatchdog = this.store.db
+      .select()
+      .from(schema.messages)
+      .where(
+        and(
+          eq(schema.messages.missionId, missionId),
+          eq(schema.messages.fromNode, 'system:watchdog'),
+          inArray(schema.messages.status, ['pending', 'queued']),
+        ),
+      )
+      .all();
+    const needle = `Node "${childNodeId}"`;
+    const matching = pendingWatchdog.filter((m) => {
+      if (m.toNode === childNodeId) return true;
+      try {
+        const parsed = JSON.parse(m.content) as { body?: string } | null;
+        if (parsed && typeof parsed.body === 'string') {
+          return parsed.body.includes(needle);
+        }
+      } catch {
+        // Fallback to raw substring check
+      }
+      return m.content.includes(needle);
+    });
+    if (matching.length === 0) return 0;
+
+    this.store.db
+      .update(schema.messages)
+      .set({ status: 'cancelled' })
+      .where(
+        inArray(
+          schema.messages.id,
+          matching.map((m) => m.id),
+        ),
+      )
+      .run();
+
+    const byTarget = new Map<string, string[]>();
+    for (const m of matching) {
+      const list = byTarget.get(m.toNode) ?? [];
+      list.push(m.id);
+      byTarget.set(m.toNode, list);
+    }
+    for (const [target, ids] of byTarget) {
+      this.onDeliveryUpdate?.({
+        missionId,
+        toNode: target,
+        messageIds: ids,
+        status: 'cancelled',
+      });
+    }
     return matching.length;
   }
 

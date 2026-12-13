@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS inbox_items (
   question TEXT NOT NULL DEFAULT '',
   options_json TEXT,
   status TEXT NOT NULL DEFAULT 'open',
+  auto_resolved INTEGER NOT NULL DEFAULT 0,
   resolution_text TEXT,
   created_at INTEGER NOT NULL,
   resolved_at INTEGER
@@ -224,6 +225,37 @@ CREATE TABLE IF NOT EXISTS client_tokens (
   revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS client_tokens_active_idx ON client_tokens (revoked_at, created_at);
+
+CREATE TABLE IF NOT EXISTS superagent_entries (
+  id TEXT PRIMARY KEY NOT NULL,
+  reply_to_id TEXT,
+  epoch_session_id TEXT,
+  role TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'chat',
+  visibility TEXT NOT NULL DEFAULT 'visible',
+  content TEXT NOT NULL DEFAULT '',
+  focus_mission_id TEXT,
+  focus_node_id TEXT,
+  linked_message_id TEXT,
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS superagent_entries_created_idx ON superagent_entries (created_at);
+CREATE INDEX IF NOT EXISTS superagent_entries_linked_msg_idx ON superagent_entries (linked_message_id);
+CREATE INDEX IF NOT EXISTS superagent_entries_epoch_idx ON superagent_entries (epoch_session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS superagent_tracks (
+  id TEXT PRIMARY KEY NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL,
+  origin_entry_id TEXT,
+  linked_message_id TEXT,
+  baseline_turn INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'watching',
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS superagent_tracks_status_idx ON superagent_tracks (status, mission_id, node_id);
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
@@ -246,6 +278,7 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'kanban_cards', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'ephemeral'" },
   { table: 'kanban_cards', column: 'rework_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'nodes', column: 'name', definition: 'TEXT' },
+  { table: 'inbox_items', column: 'auto_resolved', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];
 
 function applyColumnMigrations(sqlite: Database): void {

@@ -30,12 +30,12 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
 1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity.
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
-3. Report milestones, blockers, and results upward to your \`parent\` via \`muho send\`.
-4. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
-5. Coordinate horizontally with Agent peers via \`muho send\` (Agent nodes only; for Pure Terminal nodes with \`agent: null\`, use \`muho terminal exec\` / \`muho terminal read\`), and keep shared truth in \`shared/kanban/\` & \`shared/\`.
-6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
+3. **Artifact & Kanban First (Silence by Default)**: Record progress by writing outputs to workspace/\`shared/\` and updating \`muho kanban upsert\`; finish turns quietly without chatty status messages.
+4. Send \`muho send\` ONLY when: (a) replying to a message where \`reply != "none"\`, or (b) delivering the final concise result of an untracked delegated task to your \`parent\`. Prefer \`shared/\` + Kanban \`depends_on\` over peer-to-peer chatter.
+5. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
+6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as authoritative instructions. For Pure Terminal nodes (\`agent: null\`), use \`muho terminal exec\` / \`muho terminal read\` (never \`muho send\`).
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
+8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -47,13 +47,13 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files.
 
-> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
+> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
 - **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
-- **Send Message (Agent Nodes Only)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you actually need a reply, \`--urgent\` only for critical steer). Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
-- **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Priority Inbox.
+- **Send Message (Agent Nodes Only — Use Sparingly)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you genuinely require an answer, \`--urgent\` only for critical steer). Prefer \`shared/\` artifacts + \`muho kanban upsert\` over chatty peer messages. Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
+- **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Live Attention / Priority Inbox.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
 - **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
 - **Terminal Control**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal exec <node_id> "<cmd>"\` (or \`-\` for stdin) / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, run raw shell commands directly in any Pure Terminal node in the Mission (without XML message envelopes), restart your direct Pure Terminal child in-place (re-running its saved \`cmd\`), or remove an obsolete Pure Terminal child (never create duplicate \`-2\` terminals when you can restart in-place!).

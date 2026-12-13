@@ -129,6 +129,7 @@ export const inboxItems = sqliteTable('inbox_items', {
   question: text('question').notNull().default(''),
   optionsJson: text('options_json'),
   status: text('status').notNull().default('open'),
+  autoResolved: integer('auto_resolved', { mode: 'boolean' }).notNull().default(false),
   resolutionText: text('resolution_text'),
   createdAt: integer('created_at').notNull(),
   resolvedAt: integer('resolved_at'),
@@ -231,4 +232,39 @@ export const clientTokens = sqliteTable('client_tokens', {
   createdAt: integer('created_at').notNull(),
   lastUsedAt: integer('last_used_at'),
   revokedAt: integer('revoked_at'),
+});
+
+/** ADR-0011: Continuous IM-style timeline for the Global SuperAgent Router across session rotations. */
+export const superagentEntries = sqliteTable('superagent_entries', {
+  id: text('id').primaryKey(),
+  replyToId: text('reply_to_id'),
+  epochSessionId: text('epoch_session_id'),
+  /** user | assistant | action | event */
+  role: text('role').notNull(),
+  /** chat | tool_loop | delivery_track | delegation_event | silent_ack | system */
+  kind: text('kind').notNull().default('chat'),
+  /** visible | folded */
+  visibility: text('visibility').notNull().default('visible'),
+  content: text('content').notNull().default(''),
+  focusMissionId: text('focus_mission_id'),
+  focusNodeId: text('focus_node_id'),
+  linkedMessageId: text('linked_message_id'),
+  metaJson: text('meta_json').notNull().default('{}'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/** ADR-0011: Tracked background tasks delegated by SuperAgent for proactive settlement callbacks. */
+export const superagentTracks = sqliteTable('superagent_tracks', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  nodeId: text('node_id').notNull(),
+  originEntryId: text('origin_entry_id'),
+  linkedMessageId: text('linked_message_id'),
+  baselineTurn: integer('baseline_turn').notNull().default(0),
+  /** watching | settled | cancelled */
+  status: text('status').notNull().default('watching'),
+  createdAt: integer('created_at').notNull(),
+  settledAt: integer('settled_at'),
 });

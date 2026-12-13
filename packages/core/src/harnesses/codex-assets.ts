@@ -150,8 +150,9 @@ export interface CodexHooksFile {
 const MUHO_HOOK_MARKER = '# muho-managed-hook';
 
 /**
- * Non-destructively merges Muho's token-gated hooks (`SessionStart`, `PreToolUse`, `Stop`)
- * into an existing `~/.codex/hooks.json`, preserving all user-defined third-party hooks.
+ * Non-destructively merges Muho's token-gated hooks (`SessionStart`, `PreToolUse`)
+ * into an existing `~/.codex/hooks.json`, preserving all user-defined third-party hooks
+ * and cleaning up any obsolete Muho `Stop` hook entries (ADR-0011 D4).
  * Every Muho hook is gated by `[ -n "${MUHO_NODE_TOKEN-}" ]` so standalone Codex runs are untouched.
  */
 export function mergeGatedCodexHooks(existingRaw?: string | null): CodexHooksFile {
@@ -218,28 +219,21 @@ fi`,
     ],
   };
 
-  const stopHook: CodexHookEntry = {
-    hooks: [
-      {
-        type: 'command',
-        _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
-if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
-  ${resolveBinSnippet}
-  [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook stop || true
-fi`,
-      },
-    ],
+  const preservedStop = stripOldMuhoEntries(existingHooks.Stop);
+  const nextHooks: NonNullable<CodexHooksFile['hooks']> = {
+    ...existingHooks,
+    SessionStart: [...stripOldMuhoEntries(existingHooks.SessionStart), sessionStartHook],
+    PreToolUse: [...stripOldMuhoEntries(existingHooks.PreToolUse), preToolUseHook],
   };
+  if (preservedStop.length > 0) {
+    nextHooks.Stop = preservedStop;
+  } else {
+    delete nextHooks.Stop;
+  }
 
   return {
     ...doc,
-    hooks: {
-      ...existingHooks,
-      SessionStart: [...stripOldMuhoEntries(existingHooks.SessionStart), sessionStartHook],
-      PreToolUse: [...stripOldMuhoEntries(existingHooks.PreToolUse), preToolUseHook],
-      Stop: [...stripOldMuhoEntries(existingHooks.Stop), stopHook],
-    },
+    hooks: nextHooks,
   };
 }
 

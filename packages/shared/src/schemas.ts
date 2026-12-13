@@ -86,6 +86,16 @@ export const OperatorDefaultsSchema = z.object({
 });
 export type OperatorDefaults = z.infer<typeof OperatorDefaultsSchema>;
 
+/** ADR-0011: Global SuperAgent Router configuration persisted in `$MUHO_HOME/models.yaml`. */
+export const SuperAgentConfigSchema = z.object({
+  client: HarnessClientSchema.default('codex'),
+  model: z.string().trim().min(1).optional(),
+  effort: EffortLevelSchema.optional(),
+  auto_rotate_turns: z.number().int().min(10).max(500).default(40),
+  proactive_callbacks: z.boolean().default(true),
+});
+export type SuperAgentConfig = z.infer<typeof SuperAgentConfigSchema>;
+
 export const GlossaryTriggerModifierSchema = z.enum(['meta', 'alt', 'shift', 'meta+alt']);
 export type GlossaryTriggerModifier = z.infer<typeof GlossaryTriggerModifierSchema>;
 
@@ -137,6 +147,7 @@ export const GlobalModelsFileSchema = z.object({
   version: z.literal(1).default(1),
   dispatcher_defaults: DispatcherDefaultsSchema.optional(),
   operator_defaults: OperatorDefaultsSchema.optional(),
+  superagent_defaults: SuperAgentConfigSchema.optional(),
   glossary_defaults: GlossaryDefaultsSchema.optional(),
   models: z.array(GlobalModelProfileSchema).default([]),
 });
@@ -619,3 +630,92 @@ export const PairingPayloadSchema = z.object({
   tls_sha256: z.string().min(32).optional(),
 });
 export type PairingPayload = z.infer<typeof PairingPayloadSchema>;
+
+// ============================================================================
+// ADR-0011: Global SuperAgent Router, Live Attention & Quiet Communication
+// ============================================================================
+
+export const MessageDeliveryStatusSchema = z.enum([
+  'pending',
+  'queued',
+  'delivering',
+  'delivered',
+  'cancelled',
+  'unconfirmed',
+  'failed',
+]);
+export type MessageDeliveryStatus = z.infer<typeof MessageDeliveryStatusSchema>;
+
+export const SuperAgentMentionSchema = z.object({
+  raw: z.string().min(1),
+  mission_id: z.string().min(1),
+  node_id: z.string().min(1),
+});
+export type SuperAgentMention = z.infer<typeof SuperAgentMentionSchema>;
+
+export const SuperAgentEntryRoleSchema = z.enum(['user', 'assistant', 'action', 'event']);
+export type SuperAgentEntryRole = z.infer<typeof SuperAgentEntryRoleSchema>;
+
+export const SuperAgentEntryKindSchema = z.enum([
+  'chat',
+  'tool_loop',
+  'delivery_track',
+  'delegation_event',
+  'silent_ack',
+  'system',
+]);
+export type SuperAgentEntryKind = z.infer<typeof SuperAgentEntryKindSchema>;
+
+export const SuperAgentEntryVisibilitySchema = z.enum(['visible', 'folded']);
+export type SuperAgentEntryVisibility = z.infer<typeof SuperAgentEntryVisibilitySchema>;
+
+export const SuperAgentEntrySchema = z.object({
+  id: z.string().min(1),
+  reply_to_id: z.string().nullable().default(null),
+  epoch_session_id: z.string().nullable().default(null),
+  role: SuperAgentEntryRoleSchema,
+  kind: SuperAgentEntryKindSchema.default('chat'),
+  visibility: SuperAgentEntryVisibilitySchema.default('visible'),
+  content: z.string().default(''),
+  focus_mission_id: z.string().nullable().default(null),
+  focus_node_id: z.string().nullable().default(null),
+  linked_message_id: z.string().nullable().default(null),
+  meta: z.record(z.string(), z.unknown()).default({}),
+  created_at: z.number().int(),
+});
+export type SuperAgentEntry = z.infer<typeof SuperAgentEntrySchema>;
+
+export const SuperAgentTrackStatusSchema = z.enum(['watching', 'settled', 'cancelled']);
+export type SuperAgentTrackStatus = z.infer<typeof SuperAgentTrackStatusSchema>;
+
+export const SuperAgentTrackSchema = z.object({
+  id: z.string().min(1),
+  mission_id: z.string().min(1),
+  node_id: z.string().min(1),
+  origin_entry_id: z.string().nullable().default(null),
+  linked_message_id: z.string().nullable().default(null),
+  baseline_turn: z.number().int().nonnegative().default(0),
+  status: SuperAgentTrackStatusSchema.default('watching'),
+  created_at: z.number().int(),
+  settled_at: z.number().int().nullable().default(null),
+});
+export type SuperAgentTrack = z.infer<typeof SuperAgentTrackSchema>;
+
+export const SuperAgentRuntimeStateSchema = z.object({
+  client: HarnessClientSchema,
+  model: z.string().nullable().default(null),
+  effort: z.string().nullable().default(null),
+  cwd: z.string().min(1),
+  hc_space: z.string().min(1),
+  hc_tag: z.string().min(1),
+  hc_address: z.string().nullable().default(null),
+  hc_status: z.enum(['idle', 'working', 'done', 'blocked', 'error', 'stopped']).default('stopped'),
+  session_id: z.string().nullable().default(null),
+  epoch_turns: z.number().int().nonnegative().default(0),
+  auto_rotate_turns: z.number().int().min(10).max(500).default(40),
+  proactive_callbacks: z.boolean().default(true),
+  active_tracks: z.number().int().nonnegative().default(0),
+  agent_lost: z.boolean().default(false),
+  agent_lost_reason: z.string().nullable().default(null),
+});
+export type SuperAgentRuntimeState = z.infer<typeof SuperAgentRuntimeStateSchema>;

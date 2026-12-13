@@ -163,6 +163,8 @@ export interface MuhoDaemonOptions {
   allowInsecureHttpPairing?: boolean;
   /** Optional display name override for `$MUHO_HOME/identity.json`. */
   displayName?: string;
+  /** ADR-0011 D5: Inbound debounce window (ms) before escalating `blocked` states (default 2500 when background loops enabled, 0 otherwise). */
+  blockedDebounceMs?: number;
 }
 
 type WsData =
@@ -676,6 +678,25 @@ export class MuhoDaemon {
       store: this.store,
       delivery: this.delivery,
       hc: this.hc,
+      blockedDebounceMs: options.blockedDebounceMs ?? (this.enableBackgroundLoops ? 2500 : 0),
+      onBlockedConfirmed: ({ missionId, nodeId, status }) => {
+        const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
+        const nodeRow = this.store.getNodeRow(missionId, nodeId);
+        const nodeLabel = nodeRow?.name?.trim() || nodeId;
+        const subtitle = `${missionName} / ${nodeLabel}`;
+        void this.notifications
+          .notify({
+            type: 'node_blocked',
+            title: 'Muho · 节点等待确认',
+            subtitle,
+            body: status?.msg?.trim() || `节点 ${nodeId} 需要人工确认或输入`,
+            missionId,
+            missionName,
+            nodeId,
+            dedupeKey: `node_blocked:${missionId}:${nodeId}`,
+          })
+          .catch(() => {});
+      },
       onInboxChange: (missionId, item) => {
         this.broadcastMissionEvent(missionId, { type: 'inbox.updated', item });
         if (item.status === 'open') {
@@ -690,10 +711,11 @@ export class MuhoDaemon {
               : item.nodeId && item.kind === 'error'
                 ? `node_error:${missionId}:${item.nodeId}`
                 : `inbox:${missionId}:${item.id}`;
+          const isBlockedDialog = item.kind === 'blocked_dialog';
           void this.notifications
             .notify({
-              type: 'inbox_created',
-              title: 'Muho · 需要人工介入',
+              type: isBlockedDialog ? 'node_blocked' : 'inbox_created',
+              title: isBlockedDialog ? 'Muho · 节点等待确认' : 'Muho · 需要人工介入',
               subtitle,
               body,
               missionId,
@@ -814,6 +836,12 @@ export class MuhoDaemon {
       if (prevNode?.hcAddress) {
         this.terminalAddrToNode.delete(prevNode.hcAddress);
       }
+      this.subs.autoResolveNodeStateItems({
+        missionId,
+        nodeId,
+        reason: 'Auto-resolved: ephemeral node archived',
+        includeNeedHuman: true,
+      });
       this.broadcastMissionEvent(missionId, {
         type: 'node.archived',
         nodeId,
@@ -5559,6 +5587,12 @@ export class MuhoDaemon {
           if (prevNode?.hcAddress) {
             this.terminalAddrToNode.delete(prevNode.hcAddress);
           }
+          this.subs.autoResolveNodeStateItems({
+            missionId: id,
+            nodeId: nid,
+            reason: 'Auto-resolved: node archived',
+            includeNeedHuman: true,
+          });
           this.broadcastMissionEvent(id, {
             type: 'node.archived',
             nodeId: nid,
@@ -5959,17 +5993,13 @@ export class MuhoDaemon {
                 });
               }
             } else if (entry.state === 'synced') {
-              for (const it of openInbox) {
-                if (it.kind === 'machine_offline' && it.nodeId === entry.nodeId) {
-                  this.subs.resolveInboxItem({
-                    missionId: id,
-                    itemId: it.id,
-                    resolutionText:
-                      'Remote machine reconnected and node converged to synced via Reconcile.',
-                    actorNode: 'system:reconciler',
-                  });
-                }
-              }
+              this.subs.autoResolveNodeStateItems({
+                missionId: id,
+                nodeId: entry.nodeId,
+                reason:
+                  'Auto-resolved: remote machine reconnected and node converged to synced via Reconcile.',
+                kinds: ['machine_offline', 'drift'],
+              });
             }
           }
 
@@ -6819,6 +6849,12 @@ export class MuhoDaemon {
             409,
           );
         }
+        this.subs.autoResolveNodeStateItems({
+          missionId: id,
+          nodeId: nid,
+          reason: 'Auto-resolved: node removed from mission',
+          includeNeedHuman: true,
+        });
         this.store.appendEvent({
           missionId: id,
           actorNode: 'operator:web',
@@ -7451,7 +7487,60 @@ export class MuhoDaemon {
         }
       });
 
-      // Messages, Events, Inbox, AGENTS.md
+      // Messages, Events, Live Attention, Inbox, AGENTS.md
+      app.get(`${prefix}/attention`, (c) => {
+        const missionId = c.req.query('mission')?.trim() || undefined;
+        const includeResolved = c.req.query('all') === 'true';
+        const rawLimit = Number.parseInt(c.req.query('limit') ?? '', 10);
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
+        return c.json({
+          items: this.subs.listAllAttention({ missionId, includeResolved, limit }),
+        });
+      });
+
+      app.post(`${prefix}/messages/:messageId/cancel`, async (c) => {
+        const messageId = c.req.param('messageId');
+        let missionId = c.req.query('mission')?.trim() || undefined;
+        if (!missionId) {
+          try {
+            const body = (await c.req.json()) as { mission_id?: string };
+            if (typeof body.mission_id === 'string' && body.mission_id.trim()) {
+              missionId = body.mission_id.trim();
+            }
+          } catch {
+            // Optional body
+          }
+        }
+        const res = this.delivery.cancelMessage(messageId, {
+          missionId,
+          actorNode: 'user:web',
+        });
+        if (!res.currentStatus) {
+          return c.json(
+            {
+              error: {
+                kind: 'not_found',
+                message: `Message "${messageId}" not found`,
+              },
+            },
+            404,
+          );
+        }
+        if (!res.cancelled) {
+          return c.json(
+            {
+              error: {
+                kind: 'conflict',
+                message: `Message "${messageId}" cannot be cancelled because its status is "${res.currentStatus}"`,
+              },
+              ...res,
+            },
+            409,
+          );
+        }
+        return c.json({ ok: true, ...res });
+      });
+
       app.get(`${prefix}/missions/:id/messages`, (c) => {
         const id = c.req.param('id');
         const limit = Number.parseInt(c.req.query('limit') ?? '100', 10) || 100;
@@ -8822,6 +8911,12 @@ export class MuhoDaemon {
         );
       }
 
+      this.subs.autoResolveNodeStateItems({
+        missionId,
+        nodeId: targetId,
+        reason: 'Auto-resolved: terminal node removed',
+        includeNeedHuman: true,
+      });
       this.store.appendEvent({
         missionId,
         actorNode: nodeId,
@@ -8882,6 +8977,12 @@ export class MuhoDaemon {
         if (targetRow.hcAddress) {
           this.terminalAddrToNode.delete(targetRow.hcAddress);
         }
+        this.subs.autoResolveNodeStateItems({
+          missionId,
+          nodeId: targetId,
+          reason: 'Auto-resolved: node archived',
+          includeNeedHuman: true,
+        });
         this.broadcastMissionEvent(missionId, {
           type: 'node.archived',
           nodeId: targetId,
@@ -9151,24 +9252,7 @@ export class MuhoDaemon {
       return;
     }
 
-    // 2. Node blocked waiting for permission / question / auth
-    if (input.previousStatus !== 'blocked' && input.nextStatus === 'blocked') {
-      void this.notifications
-        .notify({
-          type: 'node_blocked',
-          title: 'Muho · 节点等待确认',
-          subtitle,
-          body: input.statusMsg?.trim() || `节点 ${input.nodeId} 需要人工确认或输入`,
-          missionId: input.missionId,
-          missionName,
-          nodeId: input.nodeId,
-          dedupeKey: `node_blocked:${input.missionId}:${input.nodeId}`,
-        })
-        .catch(() => {});
-      return;
-    }
-
-    // 3. Node entered error state
+    // 2. Node entered error state (`node_blocked` notifications are now emitted post-debounce via `this.subs`)
     if (input.previousStatus !== 'error' && input.nextStatus === 'error') {
       void this.notifications
         .notify({
@@ -10424,6 +10508,12 @@ export class MuhoDaemon {
           const marked = this.recovery.markMachineReconnected(m.id, machine.name);
           for (const nid of marked) {
             this.store.patchNodeRuntime(m.id, nid, { reconcileState: 'synced' });
+            this.subs.autoResolveNodeStateItems({
+              missionId: m.id,
+              nodeId: nid,
+              reason: `Auto-resolved: machine "${machine.name}" reconnected`,
+              kinds: ['machine_offline'],
+            });
           }
           if (marked.length > 0) {
             this.recovery.triggerRecovery(m.id, 'machine.reconnected');
@@ -10454,6 +10544,7 @@ export class MuhoDaemon {
       stopWatch();
     }
     this.kanbanWatchers.clear();
+    this.subs.dispose();
     this.delivery.stop();
     this.hcEventSub?.close();
     this.hcEventSub = null;

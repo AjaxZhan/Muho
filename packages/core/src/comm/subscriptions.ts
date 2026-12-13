@@ -1,23 +1,34 @@
 import { randomBytes } from 'node:crypto';
 import type { HcClient, HcTerminalStatus } from '@muho/hc-client';
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import type { DeliveryEngine } from './delivery.ts';
 
-export type SubscriptionEventKind = 'finished' | 'blocked' | 'error' | 'idle_unreported';
+export type SubscriptionEventKind = 'finished' | 'blocked' | 'error';
 
+/**
+ * ADR-0011 D4: `idle_unreported` double-nagging watchdog is permanently removed.
+ * Delegated parent subscriptions only cover genuine terminal lifecycle / exception boundaries.
+ */
 export const DEFAULT_DELEGATE_SUBSCRIPTION_EVENTS: SubscriptionEventKind[] = [
   'finished',
   'blocked',
   'error',
-  'idle_unreported',
 ];
+
+export const STATE_BOUND_INBOX_KINDS = [
+  'blocked_dialog',
+  'error',
+  'machine_offline',
+  'drift',
+] as const;
+export type StateBoundInboxKind = (typeof STATE_BOUND_INBOX_KINDS)[number];
 
 export interface AskHumanInput {
   missionId: string;
   nodeId?: string | null;
-  kind?: 'need_human' | 'blocked_dialog' | 'error' | 'machine_offline' | 'drift';
+  kind?: 'need_human' | StateBoundInboxKind;
   title: string;
   summary?: string;
   question?: string;
@@ -36,33 +47,88 @@ export interface InboxItemRecord {
   question: string;
   options: string[];
   status: 'open' | 'resolved';
+  autoResolved: boolean;
   resolutionText: string | null;
   createdAt: number;
   resolvedAt: number | null;
 }
 
+export interface GlobalAttentionItem extends InboxItemRecord {
+  missionName: string;
+  nodeName: string | null;
+}
+
 /**
- * Priority Inbox + Parent Subscription Watchdog (docs/architecture/03-comm-mcp-and-tunnel.md §2, §5).
+ * Live Attention + Quiet Parent Subscription Gate (ADR-0011 D4/D5):
+ * - Eliminates `idle_unreported` nagging storms.
+ * - Debounces transient `blocked` states (`blockedDebounceMs`, 2500ms in Daemon) so TUI flickers
+ *   never pollute Live Attention or parent queues.
+ * - Automatically resolves state-bound alerts (`blocked_dialog`, `error`, `machine_offline`, `drift`)
+ *   and retracts pending `system:watchdog` notices the moment the target node recovers.
  */
 export class SubscriptionAndInboxService {
   private readonly store: MissionStore;
   private readonly delivery: DeliveryEngine;
   private readonly hc: HcClient;
+  private readonly blockedDebounceMs: number;
   private readonly onInboxChange?: (missionId: string, item: InboxItemRecord) => void;
+  private readonly onBlockedConfirmed?: (event: {
+    missionId: string;
+    nodeId: string;
+    status: HcTerminalStatus | null;
+  }) => void;
+  private readonly pendingBlockedTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: {
     store: MissionStore;
     delivery: DeliveryEngine;
     hc: HcClient;
+    /** Inbound debounce window (ms) before escalating a `blocked` transition (0 = immediate). */
+    blockedDebounceMs?: number;
     onInboxChange?: (missionId: string, item: InboxItemRecord) => void;
+    onBlockedConfirmed?: (event: {
+      missionId: string;
+      nodeId: string;
+      status: HcTerminalStatus | null;
+    }) => void;
   }) {
     this.store = options.store;
     this.delivery = options.delivery;
     this.hc = options.hc;
+    this.blockedDebounceMs = Math.max(0, options.blockedDebounceMs ?? 0);
     this.onInboxChange = options.onInboxChange;
+    this.onBlockedConfirmed = options.onBlockedConfirmed;
+  }
+
+  /** Clears all pending debounce timers on daemon shutdown. */
+  dispose(): void {
+    for (const timer of this.pendingBlockedTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingBlockedTimers.clear();
+  }
+
+  private cancelBlockedTimer(missionId: string, nodeId: string): boolean {
+    const key = `${missionId}:${nodeId}`;
+    const timer = this.pendingBlockedTimers.get(key);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.pendingBlockedTimers.delete(key);
+    return true;
   }
 
   private rowToInbox(row: typeof schema.inboxItems.$inferSelect): InboxItemRecord {
+    let parsedOptions: string[] = [];
+    if (row.optionsJson) {
+      try {
+        const raw = JSON.parse(row.optionsJson);
+        if (Array.isArray(raw)) {
+          parsedOptions = raw.filter((x): x is string => typeof x === 'string');
+        }
+      } catch {
+        parsedOptions = [];
+      }
+    }
     return {
       id: row.id,
       missionId: row.missionId,
@@ -71,15 +137,16 @@ export class SubscriptionAndInboxService {
       title: row.title,
       summary: row.summary,
       question: row.question,
-      options: row.optionsJson ? (JSON.parse(row.optionsJson) as string[]) : [],
+      options: parsedOptions,
       status: row.status === 'resolved' ? 'resolved' : 'open',
+      autoResolved: Boolean(row.autoResolved),
       resolutionText: row.resolutionText,
       createdAt: row.createdAt,
       resolvedAt: row.resolvedAt,
     };
   }
 
-  /** Creates a Priority Inbox item (from `muho ask-human`, blocked dialog, machine_offline, etc.). */
+  /** Creates a Live Attention / Priority Inbox item (`muho ask-human`, debounced blocked, etc.). */
   createInboxItem(input: AskHumanInput): InboxItemRecord {
     const kind = input.kind ?? 'need_human';
     if (input.dedupeOpen && input.nodeId) {
@@ -128,6 +195,7 @@ export class SubscriptionAndInboxService {
       question: input.question ?? '',
       optionsJson: input.options && input.options.length > 0 ? JSON.stringify(input.options) : null,
       status: 'open',
+      autoResolved: false,
       resolutionText: null,
       createdAt: now,
       resolvedAt: null,
@@ -171,9 +239,53 @@ export class SubscriptionAndInboxService {
   }
 
   /**
-   * Resolves a Priority Inbox item and optionally delivers the human's decision back to the
-   * requesting node via the State-Aware Delivery Engine. Set `deliver: false` to silently
-   * dismiss / mark as read without injecting a message into the node's terminal.
+   * Lists Live Attention items across all Missions (or filtered by `missionId`),
+   * enriched with Mission and Node display names for the Global SuperAgent attention bar.
+   */
+  listAllAttention(options?: {
+    includeResolved?: boolean;
+    missionId?: string;
+    limit?: number;
+  }): GlobalAttentionItem[] {
+    const conditions = [];
+    if (options?.missionId) {
+      conditions.push(eq(schema.inboxItems.missionId, options.missionId));
+    }
+    if (!options?.includeResolved) {
+      conditions.push(eq(schema.inboxItems.status, 'open'));
+    }
+    const query =
+      conditions.length > 0
+        ? this.store.db
+            .select()
+            .from(schema.inboxItems)
+            .where(and(...conditions))
+            .orderBy(desc(schema.inboxItems.createdAt))
+        : this.store.db
+            .select()
+            .from(schema.inboxItems)
+            .orderBy(desc(schema.inboxItems.createdAt));
+
+    const rows = options?.limit ? query.limit(options.limit).all() : query.all();
+    const missionNames = new Map<string, string>();
+    for (const m of this.store.listMissions()) {
+      missionNames.set(m.id, m.name);
+    }
+    return rows.map((r) => {
+      const base = this.rowToInbox(r);
+      const nodeRow = r.nodeId ? this.store.getNodeRow(r.missionId, r.nodeId) : null;
+      return {
+        ...base,
+        missionName: missionNames.get(r.missionId) ?? r.missionId,
+        nodeName: nodeRow?.name?.trim() || r.nodeId || null,
+      };
+    });
+  }
+
+  /**
+   * Resolves a Live Attention / Priority Inbox item and optionally delivers the human's decision
+   * back to the requesting node via the State-Aware Delivery Engine. Set `deliver: false` to
+   * silently dismiss / mark as read without injecting a message into the node's terminal.
    */
   resolveInboxItem(options: {
     missionId: string;
@@ -182,6 +294,7 @@ export class SubscriptionAndInboxService {
     actorNode?: string;
     urgent?: boolean;
     deliver?: boolean;
+    autoResolved?: boolean;
   }): { item: InboxItemRecord; deliveryMessageId?: string } {
     const existing = this.store.db
       .select()
@@ -198,12 +311,14 @@ export class SubscriptionAndInboxService {
       throw new Error(`Inbox item "${options.itemId}" not found in mission "${options.missionId}"`);
     }
 
-    const shouldDeliver = options.deliver !== false;
+    const isAuto = Boolean(options.autoResolved);
+    const shouldDeliver = !isAuto && options.deliver !== false;
     const now = Date.now();
     this.store.db
       .update(schema.inboxItems)
       .set({
         status: 'resolved',
+        autoResolved: isAuto,
         resolutionText: options.resolutionText,
         resolvedAt: now,
       })
@@ -234,12 +349,13 @@ export class SubscriptionAndInboxService {
 
     this.store.appendEvent({
       missionId: options.missionId,
-      actorNode: options.actorNode ?? 'user:web',
+      actorNode: options.actorNode ?? (isAuto ? 'system:auto_heal' : 'user:web'),
       targetNode: record.nodeId,
-      kind: 'inbox.resolved',
+      kind: isAuto ? 'inbox.auto_resolved' : 'inbox.resolved',
       payload: {
         inboxId: record.id,
         deliveryMessageId,
+        autoResolved: isAuto,
         silent: !shouldDeliver,
         reply: options.resolutionText,
       },
@@ -247,6 +363,60 @@ export class SubscriptionAndInboxService {
 
     this.onInboxChange?.(options.missionId, record);
     return { item: record, deliveryMessageId };
+  }
+
+  /**
+   * ADR-0011 D5: Silently auto-resolves open state-bound Live Attention items for `(missionId, nodeId)`
+   * and retracts any queued/pending `system:watchdog` alerts when the node recovers or is removed.
+   * Never auto-resolves `need_human` items unless `includeNeedHuman` is explicitly true (node deleted/archived).
+   */
+  autoResolveNodeStateItems(options: {
+    missionId: string;
+    nodeId: string;
+    reason: string;
+    kinds?: readonly string[];
+    includeNeedHuman?: boolean;
+  }): { resolvedIds: string[]; cancelledWatchdogMessages: number } {
+    this.cancelBlockedTimer(options.missionId, options.nodeId);
+    const targetKinds = options.includeNeedHuman
+      ? [...STATE_BOUND_INBOX_KINDS, 'need_human']
+      : [...(options.kinds ?? ['blocked_dialog', 'error'])];
+
+    const openRows =
+      targetKinds.length > 0
+        ? this.store.db
+            .select()
+            .from(schema.inboxItems)
+            .where(
+              and(
+                eq(schema.inboxItems.missionId, options.missionId),
+                eq(schema.inboxItems.nodeId, options.nodeId),
+                eq(schema.inboxItems.status, 'open'),
+                inArray(schema.inboxItems.kind, targetKinds),
+              ),
+            )
+            .all()
+        : [];
+
+    const cancelledWatchdogMessages = this.delivery.cancelPendingWatchdogAlertsForNode(
+      options.missionId,
+      options.nodeId,
+    );
+
+    const resolvedIds: string[] = [];
+    for (const row of openRows) {
+      const res = this.resolveInboxItem({
+        missionId: options.missionId,
+        itemId: row.id,
+        resolutionText: options.reason,
+        actorNode: 'system:auto_heal',
+        deliver: false,
+        autoResolved: true,
+      });
+      resolvedIds.push(res.item.id);
+    }
+
+    return { resolvedIds, cancelledWatchdogMessages };
   }
 
   /**
@@ -381,7 +551,9 @@ export class SubscriptionAndInboxService {
     events?: SubscriptionEventKind[];
   }): { id: string; parentNode: string; childNode: string; events: SubscriptionEventKind[] } {
     const id = `SUB-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
-    const events = options.events ?? DEFAULT_DELEGATE_SUBSCRIPTION_EVENTS;
+    const events = (options.events ?? DEFAULT_DELEGATE_SUBSCRIPTION_EVENTS).filter(
+      (ev): ev is SubscriptionEventKind => ev === 'finished' || ev === 'blocked' || ev === 'error',
+    );
     this.store.db
       .insert(schema.subscriptions)
       .values({
@@ -430,16 +602,130 @@ export class SubscriptionAndInboxService {
           )
           .all();
 
-    return rows.map((r) => ({
-      ...r,
-      events: JSON.parse(r.eventsJson) as SubscriptionEventKind[],
-    }));
+    return rows.map((r) => {
+      let parsed: SubscriptionEventKind[] = [];
+      try {
+        const raw = JSON.parse(r.eventsJson);
+        if (Array.isArray(raw)) {
+          parsed = raw.filter(
+            (ev): ev is SubscriptionEventKind =>
+              ev === 'finished' || ev === 'blocked' || ev === 'error',
+          );
+        }
+      } catch {
+        parsed = [];
+      }
+      return {
+        ...r,
+        events: parsed,
+      };
+    });
+  }
+
+  private emitConfirmedNodeAlert(input: {
+    missionId: string;
+    nodeId: string;
+    triggerKind: SubscriptionEventKind;
+    status: HcTerminalStatus | null;
+  }): { notifiedParents: string[]; createdInboxIds: string[] } {
+    const subs = this.listSubscriptions(input.missionId, input.nodeId);
+    const nodeRow = this.store.getNodeRow(input.missionId, input.nodeId);
+    const notifiedParents: string[] = [];
+    const createdInboxIds: string[] = [];
+
+    const matchingSubs = subs.filter((s) => s.events.includes(input.triggerKind));
+    const detail =
+      input.triggerKind === 'blocked'
+        ? `blocked (${input.status?.kind ?? 'dialog'}): ${input.status?.msg ?? 'waiting for interactive input'}`
+        : input.triggerKind === 'error'
+          ? `error: ${input.status?.msg ?? 'runtime error'}`
+          : 'terminal finished';
+
+    if (matchingSubs.length > 0) {
+      for (const sub of matchingSubs) {
+        if (this.store.getNodeRow(input.missionId, sub.parentNode)?.client !== null) {
+          this.delivery.enqueueMessage({
+            missionId: input.missionId,
+            fromNode: 'system:watchdog',
+            toNode: sub.parentNode,
+            relation: 'system',
+            kind: 'notice',
+            expectsReply: false,
+            content: `[Child Watchdog] Node "${input.nodeId}" entered ${detail}.`,
+          });
+          notifiedParents.push(sub.parentNode);
+        }
+      }
+      if (input.triggerKind === 'blocked') {
+        this.onBlockedConfirmed?.({
+          missionId: input.missionId,
+          nodeId: input.nodeId,
+          status: input.status,
+        });
+      }
+    } else if (
+      nodeRow?.parentId &&
+      this.store.getNodeRow(input.missionId, nodeRow.parentId)?.client !== null
+    ) {
+      this.delivery.enqueueMessage({
+        missionId: input.missionId,
+        fromNode: 'system:watchdog',
+        toNode: nodeRow.parentId,
+        relation: 'system',
+        kind: 'notice',
+        expectsReply: false,
+        content: `[Child Watchdog] Node "${input.nodeId}" entered ${detail}.`,
+      });
+      notifiedParents.push(nodeRow.parentId);
+      if (input.triggerKind === 'blocked') {
+        this.onBlockedConfirmed?.({
+          missionId: input.missionId,
+          nodeId: input.nodeId,
+          status: input.status,
+        });
+      }
+    } else {
+      const inboxKind = input.triggerKind === 'blocked' ? 'blocked_dialog' : 'error';
+      const hadOpen = Boolean(
+        this.store.db
+          .select({ id: schema.inboxItems.id })
+          .from(schema.inboxItems)
+          .where(
+            and(
+              eq(schema.inboxItems.missionId, input.missionId),
+              eq(schema.inboxItems.nodeId, input.nodeId),
+              eq(schema.inboxItems.kind, inboxKind),
+              eq(schema.inboxItems.status, 'open'),
+            ),
+          )
+          .get(),
+      );
+      const item = this.createInboxItem({
+        missionId: input.missionId,
+        nodeId: input.nodeId,
+        kind: inboxKind,
+        title:
+          input.triggerKind === 'blocked'
+            ? `Node "${input.nodeId}" blocked (${input.status?.kind ?? 'prompt'})`
+            : `Node "${input.nodeId}" ${input.triggerKind}`,
+        summary: input.status?.msg ?? `Node "${input.nodeId}" transitioned to ${input.triggerKind}`,
+        question: 'Please inspect the terminal or provide guidance to unblock this node.',
+        dedupeOpen: true,
+      });
+      if (!hadOpen) {
+        createdInboxIds.push(item.id);
+      }
+    }
+    return { notifiedParents, createdInboxIds };
   }
 
   /**
-   * Handles a node runtime transition observed from `hc events.subscribe`:
-   * - Routes `blocked` / `error` / `finished` to subscribed `parentNode` (or Priority Inbox for roots).
-   * - Detects `idle_unreported` when a delegated child finishes a turn without messaging parent or updating Kanban.
+   * Handles a node runtime transition observed from `hc events.subscribe` (ADR-0011 D4/D5):
+   * - Auto-heals open `blocked_dialog` / `error` items and retracts queued watchdog alerts
+   *   immediately when a node returns to `working`, `idle`, or `done`.
+   * - Debounces `blocked` transitions by `blockedDebounceMs` (2500ms in Daemon) to suppress
+   *   transient TUI prompt flickers.
+   * - Never nags children or parents on normal `idle` / `done` turn completion (`remindedChild: false`).
    */
   async handleNodeTransition(input: {
     missionId: string;
@@ -451,12 +737,33 @@ export class SubscriptionAndInboxService {
     previousTurn: number;
     currentTurn: number;
     turnStartedAtMs?: number;
-  }): Promise<{ notifiedParents: string[]; createdInboxIds: string[]; remindedChild: boolean }> {
-    const subs = this.listSubscriptions(input.missionId, input.nodeId);
-    const nodeRow = this.store.getNodeRow(input.missionId, input.nodeId);
-    const notifiedParents: string[] = [];
-    const createdInboxIds: string[] = [];
-    let remindedChild = false;
+  }): Promise<{
+    notifiedParents: string[];
+    createdInboxIds: string[];
+    remindedChild: boolean;
+    autoResolvedIds: string[];
+    debounced: boolean;
+  }> {
+    let autoResolvedIds: string[] = [];
+
+    if (input.state === 'live' && input.status?.state !== 'blocked') {
+      this.cancelBlockedTimer(input.missionId, input.nodeId);
+    }
+
+    if (
+      input.state === 'live' &&
+      (input.status?.state === 'working' ||
+        input.status?.state === 'idle' ||
+        input.status?.state === 'done')
+    ) {
+      const healed = this.autoResolveNodeStateItems({
+        missionId: input.missionId,
+        nodeId: input.nodeId,
+        reason: `Auto-resolved: node returned to ${input.status.state}`,
+        kinds: ['blocked_dialog', 'error'],
+      });
+      autoResolvedIds = healed.resolvedIds;
+    }
 
     const rawTriggerKind: SubscriptionEventKind | null =
       input.state === 'finished'
@@ -474,146 +781,56 @@ export class SubscriptionAndInboxService {
       (rawTriggerKind === 'error' && input.previousStatus === 'error');
     const triggerKind = isRepeatState ? null : rawTriggerKind;
 
-    if (triggerKind) {
-      const matchingSubs = subs.filter((s) => s.events.includes(triggerKind));
-      const detail =
-        triggerKind === 'blocked'
-          ? `blocked (${input.status?.kind ?? 'dialog'}): ${input.status?.msg ?? 'waiting for interactive input'}`
-          : triggerKind === 'error'
-            ? `error: ${input.status?.msg ?? 'runtime error'}`
-            : 'terminal finished';
-
-      if (matchingSubs.length > 0) {
-        for (const sub of matchingSubs) {
-          this.delivery.enqueueMessage({
-            missionId: input.missionId,
-            fromNode: 'system:watchdog',
-            toNode: sub.parentNode,
-            relation: 'system',
-            kind: 'notice',
-            expectsReply: false,
-            content: `[Child Watchdog] Node "${input.nodeId}" entered ${detail}.`,
-          });
-          notifiedParents.push(sub.parentNode);
-        }
-      } else if (nodeRow?.parentId && this.store.getNodeRow(input.missionId, nodeRow.parentId)) {
-        // Static child in mission.yaml without an explicit subscriptions row still notifies its parent
-        this.delivery.enqueueMessage({
-          missionId: input.missionId,
-          fromNode: 'system:watchdog',
-          toNode: nodeRow.parentId,
-          relation: 'system',
-          kind: 'notice',
-          expectsReply: false,
-          content: `[Child Watchdog] Node "${input.nodeId}" entered ${detail}.`,
-        });
-        notifiedParents.push(nodeRow.parentId);
-      } else {
-        // Root node (or missing parent) escalates straight to Priority Inbox (deduplicated while open)
-        const inboxKind = triggerKind === 'blocked' ? 'blocked_dialog' : 'error';
-        const hadOpen = Boolean(
-          this.store.db
-            .select({ id: schema.inboxItems.id })
-            .from(schema.inboxItems)
-            .where(
-              and(
-                eq(schema.inboxItems.missionId, input.missionId),
-                eq(schema.inboxItems.nodeId, input.nodeId),
-                eq(schema.inboxItems.kind, inboxKind),
-                eq(schema.inboxItems.status, 'open'),
-              ),
-            )
-            .get(),
-        );
-        const item = this.createInboxItem({
-          missionId: input.missionId,
-          nodeId: input.nodeId,
-          kind: inboxKind,
-          title:
-            triggerKind === 'blocked'
-              ? `Node "${input.nodeId}" blocked (${input.status?.kind ?? 'prompt'})`
-              : `Node "${input.nodeId}" ${triggerKind}`,
-          summary: input.status?.msg ?? `Node "${input.nodeId}" transitioned to ${triggerKind}`,
-          question: 'Please inspect the terminal or provide guidance to unblock this node.',
-          dedupeOpen: true,
-        });
-        if (!hadOpen) {
-          createdInboxIds.push(item.id);
-        }
-      }
-      return { notifiedParents, createdInboxIds, remindedChild };
+    if (!triggerKind) {
+      return {
+        notifiedParents: [],
+        createdInboxIds: [],
+        remindedChild: false,
+        autoResolvedIds,
+        debounced: false,
+      };
     }
 
-    // Check `idle_unreported`: turn incremented and now idle/done without reporting to parent or updating kanban
-    const turnCompleted =
-      input.currentTurn > input.previousTurn &&
-      (input.status?.state === 'idle' || input.status?.state === 'done');
-
-    if (turnCompleted) {
-      const unreportedSubs = subs.filter((s) => s.events.includes('idle_unreported'));
-      if (unreportedSubs.length > 0) {
-        const sinceMs = input.turnStartedAtMs ?? Date.now() - 60_000;
-        const recentReports = this.store.db
-          .select()
-          .from(schema.events)
-          .where(
-            and(
-              eq(schema.events.missionId, input.missionId),
-              eq(schema.events.actorNode, input.nodeId),
-              gte(schema.events.ts, sinceMs),
-            ),
-          )
-          .all()
-          .filter(
-            (ev) =>
-              ev.kind === 'message.queued' ||
-              ev.kind === 'message.steer' ||
-              ev.kind === 'kanban.card_updated' ||
-              ev.kind === 'kanban.card_created' ||
-              ev.kind === 'inbox.created',
-          );
-
-        if (recentReports.length === 0) {
-          let screenTail = '';
-          if (nodeRow?.hcAddress) {
-            try {
-              const raw = await this.hc.terminalRead(nodeRow.hcAddress, 30);
-              screenTail = raw.split('\n').slice(-30).join('\n').trim();
-            } catch {
-              // Ignore read failure
-            }
+    if (triggerKind === 'blocked' && this.blockedDebounceMs > 0) {
+      const key = `${input.missionId}:${input.nodeId}`;
+      if (!this.pendingBlockedTimers.has(key)) {
+        const snapshotStatus = input.status ? { ...input.status } : null;
+        const timer = setTimeout(() => {
+          this.pendingBlockedTimers.delete(key);
+          const latest = this.store.getNodeRow(input.missionId, input.nodeId);
+          if (!latest || latest.reconcileState === 'stopped' || latest.hcStatus !== 'blocked') {
+            return;
           }
-
-          for (const sub of unreportedSubs) {
-            this.delivery.enqueueMessage({
-              missionId: input.missionId,
-              fromNode: 'system:watchdog',
-              toNode: sub.parentNode,
-              relation: 'system',
-              kind: 'notice',
-              expectsReply: false,
-              content:
-                `[Child Watchdog] Node "${input.nodeId}" completed turn ${input.currentTurn} without reporting or updating Kanban.` +
-                (screenTail ? `\n\nLast 30 lines:\n${screenTail}` : ''),
-            });
-            notifiedParents.push(sub.parentNode);
-          }
-
-          this.delivery.enqueueMessage({
+          this.emitConfirmedNodeAlert({
             missionId: input.missionId,
-            fromNode: 'system:watchdog',
-            toNode: input.nodeId,
-            relation: 'system',
-            kind: 'notice',
-            expectsReply: false,
-            content:
-              'Reminder: you finished a turn without reporting progress to your parent or updating Kanban. Use `muho send <parent> ...` or `muho kanban upsert ...` if work is ready.',
+            nodeId: input.nodeId,
+            triggerKind: 'blocked',
+            status: snapshotStatus,
           });
-          remindedChild = true;
-        }
+        }, this.blockedDebounceMs);
+        timer.unref?.();
+        this.pendingBlockedTimers.set(key, timer);
       }
+      return {
+        notifiedParents: [],
+        createdInboxIds: [],
+        remindedChild: false,
+        autoResolvedIds,
+        debounced: true,
+      };
     }
 
-    return { notifiedParents, createdInboxIds, remindedChild };
+    const emitted = this.emitConfirmedNodeAlert({
+      missionId: input.missionId,
+      nodeId: input.nodeId,
+      triggerKind,
+      status: input.status,
+    });
+    return {
+      ...emitted,
+      remindedChild: false,
+      autoResolvedIds,
+      debounced: false,
+    };
   }
 }

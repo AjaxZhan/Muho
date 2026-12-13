@@ -11,6 +11,8 @@ import {
   GlossaryDefaultsSchema,
   type OperatorDefaults,
   OperatorDefaultsSchema,
+  type SuperAgentConfig,
+  SuperAgentConfigSchema,
 } from '@muho/shared';
 import { parse, stringify } from 'yaml';
 import { writeAtomicFile } from './mission-store.ts';
@@ -95,6 +97,7 @@ export class ModelCatalogService {
       version: 1,
       dispatcher_defaults: nextDefaults,
       ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      ...(current.superagent_defaults ? { superagent_defaults: current.superagent_defaults } : {}),
       ...(current.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
       models: current.models,
     });
@@ -139,6 +142,66 @@ export class ModelCatalogService {
       version: 1,
       ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
       operator_defaults: nextDefaults,
+      ...(current.superagent_defaults ? { superagent_defaults: current.superagent_defaults } : {}),
+      ...(current.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
+      models: current.models,
+    });
+    writeAtomicFile(this.modelsPath, stringify(validated));
+    return validated;
+  }
+
+  getSuperAgentDefaults(): SuperAgentConfig {
+    const current = this.readCatalog();
+    if (current.superagent_defaults) {
+      return SuperAgentConfigSchema.parse(current.superagent_defaults);
+    }
+    const op = current.operator_defaults;
+    const fallbackClient =
+      op?.client && op.client !== 'terminal'
+        ? op.client
+        : (current.dispatcher_defaults?.client ?? 'codex');
+    const fallbackModel =
+      op?.client !== 'terminal' && op?.model
+        ? op.model
+        : current.dispatcher_defaults?.model;
+    const fallbackEffort =
+      op?.client !== 'terminal' && op?.effort
+        ? op.effort
+        : current.dispatcher_defaults?.effort;
+    return SuperAgentConfigSchema.parse({
+      client: fallbackClient,
+      ...(fallbackModel ? { model: fallbackModel } : {}),
+      ...(fallbackEffort ? { effort: fallbackEffort } : {}),
+    });
+  }
+
+  setSuperAgentDefaults(defaults: Partial<SuperAgentConfig>): GlobalModelsFile {
+    const current = this.readCatalog();
+    const prev = this.getSuperAgentDefaults();
+    const cleanedModel =
+      defaults.model === undefined
+        ? prev.model
+        : typeof defaults.model === 'string' && defaults.model.trim()
+          ? defaults.model.trim()
+          : undefined;
+    const cleanedEffort =
+      defaults.effort === undefined
+        ? prev.effort
+        : typeof defaults.effort === 'string' && defaults.effort.trim()
+          ? defaults.effort.trim()
+          : undefined;
+    const nextDefaults = SuperAgentConfigSchema.parse({
+      client: defaults.client ?? prev.client,
+      ...(cleanedModel ? { model: cleanedModel } : {}),
+      ...(cleanedEffort ? { effort: cleanedEffort } : {}),
+      auto_rotate_turns: defaults.auto_rotate_turns ?? prev.auto_rotate_turns,
+      proactive_callbacks: defaults.proactive_callbacks ?? prev.proactive_callbacks,
+    });
+    const validated = GlobalModelsFileSchema.parse({
+      version: 1,
+      ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
+      ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      superagent_defaults: nextDefaults,
       ...(current.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
       models: current.models,
     });
@@ -186,6 +249,7 @@ export class ModelCatalogService {
       version: 1,
       ...(current.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
       ...(current.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      ...(current.superagent_defaults ? { superagent_defaults: current.superagent_defaults } : {}),
       glossary_defaults: nextDefaults,
       models: current.models,
     });
@@ -199,6 +263,7 @@ export class ModelCatalogService {
       version: 1,
       ...(current?.dispatcher_defaults ? { dispatcher_defaults: current.dispatcher_defaults } : {}),
       ...(current?.operator_defaults ? { operator_defaults: current.operator_defaults } : {}),
+      ...(current?.superagent_defaults ? { superagent_defaults: current.superagent_defaults } : {}),
       ...(current?.glossary_defaults ? { glossary_defaults: current.glossary_defaults } : {}),
       models,
     });

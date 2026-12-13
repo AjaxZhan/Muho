@@ -125,6 +125,12 @@ const VALUE_FLAGS = new Set([
   'client-machine-id',
   'machine-id',
   'display-name',
+  'focus-mission',
+  'focus-node',
+  'reply-to',
+  'search',
+  'around',
+  'recent',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
@@ -377,6 +383,7 @@ const GROUP_A_COMMANDS = new Set([
   'sync',
   'status',
   'inbox',
+  'message',
 ]);
 
 function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?: string }): string {
@@ -404,7 +411,7 @@ Collaboration & Execution Commands:
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
-Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, machine, skill, daemon, update) are unavailable; use \`muho context\` instead.
+Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, message, superagent, machine, skill, daemon, update) are unavailable; use \`muho context\` instead.
 `;
   }
 
@@ -433,7 +440,8 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho reconcile [-m <id>] [--dry-run|--apply] [--respawn-stopped]
   muho sync [-m <id>] [--push-cli]
   muho status [-m <id>]
-  muho inbox ls [--all] | resolve <item_id> <reply|->
+  muho inbox ls [-m <id>|--all-missions] [--all] | resolve <item_id> <reply|->
+  muho message cancel <message_id> [-m <id>]
 
 Group B (Operator & Managed Node):
   muho context [-m <id>]
@@ -749,8 +757,15 @@ Options:
   }
   if (cmd === 'inbox' && !isNodeMode) {
     return `Usage:
-  muho inbox ls [-m <id>] [--all]
+  muho inbox ls [-m <id> | --all-missions] [--all]
   muho inbox resolve <item_id> <reply|-> [-m <id>]
+`;
+  }
+  if (cmd === 'message' && !isNodeMode) {
+    return `Usage:
+  muho message cancel <message_id> [-m <id>]
+
+Cancel a pending or queued message before it is written to the target node PTY.
 `;
   }
   if (cmd === 'hc' && !isNodeMode) {
@@ -2898,9 +2913,31 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
     if (cmd === 'inbox') {
       const sub = parsed.positionals[1];
-      const mid = requireMission();
       if (sub === 'ls') {
         const all = boolFlag(parsed.flags, 'all') ? 'true' : 'false';
+        const allMissions = boolFlag(parsed.flags, 'all-missions');
+        if (allMissions) {
+          const { data } = await apiRequest(ctx, 'GET', `/api/ui/attention?all=${all}`);
+          emitOutput(io, jsonMode, data, (d) => {
+            const items = (d.items ?? []) as Array<{
+              id: string;
+              missionId: string;
+              status: string;
+              autoResolved?: boolean;
+              nodeId: string | null;
+              title: string;
+            }>;
+            if (items.length === 0) return 'Live Attention is empty.';
+            return items
+              .map(
+                (it) =>
+                  `${it.id}\t[${it.autoResolved ? 'auto-resolved' : it.status}]\t${it.missionId}/${it.nodeId ?? 'mission'}\t${it.title}`,
+              )
+              .join('\n');
+          });
+          return CLI_EXIT_CODES.OK;
+        }
+        const mid = requireMission();
         const { data } = await apiRequest(
           ctx,
           'GET',
@@ -2910,17 +2947,22 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           const items = (d.items ?? []) as Array<{
             id: string;
             status: string;
+            autoResolved?: boolean;
             nodeId: string | null;
             title: string;
           }>;
           if (items.length === 0) return 'Priority Inbox is empty.';
           return items
-            .map((it) => `${it.id}\t[${it.status}]\t${it.nodeId ?? 'mission'}\t${it.title}`)
+            .map(
+              (it) =>
+                `${it.id}\t[${it.autoResolved ? 'auto-resolved' : it.status}]\t${it.nodeId ?? 'mission'}\t${it.title}`,
+            )
             .join('\n');
         });
         return CLI_EXIT_CODES.OK;
       }
       if (sub === 'resolve') {
+        const mid = requireMission();
         const itemId = parsed.positionals[2];
         const replyArg = parsed.positionals[3];
         if (!itemId || !replyArg) {
@@ -2938,6 +2980,28 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
       emitError(io, 'invalid_args', `Unknown inbox subcommand: ${sub ?? '(none)'}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'message') {
+      const sub = parsed.positionals[1];
+      if (sub === 'cancel') {
+        const messageId = parsed.positionals[2];
+        if (!messageId) {
+          emitError(io, 'invalid_args', 'Usage: muho message cancel <message_id> [-m <id>]');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const optionalMission = ctx.missionId ?? undefined;
+        const { data } = await apiRequest(
+          ctx,
+          'POST',
+          `/api/ui/messages/${encodeURIComponent(messageId)}/cancel`,
+          optionalMission ? { mission_id: optionalMission } : {},
+        );
+        emitOutput(io, jsonMode, data, () => `Cancelled queued message "${messageId}"`);
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', `Unknown message subcommand: ${sub ?? '(none)'}`);
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
