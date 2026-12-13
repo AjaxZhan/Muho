@@ -1,7 +1,8 @@
 # Muho Repository Guide (`AGENTS.md`)
 
-- **Current Release Target**: `v1.0`
+- **Current Release Target**: `v1.1+`
 - **Canonical Vocabulary**: Read [GLOSSARY.md](./GLOSSARY.md) before introducing or renaming domain terms.
+- **Engineering Lessons & Guardrails**: **MUST READ** [docs/LESSONS_LEARNED.md](./docs/LESSONS_LEARNED.md) before modifying frontend state, Desktop/Tauri proxy & packaging, disk/credential/symlink writes, or CI/release workflows.
 - **Documentation Hub**: Start at [docs/README.md](./docs/README.md).
 
 ## Code ↔ Design Map
@@ -23,4 +24,5 @@ Before editing a subsystem, read its corresponding `v1.0` architecture document:
 - **Respect ADRs**: Never re-introduce ACP, FUSE mounts, `CODEX_HOME` overrides, single-file `tasks.yaml`, or a v1.0 built-in MCP server without writing a superseding ADR in `docs/adr/`.
 - **Keep Living Docs Synced**: When changing schemas, RPC contracts, or `muho` CLI/REST endpoints, update the matching file in `docs/architecture/` in the same change.
 - **Keep Skill, Protocol & CLI `--help` Synced**: Whenever adding, renaming, or changing `muho` CLI commands, flags, enum values, or Node/Operator permission boundaries, ALWAYS audit and update `GLOBAL_MUHO_SKILL_MD` & `GLOBAL_AGENTS_MD` in `packages/core/src/storage/mission-store.ts`, the mode-aware & per-subcommand `--help` text in `packages/cli/src/runner.ts`, and `docs/architecture/07-cli-spec.md` in the same commit so agent instructions never lag behind the CLI.
-- **Commit Every Completed Task**: After finishing and verifying (typecheck/build/tests) any feature, refactor, or bug fix, immediately create a clean, atomic git commit using Conventional Commits (`feat(...)`, `fix(...)`, `refactor(...)`, `docs(...)`). Never leave completed work uncommitted across tasks.
+- **Respect Engineering Lessons & Prevent Regressions**: Before editing `apps/web/`, `apps/desktop/`, disk/config writers, or `.github/workflows/`, review [docs/LESSONS_LEARNED.md](./docs/LESSONS_LEARNED.md). Never disable `noUncheckedIndexedAccess` in `apps/web/tsconfig.app.json`, never create symlinks pointing into `Muho.app`, never wipe configs on parse/RPC errors, and always keep empty-state SSR smoke tests (`apps/web/src/emptyStateRender.test.tsx`) passing via `bun run test`.
+- **Commit Every Completed Task**: After finishing and verifying (`bun run typecheck`, `bun run test`, `bun run build`, and `cargo test` when touching `apps/desktop/`) any feature, refactor, or bug fix, immediately create a clean, atomic git commit using Conventional Commits (`feat(...)`, `fix(...)`, `refactor(...)`, `docs(...)`). Never leave completed work uncommitted across tasks.

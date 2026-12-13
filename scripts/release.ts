@@ -189,12 +189,12 @@ if (remoteTag.exitCode === 0 && remoteTag.stdout.includes(`refs/tags/${tagName}`
 
 // 4. Preflight verification
 if (!skipChecks && !dryRun) {
-  console.log('▶ Running preflight checks (core tests + web build + Tauri cargo check)...');
-  run(['bun', 'test', 'packages/core/test/'], { inherit: true });
-  run(['bunx', 'tsc', '-b', 'apps/web'], { inherit: true });
+  console.log('▶ Running preflight checks (all TS/Web tests + typecheck + web build + Tauri cargo test)...');
+  run(['bun', 'run', 'test'], { inherit: true });
+  run(['bun', 'run', 'typecheck'], { inherit: true });
   run(['bun', 'run', '--cwd', 'apps/web', 'build'], { inherit: true });
   run(
-    ['cargo', 'check', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--offline'],
+    ['cargo', 'test', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--offline'],
     { inherit: true },
   );
   console.log('✓ Preflight checks passed\n');
