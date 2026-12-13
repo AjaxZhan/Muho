@@ -18,6 +18,11 @@ export interface MentionCandidate {
   isFocusedMission: boolean;
 }
 
+interface DraftSnapshot {
+  text: string;
+  cursor: number;
+}
+
 export interface MentionComposerProps {
   missions: Mission[];
   focusMission: Mission | null;
@@ -26,12 +31,15 @@ export interface MentionComposerProps {
   sending?: boolean;
   compact?: boolean;
   prefillRequest?: { text: string; nonce: number } | null;
+  /**
+   * Return `false` (or throw) if sending failed so the composer keeps the user's draft intact.
+   */
   onSend: (params: {
     text: string;
     mentions: SuperAgentMention[];
     focusMissionId: string | null;
     focusNodeId: string | null;
-  }) => Promise<void> | void;
+  }) => Promise<boolean | void> | boolean | void;
 }
 
 export function extractMentionsFromText(
@@ -121,6 +129,8 @@ function detectActiveMentionTrigger(
   };
 }
 
+const MAX_HISTORY_ITEMS = 40;
+
 export const MentionComposer: React.FC<MentionComposerProps> = ({
   missions,
   focusMission,
@@ -137,24 +147,54 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   const [dismissedTriggerPos, setDismissedTriggerPos] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Handle external prefill requests (e.g. LiveAttentionBar "交由总控" or starter prompts)
-  useEffect(() => {
-    if (!prefillRequest || !prefillRequest.text) return;
-    setDraft(prefillRequest.text);
-    const len = prefillRequest.text.length;
-    setCursorPos(len);
-    setDismissedTriggerPos(null);
+  // Explicit Undo/Redo & Sent-Message History stacks so programmatic React state changes
+  // (clearing after send, prefilling starter prompts, inserting @mentions) NEVER destroy Cmd+Z!
+  const undoStackRef = useRef<DraftSnapshot[]>([]);
+  const redoStackRef = useRef<DraftSnapshot[]>([]);
+  const lastRecordedTextRef = useRef<string>('');
+  const lastEditAtRef = useRef<number>(0);
+  const sentHistoryRef = useRef<string[]>([]);
+  const historyNavIdxRef = useRef<number>(-1);
+
+  const pushUndoSnapshot = (snap: DraftSnapshot, force = false) => {
+    if (!force && snap.text === lastRecordedTextRef.current) return;
+    const stack = undoStackRef.current;
+    const top = stack[stack.length - 1];
+    if (top && top.text === snap.text) return;
+    stack.push(snap);
+    if (stack.length > MAX_HISTORY_ITEMS) {
+      stack.shift();
+    }
+    lastRecordedTextRef.current = snap.text;
+  };
+
+  const focusAndPlaceCursor = (pos: number) => {
     const el = textareaRef.current;
-    if (el) {
-      el.focus();
+    if (!el) return;
+    el.focus();
+    if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
         try {
-          el.setSelectionRange(len, len);
+          el.setSelectionRange(pos, pos);
         } catch {
           // Ignore selection errors on unmounted inputs
         }
       });
     }
+  };
+
+  // Handle external prefill requests (e.g. LiveAttentionBar "交由总控" or starter prompts)
+  useEffect(() => {
+    if (!prefillRequest || !prefillRequest.text) return;
+    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+    redoStackRef.current = [];
+    setDraft(prefillRequest.text);
+    const len = prefillRequest.text.length;
+    setCursorPos(len);
+    setDismissedTriggerPos(null);
+    historyNavIdxRef.current = -1;
+    focusAndPlaceCursor(len);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillRequest?.nonce]);
 
   // Auto-resize textarea height
@@ -230,6 +270,8 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
 
   const insertCandidate = (candidate: MentionCandidate) => {
     if (!activeTrigger) return;
+    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+    redoStackRef.current = [];
     const before = draft.slice(0, activeTrigger.start);
     const after = draft.slice(activeTrigger.end);
     const insertion = `${candidate.token} `;
@@ -238,21 +280,12 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     setDraft(nextValue);
     setCursorPos(nextCursor);
     setDismissedTriggerPos(null);
-
-    window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        try {
-          el.setSelectionRange(nextCursor, nextCursor);
-        } catch {
-          // Ignore
-        }
-      }
-    });
+    focusAndPlaceCursor(nextCursor);
   };
 
   const handleTriggerAtButton = () => {
+    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+    redoStackRef.current = [];
     const el = textareaRef.current;
     const pos = el?.selectionStart ?? draft.length;
     const before = draft.slice(0, pos);
@@ -263,31 +296,47 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     setDraft(next);
     setCursorPos(nextPos);
     setDismissedTriggerPos(null);
-    window.requestAnimationFrame(() => {
-      if (el) {
-        el.focus();
-        try {
-          el.setSelectionRange(nextPos, nextPos);
-        } catch {
-          // Ignore
-        }
-      }
-    });
+    focusAndPlaceCursor(nextPos);
   };
 
   const handleSubmit = async () => {
-    const trimmed = draft.trim();
+    const rawDraft = draft;
+    const trimmed = rawDraft.trim();
     if (!trimmed || disabled || sending) return;
+
+    // Record in prompt recall history immediately (even if send fails, ↑ or Cmd+Z can recall it)
+    const sentHist = sentHistoryRef.current;
+    if (sentHist[sentHist.length - 1] !== rawDraft) {
+      sentHist.push(rawDraft);
+      if (sentHist.length > MAX_HISTORY_ITEMS) {
+        sentHist.shift();
+      }
+    }
+    historyNavIdxRef.current = -1;
+
     const mentions = extractMentionsFromText(trimmed, missions, focusMission?.id ?? null);
-    setDraft('');
-    setCursorPos(0);
-    setDismissedTriggerPos(null);
-    await onSend({
-      text: trimmed,
-      mentions,
-      focusMissionId: focusMission?.id ?? null,
-      focusNodeId: focusNode?.id ?? null,
-    });
+    try {
+      const ok = await onSend({
+        text: trimmed,
+        mentions,
+        focusMissionId: focusMission?.id ?? null,
+        focusNodeId: focusNode?.id ?? null,
+      });
+      if (ok === false) {
+        // Send failed (e.g. HTTP 404 / offline): preserve user's draft & cursor in place!
+        focusAndPlaceCursor(rawDraft.length);
+        return;
+      }
+      // Only clear AFTER send succeeds, and push to undoStack so Cmd+Z still restores it if needed!
+      pushUndoSnapshot({ text: rawDraft, cursor: rawDraft.length }, true);
+      redoStackRef.current = [];
+      setDraft('');
+      setCursorPos(0);
+      setDismissedTriggerPos(null);
+    } catch {
+      // Never lose the draft on unhandled rejection either
+      focusAndPlaceCursor(rawDraft.length);
+    }
   };
 
   const pickerOpen = Boolean(activeTrigger && filteredCandidates.length > 0);
@@ -352,10 +401,25 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           ref={textareaRef}
           rows={2}
           disabled={disabled}
+          readOnly={sending}
           value={draft}
           onChange={(e) => {
-            setDraft(e.target.value);
-            setCursorPos(e.target.selectionStart ?? e.target.value.length);
+            const nextVal = e.target.value;
+            const nextCur = e.target.selectionStart ?? nextVal.length;
+            const now = Date.now();
+            // Group rapid keystrokes (<450ms) into logical undo checkpoints, and always checkpoint whitespace/deletions
+            if (
+              now - lastEditAtRef.current > 450 ||
+              Math.abs(nextVal.length - draft.length) > 1 ||
+              /\s$/.test(draft)
+            ) {
+              pushUndoSnapshot({ text: draft, cursor: cursorPos });
+            }
+            lastEditAtRef.current = now;
+            redoStackRef.current = [];
+            historyNavIdxRef.current = -1;
+            setDraft(nextVal);
+            setCursorPos(nextCur);
             setDismissedTriggerPos(null);
           }}
           onSelect={(e) => {
@@ -364,6 +428,33 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
+
+            // Managed Undo / Redo (`Cmd+Z` / `Cmd+Shift+Z` / `Ctrl+Y`) so programmatic clears never lose text
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+              if (e.shiftKey) {
+                const redoSnap = redoStackRef.current.pop();
+                if (redoSnap) {
+                  e.preventDefault();
+                  pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+                  setDraft(redoSnap.text);
+                  setCursorPos(redoSnap.cursor);
+                  setDismissedTriggerPos(null);
+                  focusAndPlaceCursor(redoSnap.cursor);
+                }
+                return;
+              }
+              const undoSnap = undoStackRef.current.pop();
+              if (undoSnap) {
+                e.preventDefault();
+                redoStackRef.current.push({ text: draft, cursor: cursorPos });
+                lastRecordedTextRef.current = undoSnap.text;
+                setDraft(undoSnap.text);
+                setCursorPos(undoSnap.cursor);
+                setDismissedTriggerPos(null);
+                focusAndPlaceCursor(undoSnap.cursor);
+                return;
+              }
+            }
 
             if (pickerOpen) {
               if (e.key === 'ArrowDown') {
@@ -395,6 +486,51 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
               }
             }
 
+            // Up/Down arrow history recall when composer is empty or already browsing history
+            if (
+              !pickerOpen &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.altKey &&
+              sentHistoryRef.current.length > 0
+            ) {
+              if (e.key === 'ArrowUp' && (draft === '' || historyNavIdxRef.current >= 0)) {
+                const hist = sentHistoryRef.current;
+                const nextIdx =
+                  historyNavIdxRef.current < 0
+                    ? hist.length - 1
+                    : Math.max(0, historyNavIdxRef.current - 1);
+                const recalled = hist[nextIdx];
+                if (recalled !== undefined && (draft === '' || cursorPos === 0 || historyNavIdxRef.current >= 0)) {
+                  e.preventDefault();
+                  if (draft !== '') {
+                    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+                  }
+                  historyNavIdxRef.current = nextIdx;
+                  setDraft(recalled);
+                  setCursorPos(recalled.length);
+                  focusAndPlaceCursor(recalled.length);
+                  return;
+                }
+              } else if (e.key === 'ArrowDown' && historyNavIdxRef.current >= 0) {
+                const hist = sentHistoryRef.current;
+                const nextIdx = historyNavIdxRef.current + 1;
+                e.preventDefault();
+                if (nextIdx >= hist.length) {
+                  historyNavIdxRef.current = -1;
+                  setDraft('');
+                  setCursorPos(0);
+                } else {
+                  const recalled = hist[nextIdx] ?? '';
+                  historyNavIdxRef.current = nextIdx;
+                  setDraft(recalled);
+                  setCursorPos(recalled.length);
+                  focusAndPlaceCursor(recalled.length);
+                }
+                return;
+              }
+            }
+
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               void handleSubmit();
@@ -405,7 +541,9 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
               ? `直接向 SuperAgent 提问、安排任务，或输入 @ 提及节点（当前焦点：${focusMission.name}）…`
               : '直接向 SuperAgent 提问、创建 Mission，或输入 @ 跨任务调度节点…'
           }
-          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[13px] leading-relaxed text-primary placeholder:text-muted focus:outline-none disabled:opacity-55"
+          className={`block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[13px] leading-relaxed text-primary placeholder:text-muted focus:outline-none disabled:opacity-55 ${
+            sending ? 'opacity-70' : ''
+          }`}
         />
 
         {/* Bottom Context & Send Row */}
@@ -413,7 +551,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
-              disabled={disabled || allCandidates.length === 0}
+              disabled={disabled || sending || allCandidates.length === 0}
               onClick={handleTriggerAtButton}
               title={
                 allCandidates.length > 0
@@ -445,7 +583,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           <div className="flex shrink-0 items-center gap-2">
             {!compact && (
               <span className="hidden sm:inline text-[10.5px] text-muted">
-                Enter 发送
+                Enter 发送 · ↑ 历史
               </span>
             )}
             <button

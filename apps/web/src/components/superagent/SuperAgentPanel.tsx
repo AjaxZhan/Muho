@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookMarked,
   Bot,
   Cpu,
@@ -50,12 +51,15 @@ export interface SuperAgentPanelProps {
   focusNode: MuhoNode | null;
   sending?: boolean;
   cancellingMessageId?: string | null;
+  backendMissing?: boolean;
+  restartingServer?: boolean;
+  onRestartServer?: () => Promise<void> | void;
   onSendMessage: (params: {
     text: string;
     mentions: SuperAgentMention[];
     focusMissionId: string | null;
     focusNodeId: string | null;
-  }) => Promise<void> | void;
+  }) => Promise<boolean | void> | boolean | void;
   onCancelMessage?: (messageId: string, missionId?: string) => Promise<void> | void;
   onUpdateConfig: (
     patch: Partial<SuperAgentConfig> & { restart?: boolean },
@@ -190,6 +194,9 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   focusNode,
   sending = false,
   cancellingMessageId = null,
+  backendMissing = false,
+  restartingServer = false,
+  onRestartServer,
   onSendMessage,
   onCancelMessage,
   onUpdateConfig,
@@ -463,6 +470,29 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Actionable Banner when Frontend is updated ahead of an un-restarted Muho Server (HTTP 404) */}
+      {liveMode && backendMissing && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-3 py-2 text-[11.5px] text-amber-900 dark:text-amber-200">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="leading-snug">
+              当前连接的后台 Muho Server 进程尚未加载 SuperAgent 新接口（404）。重启 Server 即可热加载，运行中的节点终端不会中断。
+            </span>
+          </div>
+          {onRestartServer && (
+            <button
+              type="button"
+              disabled={restartingServer}
+              onClick={() => void onRestartServer()}
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            >
+              <RotateCcw className={`h-3 w-3 ${restartingServer ? 'animate-spin' : ''}`} />
+              <span>{restartingServer ? '正在重启 Server…' : '一键重启 Server 启用'}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Cross-Mission Live Attention Stack (auto-resolves transient blocked items) */}
       <LiveAttentionBar

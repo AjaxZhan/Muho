@@ -517,6 +517,30 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(appInOperatorHtml).toContain('Empty Mission');
     expect(appInOperatorHtml).toContain('worker-1');
     expect(appInOperatorHtml).toContain('SuperAgent');
+
+    // 4. Un-restarted Server (HTTP 404) renders actionable one-click restart banner
+    const missingBackendHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'sidebar',
+        visible: true,
+        liveMode: true,
+        theme: 'porcelain',
+        state: baseState,
+        entries: [],
+        attentionItems: [],
+        missions: [],
+        focusMission: null,
+        focusNode: null,
+        backendMissing: true,
+        onRestartServer: noop,
+        onSendMessage: noop,
+        onUpdateConfig: noop,
+        onRotateMemory: noop,
+        onRestart: noop,
+        onResolveAttentionItem: noop,
+      }),
+    );
+    expect(missingBackendHtml).toContain('一键重启 Server 启用');
   });
 
   test('NodeTerminalPanel omits unused 排队/Steer bottom bar on Agent nodes while keeping Demo Pure Terminal quick commands', () => {

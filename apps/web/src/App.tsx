@@ -183,6 +183,7 @@ export const App: React.FC<AppProps> = ({
   const [liveGlobalAttention, setLiveGlobalAttention] = useState<GlobalLiveAttentionItem[]>([]);
   const [superAgentSending, setSuperAgentSending] = useState(false);
   const [cancellingMessageId, setCancellingMessageId] = useState<string | null>(null);
+  const [superAgentBackendMissing, setSuperAgentBackendMissing] = useState(false);
   const [operatorDrawerOpen, setOperatorDrawerOpen] = useState(false);
   const [operatorDrawerWidth, setOperatorDrawerWidth] = useState(460);
   const [togglingScheduler, setTogglingScheduler] = useState(false);
@@ -3371,27 +3372,33 @@ export const App: React.FC<AppProps> = ({
   const refreshSuperAgentData = useCallback(async () => {
     if (!daemonConnected) return;
     try {
-      const [saRes, entriesRes, attRes] = await Promise.all([
-        daemonApi.getSuperAgentState(),
-        daemonApi.listSuperAgentEntries({ limit: 140 }),
-        daemonApi.listGlobalAttention(),
-      ]);
+      const saRes = await daemonApi.getSuperAgentState();
+      setSuperAgentBackendMissing(false);
       setSuperAgentState(saRes.state);
+      const [entriesRes, attRes] = await Promise.all([
+        daemonApi.listSuperAgentEntries({ limit: 140 }).catch(() => [] as SuperAgentEntry[]),
+        daemonApi.listGlobalAttention().catch(() => [] as GlobalLiveAttentionItem[]),
+      ]);
       setSuperAgentEntries(entriesRes);
       setLiveGlobalAttention(attRes);
-    } catch {
-      // Ignore transient daemon polling errors
+    } catch (err) {
+      if ((err as { status?: number } | null)?.status === 404) {
+        setSuperAgentBackendMissing(true);
+      }
     }
   }, [daemonConnected]);
 
   useEffect(() => {
-    if (!daemonConnected) return;
+    if (!daemonConnected) {
+      setSuperAgentBackendMissing(false);
+      return;
+    }
     void refreshSuperAgentData();
   }, [daemonConnected, refreshSuperAgentData]);
 
   // Persistent `/ws/superagent/stream` WebSocket for real-time Chat Thread & delivery_track updates
   useEffect(() => {
-    if (!daemonConnected) return;
+    if (!daemonConnected || superAgentBackendMissing) return;
     let closed = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
@@ -3454,7 +3461,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected]);
+  }, [daemonConnected, superAgentBackendMissing]);
 
   const refreshGlossary = useCallback(async () => {
     if (!daemonConnected) return;
@@ -3487,16 +3494,19 @@ export const App: React.FC<AppProps> = ({
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
-        const [saRes, attRes] = await Promise.all([
-          daemonApi.getSuperAgentState(),
-          daemonApi.listGlobalAttention(),
-        ]);
+        const saRes = await daemonApi.getSuperAgentState();
+        const attRes = await daemonApi
+          .listGlobalAttention()
+          .catch(() => [] as GlobalLiveAttentionItem[]);
         if (!cancelled) {
+          setSuperAgentBackendMissing(false);
           setSuperAgentState(saRes.state);
           setLiveGlobalAttention(attRes);
         }
-      } catch {
-        // Ignore transient polling failures
+      } catch (err) {
+        if (!cancelled && (err as { status?: number } | null)?.status === 404) {
+          setSuperAgentBackendMissing(true);
+        }
       } finally {
         inFlight = false;
       }
@@ -3919,7 +3929,7 @@ export const App: React.FC<AppProps> = ({
       mentions: SuperAgentMention[];
       focusMissionId: string | null;
       focusNodeId: string | null;
-    }) => {
+    }): Promise<boolean> => {
       setSuperAgentSending(true);
       try {
         if (daemonConnected) {
@@ -3929,6 +3939,7 @@ export const App: React.FC<AppProps> = ({
             focusNodeId: params.focusNodeId,
             mentions: params.mentions,
           });
+          setSuperAgentBackendMissing(false);
           const created = res.entry;
           if (created) {
             setSuperAgentEntries((prev) =>
@@ -3939,7 +3950,7 @@ export const App: React.FC<AppProps> = ({
             .getSuperAgentState()
             .then((s) => setSuperAgentState(s.state))
             .catch(() => {});
-          return;
+          return true;
         }
 
         // Demo mode response simulation
@@ -4002,12 +4013,24 @@ export const App: React.FC<AppProps> = ({
           created_at: now + 20,
         });
         setSuperAgentEntries((prev) => [...prev, ...demoAdditions]);
+        return true;
       } catch (err) {
-        pushToast({
-          tone: 'warning',
-          title: '发送给 SuperAgent 失败',
-          description: err instanceof Error ? err.message : String(err),
-        });
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 404) {
+          setSuperAgentBackendMissing(true);
+          pushToast({
+            tone: 'warning',
+            title: '后台 Muho Server 尚未重启加载 SuperAgent 接口 (404)',
+            description: '输入框内容已为你保留，请点击侧栏上方「一键重启 Server 启用」后再按回车发送',
+          });
+        } else {
+          pushToast({
+            tone: 'warning',
+            title: '发送给 SuperAgent 失败（输入框内容已保留）',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return false;
       } finally {
         setSuperAgentSending(false);
       }
@@ -4853,6 +4876,9 @@ export const App: React.FC<AppProps> = ({
               focusNode={focusNodeForSuperAgent}
               sending={superAgentSending}
               cancellingMessageId={cancellingMessageId}
+              backendMissing={superAgentBackendMissing}
+              restartingServer={restartingDaemon}
+              onRestartServer={handleRestartDaemon}
               onSendMessage={handleSendSuperAgentMessage}
               onCancelMessage={handleCancelSuperAgentMessage}
               onUpdateConfig={handleUpdateSuperAgentConfig}
