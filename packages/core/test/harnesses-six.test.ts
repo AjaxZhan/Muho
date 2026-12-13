@@ -885,16 +885,17 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     expect(ocVariant.argv).toContain('xhigh');
   });
 
-  test('wrapArgvWithShellProfile reloads fresh .zshrc env (e.g. proxy) and preserves MUHO_BIN_DIR on PATH before exec', () => {
+  test('wrapArgvWithShellProfile reloads fresh .zshrc/.bashrc env (e.g. proxy) and preserves MUHO_BIN_DIR on PATH before exec', () => {
     const fakeHome = makeTmpDir('muho-shell-rc-');
-    writeFileSync(
-      join(fakeHome, '.zshrc'),
-      'export https_proxy="http://127.0.0.1:7897"\nexport PATH="/custom/tool/bin:$PATH"\n',
-      'utf8',
-    );
+    const rcContent =
+      'export https_proxy="http://127.0.0.1:7897"\nexport PATH="/custom/tool/bin:$PATH"\n';
+    writeFileSync(join(fakeHome, '.zshrc'), rcContent, 'utf8');
+    writeFileSync(join(fakeHome, '.bashrc'), rcContent, 'utf8');
+    writeFileSync(join(fakeHome, '.profile'), rcContent, 'utf8');
+    const shellPath = Bun.which('zsh') ?? Bun.which('bash') ?? '/bin/sh';
     const wrapped = wrapArgvWithShellProfile(
       ['/usr/bin/env'],
-      { preferredShell: '/bin/zsh' },
+      { preferredShell: shellPath },
     );
     expect(unwrapShellWrappedArgv(wrapped)).toEqual(['/usr/bin/env']);
     const proc = Bun.spawnSync(wrapped, {

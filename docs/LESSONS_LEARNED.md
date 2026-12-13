@@ -63,6 +63,11 @@
   - Desktop 持续将脱敏事件（**严禁记录 `?__muho_pboot=`、token、cookie**）写入 `~/.muho/logs/desktop.log`（自动轮转上限 512 KiB）；
   - 原生菜单栏必须始终保留「诊断 -> 复制诊断日志 (`⌘⇧D`) / 打开日志目录 / 重新加载界面」与「Server -> 切回本机 / 重启本机 Server」，不依赖前端渲染状态即可使用。
 
+### 3.4 Tauri v2 远端回环代理页调用自定义 IPC 必须声明应用级 ACL（v1.1.2 `Command add_server_ssh not allowed by ACL`）
+- **症状**：Desktop 窗口导航至 `http://127.0.0.1:<proxy_port>` 后，点击「连接远端 Server」报错 `Command add_server_ssh not allowed by ACL`。
+- **根因**：Tauri v2 对 `tauri://` 本地页默认放行自定义 `#[tauri::command]`，但对 `remote.urls`（`http://127.0.0.1:*`）强制校验 ACL；若未在 `apps/desktop/src-tauri/permissions/muho-commands.toml` 声明命令并在 `capabilities/default.json` 中显式授权，全部自定义 IPC 均会被拦截。
+- **铁律**：每新增任何 `#[tauri::command]` 并注册到 `generate_handler![]`，**必须同步加入** `apps/desktop/src-tauri/permissions/muho-commands.toml` 的 `commands.allow` 列表（已由 Rust 单测 `all_ipc_commands_are_permitted_for_loopback_proxy_acl` 强制校验）。
+
 ---
 
 ## 4. 内存、FD、子进程与轮询生命周期

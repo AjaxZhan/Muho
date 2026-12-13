@@ -1,0 +1,22 @@
+[[permission]]
+identifier = "allow-muho-commands"
+description = "Allows Muho Desktop windows (local splash and loopback proxy) to invoke Muho IPC commands"
+commands.allow = [
+  "relaunch_desktop_app",
+  "get_startup_error",
+  "retry_desktop_startup",
+  "get_window_bridge_info",
+  "list_servers",
+  "switch_server",
+  "open_server_window",
+  "add_server_ssh",
+  "add_server_pair",
+  "remove_server",
+  "write_local_clipboard",
+  "open_local_url",
+  "open_local_path",
+  "report_frontend_error",
+  "copy_desktop_diagnostics",
+  "desktop_notification_status",
+  "send_desktop_notification",
+]

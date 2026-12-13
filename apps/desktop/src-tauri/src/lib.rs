@@ -2552,4 +2552,62 @@ mod tests {
         assert!(seen[0].starts_with("GET /api/ui/system/info"));
         assert!(seen[1].starts_with("GET /api/ui/health"));
     }
+
+    #[test]
+    fn all_ipc_commands_are_permitted_for_loopback_proxy_acl() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let perm_toml = fs::read_to_string(manifest_dir.join("permissions/muho-commands.toml"))
+            .expect("permissions/muho-commands.toml must exist");
+        let cap_json = fs::read_to_string(manifest_dir.join("capabilities/default.json"))
+            .expect("capabilities/default.json must exist");
+        let cap: serde_json::Value =
+            serde_json::from_str(&cap_json).expect("valid capabilities/default.json");
+
+        let perms = cap
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .expect("permissions array");
+        assert!(
+            perms.iter().any(|p| p.as_str() == Some("allow-muho-commands")),
+            "capabilities/default.json must grant allow-muho-commands for remote loopback URLs"
+        );
+        let remote_urls = cap
+            .get("remote")
+            .and_then(|r| r.get("urls"))
+            .and_then(|u| u.as_array())
+            .expect("remote.urls array");
+        assert!(
+            remote_urls
+                .iter()
+                .any(|u| u.as_str() == Some("http://127.0.0.1:*")),
+            "capabilities/default.json must allow http://127.0.0.1:*"
+        );
+
+        let expected_commands = [
+            "relaunch_desktop_app",
+            "get_startup_error",
+            "retry_desktop_startup",
+            "get_window_bridge_info",
+            "list_servers",
+            "switch_server",
+            "open_server_window",
+            "add_server_ssh",
+            "add_server_pair",
+            "remove_server",
+            "write_local_clipboard",
+            "open_local_url",
+            "open_local_path",
+            "report_frontend_error",
+            "copy_desktop_diagnostics",
+            "desktop_notification_status",
+            "send_desktop_notification",
+        ];
+        for cmd in expected_commands {
+            let quoted = format!("\"{cmd}\"");
+            assert!(
+                perm_toml.contains(&quoted),
+                "Command {cmd} missing from permissions/muho-commands.toml (will be rejected by Tauri v2 ACL on http://127.0.0.1:*)"
+            );
+        }
+    }
 }
