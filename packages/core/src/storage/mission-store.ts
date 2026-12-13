@@ -80,6 +80,51 @@ Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (
 
 ## References
 - **Adopting Existing Herdr / \`hc\` Tabs (Operator Mode)**: When the user wants to bring already-running Herdr Space/Tab sessions (Agent tabs or plain terminals, e.g. from a Herdr sidebar screenshot) into a Muho Mission with a specified node topology without restarting them, read [\`references/adopt-herdr-tabs.md\`](references/adopt-herdr-tabs.md).
+- **Multi-Server Operations (Operator Mode)**: When the user wants to target/switch between multiple Muho Servers (\`--server <id>\`), pair or revoke client devices, or configure a headless Server, read [\`references/multi-server.md\`](references/multi-server.md).
+`;
+
+export const GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD = `# Multi-Server Operations (Operator Mode)
+
+> **Scope**: Operator Mode only (no \`MUHO_NODE_TOKEN\`). Managed Nodes never access \`muho server\` or \`$MUHO_HOME/servers.yaml\`.
+
+## Mental Model
+- **Muho Server** = control plane (\`muho serve\` / Desktop built-in daemon) owning its own \`missions/\`, SQLite DB, and \`hc\` machines.
+- **\`hc\` Machine** = execution host managed *under* a Muho Server (\`muho machine add ...\`); it does **not** need Muho Server installed.
+- **Server Profile** (\`$MUHO_HOME/servers.yaml\`) = client bookmark to \`local\` or any remote Muho Server (tokens stored separately in \`$MUHO_HOME/server-credentials.json\`, mode \`0600\`).
+
+## Common Operator Workflows
+\`\`\`sh
+# Inspect configured Server Profiles & current active target
+muho server ls
+muho server info
+
+# Target another Server for a single command (never collides with --workspace)
+muho --server <id> mission ls
+muho -S <id> status -m <mission_id>
+
+# Switch default active Server for CLI (or switch back to local)
+muho server use <id>
+muho server use local
+
+# Pair a remote Muho Server via SSH tunnel (recommended, zero exposed port)
+muho server add <id> --ssh-host <ssh_host> [--remote-port 3721] [--name "<label>"]
+
+# Pair via one-time muho-pair:// URI (for Tailscale / HTTPS direct access)
+# On remote Server: muho server pair --url https://<host>
+muho server add <id> --pair "muho-pair://..."
+
+# Start or install an always-on headless Muho Server on a remote host
+muho serve --headless --display-name "<name>"
+muho server install-service --headless --display-name "<name>"
+
+# Audit or immediately revoke a client device token (closes active WS with 4001)
+muho server token ls
+muho server token revoke <token_id>
+\`\`\`
+
+## Guardrails
+- Always ask/confirm which Server the user means when multiple remote Servers exist and the request is ambiguous.
+- Never copy or expose \`server-credentials.json\` or \`daemon.json\` tokens in messages or shared files.
 `;
 
 export const GLOBAL_MUHO_ADOPT_REFERENCE_MD = `# Adopting Existing Herdr / \`hc\` Tabs (Zero-Restart)
@@ -208,13 +253,19 @@ export class MissionStore {
     mkdirSync(join(this.muhoHome, 'skills', 'muho', 'references'), { recursive: true });
 
     const syncMetaPath = join(this.muhoHome, '.builtin-sync.json');
-    let prevSync: { agentsSha256?: string; skillSha256?: string; adoptRefSha256?: string } = {};
+    let prevSync: {
+      agentsSha256?: string;
+      skillSha256?: string;
+      adoptRefSha256?: string;
+      multiServerRefSha256?: string;
+    } = {};
     if (existsSync(syncMetaPath)) {
       try {
         prevSync = JSON.parse(readFileSync(syncMetaPath, 'utf8')) as {
           agentsSha256?: string;
           skillSha256?: string;
           adoptRefSha256?: string;
+          multiServerRefSha256?: string;
         };
       } catch {
         prevSync = {};
@@ -282,6 +333,34 @@ export class MissionStore {
         prevSync.adoptRefSha256 !== desiredAdoptRefHash
       ) {
         nextSync.adoptRefSha256 = desiredAdoptRefHash;
+        metaDirty = true;
+      }
+    }
+
+    const multiServerRefPath = join(
+      this.muhoHome,
+      'skills',
+      'muho',
+      'references',
+      'multi-server.md',
+    );
+    const desiredMultiServerRefHash = sha256Hex(GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD);
+    if (!existsSync(multiServerRefPath)) {
+      writeAtomicFile(multiServerRefPath, GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD);
+      nextSync.multiServerRefSha256 = desiredMultiServerRefHash;
+      metaDirty = true;
+    } else {
+      const currentHash = sha256Hex(readFileSync(multiServerRefPath, 'utf8'));
+      const isUnmodifiedBuiltin = currentHash === prevSync.multiServerRefSha256;
+      if (isUnmodifiedBuiltin && currentHash !== desiredMultiServerRefHash) {
+        writeAtomicFile(multiServerRefPath, GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD);
+        nextSync.multiServerRefSha256 = desiredMultiServerRefHash;
+        metaDirty = true;
+      } else if (
+        currentHash === desiredMultiServerRefHash &&
+        prevSync.multiServerRefSha256 !== desiredMultiServerRefHash
+      ) {
+        nextSync.multiServerRefSha256 = desiredMultiServerRefHash;
         metaDirty = true;
       }
     }

@@ -5,9 +5,11 @@ description: Muho 跨机多智能体控制面协作协议。当你在 Muho 管�
 
 # Muho 多智能体协作协议（v1.0+）
 
-## 1. 先对齐上下文
+## 1. 先对齐上下文与权限边界
 - 执行 `muho context` 获取当前 Mission 背景、`knowledge` 参考位置、全局模型能力目录（`models`）、完整节点树（含各节点 `effective_workspace_path`）与自身定位。
 - 业务规则与避坑经验见当前 Mission 的 `AGENTS.md`；远端节点统一通过 `muho shared ls / read / write / stage` 读写 `shared/`。
+- **受管节点权限边界**：当 `MUHO_NODE_TOKEN` 存在时，禁止调用 Operator 专属命令（`status` / `node ls` / `hc` / `inbox` / `machine` / `skill` / `daemon` / `server` / `update`），禁止读取 `$MUHO_HOME/daemon.json` 或 `$MUHO_HOME/servers.yaml`。
+- **Operator 多 Server 用法（非受管节点）**：使用 `muho server ls|add|use|rm|info|pair|token|install-service` 管理多台 Muho Server，使用 `muho --server <id> ...` 单次指定目标 Server。
 - 确认机器真实硬件、GPU 或 Conda 环境时直接探测，不猜测。
 
 ## 2. 通信与消息信封铁律

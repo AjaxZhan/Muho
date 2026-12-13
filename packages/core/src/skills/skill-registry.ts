@@ -28,6 +28,7 @@ import {
 import { parse, stringify } from 'yaml';
 import {
   GLOBAL_MUHO_ADOPT_REFERENCE_MD,
+  GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD,
   GLOBAL_MUHO_SKILL_MD,
   writeAtomicFile,
 } from '../storage/mission-store.ts';
@@ -403,6 +404,10 @@ export class SkillRegistry {
     const adoptRefPath = join(muhoDir, 'references', 'adopt-herdr-tabs.md');
     if (!existsSync(adoptRefPath)) {
       writeAtomicFile(adoptRefPath, GLOBAL_MUHO_ADOPT_REFERENCE_MD);
+    }
+    const multiServerRefPath = join(muhoDir, 'references', 'multi-server.md');
+    if (!existsSync(multiServerRefPath)) {
+      writeAtomicFile(multiServerRefPath, GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD);
     }
 
     const md = readFileSync(muhoMdPath, 'utf8');
