@@ -394,7 +394,10 @@ pub fn pair_via_ssh(
     let name_arg = posix_single_quote(client_name);
     let mid_arg = posix_single_quote(client_machine_id);
     let remote_cmd = format!(
-        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" muho server token create --server local --name {name_arg} --client-machine-id {mid_arg} --json"
+        "PATH=\"$HOME/.muho/bin:$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; \
+         MUHO_BIN=\"$(command -v muho || command -v muho-daemon || ([ -x /Applications/Muho.app/Contents/MacOS/muho-daemon ] && echo /Applications/Muho.app/Contents/MacOS/muho-daemon) || ([ -x \"$HOME/Applications/Muho.app/Contents/MacOS/muho-daemon\" ] && echo \"$HOME/Applications/Muho.app/Contents/MacOS/muho-daemon\") || true)\"; \
+         if [ -z \"$MUHO_BIN\" ]; then echo 'muho executable not found on remote host (install Muho Desktop or muho CLI)' >&2; exit 127; fi; \
+         \"$MUHO_BIN\" server token create --server local --name {name_arg} --client-machine-id {mid_arg} --json"
     );
     let out = Command::new("ssh")
         .args([
@@ -415,7 +418,7 @@ pub fn pair_via_ssh(
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!(
-            "远端 SSH 配对失败（{}）：{}。请确认远端已运行 `muho serve` 且 SSH 免密登录已就绪。",
+            "远端 SSH 配对失败（{}）：{}。请确认远端已打开 Muho Desktop 或运行 `muho serve`，且 SSH 免密登录已就绪。",
             out.status, stderr
         ));
     }

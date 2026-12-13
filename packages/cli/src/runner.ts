@@ -1505,10 +1505,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             emitError(io, 'invalid_args', err instanceof Error ? err.message : String(err));
             return CLI_EXIT_CODES.INVALID_ARGS;
           }
-          // SSH one-shot pairing: POSIX single-quote escaped, --server local forced, enriched PATH
+          // SSH one-shot pairing: POSIX single-quote escaped, --server local forced, auto-discovers Muho.app sidecar too
           const remoteCmd = [
-            'PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
-            'muho server token create --server local',
+            'PATH="$HOME/.muho/bin:$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";',
+            'MUHO_BIN="$(command -v muho || command -v muho-daemon || ([ -x /Applications/Muho.app/Contents/MacOS/muho-daemon ] && echo /Applications/Muho.app/Contents/MacOS/muho-daemon) || ([ -x "$HOME/Applications/Muho.app/Contents/MacOS/muho-daemon" ] && echo "$HOME/Applications/Muho.app/Contents/MacOS/muho-daemon") || true)";',
+            'if [ -z "$MUHO_BIN" ]; then echo "muho executable not found on remote host (install Muho Desktop or muho CLI)" >&2; exit 127; fi;',
+            '"$MUHO_BIN" server token create --server local',
             `--name ${posixSingleQuote(clientLabel)}`,
             `--client-machine-id ${posixSingleQuote(localIdentity.machine_id)}`,
             '--json',

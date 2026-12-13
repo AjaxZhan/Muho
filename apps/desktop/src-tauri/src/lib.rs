@@ -532,6 +532,37 @@ fn find_sidecar_binary() -> Option<PathBuf> {
     None
 }
 
+/// Best-effort symlink `$MUHO_HOME/bin/muho -> muho-daemon` for packaged Desktop installs
+/// so remote SSH pairing works even when the user only installed `Muho.app` without standalone CLI.
+fn ensure_muho_bin_symlink() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let Some(sidecar) = find_sidecar_binary() else {
+            return;
+        };
+        let bin_dir = muho_home_dir().join("bin");
+        if fs::create_dir_all(&bin_dir).is_err() {
+            return;
+        }
+        let link_path = bin_dir.join("muho");
+        match fs::symlink_metadata(&link_path) {
+            Ok(meta) => {
+                if !meta.file_type().is_symlink() {
+                    // Preserve any real user-installed binary at ~/.muho/bin/muho
+                    return;
+                }
+                if fs::read_link(&link_path).ok().as_deref() == Some(sidecar.as_path()) {
+                    return;
+                }
+                let _ = fs::remove_file(&link_path);
+            }
+            Err(_) => {}
+        }
+        let _ = symlink(&sidecar, &link_path);
+    }
+}
+
 #[cfg(debug_assertions)]
 fn find_dev_repo_root() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -2007,6 +2038,7 @@ pub fn run() {
                     );
                 }
             });
+            ensure_muho_bin_symlink();
             notifications::setup_notifications(&handle);
             launch_bootstrap_task(handle, false, None);
             Ok(())
