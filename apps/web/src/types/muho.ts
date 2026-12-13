@@ -294,6 +294,7 @@ export interface InboxItem {
   severity: 'urgent' | 'confirm';
   timestamp: string;
   resolved: boolean;
+  autoResolved?: boolean;
   resolvedNote?: string;
   quickActions: InboxQuickAction[];
 }
@@ -652,4 +653,85 @@ export interface MissionGitSyncStatus {
 export interface GitSyncStatusMap {
   byNode: Record<string, NodeGitSyncStatus>;
   byMission: Record<string, MissionGitSyncStatus>;
+}
+
+// ============================================================================
+// ADR-0011: Global SuperAgent Console & Cross-Mission Live Attention Types
+// ============================================================================
+
+export interface SuperAgentConfig {
+  client: HarnessClient;
+  model?: string;
+  effort?: string;
+  auto_rotate_turns: number;
+  proactive_callbacks: boolean;
+}
+
+export type SuperAgentHcStatus = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'stopped';
+
+export interface SuperAgentRuntimeState {
+  client: HarnessClient;
+  model: string | null;
+  effort: string | null;
+  cwd: string;
+  hc_space: string;
+  hc_tag: string;
+  hc_address: string | null;
+  hc_status: SuperAgentHcStatus;
+  session_id: string | null;
+  epoch_turns: number;
+  auto_rotate_turns: number;
+  proactive_callbacks: boolean;
+  active_tracks: number;
+  agent_lost: boolean;
+  agent_lost_reason: string | null;
+}
+
+export interface SuperAgentMention {
+  raw: string;
+  mission_id: string;
+  node_id: string;
+}
+
+export type SuperAgentEntryRole = 'user' | 'assistant' | 'action' | 'event';
+export type SuperAgentEntryKind =
+  | 'chat'
+  | 'tool_loop'
+  | 'delivery_track'
+  | 'delegation_event'
+  | 'silent_ack'
+  | 'system';
+export type SuperAgentEntryVisibility = 'visible' | 'folded';
+
+export interface SuperAgentEntry {
+  id: string;
+  reply_to_id: string | null;
+  epoch_session_id: string | null;
+  role: SuperAgentEntryRole;
+  kind: SuperAgentEntryKind;
+  visibility: SuperAgentEntryVisibility;
+  content: string;
+  focus_mission_id: string | null;
+  focus_node_id: string | null;
+  linked_message_id: string | null;
+  meta: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface GlobalLiveAttentionItem {
+  id: string;
+  missionId: string;
+  missionName: string;
+  nodeId: string | null;
+  nodeName: string | null;
+  kind: 'need_human' | 'blocked_dialog' | 'error' | 'machine_offline' | 'drift';
+  title: string;
+  summary: string;
+  question: string;
+  options: string[];
+  status: 'open' | 'resolved';
+  autoResolved: boolean;
+  resolutionText: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
 }

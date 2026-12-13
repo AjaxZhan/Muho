@@ -11,6 +11,7 @@ import {
   GitSyncStatusMap,
   GlossaryDefaults,
   GlossaryItem,
+  GlobalLiveAttentionItem,
   GlobalModelProfile,
   HarnessClient,
   HarnessModelDiscoveryResult,
@@ -35,6 +36,14 @@ import {
   SessionMirrorEvent,
   SkillDetailResponse,
   SshHostSuggestion,
+  SuperAgentConfig,
+  SuperAgentEntry,
+  SuperAgentEntryKind,
+  SuperAgentEntryRole,
+  SuperAgentEntryVisibility,
+  SuperAgentHcStatus,
+  SuperAgentMention,
+  SuperAgentRuntimeState,
 } from '../types/muho';
 
 export interface DaemonMachineInfo {
@@ -397,6 +406,7 @@ export interface RawDaemonSnapshot {
     question: string;
     options: string[];
     status: 'open' | 'resolved';
+    autoResolved?: boolean;
     resolutionText: string | null;
     createdAt: number;
   }>;
@@ -869,6 +879,7 @@ export function mapDaemonSnapshotToMission(
       severity: it.kind === 'blocked_dialog' || it.kind === 'machine_offline' ? 'urgent' : 'confirm',
       timestamp: fmtClock(it.createdAt),
       resolved: it.status === 'resolved',
+      autoResolved: Boolean(it.autoResolved),
       resolvedNote: it.resolutionText ?? undefined,
       quickActions:
         it.kind === 'machine_offline'
@@ -2273,4 +2284,353 @@ export const daemonApi = {
     const qs = params.toString();
     return daemonFetch(`/api/ui/git/sync-status${qs ? `?${qs}` : ''}`);
   },
+
+  // ============================================================================
+  // ADR-0011: Global SuperAgent Console, Message Cancel & Live Attention APIs
+  // ============================================================================
+
+  async getSuperAgentState(): Promise<{
+    state: SuperAgentRuntimeState;
+    config: SuperAgentConfig;
+    attentionCount: number;
+    muhoHome: string;
+  }> {
+    const raw = await daemonFetch<{
+      state?: unknown;
+      config?: unknown;
+      attentionCount?: unknown;
+      muhoHome?: unknown;
+    }>('/api/ui/superagent/state');
+    return {
+      state: normalizeSuperAgentState(raw?.state),
+      config: normalizeSuperAgentConfig(raw?.config),
+      attentionCount: typeof raw?.attentionCount === 'number' ? raw.attentionCount : 0,
+      muhoHome: typeof raw?.muhoHome === 'string' ? raw.muhoHome : '~/.muho',
+    };
+  },
+
+  async updateSuperAgentConfig(patch: {
+    client?: HarnessClient;
+    model?: string | null;
+    effort?: string | null;
+    auto_rotate_turns?: number;
+    proactive_callbacks?: boolean;
+    restart?: boolean;
+  }): Promise<{
+    config: SuperAgentConfig;
+    state: SuperAgentRuntimeState;
+    restarted: boolean;
+  }> {
+    const raw = await daemonFetch<{
+      config?: unknown;
+      state?: unknown;
+      restarted?: unknown;
+    }>('/api/ui/superagent/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+    return {
+      config: normalizeSuperAgentConfig(raw?.config),
+      state: normalizeSuperAgentState(raw?.state),
+      restarted: Boolean(raw?.restarted),
+    };
+  },
+
+  async listSuperAgentEntries(options?: {
+    includeFolded?: boolean;
+    limit?: number;
+  }): Promise<SuperAgentEntry[]> {
+    const params = new URLSearchParams();
+    if (options?.includeFolded === false) params.set('include_folded', 'false');
+    if (typeof options?.limit === 'number') params.set('limit', String(options.limit));
+    const qs = params.toString();
+    const raw = await daemonFetch<{ entries?: unknown }>(
+      `/api/ui/superagent/entries${qs ? `?${qs}` : ''}`,
+    );
+    if (!Array.isArray(raw?.entries)) return [];
+    return raw.entries
+      .map((item) => normalizeSuperAgentEntry(item))
+      .filter((item): item is SuperAgentEntry => item !== null);
+  },
+
+  async sendSuperAgentMessage(payload: {
+    text: string;
+    focusMissionId?: string | null;
+    focusNodeId?: string | null;
+    mentions?: SuperAgentMention[];
+    replyToId?: string | null;
+  }): Promise<{ ok: boolean; entry: SuperAgentEntry | null; delivery: 'sent' | 'queued' }> {
+    const raw = await daemonFetch<{
+      ok?: unknown;
+      entry?: unknown;
+      delivery?: unknown;
+    }>('/api/ui/superagent/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: payload.text,
+        focus_mission_id: payload.focusMissionId ?? null,
+        focus_node_id: payload.focusNodeId ?? null,
+        mentions: payload.mentions ?? [],
+        reply_to_id: payload.replyToId ?? null,
+      }),
+    });
+    return {
+      ok: Boolean(raw?.ok),
+      entry: normalizeSuperAgentEntry(raw?.entry),
+      delivery: raw?.delivery === 'sent' ? 'sent' : 'queued',
+    };
+  },
+
+  async rotateSuperAgent(summary?: string): Promise<{
+    ok: boolean;
+    rotated: boolean;
+    memoryPath: string;
+    state: SuperAgentRuntimeState;
+  }> {
+    const raw = await daemonFetch<{
+      ok?: unknown;
+      rotated?: unknown;
+      memoryPath?: unknown;
+      state?: unknown;
+    }>('/api/ui/superagent/rotate', {
+      method: 'POST',
+      body: JSON.stringify(summary ? { summary } : {}),
+    });
+    return {
+      ok: Boolean(raw?.ok),
+      rotated: Boolean(raw?.rotated),
+      memoryPath: typeof raw?.memoryPath === 'string' ? raw.memoryPath : 'MEMORY.md',
+      state: normalizeSuperAgentState(raw?.state),
+    };
+  },
+
+  async restartSuperAgent(options?: {
+    fresh?: boolean;
+    missionId?: string;
+  }): Promise<{ ok: boolean; state: SuperAgentRuntimeState }> {
+    const raw = await daemonFetch<{ ok?: unknown; state?: unknown }>(
+      '/api/ui/superagent/restart',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fresh: Boolean(options?.fresh),
+          ...(options?.missionId ? { mission_id: options.missionId } : {}),
+        }),
+      },
+    );
+    return {
+      ok: Boolean(raw?.ok),
+      state: normalizeSuperAgentState(raw?.state),
+    };
+  },
+
+  async ensureSuperAgentAlive(missionId?: string): Promise<{
+    ok: boolean;
+    status: string;
+    error?: string;
+    state: SuperAgentRuntimeState;
+  }> {
+    const raw = await daemonFetch<{
+      ok?: unknown;
+      status?: unknown;
+      error?: unknown;
+      state?: unknown;
+    }>('/api/ui/superagent/ensure-alive', {
+      method: 'POST',
+      body: JSON.stringify(missionId ? { mission_id: missionId } : {}),
+    });
+    return {
+      ok: Boolean(raw?.ok),
+      status: typeof raw?.status === 'string' ? raw.status : 'unknown',
+      ...(typeof raw?.error === 'string' ? { error: raw.error } : {}),
+      state: normalizeSuperAgentState(raw?.state),
+    };
+  },
+
+  async listGlobalAttention(options?: {
+    missionId?: string;
+    all?: boolean;
+    limit?: number;
+  }): Promise<GlobalLiveAttentionItem[]> {
+    const params = new URLSearchParams();
+    if (options?.missionId) params.set('mission', options.missionId);
+    if (options?.all) params.set('all', 'true');
+    if (typeof options?.limit === 'number') params.set('limit', String(options.limit));
+    const qs = params.toString();
+    const raw = await daemonFetch<{ items?: unknown }>(
+      `/api/ui/attention${qs ? `?${qs}` : ''}`,
+    );
+    if (!Array.isArray(raw?.items)) return [];
+    return raw.items
+      .map((it) => normalizeGlobalAttentionItem(it))
+      .filter((it): it is GlobalLiveAttentionItem => it !== null);
+  },
+
+  cancelMessage(
+    messageId: string,
+    missionId?: string,
+  ): Promise<{
+    ok: boolean;
+    cancelled: boolean;
+    messageId: string;
+    missionId?: string;
+    toNode?: string;
+    currentStatus?: string;
+  }> {
+    return daemonFetch(`/api/ui/messages/${encodeURIComponent(messageId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(missionId ? { mission_id: missionId } : {}),
+    });
+  },
 };
+
+const VALID_HARNESS_CLIENTS: ReadonlySet<HarnessClient> = new Set([
+  'codex',
+  'claude',
+  'agy',
+  'pi',
+  'opencode',
+  'kimi',
+]);
+
+const VALID_SA_STATUSES: ReadonlySet<SuperAgentHcStatus> = new Set([
+  'idle',
+  'working',
+  'done',
+  'blocked',
+  'error',
+  'stopped',
+]);
+
+const VALID_SA_ROLES: ReadonlySet<SuperAgentEntryRole> = new Set([
+  'user',
+  'assistant',
+  'action',
+  'event',
+]);
+
+const VALID_SA_KINDS: ReadonlySet<SuperAgentEntryKind> = new Set([
+  'chat',
+  'tool_loop',
+  'delivery_track',
+  'delegation_event',
+  'silent_ack',
+  'system',
+]);
+
+export function normalizeSuperAgentConfig(raw: unknown): SuperAgentConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const client =
+    typeof obj.client === 'string' && VALID_HARNESS_CLIENTS.has(obj.client as HarnessClient)
+      ? (obj.client as HarnessClient)
+      : 'codex';
+  return {
+    client,
+    ...(typeof obj.model === 'string' && obj.model.trim() ? { model: obj.model.trim() } : {}),
+    ...(typeof obj.effort === 'string' && obj.effort.trim() ? { effort: obj.effort.trim() } : {}),
+    auto_rotate_turns:
+      typeof obj.auto_rotate_turns === 'number' && obj.auto_rotate_turns >= 10
+        ? obj.auto_rotate_turns
+        : 40,
+    proactive_callbacks:
+      typeof obj.proactive_callbacks === 'boolean' ? obj.proactive_callbacks : true,
+  };
+}
+
+export function normalizeSuperAgentState(raw: unknown): SuperAgentRuntimeState {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const client =
+    typeof obj.client === 'string' && VALID_HARNESS_CLIENTS.has(obj.client as HarnessClient)
+      ? (obj.client as HarnessClient)
+      : 'codex';
+  const hcStatus =
+    typeof obj.hc_status === 'string' && VALID_SA_STATUSES.has(obj.hc_status as SuperAgentHcStatus)
+      ? (obj.hc_status as SuperAgentHcStatus)
+      : 'stopped';
+  return {
+    client,
+    model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : null,
+    effort: typeof obj.effort === 'string' && obj.effort.trim() ? obj.effort.trim() : null,
+    cwd: typeof obj.cwd === 'string' && obj.cwd ? obj.cwd : '~/.muho/superagent',
+    hc_space: typeof obj.hc_space === 'string' ? obj.hc_space : '_muho-superagent',
+    hc_tag: typeof obj.hc_tag === 'string' ? obj.hc_tag : 'superagent',
+    hc_address: typeof obj.hc_address === 'string' ? obj.hc_address : null,
+    hc_status: hcStatus,
+    session_id: typeof obj.session_id === 'string' ? obj.session_id : null,
+    epoch_turns: typeof obj.epoch_turns === 'number' ? obj.epoch_turns : 0,
+    auto_rotate_turns: typeof obj.auto_rotate_turns === 'number' ? obj.auto_rotate_turns : 40,
+    proactive_callbacks:
+      typeof obj.proactive_callbacks === 'boolean' ? obj.proactive_callbacks : true,
+    active_tracks: typeof obj.active_tracks === 'number' ? obj.active_tracks : 0,
+    agent_lost: Boolean(obj.agent_lost),
+    agent_lost_reason: typeof obj.agent_lost_reason === 'string' ? obj.agent_lost_reason : null,
+  };
+}
+
+export function normalizeSuperAgentEntry(raw: unknown): SuperAgentEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id) return null;
+  const role: SuperAgentEntryRole =
+    typeof obj.role === 'string' && VALID_SA_ROLES.has(obj.role as SuperAgentEntryRole)
+      ? (obj.role as SuperAgentEntryRole)
+      : 'assistant';
+  const kind: SuperAgentEntryKind =
+    typeof obj.kind === 'string' && VALID_SA_KINDS.has(obj.kind as SuperAgentEntryKind)
+      ? (obj.kind as SuperAgentEntryKind)
+      : 'chat';
+  const visibility: SuperAgentEntryVisibility =
+    obj.visibility === 'folded' ? 'folded' : 'visible';
+  const meta =
+    obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta)
+      ? (obj.meta as Record<string, unknown>)
+      : {};
+  return {
+    id: obj.id,
+    reply_to_id: typeof obj.reply_to_id === 'string' ? obj.reply_to_id : null,
+    epoch_session_id: typeof obj.epoch_session_id === 'string' ? obj.epoch_session_id : null,
+    role,
+    kind,
+    visibility,
+    content: typeof obj.content === 'string' ? obj.content : '',
+    focus_mission_id: typeof obj.focus_mission_id === 'string' ? obj.focus_mission_id : null,
+    focus_node_id: typeof obj.focus_node_id === 'string' ? obj.focus_node_id : null,
+    linked_message_id: typeof obj.linked_message_id === 'string' ? obj.linked_message_id : null,
+    meta,
+    created_at: typeof obj.created_at === 'number' ? obj.created_at : Date.now(),
+  };
+}
+
+export function normalizeGlobalAttentionItem(raw: unknown): GlobalLiveAttentionItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id || typeof obj.missionId !== 'string') return null;
+  const rawKind = typeof obj.kind === 'string' ? obj.kind : 'need_human';
+  const kind: GlobalLiveAttentionItem['kind'] =
+    rawKind === 'blocked_dialog' ||
+    rawKind === 'error' ||
+    rawKind === 'machine_offline' ||
+    rawKind === 'drift'
+      ? rawKind
+      : 'need_human';
+  const options = Array.isArray(obj.options)
+    ? obj.options.filter((x): x is string => typeof x === 'string')
+    : [];
+  return {
+    id: obj.id,
+    missionId: obj.missionId,
+    missionName: typeof obj.missionName === 'string' && obj.missionName ? obj.missionName : obj.missionId,
+    nodeId: typeof obj.nodeId === 'string' ? obj.nodeId : null,
+    nodeName: typeof obj.nodeName === 'string' ? obj.nodeName : null,
+    kind,
+    title: typeof obj.title === 'string' ? obj.title : '',
+    summary: typeof obj.summary === 'string' ? obj.summary : '',
+    question: typeof obj.question === 'string' ? obj.question : '',
+    options,
+    status: obj.status === 'resolved' ? 'resolved' : 'open',
+    autoResolved: Boolean(obj.autoResolved),
+    resolutionText: typeof obj.resolutionText === 'string' ? obj.resolutionText : null,
+    createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+    resolvedAt: typeof obj.resolvedAt === 'number' ? obj.resolvedAt : null,
+  };
+}

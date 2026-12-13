@@ -1,0 +1,687 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BookMarked,
+  Bot,
+  Cpu,
+  Loader2,
+  Maximize2,
+  MessageSquareText,
+  PanelRight,
+  RotateCcw,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
+  Terminal as TerminalIcon,
+  X,
+} from 'lucide-react';
+import {
+  GlobalLiveAttentionItem,
+  GlossaryTriggerModifier,
+  HarnessClient,
+  Mission,
+  MuhoNode,
+  NodeStatus,
+  SuperAgentConfig,
+  SuperAgentEntry,
+  SuperAgentHcStatus,
+  SuperAgentMention,
+  SuperAgentRuntimeState,
+  TerminalTermCapture,
+  ThemeId,
+} from '../../types/muho';
+import { ModelEffortFields } from '../ModelEffortPicker';
+import { Select } from '../Select';
+import { StatusDot } from '../StatusBadge';
+import { XtermCanvas } from '../XtermCanvas';
+import { LiveAttentionBar } from './LiveAttentionBar';
+import { MentionComposer } from './MentionComposer';
+import { SuperAgentStream } from './SuperAgentStream';
+
+export interface SuperAgentPanelProps {
+  mode: 'full' | 'sidebar';
+  visible: boolean;
+  liveMode: boolean;
+  theme: ThemeId;
+  state: SuperAgentRuntimeState;
+  entries: SuperAgentEntry[];
+  attentionItems: GlobalLiveAttentionItem[];
+  missions: Mission[];
+  focusMission: Mission | null;
+  focusNode: MuhoNode | null;
+  sending?: boolean;
+  cancellingMessageId?: string | null;
+  onSendMessage: (params: {
+    text: string;
+    mentions: SuperAgentMention[];
+    focusMissionId: string | null;
+    focusNodeId: string | null;
+  }) => Promise<void> | void;
+  onCancelMessage?: (messageId: string, missionId?: string) => Promise<void> | void;
+  onUpdateConfig: (
+    patch: Partial<SuperAgentConfig> & { restart?: boolean },
+  ) => Promise<void> | void;
+  onRotateMemory: () => Promise<void> | void;
+  onRestart: (options?: { fresh?: boolean }) => Promise<void> | void;
+  onEnsureAlive?: () => Promise<{ ok: boolean; status: string; error?: string }>;
+  onResolveAttentionItem: (
+    item: GlobalLiveAttentionItem,
+    replyText: string,
+    deliver: boolean,
+  ) => Promise<void> | void;
+  onMarkAllAttentionRead?: (items: GlobalLiveAttentionItem[]) => Promise<void> | void;
+  onJumpToNode?: (missionId: string, nodeId: string | null) => void;
+  onOpenSettings?: () => void;
+  onExpandToFull?: () => void;
+  onSwitchToSidebar?: () => void;
+  onCloseSidebar?: () => void;
+  glossaryEnabled?: boolean;
+  glossaryTrigger?: GlossaryTriggerModifier;
+  glossaryContextLines?: number;
+  onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+}
+
+const SUPERAGENT_HARNESS_OPTIONS: Array<{
+  value: HarnessClient;
+  label: string;
+  meta: string;
+}> = [
+  { value: 'codex', label: 'Codex CLI', meta: '--yolo' },
+  { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
+  { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
+  { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
+  { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
+  { value: 'opencode', label: 'OpenCode', meta: 'allow' },
+];
+
+const HARNESS_META: Record<
+  HarnessClient,
+  { label: string; color: string; icon: React.ReactNode }
+> = {
+  codex: {
+    label: 'Codex',
+    color: 'text-blue-600 dark:text-blue-400',
+    icon: <Cpu className="h-3.5 w-3.5 shrink-0" />,
+  },
+  claude: {
+    label: 'Claude',
+    color: 'text-amber-600 dark:text-amber-400',
+    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+  },
+  agy: {
+    label: 'AGY',
+    color: 'text-violet-600 dark:text-violet-400',
+    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+  },
+  pi: {
+    label: 'Pi',
+    color: 'text-cyan-600 dark:text-cyan-400',
+    icon: <Bot className="h-3.5 w-3.5 shrink-0" />,
+  },
+  opencode: {
+    label: 'OpenCode',
+    color: 'text-emerald-600 dark:text-emerald-400',
+    icon: <TerminalIcon className="h-3.5 w-3.5 shrink-0" />,
+  },
+  kimi: {
+    label: 'Kimi',
+    color: 'text-rose-600 dark:text-rose-400',
+    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+  },
+};
+
+function mapSuperAgentStatusToDot(status: SuperAgentHcStatus): NodeStatus {
+  if (status === 'stopped') return 'disconnected';
+  if (status === 'error') return 'blocked';
+  return status;
+}
+
+function buildSyntheticSuperAgentNode(state: SuperAgentRuntimeState): MuhoNode {
+  return {
+    id: '_superagent',
+    name: 'SuperAgent',
+    description: 'Muho Global SuperAgent Router',
+    parent: null,
+    hc: {
+      machine: 'local',
+      space: state.hc_space,
+      tag: state.hc_tag,
+      paneId: state.hc_address,
+    },
+    workspace: {
+      path: state.cwd,
+      effectivePath: state.cwd,
+      isolation: 'none',
+      description: 'SuperAgent Router workspace',
+    },
+    agent: {
+      client: state.client,
+      sessionId: state.session_id ?? 'pending',
+      role: 'Muho Global SuperAgent Router',
+      config: {
+        ...(state.model ? { model: state.model } : {}),
+        ...(state.effort ? { effort: state.effort } : {}),
+      },
+    },
+    status: mapSuperAgentStatusToDot(state.hc_status),
+    reconcileState: state.hc_status === 'stopped' ? 'stopped' : 'synced',
+    queuedMessages: [],
+    terminalLines: [
+      {
+        id: 'sa-init',
+        time: '00:00:00',
+        kind: 'muho',
+        text: `[muho-superagent] 全局总控路由终端 (${state.cwd})`,
+      },
+    ],
+    sessionMirror: [],
+  };
+}
+
+export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
+  mode,
+  visible,
+  liveMode,
+  theme,
+  state,
+  entries,
+  attentionItems,
+  missions,
+  focusMission,
+  focusNode,
+  sending = false,
+  cancellingMessageId = null,
+  onSendMessage,
+  onCancelMessage,
+  onUpdateConfig,
+  onRotateMemory,
+  onRestart,
+  onEnsureAlive,
+  onResolveAttentionItem,
+  onMarkAllAttentionRead,
+  onJumpToNode,
+  onOpenSettings,
+  onExpandToFull,
+  onSwitchToSidebar,
+  onCloseSidebar,
+  glossaryEnabled = true,
+  glossaryTrigger = 'meta',
+  glossaryContextLines = 8,
+  onCaptureGlossaryTerm,
+}) => {
+  const isCompact = mode === 'sidebar';
+  const [showRawTerminal, setShowRawTerminal] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [prefillRequest, setPrefillRequest] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
+
+  // Config modal drafts
+  const [draftClient, setDraftClient] = useState<HarnessClient>(state.client);
+  const [draftModel, setDraftModel] = useState<string>(state.model ?? '');
+  const [draftEffort, setDraftEffort] = useState<string>(state.effort ?? '');
+  const [draftAutoRotate, setDraftAutoRotate] = useState<number>(state.auto_rotate_turns);
+  const [draftCallbacks, setDraftCallbacks] = useState<boolean>(state.proactive_callbacks);
+
+  // When switching into raw terminal mode while stopped in liveMode, ensure process is alive
+  useEffect(() => {
+    if (!visible || !liveMode || !showRawTerminal || !onEnsureAlive) return;
+    if (state.hc_status === 'stopped' || state.agent_lost || !state.hc_address) {
+      void onEnsureAlive();
+    }
+  }, [
+    visible,
+    liveMode,
+    showRawTerminal,
+    state.hc_status,
+    state.agent_lost,
+    state.hc_address,
+    onEnsureAlive,
+  ]);
+
+  useEffect(() => {
+    if (!configOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfigOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [configOpen]);
+
+  const openConfigModal = () => {
+    setDraftClient(state.client);
+    setDraftModel(state.model ?? '');
+    setDraftEffort(state.effort ?? '');
+    setDraftAutoRotate(state.auto_rotate_turns);
+    setDraftCallbacks(state.proactive_callbacks);
+    setConfigOpen(true);
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      const clientOrModelChanged =
+        draftClient !== state.client ||
+        (draftModel.trim() || null) !== state.model ||
+        (draftEffort.trim() || null) !== state.effort;
+      await onUpdateConfig({
+        client: draftClient,
+        model: draftModel.trim() || undefined,
+        effort: draftEffort.trim() || undefined,
+        auto_rotate_turns: Math.min(200, Math.max(10, Number(draftAutoRotate) || 40)),
+        proactive_callbacks: draftCallbacks,
+        restart: clientOrModelChanged && state.hc_status !== 'stopped',
+      });
+      setConfigOpen(false);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRotate = async () => {
+    if (rotating) return;
+    setRotating(true);
+    try {
+      await onRotateMemory();
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const handleRestart = async (fresh = false) => {
+    if (restarting) return;
+    setRestarting(true);
+    try {
+      await onRestart({ fresh });
+    } finally {
+      setRestarting(false);
+    }
+  };
+
+  const triggerPrefill = (text: string) => {
+    if (showRawTerminal) {
+      setShowRawTerminal(false);
+    }
+    setPrefillRequest({ text, nonce: Date.now() + Math.random() });
+  };
+
+  const handleDelegateAttention = (item: GlobalLiveAttentionItem) => {
+    const targetRef = item.nodeId
+      ? focusMission?.id === item.missionId
+        ? `@${item.nodeId}`
+        : `@${item.missionId}/${item.nodeId}`
+      : `Mission ${item.missionId}`;
+    const summary = item.summary || item.question || item.title;
+    triggerPrefill(
+      `请先静默查看 ${targetRef} 的最新会话与状态（${summary}），帮我判断原因并给出处理建议。`,
+    );
+  };
+
+  const harnessMeta = HARNESS_META[state.client] ?? HARNESS_META.codex;
+  const syntheticNode = useMemo(() => buildSyntheticSuperAgentNode(state), [state]);
+  const isProcessReady =
+    state.hc_status !== 'stopped' && !state.agent_lost && Boolean(state.hc_address);
+  const rawWsUrl =
+    liveMode && visible && showRawTerminal && isProcessReady && typeof window !== 'undefined'
+      ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/superagent/terminal`
+      : undefined;
+
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+      {/* Top Bar (40px, aligned with Muho ConsoleHeader / LeftRail) */}
+      <div
+        data-tauri-drag-region={mode === 'full' ? true : undefined}
+        className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-hairline bg-rail/60 px-2.5 select-none"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-[12.5px] font-semibold text-primary">
+            <Sparkles className="h-3.5 w-3.5 text-accent" />
+            <span>SuperAgent</span>
+            <StatusDot
+              status={mapSuperAgentStatusToDot(state.hc_status)}
+              size="sm"
+              title={`运行状态: ${state.hc_status}`}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={openConfigModal}
+            title="点击切换 SuperAgent 底层 Harness / 模型 / 记忆轮转阈值"
+            className="inline-flex h-6 min-w-0 items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <span className={harnessMeta.color}>{harnessMeta.icon}</span>
+            <span className="font-medium text-primary">{harnessMeta.label}</span>
+            {state.model && !isCompact && (
+              <span className="max-w-[120px] truncate font-mono-code text-[10.5px] text-muted">
+                · {state.model}
+              </span>
+            )}
+          </button>
+
+          {state.active_tracks > 0 && (
+            <span
+              title={`当前正在静默追踪 ${state.active_tracks} 个委派节点的收敛回调`}
+              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 font-mono-code text-[10px] font-medium text-sky-700 dark:text-sky-300"
+            >
+              追踪 {state.active_tracks}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            disabled={rotating}
+            onClick={() => void handleRotate()}
+            title={`提炼当前上下文归档至 MEMORY.md 并开启新 Epoch（当前轮次 ${state.epoch_turns}/${state.auto_rotate_turns}，对话历史完整保留）`}
+            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 transition-colors cursor-pointer"
+          >
+            {rotating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <BookMarked className="h-3.5 w-3.5" />
+            )}
+            {!isCompact && <span>整理记忆</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRawTerminal((v) => !v)}
+            title={
+              showRawTerminal
+                ? '切回 SuperAgent 纯净对话流'
+                : '查看底层 Harness 原始终端 (Escape Hatch)'
+            }
+            className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+              showRawTerminal
+                ? 'border border-strong bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            {showRawTerminal ? (
+              <>
+                <MessageSquareText className="h-3.5 w-3.5" />
+                {!isCompact && <span>对话流</span>}
+              </>
+            ) : (
+              <>
+                <TerminalIcon className="h-3.5 w-3.5" />
+                {!isCompact && <span className="font-mono-code">&gt;_</span>}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={openConfigModal}
+            title="SuperAgent 路由配置"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+
+          {mode === 'full' && onSwitchToSidebar && (
+            <button
+              type="button"
+              onClick={onSwitchToSidebar}
+              title="停靠为右侧常驻栏 (⌘J)，边操作节点边协同"
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">右侧常驻</span>
+            </button>
+          )}
+
+          {mode === 'sidebar' && (
+            <>
+              {onExpandToFull && (
+                <button
+                  type="button"
+                  onClick={onExpandToFull}
+                  title="展开到主视图总控台"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {onCloseSidebar && (
+                <button
+                  type="button"
+                  onClick={onCloseSidebar}
+                  title="收起右侧栏 (⌘J)"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Cross-Mission Live Attention Stack (auto-resolves transient blocked items) */}
+      <LiveAttentionBar
+        items={attentionItems}
+        compact={isCompact}
+        onResolveItem={onResolveAttentionItem}
+        onMarkAllRead={onMarkAllAttentionRead}
+        onJumpToNode={onJumpToNode}
+        onDelegateToSuperAgent={handleDelegateAttention}
+      />
+
+      {/* Main Content: Either Bot Chat Thread OR Raw PTY Escape Hatch */}
+      {showRawTerminal ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-terminal">
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-black/30 px-3 py-1.5 text-[11px] text-zinc-300">
+            <span className="truncate font-mono-code">
+              底层路由终端 · {state.hc_space}/{state.hc_tag} ({state.hc_status})
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={restarting}
+                onClick={() => void handleRestart(false)}
+                className="inline-flex h-6 items-center gap-1 rounded border border-white/15 bg-white/5 px-2 text-[10.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
+                <span>重启进程</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRawTerminal(false)}
+                className="inline-flex h-6 items-center gap-1 rounded bg-white/15 px-2 text-[10.5px] font-medium text-white hover:bg-white/25 transition-colors cursor-pointer"
+              >
+                <span>返回对话流</span>
+              </button>
+            </div>
+          </div>
+
+          {/* CRITICAL: Mount XtermCanvas ONLY when visible && showRawTerminal */}
+          {visible ? (
+            liveMode && !isProcessReady ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-zinc-300">
+                <p className="text-[12.5px]">
+                  SuperAgent 底层进程当前处于休眠态（发送首条消息或点击下方按钮即刻唤醒）。
+                </p>
+                <button
+                  type="button"
+                  disabled={restarting}
+                  onClick={() => void handleRestart(false)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3.5 text-[12px] font-medium text-zinc-900 hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                >
+                  <RotateCcw className={`h-3.5 w-3.5 ${restarting ? 'animate-spin' : ''}`} />
+                  <span>{restarting ? '唤醒中…' : '立即唤醒终端'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <XtermCanvas
+                  node={syntheticNode}
+                  theme={theme}
+                  visible={visible && showRawTerminal}
+                  liveWsUrl={rawWsUrl}
+                  bannerSubtitle={`Muho SuperAgent Router (${state.hc_space}/${state.hc_tag})`}
+                  onSubmitInput={() => {}}
+                  glossaryEnabled={glossaryEnabled}
+                  glossaryTrigger={glossaryTrigger}
+                  glossaryContextLines={glossaryContextLines}
+                  onCaptureGlossaryTerm={onCaptureGlossaryTerm}
+                />
+              </div>
+            )
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <SuperAgentStream
+            entries={entries}
+            hcStatus={state.hc_status}
+            compact={isCompact}
+            missions={missions}
+            focusMission={focusMission}
+            focusNode={focusNode}
+            cancellingMessageId={cancellingMessageId}
+            onCancelMessage={onCancelMessage}
+            onJumpToNode={onJumpToNode}
+            onSelectStarterPrompt={triggerPrefill}
+          />
+          <MentionComposer
+            missions={missions}
+            focusMission={focusMission}
+            focusNode={focusNode}
+            sending={sending}
+            compact={isCompact}
+            prefillRequest={prefillRequest}
+            onSend={onSendMessage}
+          />
+        </>
+      )}
+
+      {/* SuperAgent Config Modal */}
+      {configOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+          <form
+            onSubmit={(e) => void handleSaveConfig(e)}
+            className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 className="truncate text-[14.5px] font-semibold text-primary">
+                  SuperAgent 全局路由配置
+                </h3>
+                <p className="mt-0.5 text-[11.5px] text-muted">
+                  复用本地 CLI Harness 驱动，变更模型将平滑重启底层进程
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfigOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 px-5 py-4">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-secondary">
+                  底层 Harness
+                </label>
+                <Select
+                  size="sm"
+                  value={draftClient}
+                  onChange={(val) => {
+                    const next = val as HarnessClient;
+                    setDraftClient(next);
+                    if (next !== state.client) {
+                      setDraftModel('');
+                      setDraftEffort('');
+                    }
+                  }}
+                  options={SUPERAGENT_HARNESS_OPTIONS}
+                />
+              </div>
+
+              <ModelEffortFields
+                client={draftClient}
+                model={draftModel}
+                effort={draftEffort}
+                liveMode={liveMode}
+                size="sm"
+                onChangeModel={setDraftModel}
+                onChangeEffort={setDraftEffort}
+              />
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-secondary">
+                    自动轮转轮数阈值
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={200}
+                    value={draftAutoRotate}
+                    onChange={(e) => setDraftAutoRotate(Number(e.target.value) || 40)}
+                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-col justify-end">
+                  <label className="inline-flex h-8 items-center gap-2 text-[12px] text-primary cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={draftCallbacks}
+                      onChange={(e) => setDraftCallbacks(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-hairline accent-[var(--accent)]"
+                    />
+                    <span>委派收敛主动汇报</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-rail/40 px-5 py-3">
+              {onOpenSettings ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfigOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>打开系统设置页</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfigOpen(false)}
+                  className="inline-flex h-8 items-center rounded-lg border border-hairline bg-surface px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                >
+                  {savingConfig ? '应用中…' : '保存并生效'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
