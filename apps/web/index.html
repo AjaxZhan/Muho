@@ -1,13 +1,109 @@
 <!doctype html>
-<html lang="zh-CN" class="dark" data-theme="obsidian">
+<html lang="zh-CN" data-theme="porcelain">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/muho-mark.svg" />
     <title>Muho — 跨机多智能体任务控制面</title>
+    <style>
+      :root {
+        --muho-boot-bg: #ffffff;
+        --muho-boot-fg: #18181b;
+        --muho-boot-muted: #71717a;
+        --muho-boot-ring: rgba(24, 24, 27, 0.14);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-muho-theme-locked="1"]) {
+          --muho-boot-bg: #0d0e11;
+          --muho-boot-fg: #f4f4f6;
+          --muho-boot-muted: #a1a1aa;
+          --muho-boot-ring: rgba(255, 255, 255, 0.14);
+        }
+      }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: var(--muho-boot-bg);
+      }
+      .muho-boot-screen {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        background: var(--muho-boot-bg);
+        color: var(--muho-boot-fg);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      .muho-boot-mark {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+      }
+      .muho-boot-title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+      .muho-boot-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--muho-boot-muted);
+      }
+      .muho-boot-spinner {
+        width: 14px;
+        height: 14px;
+        border: 2px solid var(--muho-boot-ring);
+        border-top-color: var(--muho-boot-fg);
+        border-radius: 999px;
+        animation: muho-boot-spin 0.75s linear infinite;
+      }
+      @keyframes muho-boot-spin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('muho_theme_v1');
+          var root = document.documentElement;
+          var themes = {
+            porcelain: { bg: '#ffffff', fg: '#18181b', muted: '#71717a', ring: 'rgba(24,24,27,0.14)', dark: false },
+            paper: { bg: '#fbf9f5', fg: '#221f1a', muted: '#8d8476', ring: 'rgba(45,38,28,0.16)', dark: false },
+            obsidian: { bg: '#0d0e11', fg: '#f4f4f6', muted: '#a1a1aa', ring: 'rgba(255,255,255,0.14)', dark: true },
+            espresso: { bg: '#141110', fg: '#eee8e2', muted: '#a89d94', ring: 'rgba(255,245,235,0.14)', dark: true },
+            nordic: { bg: '#11161f', fg: '#eef2f8', muted: '#9aa8bd', ring: 'rgba(255,255,255,0.14)', dark: true }
+          };
+          var cfg = (t && themes[t]) || themes.porcelain;
+          var chosen = (t && themes[t]) ? t : 'porcelain';
+          root.setAttribute('data-theme', chosen);
+          root.setAttribute('data-muho-theme-locked', '1');
+          if (cfg.dark) root.classList.add('dark'); else root.classList.remove('dark');
+          root.style.setProperty('--muho-boot-bg', cfg.bg);
+          root.style.setProperty('--muho-boot-fg', cfg.fg);
+          root.style.setProperty('--muho-boot-muted', cfg.muted);
+          root.style.setProperty('--muho-boot-ring', cfg.ring);
+        } catch (_) {}
+      })();
+    </script>
   </head>
   <body class="antialiased selection:bg-sky-500/30 selection:text-sky-950 dark:selection:text-sky-200">
-    <div id="root"></div>
+    <div id="root">
+      <div class="muho-boot-screen">
+        <img class="muho-boot-mark" src="/muho-mark.svg" alt="Muho" />
+        <div class="muho-boot-title">MUHO</div>
+        <div class="muho-boot-status">
+          <span class="muho-boot-spinner"></span>
+          <span>正在加载工作台…</span>
+        </div>
+      </div>
+    </div>
     <script>
       (function () {
         var errors = (window.__MUHO_BOOT_ERRORS__ = []);
@@ -101,12 +197,9 @@
         });
         window.setTimeout(function () {
           if (!window.__MUHO_APP_MOUNTED__) {
-            var root = document.getElementById('root');
-            if (!root || !root.hasChildNodes()) {
-              renderFallback('界面启动超时', 'Muho 前端在 8 秒内未完成挂载，可能是脚本或本机代理异常。请点击下方按钮复制诊断日志。');
-            }
+            renderFallback('界面启动超时', 'Muho 前端在 12 秒内未完成挂载，可能是网络延迟或本机代理异常。请点击下方按钮重试或复制诊断日志。');
           }
-        }, 8000);
+        }, 12000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>

@@ -75,24 +75,48 @@ export interface AppProps {
   initialView?: 'overview' | 'console' | 'operator' | 'machines' | 'settings';
 }
 
+const VALID_THEMES: ReadonlySet<ThemeId> = new Set([
+  'porcelain',
+  'paper',
+  'obsidian',
+  'espresso',
+  'nordic',
+]);
+
+function readSavedTheme(): ThemeId {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem('muho_theme_v1') as ThemeId | null;
+      if (raw && VALID_THEMES.has(raw)) return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'porcelain';
+}
+
 export const App: React.FC<AppProps> = ({
-  initialMissions = SEED_MISSIONS,
+  initialMissions,
   initialView = 'console',
 }) => {
-  const [missions, setMissions] = useState<Mission[]>(initialMissions);
+  const resolvedInitialMissions = initialMissions ?? SEED_MISSIONS;
+  const [missions, setMissions] = useState<Mission[]>(resolvedInitialMissions);
+  const [initialConnecting, setInitialConnecting] = useState<boolean>(
+    () => typeof window !== 'undefined' && initialMissions === undefined && isTauriDesktop(),
+  );
   const [activeView, setActiveView] = useState<'overview' | 'console' | 'operator' | 'machines' | 'settings'>(initialView);
   const [prevNonSettingsView, setPrevNonSettingsView] = useState<'overview' | 'console' | 'operator' | 'machines'>('console');
   const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console' | 'machines'>('console');
   const [machinesTab, setMachinesTab] = useState<MachinesTabId>('overview');
   const [machineStats, setMachineStats] = useState<{ online: number; total: number } | undefined>(undefined);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
-  const [activeMissionId, setActiveMissionId] = useState<string>(initialMissions[0]?.id ?? '');
+  const [activeMissionId, setActiveMissionId] = useState<string>(resolvedInitialMissions[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
   const [activePane, setActivePane] = useState<'topology' | string>('topology');
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
-  const [selectedNodeId, setSelectedNodeId] = useState<string>(initialMissions[0]?.nodes[0]?.id ?? '');
-  const [diffNodeId, setDiffNodeId] = useState<string>(initialMissions[0]?.nodes[0]?.id ?? '');
-  const [theme, setTheme] = useState<ThemeId>('porcelain');
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
+  const [diffNodeId, setDiffNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
+  const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const [railCollapsed, setRailCollapsed] = useState(false);
 
   // Global Operator Console & Split Drawer (above all Missions)
@@ -173,6 +197,11 @@ export const App: React.FC<AppProps> = ({
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      window.localStorage.setItem('muho_theme_v1', theme);
+    } catch {
+      // Ignore storage errors
     }
     if (daemonConnected) {
       void daemonApi.setDisplayFacts(getXtermDisplayFacts(theme)).catch(() => {});
@@ -333,6 +362,8 @@ export const App: React.FC<AppProps> = ({
                 : '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
           });
         }
+      } finally {
+        setInitialConnecting(false);
       }
     },
     [activeMissionId, pushToast]
@@ -3889,6 +3920,29 @@ export const App: React.FC<AppProps> = ({
     mirrorNodeId && activeMission
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
+
+  if (initialConnecting) {
+    const targetName =
+      desktopBridge?.isRemoteServer && desktopBridge.activeServerName
+        ? desktopBridge.activeServerName
+        : 'Muho Server';
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-canvas text-primary select-none">
+        <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-9" />
+        <img
+          src="/muho-mark.svg"
+          alt="Muho"
+          className="h-[52px] w-[52px] rounded-[14px] shadow-md"
+          draggable={false}
+        />
+        <div className="text-[20px] font-bold tracking-[0.08em] text-primary">MUHO</div>
+        <div className="inline-flex items-center gap-2 text-[13px] text-muted">
+          <span className="h-3.5 w-3.5 rounded-full border-2 border-strong border-t-primary animate-spin" />
+          <span>正在同步 {targetName} 工作台…</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary">

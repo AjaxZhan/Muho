@@ -44,6 +44,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
   const [formRemotePort, setFormRemotePort] = useState('3721');
   const [formPairUri, setFormPairUri] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [switchingLabel, setSwitchingLabel] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -84,9 +85,12 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
   const handleSwitch = async (serverId: string) => {
     setOpen(false);
     if (serverId === activeId) return;
+    const target = servers.find((s) => s.id === serverId);
+    setSwitchingLabel(target?.name || serverId);
     try {
       await invokeSwitchServer(serverId);
     } catch (err) {
+      setSwitchingLabel(null);
       onNotify?.('切换 Server 失败', err instanceof Error ? err.message : String(err), 'error');
     }
   };
@@ -387,6 +391,22 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {switchingLabel && (
+        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 bg-canvas/95 backdrop-blur-sm text-primary select-none">
+          <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-9" />
+          <img
+            src="/muho-mark.svg"
+            alt="Muho"
+            className="h-[52px] w-[52px] rounded-[14px] shadow-md"
+            draggable={false}
+          />
+          <div className="text-[20px] font-bold tracking-[0.08em] text-primary">MUHO</div>
+          <div className="inline-flex items-center gap-2 text-[13px] text-muted">
+            <span className="h-3.5 w-3.5 rounded-full border-2 border-strong border-t-primary animate-spin" />
+            <span>正在切换至 {switchingLabel}…</span>
           </div>
         </div>
       )}

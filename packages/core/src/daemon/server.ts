@@ -9059,6 +9059,8 @@ export class MuhoDaemon {
     // Optional static Web Workbench serving (when `webDistDir` exists)
     if (this.webDistDir) {
       const distRoot = resolve(this.webDistDir);
+      const gzipCache = new Map<string, { mtimeMs: number; gz: Uint8Array }>();
+      const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
       app.get('*', (c) => {
         if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
           return c.json({ error: { kind: 'not_found', message: 'Endpoint not found' } }, 404);
@@ -9073,10 +9075,35 @@ export class MuhoDaemon {
         if (!existsSync(filePath)) {
           return c.text('Web Workbench not built. Run `bun run build:web`.', 404);
         }
-        const mime = MIME_BY_EXT[extname(filePath)] ?? 'application/octet-stream';
-        return new Response(readFileSync(filePath), {
-          headers: { 'Content-Type': mime },
-        });
+        const ext = extname(filePath);
+        const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
+        const isHashedAsset = c.req.path.startsWith('/assets/');
+        const headers: Record<string, string> = {
+          'Content-Type': mime,
+          'Cache-Control': isHashedAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache',
+        };
+        const acceptEncoding = c.req.header('accept-encoding') ?? '';
+        if (compressibleExts.has(ext) && /\bgzip\b/i.test(acceptEncoding)) {
+          const mtimeMs = statSync(filePath).mtimeMs;
+          const cached = gzipCache.get(filePath);
+          let gz: Uint8Array;
+          if (cached && cached.mtimeMs === mtimeMs) {
+            gz = cached.gz;
+          } else {
+            gz = Bun.gzipSync(readFileSync(filePath));
+            if (gzipCache.size >= 64) {
+              const oldest = gzipCache.keys().next().value;
+              if (oldest) gzipCache.delete(oldest);
+            }
+            gzipCache.set(filePath, { mtimeMs, gz });
+          }
+          headers['Content-Encoding'] = 'gzip';
+          headers.Vary = 'Accept-Encoding';
+          return new Response(new Uint8Array(gz), { headers });
+        }
+        return new Response(readFileSync(filePath), { headers });
       });
     }
 
