@@ -9082,7 +9082,7 @@ export class MuhoDaemon {
           'Content-Type': mime,
           'Cache-Control': isHashedAsset
             ? 'public, max-age=31536000, immutable'
-            : 'no-cache',
+            : 'no-store, no-cache, must-revalidate',
         };
         const acceptEncoding = c.req.header('accept-encoding') ?? '';
         if (compressibleExts.has(ext) && /\bgzip\b/i.test(acceptEncoding)) {

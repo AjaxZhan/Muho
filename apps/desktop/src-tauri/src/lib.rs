@@ -2314,7 +2314,7 @@ pub fn run() {
                     .accelerator("CmdOrCtrl+R")
                     .build(app),
                 ) {
-                    if let Ok(diag_submenu) = tauri::menu::SubmenuBuilder::new(app, "诊断")
+                    if let Ok(diag_submenu) = tauri::menu::SubmenuBuilder::new(app, "Diagnostics")
                         .item(&copy_diag_item)
                         .item(&open_logs_item)
                         .separator()
