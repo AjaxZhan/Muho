@@ -185,10 +185,10 @@ jobs:
             codesign --force --deep --sign - "${APP_BUNDLE}"
             codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-            tar -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
+            COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.app.tar.gz" -C "${MACOS_BUNDLE_DIR}" Muho.app
 
             DMG_STAGE="$(mktemp -d)"
-            cp -R "${APP_BUNDLE}" "${DMG_STAGE}/Muho.app"
+            ditto "${APP_BUNDLE}" "${DMG_STAGE}/Muho.app"
             ln -s /Applications "${DMG_STAGE}/Applications"
             hdiutil create \
               -volname "Muho" \
@@ -200,10 +200,12 @@ jobs:
           else
             APPIMAGE_DIR="${BUNDLE_ROOT}/appimage"
             APPIMAGE_FILE="$(find "${APPIMAGE_DIR}" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
-            if [ -n "${APPIMAGE_FILE}" ]; then
-              cp "${APPIMAGE_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
-              chmod 0755 "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
+            if [ -z "${APPIMAGE_FILE}" ]; then
+              echo "ERROR: Expected Linux AppImage bundle in ${APPIMAGE_DIR}, found none" >&2
+              exit 1
             fi
+            cp "${APPIMAGE_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
+            chmod 0755 "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.AppImage"
             DEB_DIR="${BUNDLE_ROOT}/deb"
             DEB_FILE="$(find "${DEB_DIR}" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
             if [ -n "${DEB_FILE}" ]; then

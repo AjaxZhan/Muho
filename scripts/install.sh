@@ -164,20 +164,31 @@ if [ "$INSTALL_MODE" = "1" ]; then
     mv "${DEST_APP}.new" "$DEST_APP"
     xattr -cr "$DEST_APP" 2>/dev/null || true
 
-    # Also expose bundled CLI at ~/.local/bin/muho if not already installed as a regular file
+    # Also expose bundled CLI at ~/.local/bin/muho via an atomic wrapper script (never a symlink into Muho.app)
     SIDECAR="${DEST_APP}/Contents/MacOS/muho-daemon"
     if [ -x "$SIDECAR" ]; then
       mkdir -p "$INSTALL_BIN_DIR"
-      if [ ! -e "${INSTALL_BIN_DIR}/muho" ] || [ -L "${INSTALL_BIN_DIR}/muho" ]; then
-        ln -sf "$SIDECAR" "${INSTALL_BIN_DIR}/muho"
+      SHIM_TARGET="${INSTALL_BIN_DIR}/muho"
+      SHOULD_WRITE_SHIM="0"
+      if [ ! -e "$SHIM_TARGET" ] || [ -L "$SHIM_TARGET" ]; then
+        SHOULD_WRITE_SHIM="1"
+      elif head -n 1 "$SHIM_TARGET" 2>/dev/null | grep -q '^#!/bin/sh$'; then
+        SHOULD_WRITE_SHIM="1"
+      fi
+      if [ "$SHOULD_WRITE_SHIM" = "1" ]; then
+        ESCAPED_SIDECAR="$(printf '%s' "$SIDECAR" | sed "s/'/'\\\\''/g")"
+        SHIM_TMP="${INSTALL_BIN_DIR}/.muho.tmp.$$"
+        printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$ESCAPED_SIDECAR" > "$SHIM_TMP"
+        chmod 0755 "$SHIM_TMP"
+        mv "$SHIM_TMP" "$SHIM_TARGET"
       fi
     fi
 
     echo ""
     echo "Muho Desktop ${TAG} installed successfully!"
     echo "  App: ${DEST_APP}"
-    if [ -L "${INSTALL_BIN_DIR}/muho" ]; then
-      echo "  CLI: ${INSTALL_BIN_DIR}/muho -> Muho.app sidecar"
+    if [ -x "${INSTALL_BIN_DIR}/muho" ]; then
+      echo "  CLI: ${INSTALL_BIN_DIR}/muho"
     fi
     echo ""
     if [ "$OPEN_AFTER_INSTALL" = "1" ]; then

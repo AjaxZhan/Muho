@@ -1,5 +1,14 @@
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -26,10 +35,19 @@ interface ServerCredentialsFile {
 
 function writeAtomicPrivate(path: string, content: string, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content, { mode });
-  chmodSync(tmp, mode);
-  renameSync(tmp, path);
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  try {
+    writeFileSync(tmp, content, { mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 export function serversYamlPath(muhoHome: string): string {
@@ -62,22 +80,34 @@ export function saveServersConfig(muhoHome: string, config: ServersConfig): Serv
   return normalized;
 }
 
-export function loadServerCredentials(muhoHome: string): Record<string, string> {
+function loadServerCredentialsStrict(muhoHome: string): Record<string, string> {
   const p = serverCredentialsPath(muhoHome);
   if (!existsSync(p)) return {};
+  const raw = readFileSync(p, 'utf8');
+  let parsed: Partial<ServerCredentialsFile>;
   try {
-    const parsed = JSON.parse(readFileSync(p, 'utf8')) as Partial<ServerCredentialsFile>;
-    if (parsed && typeof parsed.credentials === 'object' && parsed.credentials !== null) {
-      return { ...parsed.credentials };
-    }
-  } catch {
-    // Ignore corrupted credentials file
+    parsed = JSON.parse(raw) as Partial<ServerCredentialsFile>;
+  } catch (err) {
+    throw new Error(
+      `Refusing to overwrite corrupted ${p}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
-  return {};
+  if (!parsed || typeof parsed.credentials !== 'object' || parsed.credentials === null) {
+    throw new Error(`Refusing to overwrite invalid credentials format in ${p}`);
+  }
+  return { ...parsed.credentials };
+}
+
+export function loadServerCredentials(muhoHome: string): Record<string, string> {
+  try {
+    return loadServerCredentialsStrict(muhoHome);
+  } catch {
+    return {};
+  }
 }
 
 export function saveServerCredential(muhoHome: string, ref: string, token: string): void {
-  const creds = loadServerCredentials(muhoHome);
+  const creds = loadServerCredentialsStrict(muhoHome);
   creds[ref] = token;
   const payload: ServerCredentialsFile = { version: 1, credentials: creds };
   writeAtomicPrivate(
@@ -88,7 +118,7 @@ export function saveServerCredential(muhoHome: string, ref: string, token: strin
 }
 
 export function deleteServerCredential(muhoHome: string, ref: string): void {
-  const creds = loadServerCredentials(muhoHome);
+  const creds = loadServerCredentialsStrict(muhoHome);
   if (!(ref in creds)) return;
   delete creds[ref];
   const payload: ServerCredentialsFile = { version: 1, credentials: creds };
@@ -181,6 +211,13 @@ export function privateSshControlPath(muhoHome: string, serverId: string): strin
     dir = join(tmpdir(), `muho-ssh-${uid}`);
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`SSH control directory "${dir}" is not a regular directory`);
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`SSH control directory "${dir}" is not owned by current user`);
+  }
   try {
     chmodSync(dir, 0o700);
   } catch {

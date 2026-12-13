@@ -10,6 +10,7 @@ import {
   MUHO_RESTART_EXIT_CODE,
   MuhoDaemon,
   parsePairingUri,
+  writeAtomicFile,
 } from '@muho/core';
 import { HcConnectClient } from '@muho/hc-client';
 import type { ClientTokenInfo, ServerIdentity, ServerProfile } from '@muho/shared';
@@ -1127,6 +1128,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const webDistCandidates = [
       ...(webDistFlag ? [resolve(webDistFlag)] : []),
       resolve(muhoHome, 'web-dist'),
+      resolve(dirname(process.execPath), '..', 'Resources', 'web-dist'),
       resolve(io.cwd, 'apps', 'web', 'dist'),
       resolve(import.meta.dir, '..', '..', '..', 'apps', 'web', 'dist'),
     ];
@@ -1161,9 +1163,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           resolveServeStop?.();
           return;
         }
-        // standalone_binary or dev_source: spawn a detached relay process waiting on current PID
+        // standalone_binary or dev_source: spawn a detached relay process waiting on current PID.
+        // In compiled Bun binaries, process.argv[1] is the virtual "/$bunfs/root/..." script path,
+        // which MUST be stripped so the respawned binary receives real CLI subcommands!
         const nextArgs: string[] = [];
-        const origArgs = process.argv.slice(1);
+        const rawSlice = process.argv.slice(1);
+        const origArgs =
+          rawSlice[0]?.startsWith('/$bunfs/') || rawSlice[0]?.startsWith('B:/~BUN/')
+            ? rawSlice.slice(1)
+            : runtimeMode === 'standalone_binary'
+              ? process.argv.slice(2)
+              : rawSlice;
         for (let i = 0; i < origArgs.length; i += 1) {
           const arg = origArgs[i];
           if (arg === '--wait-pid') {
@@ -1687,10 +1697,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
         const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
         const publicUrl = strFlag(parsed.flags, 'public-url');
-        const muhoBin =
-          process.execPath.endsWith('muho')
-            ? process.execPath
-            : (Bun.which('muho') ?? '/usr/local/bin/muho');
+        const exeLower = process.execPath.toLowerCase();
+        const isCompiledSelf =
+          exeLower.endsWith('/muho') ||
+          exeLower.endsWith('\\muho.exe') ||
+          exeLower.endsWith('/muho-daemon') ||
+          exeLower.endsWith('\\muho-daemon.exe');
+        const muhoBin = isCompiledSelf
+          ? process.execPath
+          : (Bun.which('muho') ?? '/usr/local/bin/muho');
         const tpl = renderServiceTemplate({
           platform: process.platform,
           muhoBin,
@@ -1701,8 +1716,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         });
         const doWrite = boolFlag(parsed.flags, 'write');
         if (doWrite) {
-          mkdirSync(dirname(tpl.defaultPath), { recursive: true });
-          writeFileSync(tpl.defaultPath, tpl.content, 'utf8');
+          writeAtomicFile(tpl.defaultPath, tpl.content);
         }
         emitOutput(io, jsonMode, { ...tpl, written: doWrite }, () =>
           doWrite
