@@ -120,8 +120,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
-          key: desktop-${{ matrix.target }}
-          save-if: "true"
+          shared-key: desktop-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Tauri bundler tools (Linux)
         if: runner.os == 'Linux'
@@ -134,7 +134,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential \
             lld \
             pkg-config \
@@ -156,6 +156,7 @@ jobs:
           TARGET_ID: ${{ matrix.target }}
           RUST_TARGET: ${{ matrix.rust_target }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"

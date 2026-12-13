@@ -1,0 +1,94 @@
+name: Warm Desktop Rust Cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/desktop/src-tauri/Cargo.toml'
+      - 'apps/desktop/src-tauri/Cargo.lock'
+      - '.github/workflows/warm-desktop-cache.yml'
+      - '.github/workflows/release.yml'
+  schedule:
+    # Keep GitHub Actions 7-day cache alive on main between releases
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: warm-desktop-cache
+  cancel-in-progress: true
+
+jobs:
+  warm-desktop-cache:
+    name: Warm Rust Cache (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+          - target: darwin-x64
+            os: macos-15
+            rust_target: x86_64-apple-darwin
+          - target: linux-x64
+            os: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          shared-key: desktop-${{ matrix.target }}
+          save-if: "true"
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            lld \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libfontconfig1-dev \
+            patchelf
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Precompile Tauri release binary (no bundle)
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          # Create minimal stubs so tauri-build succeeds without building Web UI or Bun sidecar
+          mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/resources/web-dist
+          printf '#!/bin/sh\nexit 0\n' > "apps/desktop/src-tauri/binaries/muho-daemon-${RUST_TARGET}"
+          chmod 0755 "apps/desktop/src-tauri/binaries/muho-daemon-${RUST_TARGET}"
+          printf '<!doctype html><title>stub</title>\n' > apps/desktop/src-tauri/resources/web-dist/index.html
+
+          if [ "$(uname -s)" != "Darwin" ]; then
+            export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
+          fi
+          bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --no-bundle

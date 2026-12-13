@@ -76,7 +76,9 @@
 
 ## 5. 发布与 CI 规范（Clean-Room 验收）
 
-- **CI 缓存陷阱**：`Swatinem/rust-cache@v2` 默认只在默认分支保存缓存，在 `v*.*.*` tag 触发的 `release.yml` 中必须显式加 `save-if: "true"`，并按 `matrix.target` 隔离 `key`；纯桌面 Tauri 项目的 `Cargo.toml` 只保留 `crate-type = ["rlib"]`（删除移动端 `staticlib`/`cdylib`）。
+- **CI 缓存陷阱**：
+  - GitHub Actions 缓存按 git ref 隔离，tag 触发的 `release.yml`（`refs/tags/v*`）**无法读取上一个 tag 保存的缓存**，只能命中当前 ref 或默认分支（`main`）的缓存。因此必须在 `Swatinem/rust-cache@v2` 中使用 `shared-key: desktop-${{ matrix.target }}`（去掉默认 job-id 绑定），由 `main` 分支上的 `.github/workflows/warm-desktop-cache.yml`（按 `Cargo.{toml,lock}` 路径触发 + 每周定时保活）预热缓存，而 `release.yml` 在 tag 上设 `save-if: ${{ github.ref == 'refs/heads/main' }}` 避免白白花 20–30s 上传孤儿 tag 缓存；
+  - 纯桌面 Tauri 项目的 `Cargo.toml` 只保留 `crate-type = ["rlib"]`（删除移动端 `staticlib`/`cdylib`）；Linux `apt-get install` 加 `--no-install-recommends`，AppImage 打包加 `NO_STRIP=true`。
 - **发版前 Clean-Room 检查清单**（每发 minor/major 或改动登录/启动/前端状态流时必做）：
   1. `bun run typecheck && bun run test && bun run build && (cd apps/desktop/src-tauri && cargo test)` 全绿；
   2. 用干净临时目录 `MUHO_HOME=$(mktemp -d)` 启动一次验证 **0 Mission 首屏 → 打开设置/机器/总控台 → 按 `⌘K` → 新建 0-node Mission → 删除最后一个 Mission 回到空态**。
