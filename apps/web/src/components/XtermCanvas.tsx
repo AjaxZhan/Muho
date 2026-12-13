@@ -6,6 +6,15 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { AlertCircle, BookMarked, Check, ExternalLink, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
 import {
+  getCachedDesktopBridge,
+  getStableWindowId,
+  invokeLocalClipboardWrite,
+  invokeLocalOpenPath,
+  invokeLocalOpenUrl,
+  isRemoteServerContext,
+  isTauriDesktop,
+} from '../utils/desktopBridge';
+import {
   KittyApcStreamSplitter,
   KittyGraphicsController,
 } from '../utils/kittyGraphics';
@@ -73,18 +82,24 @@ async function copyTextToClipboard(
   text: string,
   options?: { allowDaemonFallback?: boolean; allowExecCommandFallback?: boolean },
 ): Promise<boolean> {
+  // ADR-0010 D3 §3: In Desktop mode, prefer Tauri native local clipboard first (never pollute remote Server pbcopy)
+  if (isTauriDesktop()) {
+    const wroteNative = await invokeLocalClipboardWrite(text);
+    if (wroteNative) return true;
+  }
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fall through to execCommand / daemon pbcopy (common on WKWebView http://127.0.0.1 or async OSC 52)
+      // Fall through to execCommand / local daemon pbcopy
     }
   }
   if (options?.allowExecCommandFallback !== false && execCommandCopyFallback(text)) {
     return true;
   }
-  if (options?.allowDaemonFallback) {
+  // Strictly forbid remote Server clipboard fallback when connected to a remote Muho Server
+  if (options?.allowDaemonFallback && !isRemoteServerContext()) {
     try {
       await daemonApi.writeClipboard(text);
       return true;
@@ -660,16 +675,56 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         ? displayTarget.split('/').filter(Boolean).pop() || displayTarget
         : displayTarget.replace(/^https?:\/\//i, '');
     const isHttpUrl = /^https?:\/\//i.test(info.target);
-    const isTauriDesktop =
-      typeof window !== 'undefined' &&
-      '__TAURI_INTERNALS__' in window &&
-      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+    const inTauri = isTauriDesktop();
+    const isRemoteSrv = isRemoteServerContext();
+    const bridge = getCachedDesktopBridge();
 
-    if (isHttpUrl && !isTauriDesktop) {
-      const openedWin = window.open(info.target, '_blank', 'noopener,noreferrer');
-      if (openedWin) {
-        flashCapturedToast(`已打开链接：${shortLabel}`);
+    // ADR-0010 D3 §3: http(s):// URLs ALWAYS open on the current Desktop / Browser machine
+    if (isHttpUrl) {
+      if (inTauri) {
+        try {
+          await invokeLocalOpenUrl(info.target);
+          flashCapturedToast(`已在本机打开链接：${shortLabel}`);
+          return;
+        } catch {
+          // Fall through if local open command unavailable on older Desktop shell
+        }
+      } else {
+        const openedWin = window.open(info.target, '_blank', 'noopener,noreferrer');
+        if (openedWin) {
+          flashCapturedToast(`已打开链接：${shortLabel}`);
+          return;
+        }
+      }
+    }
+
+    // File paths when connected to a remote Muho Server: never open Finder on the remote host; copy locally instead
+    if (isRemoteSrv && info.kind === 'path') {
+      const hostLabel =
+        machine === 'local' ? bridge?.activeServerName || '远端 Server' : machine;
+      const copied = await copyTextToClipboard(displayTarget);
+      flashCapturedToast(
+        copied
+          ? `远端路径 (${hostLabel}) 已复制：${shortLabel}`
+          : `远端路径 (${hostLabel}) 无法直接在本机打开`,
+        copied ? 'success' : 'error',
+      );
+      return;
+    }
+
+    // Local Desktop file path: prefer Tauri native local path opener with full relative/wrapped parity
+    if (inTauri && info.kind === 'path' && machine === 'local') {
+      try {
+        const res = await invokeLocalOpenPath({
+          target: info.target,
+          fallbackTarget: info.fallbackTarget,
+          cwd: workspacePath,
+        });
+        const openedLabel = res.opened.split('/').filter(Boolean).pop() || res.opened;
+        flashCapturedToast(`已打开：${openedLabel}`);
         return;
+      } catch {
+        // Fall back to local daemon opener
       }
     }
 
@@ -1692,8 +1747,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const cell = measureXtermCellDeviceSize(term);
     lastSentCellRef.current = cell ?? null;
     const cellQuery = cell ? `&cellW=${cell[0]}&cellH=${cell[1]}` : '';
-    // Attach directly in interactive mode; daemon automatically falls back to observe=true if another tab holds control
-    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
+    // Attach directly in interactive mode; daemon automatically falls back to observe=true if another window holds control,
+    // while passing stable `window_id` lets the same window seamlessly inherit control after sleep/tunnel reconnect (ADR-0010 D3 §4).
+    const winIdParam = encodeURIComponent(getStableWindowId());
+    const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&window_id=${winIdParam}&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
 
     term.reset();
     kittyGfxRef.current?.reset();

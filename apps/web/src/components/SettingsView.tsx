@@ -43,8 +43,10 @@ import {
   MuhoUpdateStatus,
   NotificationConfig,
   NotificationStatusResult,
+  ServerClientTokenItem,
   SystemInfoResult,
 } from '../api/daemonClient';
+import { isRemoteServerContext } from '../utils/desktopBridge';
 import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
@@ -392,6 +394,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const [serverTokens, setServerTokens] = useState<ServerClientTokenItem[]>([]);
+  const [pairingUri, setPairingUri] = useState<string | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [copiedPairUri, setCopiedPairUri] = useState(false);
+
+  const loadServerTokens = async () => {
+    if (!daemonConnected) return;
+    try {
+      const res = await daemonApi.listServerTokens();
+      setServerTokens(res.tokens ?? []);
+    } catch {
+      // Ignore on older servers without /api/ui/server/tokens
+    }
+  };
+
+  const handleGeneratePairing = async () => {
+    if (!daemonConnected || pairingLoading) return;
+    setPairingLoading(true);
+    try {
+      const res = await daemonApi.createServerPairing();
+      setPairingUri(res.pairing_uri);
+      onNotify?.('一次性配对串已生成', '有效期 5 分钟，最多允许 3 次错误尝试。', 'success');
+    } catch (err) {
+      onNotify?.('生成配对串失败', err instanceof Error ? err.message : String(err), 'warning');
+    } finally {
+      setPairingLoading(false);
+    }
+  };
+
+  const handleRevokeServerToken = async (tokenId: string) => {
+    try {
+      await daemonApi.revokeServerToken(tokenId);
+      await loadServerTokens();
+      onNotify?.('已吊销客户端令牌', `令牌 ${tokenId} 已失效，活跃连接已立即断开。`, 'info');
+    } catch (err) {
+      onNotify?.('吊销失败', err instanceof Error ? err.message : String(err), 'warning');
+    }
+  };
+
   const loadSystemInfo = async () => {
     if (!daemonConnected) return;
     setLoadingSystemInfo(true);
@@ -399,6 +440,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const info = await daemonApi.getSystemInfo();
       setSystemInfo(info);
       if (info.muhoHome) setMuhoHome(info.muhoHome);
+      void loadServerTokens();
     } catch {
       // Keep previous system info on transient failure
     } finally {
@@ -2178,6 +2220,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
+                {/* Card 1.5: ADR-0010 Multi-Desktop Remote Pairing & Revocable Client Tokens */}
+                <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Server className="h-4 w-4 text-secondary" />
+                        <h2 className="text-[15px] font-semibold text-primary">
+                          远端访问与客户端令牌
+                        </h2>
+                        {systemInfo?.serverDisplayName && (
+                          <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] font-mono text-secondary">
+                            {systemInfo.serverDisplayName}
+                          </span>
+                        )}
+                        {systemInfo?.headless && (
+                          <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-500">
+                            Headless
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-muted">
+                        其他电脑可通过 SSH 隧道（推荐，零端口暴露）或一次性 Direct 配对串连接本 Muho Server。丢失设备时可随时吊销并立即断开其终端会话。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!daemonConnected || pairingLoading}
+                      onClick={() => void handleGeneratePairing()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{pairingLoading ? '生成中…' : '生成一次性配对串'}</span>
+                    </button>
+                  </div>
+
+                  {pairingUri && (
+                    <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-secondary">
+                        <span>一次性 Direct 配对串（5 分钟有效，单次使用）</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(pairingUri);
+                            setCopiedPairUri(true);
+                            setTimeout(() => setCopiedPairUri(false), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] text-primary hover:bg-elevated cursor-pointer"
+                        >
+                          {copiedPairUri ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                          <span>{copiedPairUri ? '已复制' : '复制'}</span>
+                        </button>
+                      </div>
+                      <div className="break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-primary select-all">
+                        {pairingUri}
+                      </div>
+                    </div>
+                  )}
+
+                  {serverTokens.length > 0 ? (
+                    <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
+                      {serverTokens.map((tok) => (
+                        <div
+                          key={tok.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-primary">{tok.name}</span>
+                              <span className="font-mono text-[11px] text-muted">{tok.id}</span>
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                  tok.active
+                                    ? 'bg-emerald-500/15 text-emerald-500'
+                                    : 'bg-rose-500/15 text-rose-400'
+                                }`}
+                              >
+                                {tok.active ? '生效中' : '已吊销'}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-muted">
+                              设备 ID：{tok.client_machine_id || '未标注'} · 创建于{' '}
+                              {new Date(tok.created_at).toLocaleString()}
+                            </div>
+                          </div>
+                          {tok.active && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeServerToken(tok.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11.5px] text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>吊销</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[12px] text-muted">
+                      暂无已签发的远端客户端令牌。可使用 <code className="font-mono">muho server add &lt;id&gt; --ssh-host &lt;host&gt;</code> 或上方按钮配对新设备。
+                    </div>
+                  )}
+                </div>
+
                 {/* Card 2: Muho GitHub Releases Self-Update */}
                 <div className="rounded-xl border border-hairline bg-surface p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2317,7 +2463,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     type="button"
                                     disabled={restartingDaemon}
                                     onClick={async () => {
-                                      if (muhoUpdate.runtimeMode === 'desktop_sidecar') {
+                                      // ADR-0010 P1-1: Never relaunch local Desktop app when managing a remote Muho Server!
+                                      if (
+                                        muhoUpdate.runtimeMode === 'desktop_sidecar' &&
+                                        !isRemoteServerContext()
+                                      ) {
                                         const tauriInvoke = (
                                           window as Window & {
                                             __TAURI_INTERNALS__?: {
@@ -2356,9 +2506,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     <span>
                                       {restartingDaemon
                                         ? '正在重启…'
-                                        : muhoUpdate.runtimeMode === 'desktop_sidecar'
-                                          ? '立即重启 Muho'
-                                          : '立即重启'}
+                                        : isRemoteServerContext()
+                                          ? '立即重启远端 Server'
+                                          : muhoUpdate.runtimeMode === 'desktop_sidecar'
+                                            ? '立即重启 Muho'
+                                            : '立即重启'}
                                     </span>
                                   </button>
                                 )}

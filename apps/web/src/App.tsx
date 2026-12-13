@@ -27,6 +27,11 @@ import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { LeftRail } from './components/LeftRail';
+import {
+  DesktopBridgeInfo,
+  fetchDesktopBridgeInfo,
+  getCachedDesktopBridge,
+} from './utils/desktopBridge';
 import { StatusBar } from './components/StatusBar';
 import { MissionOverview } from './components/MissionOverview';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
@@ -596,9 +601,36 @@ export const App: React.FC = () => {
   }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon]);
 
   // Persistent `/ws/system/events` bridge for native Tauri Desktop notifications (click-to-jump to Mission/Node)
+  const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
+    getCachedDesktopBridge(),
+  );
+  useEffect(() => {
+    let cancelled = false;
+    void fetchDesktopBridgeInfo().then((info) => {
+      if (!cancelled && info) setDesktopBridge(info);
+    });
+    const onBridgeReady = (ev: Event) => {
+      const detail = (ev as CustomEvent<DesktopBridgeInfo>).detail;
+      if (detail) setDesktopBridge(detail);
+    };
+    window.addEventListener('muho:bridge-ready', onBridgeReady);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('muho:bridge-ready', onBridgeReady);
+    };
+  }, []);
+
+  const rustOwnsNativeNotif = Boolean(
+    desktopBridge?.capabilities?.includes('native_notifications_owned'),
+  );
   const [desktopNativeNotifReady, setDesktopNativeNotifReady] = useState<boolean | null>(null);
   useEffect(() => {
     let cancelled = false;
+    if (rustOwnsNativeNotif) {
+      // ADR-0010 P1-6: Tauri main process is the SOLE native notification watcher; avoid duplicate banners
+      setDesktopNativeNotifReady(false);
+      return;
+    }
     const tauriInvoke = (
       window as Window & {
         __TAURI_INTERNALS__?: {
@@ -620,7 +652,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [rustOwnsNativeNotif]);
 
   useEffect(() => {
     if (!daemonConnected || desktopNativeNotifReady === null) return;
@@ -3808,6 +3840,14 @@ export const App: React.FC = () => {
           }}
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           onChangeTheme={setTheme}
+          desktopBridge={desktopBridge}
+          onNotify={(title, description, tone) =>
+            pushToast({
+              title,
+              description,
+              tone: tone === 'error' ? 'warning' : (tone ?? 'info'),
+            })
+          }
         />
 
         {/* Main Content Area (hidden while Global Operator is in full-page mode) */}

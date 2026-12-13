@@ -28,7 +28,9 @@ import {
 } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeAppIcon } from './NodeAppIcon';
+import { ServerSwitcher } from './ServerSwitcher';
 import { ThemePicker } from './ThemePicker';
+import type { DesktopBridgeInfo } from '../utils/desktopBridge';
 
 interface LeftRailProps {
   missions: Mission[];
@@ -61,6 +63,9 @@ interface LeftRailProps {
   onOpenAgentGuide: () => void;
   onOpenCommandPalette: () => void;
   onChangeTheme: (theme: ThemeId) => void;
+  desktopBridge?: DesktopBridgeInfo | null;
+  serverDisplayName?: string | null;
+  onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 function flattenTreeWithDepth(nodes: MuhoNode[]): { node: MuhoNode; depth: number }[] {
@@ -139,6 +144,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onOpenAgentGuide,
   onOpenCommandPalette,
   onChangeTheme,
+  desktopBridge = null,
+  serverDisplayName = null,
+  onNotify,
 }) => {
   const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() => {
     try {
@@ -309,6 +317,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <PanelLeftClose className="h-4 w-4" />
         </button>
       </div>
+
+      {/* ADR-0010: Multi-Server Switcher (only shown inside Muho Desktop; unobtrusive when single Local server) */}
+      <ServerSwitcher
+        bridge={desktopBridge}
+        serverDisplayName={serverDisplayName}
+        onNotify={onNotify}
+      />
 
       {/* Generous Search Bar */}
       <div className="px-3 pb-3">

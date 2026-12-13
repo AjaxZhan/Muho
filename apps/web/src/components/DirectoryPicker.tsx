@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { daemonApi, DirectoryListingResult } from '../api/daemonClient';
+import { shortHost } from './StatusBadge';
 
 interface DirectoryPickerProps {
   value: string;
@@ -329,6 +330,9 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
 
             {/* Quick Filter */}
             <div className="flex items-center gap-2 border-b border-hairline px-3 py-1.5 bg-canvas/60">
+              <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-secondary">
+                {shortHost(machine || 'local')}
+              </span>
               <Search className="h-3.5 w-3.5 text-muted shrink-0" />
               <input
                 ref={filterInputRef}

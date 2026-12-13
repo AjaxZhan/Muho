@@ -106,11 +106,40 @@ export interface SystemInfoResult {
   host: string;
   port: number;
   url: string;
+  publicUrl?: string | null;
+  headless?: boolean;
+  serverId?: string;
+  serverMachineId?: string;
+  serverDisplayName?: string;
   muhoHome: string;
   webDistDir: string | null;
   execPath: string;
   canRestart: boolean;
   canSelfUpdate: boolean;
+}
+
+export interface ServerIdentityInfo {
+  server_id: string;
+  machine_id: string;
+  display_name: string;
+}
+
+export interface ServerClientTokenItem {
+  id: string;
+  name: string;
+  client_machine_id: string | null;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+  active: boolean;
+}
+
+export interface ServerPairingResult {
+  ok: boolean;
+  pairing_uri: string;
+  code: string;
+  expires_at: number;
+  identity: ServerIdentityInfo;
 }
 
 export interface DaemonRestartResult {
@@ -1033,6 +1062,52 @@ export const daemonApi = {
 
   getSystemInfo(): Promise<SystemInfoResult> {
     return daemonFetch<SystemInfoResult>('/api/ui/system/info');
+  },
+
+  getServerIdentity(): Promise<{
+    ok: boolean;
+    identity: ServerIdentityInfo;
+    headless: boolean;
+    publicUrl: string | null;
+  }> {
+    return daemonFetch('/api/ui/server/identity');
+  },
+
+  listServerTokens(): Promise<{ ok: boolean; tokens: ServerClientTokenItem[] }> {
+    return daemonFetch('/api/ui/server/tokens');
+  },
+
+  createServerToken(params: {
+    name: string;
+    client_machine_id?: string | null;
+  }): Promise<{
+    ok: boolean;
+    token_id: string;
+    client_token: string;
+    token: ServerClientTokenItem;
+    identity: ServerIdentityInfo;
+  }> {
+    return daemonFetch('/api/ui/server/tokens', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  revokeServerToken(tokenId: string): Promise<{ ok: boolean; token_id: string; revoked: boolean }> {
+    return daemonFetch(`/api/ui/server/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createServerPairing(params?: {
+    public_url?: string;
+    tls_sha256?: string;
+    ttl_sec?: number;
+  }): Promise<ServerPairingResult> {
+    return daemonFetch('/api/ui/server/pair', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    });
   },
 
   restartDaemon(reason?: string): Promise<DaemonRestartResult> {
