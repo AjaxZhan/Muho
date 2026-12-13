@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [Global, NFR]
-related_adrs: [0001, 0002, 0003, 0010]
+related_adrs: [0001, 0002, 0003, 0010, 0011]
 diagram: ../diagrams/01-system-architecture.html
 ---
 
@@ -15,8 +15,8 @@ diagram: ../diagrams/01-system-architecture.html
 - **统一交互协议（ADR-0006）**：v1.0 不内置 MCP Server；人、Meta Agent 与所有本地/远端执行节点**统一使用 `muho` CLI（纯薄客户端）+ 全局 Muho Skill** 调用中心 Daemon REST API。远端机器无需手动安装 `muho`，由本机 Daemon 经 `hc file.write` 自动下发单文件薄客户端至 `~/.muho/bin/muho` 并注入受管终端 `PATH`。
 
 ## 2. 四层职责边界
-1. **客户端入口（External Operators — 纯外壳层，ADR-0010）**：Muho Desktop（支持单窗口切换与多窗口并行连接多个独立的 `Muho Server`）、浏览器 Web 工作台、`muho` CLI（`--server/-S` 切换 `Server Profile`），以及打开在 Mission `root_path`（`.muho/missions/<id>/`）的 Meta Agent。客户端不存业务真值、不作跨机同步中介；剪贴板与 `Cmd+Click` URL/本机路径按操作机分流，Desktop 经 `LoopbackProxy` 三重安全门禁与 `ssh -L` / Direct HTTPS 接入目标 `Muho Server`。
-2. **Muho Server（单进程控制面 Daemon，`muho serve [--headless]`）**：承载 `Auth Guard`（含可吊销 `client_tokens` 与高熵配对）、`HTTP/WS API（含 Web 端与 /api/agent/* 节点端）`、`Topology Reconciler`、`Async Delivery Engine`、`Subscription & Watchdog`、`Kanban & Shared Engine`、`TunnelManager` 与 `Session Collector`。可本机启动，亦可在常在线 Mac Mini / Linux 服务器上 `--headless` 常驻，供多台电脑共享强一致视图。
+1. **客户端入口（External Operators — 纯外壳层，ADR-0010 / ADR-0011）**：Muho Desktop（支持单窗口切换与多窗口并行连接多个独立的 `Muho Server`）、浏览器 Web 工作台（采用「左侧常驻 **Global SuperAgent** 会话舱 + 右侧纯净 Mission 主舞台」双栏协同架构，统一收拢 `@node` 调度、流内投递追踪与顶部 **Live Attention** 活体待办）、`muho` CLI（`--server/-S` 切换 `Server Profile`），以及打开在 Mission `root_path`（`.muho/missions/<id>/`）的 Meta Agent。客户端不存业务真值、不作跨机同步中介；剪贴板与 `Cmd+Click` URL/本机路径按操作机分流，Desktop 经 `LoopbackProxy` 三重安全门禁与 `ssh -L` / Direct HTTPS 接入目标 `Muho Server`。
+2. **Muho Server（单进程控制面 Daemon，`muho serve [--headless]`）**：承载 `Auth Guard`（含可吊销 `client_tokens` 与高熵配对）、`HTTP/WS API（含 Web 端与 /api/agent/* 节点端）`、`SuperAgent Router Runtime`（托管于本机 `hc-core` 的全局常驻 Harness 会话 + 实时 JSONL 流投影 + `MEMORY.md` 无感轮转）、`Topology Reconciler`、`Async Delivery Engine`（支持待发撤回）、`Live Attention & Quiet Subscription Gate`（防抖 + 状态恢复自动消解，废除催命式双向催报）、`Kanban & Shared Engine`、`TunnelManager` 与 `Session Collector`。可本机启动，亦可在常在线 Mac Mini / Linux 服务器上 `--headless` 常驻，供多台电脑共享强一致视图。
 3. **存储与控制树**：SQLite WAL（`$MUHO_HOME/muho.db`）作结构化索引与账本主存；`$MUHO_HOME/`（默认 `~/.muho/`）存放极简 `.muho/` 控制树（绝不挂载 FUSE、绝不投影远端业务源码）。
 4. **物理运行时（`hc-core`）**：单条 `hc connect` Framed JSON-RPC 长连接统一代理本地与远端机器（如 `gpu-box` / `gpu1.tailnet`）的 PTY、状态流、文件原子写与命令执行。
 

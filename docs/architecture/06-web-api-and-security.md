@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-05]
-related_adrs: [0001, 0005, 0009, 0010]
+related_adrs: [0001, 0005, 0009, 0010, 0011]
 ---
 
 # 06 · Web 工作台前后端契约、CLI 与安全鉴权（v1.0）
@@ -28,7 +28,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET / PUT /api/ui/global/agents-md`, `GET / PUT /api/ui/global/skill`, `GET /api/ui/harnesses`, `GET /api/ui/harnesses/models?client=<c>` | 全局规则、内置 Muho Skill 编辑、多 Harness 能力探测与本机可用模型/Effort 动态探测 |
 | `GET / POST /api/ui/machines`, `GET /api/ui/machines/ssh-hosts`, `PATCH / DELETE /api/ui/machines/:name`, `POST /api/ui/machines/:name/{connect,update-hc,sync-skills}`, `GET /api/ui/machines/:name/telemetry` | ADR-0009 顶层「设备」管理域：设备聚合列表、SSH 配置主机发现、添加/重连/重命名（含 Mission 节点与 Skill 目标联动）/更新远端 `hc`/安全删除、单设备 Skill 同步，以及跨平台实时硬件与进程遥测（型号、CPU、内存、GPU/显存/温度/功耗、磁盘与高占用进程） |
 | `GET /api/ui/skills`, `GET /api/ui/skills/local-candidates`, `POST /api/ui/skills/{inspect-git,import,sync}`, `GET / PATCH / DELETE /api/ui/skills/:id`, `POST /api/ui/skills/:id/update` | ADR-0009 全局精选 Skill 同步库：Git 仓库扫描/导入/拉取更新、本机候选纯复制导入、启停与内容编辑、安全删除与跨设备两段式差量同步 |
-| `GET / POST /api/ui/operators`, `GET / PUT /api/ui/operators/defaults`, `PATCH / DELETE /api/ui/operators/:id`, `POST /api/ui/operators/:id/{restart,ensure-alive,send}` | 全局总控台（Operator）默认配置与多会话生命周期管理：在所有 Mission 之上托管运行任意 Harness / Shell，不注入 `MUHO_NODE_TOKEN`，原生具备全量 Operator CLI 权限；支持 `session_id` 捕获与 `--resume` 恢复、裸 Shell 退化检测与点击自动恢复（`ensure-alive`） |
+| `GET / PUT /api/ui/superagent/config`, `GET /api/ui/superagent/state`, `GET /api/ui/superagent/entries`, `POST /api/ui/superagent/messages`, `POST /api/ui/superagent/{rotate,restart,ensure-alive}`, `GET /api/ui/attention` | **ADR-0011 全局常驻 SuperAgent 会话舱与跨 Mission Live Attention**：托管唯一常驻本机 `hc-core` Harness 进程（`$MUHO_HOME/superagent/`），支持携带 `{ focusMissionId, focusNodeId, mentions }` 发送 `@` 调度对话、增量读取持久化富交互时间线（`superagent_entries`）、基于 `MEMORY.md` 无感轮转底层会话（`rotate`）以及聚合当前 Server 下全部经防抖确认且存活的 Live Attention 条目（统一收拢替代旧裸终端 `OperatorWorkbench`、独立 `PriorityInboxDrawer` 与 Agent 节点底部【排队/Steer】栏；向下兼容保留 `/api/ui/operators*` 底层接口） |
 | `GET / PUT /api/ui/glossary/defaults`, `GET / POST /api/ui/glossary`, `PATCH / DELETE /api/ui/glossary/:itemId`, `POST /api/ui/glossary/{explain,clear-basket}` & `POST /api/agent/glossary/{search,get}` | 终端划词术语清单、用户可修订词库与单轮只读批量解释引擎：在设置中独立配置解释 Harness/模型/Effort 与触发快捷键，已收录词条自动同步至 `shared/glossary.md` 并对同 Mission 受管节点开放只读检索 |
 | `GET /api/ui/missions/:id/nodes/:nid/worktree-status`, `POST /api/ui/missions/:id/nodes/:nid/archive`, `GET / DELETE /api/ui/archives/:archiveId`, `POST /api/ui/archives/:archiveId/restore` | ADR-0008 worktree 脏状态预检、会话级归档、跨 Mission 全局归档搜索与多 Harness 原生 Resume / 降级恢复 |
 | `GET /api/ui/missions/:id/scheduler/status`, `POST .../scheduler/tick`, `POST .../recovery/trigger` | Mission 自动调度状态查询、手动触发巡检与断网/休眠恢复触发 |
@@ -37,13 +37,13 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
-| `GET .../messages`, `GET .../events`, `POST .../inbox/:itemId/resolve`, `POST .../inbox/read-all`, `DELETE .../inbox/:itemId`, `DELETE .../inbox?scope=resolved\|all` | 通信审计、全局事件流与 Priority Inbox 一键回复/静默已读、全部已读、单条删除与批量清空 |
+| `GET .../messages`, `POST /api/ui/messages/:messageId/cancel`, `GET .../events`, `POST .../inbox/:itemId/resolve`, `POST .../inbox/read-all`, `DELETE .../inbox/:itemId`, `DELETE .../inbox?scope=resolved\|all` | 通信审计、排队未送达消息一键撤回（`cancelled`，支撑 SuperAgent 流内投递追踪卡撤回）、全局事件流与 Live Attention / Inbox 一键回复、静默已读、删除与清空（状态型阻塞在节点恢复时自动 `auto_resolved`） |
 | `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |
 | `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,terminal/read,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
 | `WS /ws/system/events?desktop_notify=1` | 全局系统事件流（更新进度 + 桌面端原生系统通知派发；在线桌面端开启 `desktop_notify=1` 时由 Tauri 原生 `UNUserNotificationCenter` 接管并携带 `missionId`/`nodeId` 点击跳转，同时抑制 `osascript` 重复弹窗） |
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
 | `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true&window_id=<wid>` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管；含 15s Ping/Pong 心跳与同 `window_id` 断线重连无缝继承控制权） |
-| `WS /ws/operators/:id/terminal?cols=<c>&rows=<r>&history=500&observe=false` | 双向桥接全局总控台（Operator）`hc` PTY 字节流，支持全屏与右侧分屏抽屉零断开无缝切换 |
+| `WS /ws/superagent/stream`, `WS /ws/superagent/terminal?cols=<c>&rows=<r>&history=500&observe=false` | **ADR-0011 SuperAgent 双通道实时桥接**：`stream` 实时推送结构化对话增量、工具动作卡片、投递回执跳变与跨 Mission Live Attention 自动消解事件；`terminal` 为右上角 `>_` 引擎盖逃生舱提供底层 `hc-core` PTY 直连（同时向后兼容 `/ws/operators/:id/terminal`） |
 
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-04, FR-06]
-related_adrs: [0001, 0004, 0006, 0009]
+related_adrs: [0001, 0004, 0006, 0009, 0011]
 diagram: ../diagrams/05-harness-adapter-class.html
 ---
 
@@ -44,12 +44,14 @@ export interface HarnessAdapter {
    - **`SessionStart` Hook** 读取 stdin JSON 的 `session_id` + `transcript_path` 通过薄客户端回传 Daemon，实现 100% 确定性 1:1 绑定；降级兜底查询 `~/.codex/state_5.sqlite` `threads` 表（**绝不用无 `cwd` 的 `session_index.jsonl`**）。
 5. **会话行级镜像（`line_offset`）**：由于 `hc file.read` 仅支持 1-based 行偏移，控制面在 `turn` 递增或 30s 心跳时循环调 `hc file.read(on, remote_path, offset: line_offset, limit: 500)` 追加至 `.muho/missions/<id>/sessions/<session_id>.jsonl` 并脱敏。
 
-## 3. 防绕过三道防线与全局 Muho Skill（v1.0 核心打磨件）
-1. **认知层**：极简 `.muho/AGENTS.md`（< 18 行）+ 按需加载的 `.muho/skills/muho/SKILL.md`（明确三条铁律：纵向向 `parent` 汇报、需要人类拍板调 `muho ask-human`、横向按需直连且公共状态入 `shared/kanban/`；同时定义 `<muho_msg>` / `<muho_inbox>` 的阅读规范：按 `relation` 区分用户指令与子节点汇报，`reply="none"` 严禁礼貌性回复，长内容写文件并在正文提及路径）。
-2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应末尾附紧凑 `[muho_state]` 抗压缩提示。
+## 3. 防绕过三道防线与双层协议分离（SuperAgent Router vs 静默 Worker，ADR-0011）
+1. **双层认知层（严防过度通信与主会话退化）**：
+   - **受管 Worker 节点协议（极简 `.muho/AGENTS.md` < 18 行 + `.muho/skills/muho/SKILL.md`）**：确立 **Artifact & Kanban First（产物与看板优先、沉默是金）**——常规推进直接落盘产物并更新 `shared/kanban/`，回合结束直接静默待命；仅在模糊决策需人类拍板（调 `muho ask-human`）、被显式要求回复（`reply != "none"`）或无看板跟踪的子任务最终交付单条摘要时才发信；严格按 `<muho_msg>` 的 `relation` 区分权威指令与子节点汇报，`reply="none"` 严禁礼貌性回复。
+   - **全局 SuperAgent Router 协议（`$MUHO_HOME/superagent/AGENTS.md` + `MEMORY.md`）**：SuperAgent 独立运行于 `$MUHO_HOME/superagent/`（无 `MUHO_NODE_TOKEN`），遵循三条 Router 铁律：① **只调度不啃业务源码**（严禁在自身主会话跨目录 `rg/cat/edit` 业务仓库大文件，一切代码修改与重型测试均路由至目标 Mission 的 `Agent Node`）；② **先静默拉取后精准推送**（结合当轮 `[ui_focus: mission=... active_node=...]` 指针，优先用 `muho status` / `session read` / `terminal read` / `kanban ls` 静默查清事实直接答复用户，非下达新任务绝不调 `muho send` 打扰节点）；③ **依托 `MEMORY.md` 无感轮转会话**，使前端对话永久连续而底层上下文始终轻盈。
+2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应末尾附紧凑 `[muho_state]` 抗压缩提示；Server 增量监听 SuperAgent 底层本地 Harness JSONL 日志并归一化投影至前端原生 Bot 对话流（同时保留 `>_` 底层原始 PTY 逃生舱）。
 3. **确定性 Hooks 层**：
    - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)`、`herdr-app do` 以及受管节点读取 `$MUHO_HOME/daemon.json` / `auth.json` 控制面凭据（提示改用 `muho` CLI），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）；本机与远端受管节点启动时均自动非破坏式合并安装门控 Hooks。
-   - **`Stop` Hook**：委派子节点结束回合时若未汇报父节点也未更新看板，注入温和提醒。
+   - **移除催报 `Stop` Hook（ADR-0011）**：不再在 `Stop` Hook 中因节点回合结束未发消息而注入催报提醒，避免强制唤醒与无效乒乓消息。
 
 ## 4. 六大 Harness 启动、免审批默认参数、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）
 

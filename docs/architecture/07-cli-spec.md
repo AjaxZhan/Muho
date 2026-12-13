@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-02, FR-03, FR-04, FR-06]
-related_adrs: [0001, 0005, 0006, 0009, 0010]
+related_adrs: [0001, 0005, 0006, 0009, 0010, 0011]
 ---
 
 # 07 · 统一 `muho` CLI 语法与协议规范（v1.0）
@@ -18,7 +18,7 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 | 模式 | 判定条件 | 鉴权与目标端点 | 权限范围 |
 | :--- | :--- | :--- | :--- |
 | **Node 模式（受管节点）** | 存在环境变量 `MUHO_NODE_TOKEN`，或非受管环境显式传入 `--as <mission>/<node>` 加载 `$MUHO_HOME/node-env/<mission>/<node>.env`（已有 `MUHO_NODE_TOKEN` 时禁止 `--as` 冒充其他节点） | `Authorization: Bearer $MUHO_NODE_TOKEN` → `/api/agent/*` | 仅限所属 `MUHO_MISSION` 的协作原语（Group B + `muho node archive`）；`muho --help` 自动隐藏 Group A 管理命令，调用运维管理命令返回退出码 `4 (forbidden)` |
-| **Operator 模式（人类 / Meta Agent / 全局总控台）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token → `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:cli"` |
+| **Operator 模式（人类 / 全局 SuperAgent / Meta Agent）** | 无 `MUHO_NODE_TOKEN` | 读取 `$MUHO_HOME/daemon.json` Local Token（或 `servers.yaml` `client_token`）→ `/api/ui/*` | 全量 Mission/拓扑运维（Group A）+ 跨节点协作（Group B），发送消息时 `from="operator:superagent"`（SuperAgent 会话内）或 `from="operator:cli"` |
 
 - **子命令级 `--help`**：任意命令均支持 `muho <command> [--help|-h]` 与 `muho <command> <subcommand> --help`（如 `muho delegate --help`、`muho kanban upsert --help`、`muho spawn-terminal --help`），直接输出完整参数与合法枚举值，避免试错调用产生副作用。
 
@@ -117,9 +117,15 @@ muho reconcile [-m <id>] [--dry-run]             # 默认 --dry-run 预览；或
 muho sync [-m <id>] [--push-cli]                 # 差量同步薄客户端、全局 Skill 与 AGENTS.md
 muho status [-m <id>]                            # 节点树实时状态、排队数、漂移与 Inbox 概览
 
-# Priority Inbox 处理
-muho inbox ls [-m <id>] [--all]
+# Live Attention / Inbox 处理与排队消息撤回（ADR-0011）
+muho inbox ls [-m <id> | --all-missions] [--all]
 muho inbox resolve <item_id> <reply | -> [-m <id>]
+muho message cancel <message_id> [-m <id>]       # 撤回尚处于 pending/queued 未写入目标 PTY 的消息
+
+# 全局常驻 SuperAgent 控制（Operator-Only，ADR-0011）
+muho superagent status                           # 查看 SuperAgent 底层 Harness、活跃 session_id、轮数与 MEMORY.md 状态
+muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>]
+muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮转底层 Harness 会话（UI 聊天流保持连续）
 ```
 
 ---

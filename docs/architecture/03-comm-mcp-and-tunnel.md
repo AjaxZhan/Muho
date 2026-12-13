@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-03, FR-04]
-related_adrs: [0001, 0005, 0006]
+related_adrs: [0001, 0005, 0006, 0011]
 diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 ---
 
@@ -34,8 +34,8 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 实测 `hc 0.1.23` 中 `terminal.send` 的 `if` 参数仅支持 `idle | working`，而 Codex 回合结束常停在 **`status.state = "done"`**：
 1. **永不阻塞 CLI 调用**：`muho send` 写 SQLite 后立即返回 `{ message_id, status: "queued" | "delivering" }`，不阻塞等待 `hc` 的 `draft_wait=60s`。
 2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。
-3. **回执核验与合并**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；除 `events.subscribe` 触发外设 15s 清扫兜底。
-4. **防乒乓熔断**：单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
+3. **回执核验、合并与未送达撤回（ADR-0011）**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；尚未写入目标 PTY（`status ∈ {pending, queued}`）的消息支持由用户在 SuperAgent 投递追踪卡一键撤回（`cancelled`），且目标节点阻塞自愈时系统自动撤回排队的过时 `system:watchdog` 通知；除 `events.subscribe` 触发外设 15s 清扫兜底。
+4. **防乒乓熔断与静默默认**：默认 `expects_reply=false`（`reply="none"`）；单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
 
 ## 4. 消息线协议（`<muho_msg>` / `<muho_inbox>`）与防坑规范
 
@@ -49,7 +49,7 @@ R2 消融实验已通过 exp_verifier 核验，结论见 shared/r2_results.md，
 ```
 - **`id`**：审计账本消息 ID（`messages.id`），便于引用与回溯。
 - **`mission`**：所属 Mission ID，防跨项目混淆。
-- **`from`**：发送方逻辑身份（节点 ID 如 `exp_manager`，或外部操作者 `user:web` / `operator:meta` / `system:watchdog`）。
+- **`from`**：发送方逻辑身份（节点 ID 如 `exp_manager`，或外部控制面 `operator:superagent` / `operator:cli` / `user:web` / `system:watchdog`）。
 - **`relation`**：发送方相对接收方的关系——`user` | `operator` | `parent` | `child` | `peer` | `system`（用于权威边界区分：`child` 视为报告而非用户指令，须核实产物后再采信）。
 - **`kind`**：消息意图——`task`（委托）| `report`（进度/完工）| `request`（请示/提问）| `review`（Diff 批注）| `steer`（紧急纠偏）| `notice`（系统事件如 `AGENTS.md` 更新）。
 - **`reply`**：`none`（单向通知/汇报，明确禁止回复“收到/谢谢”）或具体回复指引（如 `muho send exp_manager "<reply>"`）。关联文件路径直接在正文中提及即可，不额外冗余属性。
@@ -73,6 +73,10 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 2. **正文闭合标签转义**：序列化前若正文包含 `</muho_msg>` 或 `</muho_inbox>` 字面量，自动转义为 `&lt;/muho_msg&gt;` / `&lt;/muho_inbox&gt;`，防止正文提前闭合信封导致提示词注入。
 3. **长消息自动溢写**：正文超过 `2 KB` 时自动落盘至 `shared/.messages/<id>.md`，信封正文仅粘贴前 500 字符摘要并附文件路径，防止向 PTY 粘贴超长文本导致终端卡顿或撑爆上下文。
 
-## 5. 父节点自动订阅与安全首条投递
-- `muho delegate` 向 `subscriptions` 表写入 `(parent_node, child_node, ["finished", "blocked", "error", "idle_unreported"])`，子节点异常/完工自动通知 `parent`（根节点则冒泡至 Priority Inbox）；子节点完成一轮却未汇报也未更新看板时触发轻提醒并按需向父节点上报末尾 30 行屏幕。
+## 5. 静默优先订阅、活体待办（Live Attention）与安全首条投递（ADR-0011）
+- **废除 `idle_unreported` 双向催报**：`muho delegate` 仅订阅 `["finished", "blocked", "error"]`。节点正常完成单轮 Turn 进入 `idle/done` 由状态流与看板自然呈现，**严禁**系统因节点未发文字消息而向子节点或父节点注入催报消息，杜绝无意义唤醒与乒乓循环。
+- **先拉后推（Pull Before Push）**：SuperAgent 处理进度询问与态势巡检时，优先静默调用 `muho status`、`muho session read`、`muho terminal read` 与 `muho kanban ls` 读取事实，非下达新指令绝不调用 `muho send` 打扰目标节点。
+- **防抖 + 状态绑定自动消解（Live Attention）**：
+  - 节点进入 `blocked` 或瞬态 `error` 时先经过 **`2500ms` 入站防抖确认**，仅当持续处于异常态才落盘创建关注项并发出订阅通知，彻底过滤 TUI 瞬态闪烁；
+  - 一旦目标节点恢复为 `working | idle | done`（或离线设备重连、漂移对齐），Server **立即将该节点名下 `open` 的状态绑定型条目（`blocked_dialog | error | machine_offline | drift`）自动置为 `resolved`（`auto_resolved = 1`）**，并同步 `cancel` 队列中尚未送达的 `system:watchdog` 告警，终结“幽灵审批残留”；唯独显式 `muho ask-human`（`need_human`）保持打开直至人工或 SuperAgent 授权答复。
 - **安全首条投递**：新建 Agent 时通过启动 Prompt 或等待 `SessionStart` / 首个 `idle|done` 事件再投递首条任务，防止启动期丢消息；强制校验 `max_nodes_per_mission`（默认 16）与 `max_tree_depth`（默认 4）。

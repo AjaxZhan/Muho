@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-04]
-related_adrs: [0002, 0003, 0009, 0010]
+related_adrs: [0002, 0003, 0009, 0010, 0011]
 diagram: ../diagrams/02-domain-class-er.html
 ---
 
@@ -30,7 +30,10 @@ $MUHO_HOME/
 ├── archives/                       # 跨 Mission 持久化会话归档镜像（删除 Mission 时转存）
 ├── .trash/                         # Mission 安全软删暂存区
 ├── bin/muho                        # 自动下发至远端节点的单文件薄客户端
-├── AGENTS.md                       # 全局 Muho 行为准则（< 18 行）
+├── AGENTS.md                       # 全局受管 Worker 静默协作准则（< 18 行，ADR-0011）
+├── superagent/                     # 全局常驻 SuperAgent 专属控制空间（ADR-0011，绝不混入业务仓库）
+│   ├── AGENTS.md                   # SuperAgent Router 铁律（先 Pull 后 Push、不直接读写业务代码）
+│   └── MEMORY.md                   # 跨 Mission 轻量长期记忆（支撑底层 Harness 无感会话轮转）
 ├── skills/                         # 全局精选 Skill 权威库（ADR-0009，单向同步至各设备与 Harness）
 │   ├── registry.yaml               # 托管清单与元数据（source / enabled / tree_hash / target_machines）
 │   ├── muho/SKILL.md               # 内置全局 Muho Skill（不可删除，可编辑）
@@ -58,13 +61,14 @@ $MUHO_HOME/
 | :--- | :--- | :--- |
 | **`missions`** | `id (PK)`, `name`, `root_path`, `status`, `created_at`, `updated_at` | Mission 顶层元数据 |
 | **`nodes`** | `id`, `mission_id`, `name`, `parent_id`, `description`, `hc_machine`, `hc_space`, `hc_tag`, `hc_address`, `workspace_path`, `effective_workspace_path`, `isolation`, `inherit_from`, `client`, `config_json`, `session_id`, `rollout_path`, `reconcile_state`, `hc_status` (`idle\|working\|done\|blocked\|error`), `last_turn`, `base_tree_ref`, `last_turn_tree_ref`, `node_role` (`normal\|dispatcher\|review`), `lifecycle` (`normal\|ephemeral`), `ownership` (`managed\|adopted`), `interrupt_reason`, `interrupted_at`, `auto_resume_attempts` | 唯一约束 `(mission_id, id)`；可选可读显示名 `name`（Web 工作台优先展示，未设置时回退 `id`）；缓存拓扑、`hc-core` 原生状态、所有权（自建或无损接入已有终端）、Diff 快照 ref 与断网/休眠中断观测字段 |
-| **`messages`** | `id (PK)`, `mission_id`, `from_node`, `to_node`, `content`, `delivery_mode` (`queued\|steer`), `expects_reply`, `status` (`pending\|queued\|delivered\|unconfirmed\|failed`), `target_turn`, `created_at`, `delivered_at` | 索引 `(mission_id, to_node, status)` 支撑 FIFO 队列投递 |
-| **`subscriptions`** | `id (PK)`, `mission_id`, `parent_node`, `child_node`, `events_json`, `active`, `created_at` | 支撑 `muho_delegate` 父节点自动订阅完工/阻塞/未汇报事件 |
+| **`messages`** | `id (PK)`, `mission_id`, `from_node`, `to_node`, `content`, `delivery_mode` (`queued\|steer`), `expects_reply`, `status` (`pending\|queued\|delivering\|delivered\|cancelled\|unconfirmed\|failed`), `target_turn`, `created_at`, `delivered_at` | 索引 `(mission_id, to_node, status)` 支撑 FIFO 队列投递、预投递守卫及未送达前一键撤回（`cancelled`，ADR-0011） |
+| **`subscriptions`** | `id (PK)`, `mission_id`, `parent_node`, `child_node`, `events_json`, `active`, `created_at` | 支撑 `muho delegate` 父节点自动订阅 `finished\|blocked\|error` 事件（ADR-0011 已废除 `idle_unreported` 双向催报） |
 | **`events`** | `id (PK)`, `mission_id`, `ts`, `actor_node`, `target_node`, `kind`, `payload_json` | Append-Only 全局审计账本（脱敏后双写 `events.jsonl`） |
-| **`inbox_items`** | `id (PK)`, `mission_id`, `node_id`, `kind` (`need_human\|blocked_dialog\|error\|machine_offline\|drift`), `title`, `summary`, `question`, `options_json`, `status` (`open\|resolved`), `resolution_text`, `created_at`, `resolved_at` | Priority Inbox 驱动源 |
+| **`inbox_items`** | `id (PK)`, `mission_id`, `node_id`, `kind` (`need_human\|blocked_dialog\|error\|machine_offline\|drift`), `title`, `summary`, `question`, `options_json`, `status` (`open\|resolved`), `auto_resolved`, `resolution_text`, `created_at`, `resolved_at` | **Live Attention（活体待办，ADR-0011）** 驱动源：`need_human` 为显式决策请示；其余状态型条目经 `2500ms` 入站防抖创建，并在目标节点恢复 `working\|idle\|done` 或重连后自动置为 `resolved`（`auto_resolved = 1`） |
 | **`kanban_cards`** | `id`, `mission_id`, `title`, `status`, `priority`, `assignee_node`, `complexity`, `t_machine`, `t_workspace`, `depends_on_json`, `acceptance_type`, `acceptance_criteria`, `lifecycle`, `rework_count`, `fields_json`, `artifacts_json`, `version`, `updated_at` | 乐观锁 `version` 索引 `shared/kanban/cards/*.yaml`，内置 ADR-0007 调度字段 |
 | **`session_mirrors`** | `mission_id`, `node_id`, `machine`, `remote_path`, `session_id`, `line_offset`, `last_synced_at` | 追踪 1-based `line_offset` 断点续传镜像 |
 | **`archived_sessions`** | `archive_id (PK)`, `mission_id`, `origin_mission_deleted`, `title`, `summary`, `tags_json`, `origin_node_id`, `kanban_card_id`, `client`, `session_id`, `rollout_path`, `mirror_path`, `machine`, `workspace_path`, `effective_workspace_path`, `isolation`, `worktree_preserved`, `model`, `effort`, `resume_mode`, `archived_at` | ADR-0008 会话级归档中心索引（支持跨 Mission 全局搜索与多 Harness 原生 Resume / 降级恢复） |
-| **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 位于所有 Mission 之上的全局总控台多会话索引（独立托管于 `local` 的 `_muho-operator` space，不注入 `MUHO_NODE_TOKEN` 以拥有完整 Operator CLI 权限，且跨 Daemon 重启自动对账续接） |
+| **`superagent_entries`** | `id (PK)`, `epoch_session_id`, `role` (`user\|assistant\|action\|notice`), `kind`, `content`, `focus_mission_id`, `focus_node_id`, `linked_message_id`, `meta_json`, `created_at` | ADR-0011 全局常驻 SuperAgent 连续对话与结构化动作时间线（前端永久连贯滚动，底层 Harness `session_id` 可依托 `superagent/MEMORY.md` 无感轮转） |
+| **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 全局总控进程运行态存储（ADR-0011 起 UI 主入口收敛为单一常驻 SuperAgent 主会话 `_muho-superagent`，底层兼容保留 Operator 终端托管与 `>_` 原始 PTY 逃生舱） |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |

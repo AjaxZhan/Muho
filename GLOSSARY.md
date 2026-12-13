@@ -49,8 +49,16 @@ Message delivery that sends immediately when the target Node is `idle` or `done`
 _Avoid_: Async Mail, Raw Send-Keys
 
 **External Operator**:
-Any control-plane entry outside a Mission's worker workspaces—the Web Workbench, human CLI usage, or a Meta Agent opened at a Mission's `root_path` (`.muho/missions/<id>/`) with global visibility to inspect state, mutate topology, and send audited messages via `muho` CLI and skills.
-_Avoid_: Internal Subagent, Hardcoded Orchestrator Bot
+Any control-plane entry outside a Mission's worker workspaces—the Web Workbench, the Global **SuperAgent**, human CLI usage, or a Meta Agent opened at a Mission's `root_path` (`.muho/missions/<id>/`) with global visibility to inspect state, mutate topology, and send audited messages via `muho` CLI and skills.
+_Avoid_: Internal Subagent, Vendor-Locked API Bot
+
+**SuperAgent（全局总控 SuperAgent）**:
+The single persistent, always-on control-plane Router hosted by a `Muho Server` above all Missions (`$MUHO_HOME/superagent/`), backed by a user-selected native CLI Harness on `hc-core` and projected into the Web Workbench's left persistent Bot chat thread. It mediates human `@node` / `@mission/node` intent, enforces strict Router discipline (observing and dispatching without directly editing business repos), and rotates underlying Harness sessions seamlessly via `MEMORY.md` while keeping the UI thread continuous.
+_Avoid_: Raw Operator PTY Tab, Monolithic Coding Session
+
+**Live Attention（活体待办 / 实时关注栏）**:
+Debounced, state-bound attention cards pinned to the top of the SuperAgent console representing actionable human escalations (`muho ask-human`) or sustained runtime blocks/offline drifts (`blocked`, `error`, `machine_offline`, `drift`), which automatically resolve and retract pending watchdog notices the moment the target Node recovers.
+_Avoid_: Static Zombie Alert, Unbound Notification Toast
 
 ### Deployment & Runtime Roles (Canonical 3-Layer Stack)
 
