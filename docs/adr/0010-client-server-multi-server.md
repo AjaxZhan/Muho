@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-13
 version: v1.1
 diagrams:
@@ -145,6 +145,10 @@ Muho v1.0 将桌面客户端（`apps/desktop`）与控制面进程（`muho serve
    - **`Cmd+Click` 打开文件路径**：仅对文件路径比对 `node.canonical_machine_id === desktop.client_machine_id`（一期精确覆盖 `hc_machine === 'local'` 映射到 `server_machine_id`；下游 `hc` 远端机器默认按远端处理，后续可扩展按需探测）。命中本机时由 Rust `open_local_path` 复刻 [open-target.ts](../../packages/core/src/system/open-target.ts) 的 `~/`、`cwd` 相对路径、`:line:col` 与折行 `fallbackTarget` 解析并本地打开；未命中则提示远端位置并提供复制路径 / 只读预览；
    - **原生系统通知去重**：Tauri 环境下由 **Rust 主进程唯一持有 `?desktop_notify=1` 订阅**（默认覆盖已打开窗口的 Server + 用户显式勾选后台通知的 Server），WebView 检测到桥接标志后不再重复触发 `send_desktop_notification`；点击通知按 `userInfo.serverId` 精准聚焦对应窗口（或切窗）并定位至 `(missionId, nodeId)`；
    - **远端更新与重启防误操**：当 `isRemoteServer === true` 时，[SettingsView.tsx](../../apps/web/src/components/SettingsView.tsx) 严禁调用本地 `relaunch_desktop_app`（避免给 Mac Mini 升级后误重启笔记本 App），统一走远端 `POST /api/ui/system/daemon/restart`，并在设置页清晰区分「当前远端 Server 更新」与「本机 Desktop App 更新」。
+
+4. **断连自动恢复分层与同窗口 PTY 控制权继承**：
+   - **区分「客户端↔Server 断连」与「Server↔终端死亡」**：笔记本合盖唤醒或切换网络时，远端 Server 上的 Agent 终端依然存活；Tauri 优先重建 `ssh -L` 隧道，WebView `XtermCanvas` 仅重新 `attach` 既有 PTY，**绝不因客户端网络抖动误触发服务端 `ensureAgentNodeAlive` 复活或消耗熔断配额**；
+   - **PTY WebSocket 心跳与同窗口重连继承控制权**：Server 侧对 PTY WebSocket 实施轻量 `15s` Ping/Pong 心跳以快速清理半开僵尸连接并释放 `terminalControllers`；客户端 `attach` 携带稳定 `window_id`（每窗口独立），**同一窗口断线重连时直接顶替自身旧连接继承交互控制权（`observe: false`）**，防止笔记本合盖唤醒后“自己把自己降级成只读观察”。
 
 ### D4. Headless Server 模式与 CLI 多 Server 上下文
 

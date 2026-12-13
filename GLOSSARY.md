@@ -51,3 +51,11 @@ _Avoid_: Async Mail, Raw Send-Keys
 **External Operator**:
 Any control-plane entry outside a Mission's worker workspaces—the Web Workbench, human CLI usage, or a Meta Agent opened at a Mission's `root_path` (`.muho/missions/<id>/`) with global visibility to inspect state, mutate topology, and send audited messages via `muho` CLI and skills.
 _Avoid_: Internal Subagent, Hardcoded Orchestrator Bot
+
+**Muho Server**:
+A standalone Muho control-plane daemon instance (`muho serve`, running either locally or headless on a remote always-on host) that exclusively owns its SQLite store, Mission topologies, async delivery queues, schedulers, and downstream `hc` execution machines.
+_Avoid_: Hub Federation Node, Workspace Server
+
+**Server Profile**:
+A client-side connection entry in `$MUHO_HOME/servers.yaml` (shared by Muho Desktop and `muho` CLI) targeting a specific `Muho Server` over local loopback, `ssh-tunnel`, or direct HTTPS, paired with a revocable `client_token`.
+_Avoid_: Remote Workspace, Cluster Context

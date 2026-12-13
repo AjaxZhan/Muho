@@ -40,4 +40,4 @@
 | [0007](./adr/0007-mission-kanban-dispatcher-and-recovery.md) | Mission 级看板自动调度、常驻 `dispatcher_node`、全局模型目录、断网恢复与全局设置/Mission 生命周期 | `accepted` |
 | [0008](./adr/0008-session-centric-archiving-and-harness-resume.md) | 会话级归档（只归档会话、不归档节点）与多 Harness 原生 Resume 适配 | `accepted` |
 | [0009](./adr/0009-device-management-and-global-skill-sync.md) | 顶层设备管理域（Machines）与跨机全局 Skill 精选同步机制 | `accepted` |
-| [0010](./adr/0010-client-server-multi-server.md) | 纯 Client / Server 分层与多 Muho Server 切换架构（关联图表：`09` / `10` / `11`） | `proposed` |
+| [0010](./adr/0010-client-server-multi-server.md) | 纯 Client / Server 分层与多 Muho Server 切换架构（关联图表：`09` / `10` / `11`） | `accepted` |
