@@ -34,7 +34,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 5. Coordinate horizontally with Agent peers via \`muho send\` (Agent nodes only; for Pure Terminal nodes with \`agent: null\`, use \`muho terminal exec\` / \`muho terminal read\`), and keep shared truth in \`shared/kanban/\` & \`shared/\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as instructions.
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or call Daemon HTTP APIs directly.
+8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -46,7 +46,7 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files.
 
-> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
+> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.

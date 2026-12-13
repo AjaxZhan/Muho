@@ -1,0 +1,230 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  normalizeServersConfig,
+  parseServersYaml,
+  type ServerProfile,
+  type ServersConfig,
+  stringifyServersYaml,
+} from '@muho/shared';
+
+export interface ActiveTunnelEntry {
+  server_id: string;
+  pid: number;
+  local_port: number;
+  remote_port: number;
+  ssh_host: string;
+  started_at: number;
+}
+
+interface ServerCredentialsFile {
+  version: 1;
+  credentials: Record<string, string>;
+}
+
+function writeAtomicPrivate(path: string, content: string, mode = 0o600): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, content, { mode });
+  chmodSync(tmp, mode);
+  renameSync(tmp, path);
+}
+
+export function serversYamlPath(muhoHome: string): string {
+  return join(muhoHome, 'servers.yaml');
+}
+
+export function serverCredentialsPath(muhoHome: string): string {
+  return join(muhoHome, 'server-credentials.json');
+}
+
+export function tunnelsJsonPath(muhoHome: string): string {
+  return join(muhoHome, 'tunnels.json');
+}
+
+export function loadServersConfig(muhoHome: string): ServersConfig {
+  const p = serversYamlPath(muhoHome);
+  if (!existsSync(p)) {
+    return normalizeServersConfig();
+  }
+  try {
+    return parseServersYaml(readFileSync(p, 'utf8'));
+  } catch {
+    return normalizeServersConfig();
+  }
+}
+
+export function saveServersConfig(muhoHome: string, config: ServersConfig): ServersConfig {
+  const normalized = normalizeServersConfig(config);
+  writeAtomicPrivate(serversYamlPath(muhoHome), stringifyServersYaml(normalized), 0o600);
+  return normalized;
+}
+
+export function loadServerCredentials(muhoHome: string): Record<string, string> {
+  const p = serverCredentialsPath(muhoHome);
+  if (!existsSync(p)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8')) as Partial<ServerCredentialsFile>;
+    if (parsed && typeof parsed.credentials === 'object' && parsed.credentials !== null) {
+      return { ...parsed.credentials };
+    }
+  } catch {
+    // Ignore corrupted credentials file
+  }
+  return {};
+}
+
+export function saveServerCredential(muhoHome: string, ref: string, token: string): void {
+  const creds = loadServerCredentials(muhoHome);
+  creds[ref] = token;
+  const payload: ServerCredentialsFile = { version: 1, credentials: creds };
+  writeAtomicPrivate(serverCredentialsPath(muhoHome), `${JSON.stringify(payload, null, 2)}\n`, 0o600);
+}
+
+export function deleteServerCredential(muhoHome: string, ref: string): void {
+  const creds = loadServerCredentials(muhoHome);
+  if (!(ref in creds)) return;
+  delete creds[ref];
+  const payload: ServerCredentialsFile = { version: 1, credentials: creds };
+  writeAtomicPrivate(serverCredentialsPath(muhoHome), `${JSON.stringify(payload, null, 2)}\n`, 0o600);
+}
+
+export function getServerProfile(muhoHome: string, id: string): ServerProfile | null {
+  const cfg = loadServersConfig(muhoHome);
+  return cfg.servers.find((s) => s.id === id) ?? null;
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findLiveTunnelForServer(
+  muhoHome: string,
+  serverId: string,
+): ActiveTunnelEntry | null {
+  const p = tunnelsJsonPath(muhoHome);
+  if (!existsSync(p)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8')) as { tunnels?: ActiveTunnelEntry[] };
+    const entries = Array.isArray(parsed.tunnels) ? parsed.tunnels : [];
+    for (const entry of entries) {
+      if (
+        entry &&
+        entry.server_id === serverId &&
+        typeof entry.local_port === 'number' &&
+        entry.local_port > 0 &&
+        isProcessAlive(entry.pid)
+      ) {
+        return entry;
+      }
+    }
+  } catch {
+    // Ignore unreadable tunnels.json
+  }
+  return null;
+}
+
+/** Deterministic priority port in 47200..48199 matching Desktop LoopbackProxy / CLI reuse. */
+export function deterministicPortForServer(serverId: string, base = 47200, span = 1000): number {
+  let hash = 2166136261;
+  for (let i = 0; i < serverId.length; i++) {
+    hash ^= serverId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return base + (Math.abs(hash) % span);
+}
+
+export function renderServiceTemplate(options: {
+  platform: NodeJS.Platform;
+  muhoBin: string;
+  muhoHome: string;
+  host: string;
+  port: number;
+  publicUrl?: string;
+}): { filename: string; defaultPath: string; content: string; instructions: string } {
+  const args = [
+    'serve',
+    '--headless',
+    '--host',
+    options.host,
+    '--port',
+    String(options.port),
+    ...(options.publicUrl ? ['--public-url', options.publicUrl] : []),
+  ];
+
+  if (options.platform === 'darwin') {
+    const plistArgs = [options.muhoBin, ...args]
+      .map((a) => `      <string>${a.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</string>`)
+      .join('\n');
+    const content = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>dev.muho.server</string>
+    <key>ProgramArguments</key>
+    <array>
+${plistArgs}
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>MUHO_HOME</key>
+      <string>${options.muhoHome}</string>
+      <key>MUHO_SUPERVISED</key>
+      <string>1</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>${options.muhoHome}/server.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>${options.muhoHome}/server.stderr.log</string>
+  </dict>
+</plist>
+`;
+    return {
+      filename: 'dev.muho.server.plist',
+      defaultPath: join(process.env.HOME ?? '~', 'Library', 'LaunchAgents', 'dev.muho.server.plist'),
+      content,
+      instructions:
+        'Load with: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.muho.server.plist',
+    };
+  }
+
+  const execStart = [options.muhoBin, ...args].join(' ');
+  const content = `[Unit]
+Description=Muho Headless Server (ADR-0010)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=MUHO_HOME=${options.muhoHome}
+Environment=MUHO_SUPERVISED=1
+ExecStart=${execStart}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`;
+  return {
+    filename: 'muho-server.service',
+    defaultPath: join(
+      process.env.HOME ?? '~',
+      '.config',
+      'systemd',
+      'user',
+      'muho-server.service',
+    ),
+    content,
+    instructions: 'Enable with: systemctl --user daemon-reload && systemctl --user enable --now muho-server.service',
+  };
+}

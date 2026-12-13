@@ -8,6 +8,8 @@ export interface ResolvedCliContext {
   mode: CliMode;
   missionId: string | null;
   nodeId: string | null;
+  /** Active Server Profile ID in Operator mode (e.g. 'local', 'mac-mini'); always null in Node mode. */
+  serverId: string | null;
   transport:
     | { kind: 'unix'; socketPath: string }
     | { kind: 'http'; url: string }
@@ -63,16 +65,21 @@ export function inferMissionFromCwd(cwd: string): string | null {
 }
 
 /**
- * Resolve CLI mode (Node vs Operator), Mission ID, and Hub transport according to
- * docs/architecture/07-cli-spec.md §1.
+ * Resolve CLI mode (Node vs Operator), Mission ID, and Server transport according to
+ * docs/architecture/07-cli-spec.md §1 and ADR-0010 D4.
+ *
+ * Security invariant: in Managed Node mode (`MUHO_NODE_TOKEN` present), `resolvedServer`
+ * and `MUHO_SERVER` are STRICTLY IGNORED so switching Operator profiles never misroutes Agents.
  */
 export function resolveCliContext(options: {
   explicitMission?: string;
+  explicitServer?: string;
   cwd: string;
   env: Record<string, string | undefined>;
   daemonInfo?: { url: string; token: string } | null;
+  resolvedServer?: { id: string; url: string; token: string | null } | null;
 }): ResolvedCliContext {
-  const { explicitMission, cwd, env, daemonInfo } = options;
+  const { explicitMission, cwd, env, daemonInfo, resolvedServer } = options;
   const nodeToken = env.MUHO_NODE_TOKEN?.trim() || null;
   const mode: CliMode = nodeToken ? 'node' : 'operator';
 
@@ -82,21 +89,50 @@ export function resolveCliContext(options: {
     (mode === 'operator' ? inferMissionFromCwd(cwd) : null);
 
   let transport: ResolvedCliContext['transport'] = { kind: 'none' };
-  if (env.MUHO_HUB_SOCK?.trim()) {
-    transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
-  } else if (env.MUHO_HUB_URL?.trim()) {
-    transport = { kind: 'http', url: env.MUHO_HUB_URL.trim() };
-  } else if (daemonInfo?.url) {
-    transport = { kind: 'http', url: daemonInfo.url };
-  } else if (env.MUHO_TRANSPORT === 'hc-relay') {
-    transport = { kind: 'hc-relay' };
+  let token: string | null = null;
+  let serverId: string | null = null;
+
+  if (mode === 'node') {
+    if (env.MUHO_HUB_SOCK?.trim()) {
+      transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
+    } else if (env.MUHO_HUB_URL?.trim()) {
+      transport = { kind: 'http', url: env.MUHO_HUB_URL.trim() };
+    } else if (daemonInfo?.url) {
+      transport = { kind: 'http', url: daemonInfo.url };
+    } else if (env.MUHO_TRANSPORT === 'hc-relay') {
+      transport = { kind: 'hc-relay' };
+    }
+    token = nodeToken;
+  } else {
+    // Operator mode: explicit/active remote Server Profile takes priority over local daemon.json
+    if (env.MUHO_HUB_SOCK?.trim()) {
+      transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
+      token = daemonInfo?.token ?? null;
+      serverId = 'local';
+    } else if (env.MUHO_HUB_URL?.trim()) {
+      transport = { kind: 'http', url: env.MUHO_HUB_URL.trim() };
+      token = resolvedServer?.token ?? daemonInfo?.token ?? null;
+      serverId = resolvedServer?.id ?? 'local';
+    } else if (resolvedServer && resolvedServer.id !== 'local') {
+      transport = { kind: 'http', url: resolvedServer.url };
+      token = resolvedServer.token;
+      serverId = resolvedServer.id;
+    } else if (daemonInfo?.url) {
+      transport = { kind: 'http', url: daemonInfo.url };
+      token = daemonInfo.token;
+      serverId = 'local';
+    } else if (env.MUHO_TRANSPORT === 'hc-relay') {
+      transport = { kind: 'hc-relay' };
+      serverId = 'local';
+    }
   }
 
   return {
     mode,
     missionId,
     nodeId: mode === 'node' ? (env.MUHO_NODE?.trim() ?? null) : null,
+    serverId,
     transport,
-    token: mode === 'node' ? nodeToken : (daemonInfo?.token ?? null),
+    token,
   };
 }

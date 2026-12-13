@@ -1,21 +1,34 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import {
   type DaemonRuntimeInfo,
   detectRuntimeMode,
   getMuhoBuildInfo,
+  loadOrCreateServerIdentity,
   MUHO_RESTART_EXIT_CODE,
   MuhoDaemon,
+  parsePairingUri,
 } from '@muho/core';
 import { HcConnectClient } from '@muho/hc-client';
+import type { ClientTokenInfo, ServerIdentity, ServerProfile } from '@muho/shared';
 import {
   CLI_EXIT_CODES,
   formatCliError,
   type ResolvedCliContext,
   resolveCliContext,
 } from './context.ts';
+import {
+  deleteServerCredential,
+  deterministicPortForServer,
+  findLiveTunnelForServer,
+  loadServerCredentials,
+  loadServersConfig,
+  renderServiceTemplate,
+  saveServerCredential,
+  saveServersConfig,
+} from './servers-store.ts';
 
 export interface CliIo {
   cwd: string;
@@ -97,6 +110,16 @@ const VALUE_FLAGS = new Set([
   'plan',
   'wait-pid',
   'as',
+  'S',
+  'server',
+  'ssh-host',
+  'remote-port',
+  'url',
+  'pair',
+  'token',
+  'tls-sha256',
+  'client-machine-id',
+  'display-name',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
@@ -336,6 +359,7 @@ async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise
 
 const GROUP_A_COMMANDS = new Set([
   'serve',
+  'server',
   'daemon',
   'update',
   'mission',
@@ -381,8 +405,10 @@ Note: Running in Managed Node mode — Operator commands (status, node ls, hc, i
 
   return `muho v1.0 — Cross-Machine Multi-Agent Mission Control CLI
 
-Group A (Operator Mode):
-  muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+Group A (Operator Mode) [global: --server/-S <id>]:
+  muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>] [--headless] [--allow-insecure-bind] [--allow-insecure-http]
+  muho server ls | add <id> (--ssh-host <h> | --pair <uri> | --url <u> --token <t>) | use <id> | rm <id>
+  muho server info | pair [--public-url <url>] | token ls|create|revoke | install-service [--write]
   muho daemon status | restart
   muho update [--check] [--force] [--restart]
   muho version
@@ -766,10 +792,151 @@ Show Muho CLI version and (if running) local Daemon & hc-core versions.
   }
 
   if (cmd === 'serve' && !isNodeMode) {
-    return `Usage: muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+    return `Usage: muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>] [--headless] [--allow-insecure-bind] [--allow-insecure-http] [--display-name <name>]
+
+Options:
+  --headless              Disable local OS GUI fallbacks (osascript, /api/ui/open, /api/ui/clipboard)
+  --allow-insecure-bind   Explicitly permit binding to 0.0.0.0 (refused by default)
+  --allow-insecure-http   Explicitly permit plaintext HTTP pairing outside loopback/Tailscale
+  --display-name <name>   Override canonical display name stored in identity.json
+`;
+  }
+
+  if (cmd === 'server' && !isNodeMode) {
+    return `Usage:
+  muho server ls                                                    List configured Server Profiles (* = active)
+  muho server add <id> --ssh-host <host> [--remote-port 3721] [--name <n>] [--use]
+  muho server add <id> --pair <muho-pair://...> [--name <n>] [--use]
+  muho server add <id> --url <url> --token <token> [--tls-sha256 <hex>] [--name <n>] [--use]
+  muho server use <id>                                              Switch default CLI Server Profile
+  muho server rm <id>                                               Remove a remote Server Profile & local token
+  muho server info [-S <id>]                                        Inspect target Server canonical identity & status
+  muho server pair [--public-url <url>] [--tls-sha256 <hex>] [-S <id>]
+  muho server token ls | create --name <n> [--client-machine-id <m>] | revoke <token_id>
+  muho server install-service [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--write]
+
+Pass --server <id> (or -S <id> / MUHO_SERVER=<id>) to target any Operator command at a specific Muho Server.
 `;
   }
   return null;
+}
+
+async function probeServerReachable(url: string, token: string | null): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`${url.replace(/\/$/, '')}/api/ui/system/info`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureCliSshTunnel(
+  muhoHome: string,
+  profile: ServerProfile,
+  token: string | null,
+): Promise<string> {
+  if (!profile.transport || profile.transport.mode !== 'ssh-tunnel') {
+    throw new Error(`Server "${profile.id}" is not configured for ssh-tunnel transport`);
+  }
+  const existing = findLiveTunnelForServer(muhoHome, profile.id);
+  if (existing) {
+    const candidateUrl = `http://127.0.0.1:${existing.local_port}`;
+    if (await probeServerReachable(candidateUrl, token)) {
+      return candidateUrl;
+    }
+  }
+  const localPort = deterministicPortForServer(`cli:${profile.id}`, 48200, 1000);
+  const candidateUrl = `http://127.0.0.1:${localPort}`;
+  if (await probeServerReachable(candidateUrl, token)) {
+    return candidateUrl;
+  }
+  const remotePort = profile.transport.remote_port ?? 3721;
+  const sshHost = profile.transport.ssh_host;
+  const controlPath = `/tmp/muho-cli-ssh-${profile.id.replace(/[^a-zA-Z0-9._-]/g, '_')}.sock`;
+  const proc = Bun.spawn(
+    [
+      'ssh',
+      '-f',
+      '-N',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'ConnectTimeout=8',
+      '-o',
+      'ServerAliveInterval=10',
+      '-o',
+      'ServerAliveCountMax=2',
+      '-o',
+      'ExitOnForwardFailure=yes',
+      '-o',
+      'ControlMaster=auto',
+      '-o',
+      'ControlPersist=5m',
+      '-o',
+      `ControlPath=${controlPath}`,
+      '-L',
+      `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+      sshHost,
+    ],
+    { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
+  );
+  const [code, errText] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  if (code !== 0) {
+    throw new Error(
+      `Failed to open SSH tunnel to ${sshHost}: ${errText.trim() || `exit code ${code}`}`,
+    );
+  }
+  return candidateUrl;
+}
+
+async function resolveOperatorServerTarget(
+  muhoHome: string,
+  env: Record<string, string | undefined>,
+  explicitServer?: string,
+  options?: { allowStartTunnel?: boolean },
+): Promise<{ id: string; url: string; token: string | null } | null> {
+  if (env.MUHO_NODE_TOKEN?.trim()) return null;
+  const cfg = loadServersConfig(muhoHome);
+  const requestedId = explicitServer?.trim() || env.MUHO_SERVER?.trim() || cfg.active_server || 'local';
+  if (requestedId === 'local') return null;
+
+  const profile = cfg.servers.find((s) => s.id === requestedId);
+  if (!profile) {
+    throw new Error(`Server profile "${requestedId}" not found in ${join(muhoHome, 'servers.yaml')}`);
+  }
+  if (profile.kind === 'local' || !profile.transport) return null;
+
+  const creds = loadServerCredentials(muhoHome);
+  const token = profile.credential_ref ? (creds[profile.credential_ref] ?? null) : null;
+
+  if (profile.transport.mode === 'direct') {
+    return {
+      id: profile.id,
+      url: profile.transport.url.replace(/\/$/, ''),
+      token,
+    };
+  }
+
+  if (options?.allowStartTunnel === false) {
+    const existing = findLiveTunnelForServer(muhoHome, profile.id);
+    if (existing) {
+      return { id: profile.id, url: `http://127.0.0.1:${existing.local_port}`, token };
+    }
+    return {
+      id: profile.id,
+      url: `http://127.0.0.1:${deterministicPortForServer(`cli:${profile.id}`, 48200, 1000)}`,
+      token,
+    };
+  }
+
+  const tunnelUrl = await ensureCliSshTunnel(muhoHome, profile, token);
+  return { id: profile.id, url: tunnelUrl, token };
 }
 
 /**
@@ -861,12 +1028,37 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return CLI_EXIT_CODES.OK;
   }
 
+  const explicitServer = strFlag(parsed.flags, 'S', 'server');
+  const localProfileManagementCmd =
+    !isNodeMode &&
+    cmd === 'server' &&
+    ['ls', 'add', 'use', 'rm', 'install-service'].includes(parsed.positionals[1] ?? '');
+
+  let resolvedServer: { id: string; url: string; token: string | null } | null = null;
+  if (!isNodeMode && cmd !== 'serve' && !localProfileManagementCmd) {
+    try {
+      resolvedServer = await resolveOperatorServerTarget(muhoHome, effectiveEnv, explicitServer, {
+        allowStartTunnel: cmd !== 'whoami',
+      });
+    } catch (err) {
+      emitError(
+        io,
+        'not_found',
+        err instanceof Error ? err.message : String(err),
+        'Run `muho server ls` to inspect configured Server Profiles',
+      );
+      return CLI_EXIT_CODES.NOT_FOUND;
+    }
+  }
+
   const daemonInfo = loadLocalDaemonInfo(muhoHome);
   const ctx = resolveCliContext({
     explicitMission: strFlag(parsed.flags, 'm', 'mission'),
+    explicitServer,
     cwd: io.cwd,
     env: effectiveEnv,
     daemonInfo,
+    resolvedServer,
   });
 
   if (cmd === 'whoami') {
@@ -893,6 +1085,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
     const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
     const publicHubUrl = strFlag(parsed.flags, 'public-url');
+    const headless = boolFlag(parsed.flags, 'headless');
+    const allowInsecureBind = boolFlag(parsed.flags, 'allow-insecure-bind');
+    const allowInsecureHttpPairing = boolFlag(parsed.flags, 'allow-insecure-http');
+    const displayName = strFlag(parsed.flags, 'display-name');
     const waitPidRaw = strFlag(parsed.flags, 'wait-pid');
     const waitPid = waitPidRaw ? Number.parseInt(waitPidRaw, 10) : Number.NaN;
     if (Number.isInteger(waitPid) && waitPid > 0 && waitPid !== process.pid) {
@@ -927,6 +1123,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       publicHubUrl,
       webDistDir,
       runtimeMode,
+      headless,
+      allowInsecureBind,
+      allowInsecureHttpPairing,
+      displayName,
       onRestartRequested: async () => {
         await daemon.stop().catch(() => {});
         await hc.close().catch(() => {});
@@ -1140,10 +1340,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 350));
           try {
+            const refreshedServer = await resolveOperatorServerTarget(
+              muhoHome,
+              effectiveEnv,
+              explicitServer,
+            );
             const refreshed = resolveCliContext({
+              explicitServer,
               cwd: io.cwd,
-              env: io.env,
+              env: effectiveEnv,
               daemonInfo: loadLocalDaemonInfo(muhoHome),
+              resolvedServer: refreshedServer,
             });
             const { data: healthData } = await apiRequest(refreshed, 'GET', '/api/ui/health');
             const d = (healthData as { daemon?: { pid?: number; startedAt?: number; version?: string; url?: string } | null }).daemon;
@@ -1164,6 +1371,373 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
       emitError(io, 'invalid_args', 'Usage: muho daemon status | restart');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'server') {
+      const sub = parsed.positionals[1];
+
+      if (sub === 'ls') {
+        const cfg = loadServersConfig(muhoHome);
+        emitOutput(io, jsonMode, cfg, () =>
+          cfg.servers
+            .map((s) => {
+              const mark = s.id === cfg.active_server ? '*' : ' ';
+              const via =
+                s.kind === 'local'
+                  ? 'local'
+                  : s.transport?.mode === 'ssh-tunnel'
+                    ? `ssh://${s.transport.ssh_host}:${s.transport.remote_port ?? 3721}`
+                    : (s.transport?.url ?? 'remote');
+              return `${mark} ${s.id}\t${s.name}\t(${via})`;
+            })
+            .join('\n'),
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'use') {
+        const targetId = parsed.positionals[2]?.trim();
+        if (!targetId) {
+          emitError(io, 'invalid_args', 'Usage: muho server use <id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const cfg = loadServersConfig(muhoHome);
+        if (!cfg.servers.some((s) => s.id === targetId)) {
+          emitError(
+            io,
+            'not_found',
+            `Server profile "${targetId}" not found`,
+            'Run `muho server ls` to see configured Server Profiles',
+          );
+          return CLI_EXIT_CODES.NOT_FOUND;
+        }
+        const saved = saveServersConfig(muhoHome, { ...cfg, active_server: targetId });
+        emitOutput(io, jsonMode, { ok: true, active_server: saved.active_server }, () =>
+          `Switched active Muho Server to "${saved.active_server}"`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'rm') {
+        const targetId = parsed.positionals[2]?.trim();
+        if (!targetId) {
+          emitError(io, 'invalid_args', 'Usage: muho server rm <id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        if (targetId === 'local') {
+          emitError(io, 'forbidden', 'Built-in "local" Server Profile cannot be removed');
+          return CLI_EXIT_CODES.FORBIDDEN;
+        }
+        const cfg = loadServersConfig(muhoHome);
+        const existing = cfg.servers.find((s) => s.id === targetId);
+        if (!existing) {
+          emitError(io, 'not_found', `Server profile "${targetId}" not found`);
+          return CLI_EXIT_CODES.NOT_FOUND;
+        }
+        if (existing.credential_ref) {
+          deleteServerCredential(muhoHome, existing.credential_ref);
+        }
+        const nextServers = cfg.servers.filter((s) => s.id !== targetId);
+        const nextActive = cfg.active_server === targetId ? 'local' : cfg.active_server;
+        const saved = saveServersConfig(muhoHome, {
+          version: 1,
+          active_server: nextActive,
+          servers: nextServers,
+        });
+        emitOutput(io, jsonMode, { ok: true, removed: targetId, active_server: saved.active_server }, () =>
+          `Removed Server profile "${targetId}" (active: ${saved.active_server})`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'add') {
+        const id = parsed.positionals[2]?.trim();
+        if (!id || id === 'local' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho server add <id> (--ssh-host <host> | --pair <muho-pair://...> | --url <url> --token <tok>) [--name <display>] [--use]',
+            'ID must be alphanumeric (._-) and cannot be "local"',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const sshHost = strFlag(parsed.flags, 'ssh-host');
+        const pairUri = strFlag(parsed.flags, 'pair');
+        const directUrl = strFlag(parsed.flags, 'url');
+        const explicitToken = strFlag(parsed.flags, 'token');
+        const tlsSha256 = strFlag(parsed.flags, 'tls-sha256');
+        const remotePortRaw = strFlag(parsed.flags, 'remote-port');
+        const remotePort = remotePortRaw ? Number.parseInt(remotePortRaw, 10) || 3721 : 3721;
+        const setUse = boolFlag(parsed.flags, 'use');
+        const localIdentity = loadOrCreateServerIdentity(muhoHome);
+        const clientLabel = `${hostname().replace(/\.local$/i, '') || 'muho-cli'} (CLI)`;
+
+        let profile: ServerProfile;
+        let issuedToken: string;
+
+        if (sshHost) {
+          // SSH one-shot pairing: enrich remote PATH so non-login SSH shells find muho
+          const remoteCmd = [
+            'PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+            'muho server token create',
+            `--name ${JSON.stringify(clientLabel)}`,
+            `--client-machine-id ${JSON.stringify(localIdentity.machine_id)}`,
+            '--json',
+          ].join(' ');
+          const proc = Bun.spawn(
+            [
+              'ssh',
+              '-o',
+              'BatchMode=yes',
+              '-o',
+              'ConnectTimeout=8',
+              '-o',
+              'StrictHostKeyChecking=accept-new',
+              sshHost,
+              remoteCmd,
+            ],
+            { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+          );
+          const [exitCode, stdoutText, stderrText] = await Promise.all([
+            proc.exited,
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+          ]);
+          if (exitCode !== 0) {
+            emitError(
+              io,
+              'daemon_unreachable',
+              `SSH pairing failed on "${sshHost}": ${stderrText.trim() || `exit ${exitCode}`}`,
+              'Ensure SSH key auth is loaded (`ssh-add`) and `muho serve` is running on the remote host',
+            );
+            return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
+          }
+          const resp = JSON.parse(stdoutText) as {
+            client_token?: string;
+            identity?: ServerIdentity;
+          };
+          if (!resp.client_token) {
+            emitError(io, 'daemon_unreachable', 'Remote host did not return a client_token');
+            return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
+          }
+          issuedToken = resp.client_token;
+          profile = {
+            id,
+            name: strFlag(parsed.flags, 'name') || resp.identity?.display_name || sshHost,
+            kind: 'remote',
+            transport: { mode: 'ssh-tunnel', ssh_host: sshHost, remote_port: remotePort },
+            credential_ref: `cred_${id}`,
+            server_id: resp.identity?.server_id,
+            machine_id: resp.identity?.machine_id,
+            display_name: resp.identity?.display_name,
+          };
+        } else if (pairUri) {
+          let payload: ReturnType<typeof parsePairingUri>;
+          try {
+            payload = parsePairingUri(pairUri);
+          } catch (err) {
+            emitError(io, 'invalid_args', err instanceof Error ? err.message : String(err));
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const res = await fetch(`${payload.url.replace(/\/$/, '')}/api/auth/pair`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              code: payload.code,
+              client_name: clientLabel,
+              client_machine_id: localIdentity.machine_id,
+            }),
+          });
+          const body = (await res.json().catch(() => ({}))) as {
+            client_token?: string;
+            identity?: ServerIdentity;
+            error?: { message?: string };
+          };
+          if (!res.ok || !body.client_token) {
+            emitError(
+              io,
+              'unauthorized',
+              body.error?.message || `Pairing failed with HTTP ${res.status}`,
+            );
+            return CLI_EXIT_CODES.FORBIDDEN;
+          }
+          if (body.identity?.server_id && body.identity.server_id !== payload.server_id) {
+            emitError(
+              io,
+              'forbidden',
+              'Server identity mismatch during pairing (possible MITM)',
+            );
+            return CLI_EXIT_CODES.FORBIDDEN;
+          }
+          issuedToken = body.client_token;
+          profile = {
+            id,
+            name:
+              strFlag(parsed.flags, 'name') ||
+              body.identity?.display_name ||
+              payload.display_name ||
+              id,
+            kind: 'remote',
+            transport: {
+              mode: 'direct',
+              url: payload.url.replace(/\/$/, ''),
+              ...(payload.tls_sha256 ? { tls_sha256: payload.tls_sha256 } : {}),
+            },
+            credential_ref: `cred_${id}`,
+            server_id: body.identity?.server_id ?? payload.server_id,
+            machine_id: body.identity?.machine_id,
+            display_name: body.identity?.display_name ?? payload.display_name,
+          };
+        } else if (directUrl && explicitToken) {
+          issuedToken = explicitToken;
+          profile = {
+            id,
+            name: strFlag(parsed.flags, 'name') || id,
+            kind: 'remote',
+            transport: {
+              mode: 'direct',
+              url: directUrl.replace(/\/$/, ''),
+              ...(tlsSha256 ? { tls_sha256: tlsSha256 } : {}),
+            },
+            credential_ref: `cred_${id}`,
+          };
+        } else {
+          emitError(
+            io,
+            'invalid_args',
+            'Specify --ssh-host <host>, --pair <muho-pair://...>, or --url <url> --token <token>',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+
+        const cfg = loadServersConfig(muhoHome);
+        saveServerCredential(muhoHome, profile.credential_ref!, issuedToken);
+        const nextServers = [...cfg.servers.filter((s) => s.id !== id), profile];
+        const saved = saveServersConfig(muhoHome, {
+          version: 1,
+          active_server: setUse ? id : cfg.active_server,
+          servers: nextServers,
+        });
+        emitOutput(io, jsonMode, { ok: true, server: profile, active_server: saved.active_server }, () =>
+          `Added Muho Server "${profile.id}" (${profile.name})${setUse ? ' and switched active server' : ''}`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'install-service') {
+        const portStr = strFlag(parsed.flags, 'port');
+        const port = portStr !== undefined ? Number.parseInt(portStr, 10) : 3721;
+        const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
+        const publicUrl = strFlag(parsed.flags, 'public-url');
+        const muhoBin = process.execPath.endsWith('muho') ? process.execPath : 'muho';
+        const tpl = renderServiceTemplate({
+          platform: process.platform,
+          muhoBin,
+          muhoHome,
+          host,
+          port,
+          publicUrl,
+        });
+        const doWrite = boolFlag(parsed.flags, 'write');
+        if (doWrite) {
+          mkdirSync(dirname(tpl.defaultPath), { recursive: true });
+          writeFileSync(tpl.defaultPath, tpl.content, 'utf8');
+        }
+        emitOutput(io, jsonMode, { ...tpl, written: doWrite }, () =>
+          doWrite
+            ? `Wrote ${tpl.defaultPath}\n${tpl.instructions}`
+            : `# Save to ${tpl.defaultPath} (or pass --write)\n${tpl.content}\n# ${tpl.instructions}`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'info') {
+        const [{ data: idRes }, { data: sys }] = await Promise.all([
+          apiRequest(ctx, 'GET', '/api/ui/server/identity'),
+          apiRequest(ctx, 'GET', '/api/ui/system/info'),
+        ]);
+        const idObj = (idRes as { identity?: ServerIdentity; headless?: boolean }).identity;
+        const s = sys as { version?: string; url?: string; publicUrl?: string | null; headless?: boolean };
+        emitOutput(io, jsonMode, { ...(idRes as object), system: sys, serverProfile: ctx.serverId }, () =>
+          [
+            `Muho Server: ${idObj?.display_name ?? 'unknown'} (${idObj?.server_id ?? '?'})`,
+            `Machine ID: ${idObj?.machine_id ?? '?'}  Profile: ${ctx.serverId ?? 'local'}  Headless: ${Boolean(s.headless)}`,
+            `Version: v${s.version ?? '?'}  URL: ${s.url ?? '?'}${s.publicUrl ? `  Public: ${s.publicUrl}` : ''}`,
+          ].join('\n'),
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'pair') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/server/pair', {
+          ...(strFlag(parsed.flags, 'public-url') ? { public_url: strFlag(parsed.flags, 'public-url') } : {}),
+          ...(strFlag(parsed.flags, 'tls-sha256') ? { tls_sha256: strFlag(parsed.flags, 'tls-sha256') } : {}),
+        });
+        const p = data as { pairing_uri: string; expires_at: number };
+        emitOutput(io, jsonMode, data, () =>
+          [
+            'One-time pairing string (expires in 5 minutes, max 3 failed attempts):',
+            p.pairing_uri,
+            '',
+            'Run on another machine:',
+            `  muho server add <name> --pair "${p.pairing_uri}" --use`,
+          ].join('\n'),
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'token') {
+        const action = parsed.positionals[2];
+        if (action === 'ls') {
+          const { data } = await apiRequest(ctx, 'GET', '/api/ui/server/tokens');
+          const tokens = ((data as { tokens?: ClientTokenInfo[] }).tokens ?? []);
+          emitOutput(io, jsonMode, data, () =>
+            tokens.length === 0
+              ? 'No client tokens issued.'
+              : tokens
+                  .map(
+                    (t) =>
+                      `${t.id}\t${t.active ? 'active' : 'revoked'}\t${t.name}\tmachine=${t.client_machine_id ?? '-'}`,
+                  )
+                  .join('\n'),
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        if (action === 'create') {
+          const name = strFlag(parsed.flags, 'name') ?? parsed.positionals[3] ?? 'Remote Client';
+          const clientMachineId = strFlag(parsed.flags, 'client-machine-id');
+          const { data } = await apiRequest(ctx, 'POST', '/api/ui/server/tokens', {
+            name,
+            ...(clientMachineId ? { client_machine_id: clientMachineId } : {}),
+          });
+          const res = data as { token_id: string; client_token: string };
+          emitOutput(io, jsonMode, data, () =>
+            `Issued client token ${res.token_id}:\n${res.client_token}`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        if (action === 'revoke') {
+          const tokenId = parsed.positionals[3]?.trim();
+          if (!tokenId) {
+            emitError(io, 'invalid_args', 'Usage: muho server token revoke <token_id>');
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          const { data } = await apiRequest(ctx, 'DELETE', `/api/ui/server/tokens/${encodeURIComponent(tokenId)}`);
+          emitOutput(io, jsonMode, data, () =>
+            `Revoked client token "${tokenId}" and disconnected active sessions.`,
+          );
+          return CLI_EXIT_CODES.OK;
+        }
+        emitError(io, 'invalid_args', 'Usage: muho server token ls | create --name <n> | revoke <token_id>');
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+
+      emitError(
+        io,
+        'invalid_args',
+        'Usage: muho server ls | add | use | rm | info | pair | token | install-service',
+      );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
