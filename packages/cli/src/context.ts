@@ -10,6 +10,8 @@ export interface ResolvedCliContext {
   nodeId: string | null;
   /** Active Server Profile ID in Operator mode (e.g. 'local', 'mac-mini'); always null in Node mode. */
   serverId: string | null;
+  /** True when invoked from inside the Global SuperAgent Router terminal (`MUHO_SUPERAGENT=1` in Operator mode). */
+  isSuperAgent?: boolean;
   transport:
     | { kind: 'unix'; socketPath: string }
     | { kind: 'http'; url: string }
@@ -143,6 +145,7 @@ export function resolveCliContext(options: {
     missionId,
     nodeId: mode === 'node' ? (env.MUHO_NODE?.trim() ?? null) : null,
     serverId,
+    isSuperAgent: mode === 'operator' && env.MUHO_SUPERAGENT === '1',
     transport,
     token,
   };

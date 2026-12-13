@@ -278,6 +278,7 @@ async function apiRequest(
   method: string,
   path: string,
   body?: unknown,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ status: number; data: Record<string, unknown> }> {
   if (ctx.transport.kind === 'none') {
     throw Object.assign(new Error('Muho Daemon is not running or unreachable'), {
@@ -286,8 +287,11 @@ async function apiRequest(
     });
   }
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...extraHeaders };
   if (ctx.token) headers.Authorization = `Bearer ${ctx.token}`;
+  if (ctx.mode === 'operator' && ctx.isSuperAgent) {
+    headers['X-Muho-Actor'] = 'operator:superagent';
+  }
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   let url: string;
@@ -384,6 +388,7 @@ const GROUP_A_COMMANDS = new Set([
   'status',
   'inbox',
   'message',
+  'superagent',
 ]);
 
 function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?: string }): string {
@@ -442,6 +447,7 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho status [-m <id>]
   muho inbox ls [-m <id>|--all-missions] [--all] | resolve <item_id> <reply|->
   muho message cancel <message_id> [-m <id>]
+  muho superagent status | send <msg|-> [--focus-mission <id>] [--focus-node <nid>] | history [--search <q>|--around <eid>|--recent <n>] | rotate [--summary <text|->]
 
 Group B (Operator & Managed Node):
   muho context [-m <id>]
@@ -766,6 +772,16 @@ Options:
   muho message cancel <message_id> [-m <id>]
 
 Cancel a pending or queued message before it is written to the target node PTY.
+`;
+  }
+  if (cmd === 'superagent' && !isNodeMode) {
+    return `Usage:
+  muho superagent status
+  muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]
+  muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]
+  muho superagent rotate [--summary <text|->]
+
+Control and query the persistent Global SuperAgent Router (Operator Mode only).
 `;
   }
   if (cmd === 'hc' && !isNodeMode) {
@@ -3005,6 +3021,99 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 
+    if (cmd === 'superagent') {
+      const sub = parsed.positionals[1] ?? 'status';
+      if (sub === 'status') {
+        const { data } = await apiRequest(ctx, 'GET', '/api/ui/superagent/state');
+        emitOutput(io, jsonMode, data, (d) => {
+          const st = (d.state ?? {}) as {
+            client?: string;
+            model?: string | null;
+            hc_status?: string;
+            session_id?: string | null;
+            epoch_turns?: number;
+            active_tracks?: number;
+          };
+          const att = typeof d.attentionCount === 'number' ? d.attentionCount : 0;
+          return `SuperAgent [${st.hc_status ?? 'stopped'}] client=${st.client ?? 'codex'}${st.model ? `/${st.model}` : ''} session=${st.session_id ?? 'none'} epoch_turns=${st.epoch_turns ?? 0} active_tracks=${st.active_tracks ?? 0} live_attention=${att}`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'send') {
+        const msgArg = parsed.positionals[2];
+        if (!msgArg) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const text = await resolveTextOrStdin(msgArg, io);
+        const focusMission = strFlag(parsed.flags, 'focus-mission') ?? ctx.missionId ?? null;
+        const focusNode = strFlag(parsed.flags, 'focus-node') ?? null;
+        const replyTo = strFlag(parsed.flags, 'reply-to') ?? null;
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/superagent/messages', {
+          text,
+          focus_mission_id: focusMission,
+          focus_node_id: focusNode,
+          reply_to_id: replyTo,
+        });
+        emitOutput(io, jsonMode, data, (d) => {
+          const entry = (d.entry ?? {}) as { id?: string };
+          return `SuperAgent message ${entry.id ?? ''} (${String(d.delivery ?? 'queued')})`;
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'history') {
+        const params = new URLSearchParams();
+        const search = strFlag(parsed.flags, 'search');
+        const around = strFlag(parsed.flags, 'around');
+        const recent = strFlag(parsed.flags, 'recent');
+        if (search) params.set('search', search);
+        if (around) params.set('around', around);
+        if (recent) params.set('recent', recent);
+        const qs = params.toString();
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/superagent/history${qs ? `?${qs}` : ''}`,
+        );
+        emitOutput(io, jsonMode, data, (d) => {
+          const entries = (d.entries ?? []) as Array<{
+            id: string;
+            role: string;
+            kind: string;
+            content: string;
+          }>;
+          if (entries.length === 0) return 'No matching SuperAgent history entries.';
+          return entries
+            .map(
+              (e) =>
+                `${e.id}\t[${e.role}/${e.kind}]\t${e.content.replace(/\s+/g, ' ').slice(0, 140)}`,
+            )
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'rotate') {
+        const summaryFlag = strFlag(parsed.flags, 'summary');
+        const summary = summaryFlag ? await resolveTextOrStdin(summaryFlag, io) : undefined;
+        const { data } = await apiRequest(ctx, 'POST', '/api/ui/superagent/rotate', {
+          ...(summary ? { summary } : {}),
+        });
+        emitOutput(
+          io,
+          jsonMode,
+          data,
+          (d) => `Rotated SuperAgent session (memory saved to ${String(d.memoryPath ?? 'MEMORY.md')})`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+      emitError(io, 'invalid_args', `Unknown superagent subcommand: ${sub}`);
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
     // ======================== GROUP B (Operator & Node) ========================
     if (cmd === 'context') {
       if (ctx.mode === 'node') {
@@ -3064,7 +3173,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         'POST',
         `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(toNode)}/send`,
         {
-          from: 'operator:cli',
+          from: ctx.isSuperAgent ? 'operator:superagent' : 'operator:cli',
           content,
           urgent,
           expects_reply: expectsReply,

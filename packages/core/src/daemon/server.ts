@@ -107,6 +107,10 @@ import {
   type MuhoRuntimeMode,
   type SystemInfoResponse,
 } from '../system/runtime-info.ts';
+import {
+  SUPERAGENT_OPERATOR_ID,
+  SuperAgentService,
+} from '../superagent/superagent-service.ts';
 import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
@@ -165,11 +169,14 @@ export interface MuhoDaemonOptions {
   displayName?: string;
   /** ADR-0011 D5: Inbound debounce window (ms) before escalating `blocked` states (default 2500 when background loops enabled, 0 otherwise). */
   blockedDebounceMs?: number;
+  /** ADR-0011 D3: Coalescing batch window (ms) for SuperAgent Tier-2 settled callbacks (default 1200 when background loops enabled, 0 otherwise). */
+  superagentCallbackBatchMs?: number;
 }
 
 type WsData =
   | { kind: 'mission_events'; missionId: string; clientTokenId?: string | null }
   | { kind: 'system_events'; desktopNotify: boolean; clientTokenId?: string | null }
+  | { kind: 'superagent_stream'; clientTokenId?: string | null }
   | {
       kind: 'node_terminal';
       missionId: string;
@@ -538,6 +545,7 @@ export class MuhoDaemon {
   readonly updater: MuhoUpdateService;
   readonly notifications: SystemNotificationService;
   readonly glossary: GlossaryService;
+  readonly superagent: SuperAgentService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -566,6 +574,7 @@ export class MuhoDaemon {
   private kanbanWatchers = new Map<string, () => void>();
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
+  private readonly superagentStreamSockets = new Set<ServerWebSocket<WsData>>();
   private readonly desktopNotifySockets = new Set<ServerWebSocket<WsData>>();
   private readonly socketsByTokenId = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly requestPeerIps = new WeakMap<Request, string>();
@@ -666,6 +675,7 @@ export class MuhoDaemon {
       sharedSpace: this.sharedSpace,
       hc: this.hc,
       onDeliveryUpdate: (ev) => {
+        this.superagent?.onDeliveryStatusUpdate(ev);
         this.broadcastMissionEvent(ev.missionId, { type: 'delivery.updated', ...ev });
       },
       getRecentLaunchAt: (missionId, nodeId) =>
@@ -680,8 +690,15 @@ export class MuhoDaemon {
       hc: this.hc,
       blockedDebounceMs: options.blockedDebounceMs ?? (this.enableBackgroundLoops ? 2500 : 0),
       onBlockedConfirmed: ({ missionId, nodeId, status }) => {
-        const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
         const nodeRow = this.store.getNodeRow(missionId, nodeId);
+        this.superagent?.onMissionNodeSettled({
+          missionId,
+          nodeId,
+          reason: 'blocked_confirmed',
+          turn: nodeRow?.lastTurn ?? 0,
+          statusMsg: status?.msg ?? null,
+        });
+        const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
         const nodeLabel = nodeRow?.name?.trim() || nodeId;
         const subtitle = `${missionName} / ${nodeLabel}`;
         void this.notifications
@@ -699,6 +716,17 @@ export class MuhoDaemon {
       },
       onInboxChange: (missionId, item) => {
         this.broadcastMissionEvent(missionId, { type: 'inbox.updated', item });
+        this.broadcastSuperAgentEvent({ type: 'attention.updated', missionId, item });
+        if (item.status === 'open' && item.nodeId && item.kind === 'blocked_dialog') {
+          const nodeRow = this.store.getNodeRow(missionId, item.nodeId);
+          this.superagent?.onMissionNodeSettled({
+            missionId,
+            nodeId: item.nodeId,
+            reason: 'blocked_confirmed',
+            turn: nodeRow?.lastTurn ?? 0,
+            statusMsg: item.summary,
+          });
+        }
         if (item.status === 'open') {
           const missionName = this.store.getMissionRow(missionId)?.name ?? missionId;
           const nodeRow = item.nodeId ? this.store.getNodeRow(missionId, item.nodeId) : null;
@@ -820,6 +848,31 @@ export class MuhoDaemon {
       modelCatalog: this.modelCatalog,
       runner: options.glossaryRunner,
     });
+    this.superagent = new SuperAgentService({
+      muhoHome: this.muhoHome,
+      store: this.store,
+      modelCatalog: this.modelCatalog,
+      hc: this.hc,
+      callbackBatchMs: options.superagentCallbackBatchMs ?? (this.enableBackgroundLoops ? 1200 : 0),
+      transcriptPollMs: this.enableBackgroundLoops ? 900 : 0,
+      onBroadcast: (ev) => this.broadcastSuperAgentEvent(ev),
+    });
+    this.superagent.setLaunchDelegate({
+      launchSuperAgentTerminal: async (launchOpts) => {
+        const row = this.superagent.ensureOperatorRow();
+        await this.launchOperatorTerminal(row, launchOpts);
+      },
+      ensureSuperAgentAlive: async (aliveOpts) => {
+        this.superagent.ensureOperatorRow();
+        const res = await this.ensureOperatorAlive(SUPERAGENT_OPERATOR_ID, aliveOpts);
+        return {
+          ok: res.ok,
+          status: res.status,
+          address: res.operator?.hcAddress ?? null,
+          error: res.error,
+        };
+      },
+    });
     // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
     this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
       const prevNode = this.store.getNodeRow(missionId, nodeId);
@@ -886,6 +939,65 @@ export class MuhoDaemon {
       } catch {
         // Ignore broken sockets
       }
+    }
+  }
+
+  private broadcastSuperAgentEvent(payload: Record<string, unknown>): void {
+    const text = JSON.stringify({ ts: Date.now(), ...payload });
+    for (const ws of this.superagentStreamSockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
+    for (const ws of this.systemEventSockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
+  }
+
+  private observeSuperAgentApiCall(method: string, path: string): void {
+    // Skip noisy self-status/history calls and direct message sends (handled with richer delivery_track metadata)
+    if (path.includes('/superagent') || path.endsWith('/send')) return;
+    const m = /\/missions\/([^/]+)(?:\/(.*))?$/.exec(path);
+    if (!m) {
+      if (method === 'GET' && path.endsWith('/attention')) {
+        this.superagent.recordToolActionSummary('已静默检查全局 Live Attention 待办');
+      } else if (method === 'GET' && path.endsWith('/missions')) {
+        this.superagent.recordToolActionSummary('已静默检查全局 Mission 列表');
+      }
+      return;
+    }
+    const missionId = decodeURIComponent(m[1] ?? '');
+    const rest = m[2] ?? '';
+    if (method === 'GET' && (!rest || rest === 'nodes')) {
+      this.superagent.recordToolActionSummary(`已静默查看 ${missionId} 拓扑与状态`, {
+        missionId,
+      });
+    } else if (method === 'GET' && /^nodes\/([^/]+)\/session$/.test(rest)) {
+      const nid = decodeURIComponent(/^nodes\/([^/]+)\/session$/.exec(rest)?.[1] ?? '');
+      this.superagent.recordToolActionSummary(`已静默读取 @${missionId}/${nid} 最近会话输出`, {
+        missionId,
+        nodeId: nid,
+      });
+    } else if (method === 'GET' && /^nodes\/([^/]+)\/terminal-read$/.test(rest)) {
+      const nid = decodeURIComponent(/^nodes\/([^/]+)\/terminal-read$/.exec(rest)?.[1] ?? '');
+      this.superagent.recordToolActionSummary(`已静默读取 @${missionId}/${nid} 终端屏幕`, {
+        missionId,
+        nodeId: nid,
+      });
+    } else if (method === 'GET' && rest.startsWith('kanban')) {
+      this.superagent.recordToolActionSummary(`已静默查看 ${missionId} 看板`, { missionId });
+    } else if ((method === 'POST' || method === 'PATCH') && rest.startsWith('kanban')) {
+      this.superagent.recordToolActionSummary(`已更新 ${missionId} 看板卡片`, { missionId });
+    } else if (method === 'POST' && rest === 'nodes') {
+      this.superagent.recordToolActionSummary(`已在 ${missionId} 派生新节点`, { missionId });
+    } else if (method === 'POST' && /^inbox\/([^/]+)\/resolve$/.test(rest)) {
+      this.superagent.recordToolActionSummary(`已代为批复 ${missionId} 待办请示`, { missionId });
     }
   }
 
@@ -2560,9 +2672,14 @@ export class MuhoDaemon {
       this.terminalAddrToOperator.delete(session.hcAddress);
     }
 
-    const resolvedCwd = this.resolveLocalWorkspacePath(session.cwd || this.muhoHome);
+    const isSuperAgent = session.id === SUPERAGENT_OPERATOR_ID;
+    const resolvedCwd = this.resolveLocalWorkspacePath(
+      isSuperAgent ? this.superagent.superagentDir : session.cwd || this.muhoHome,
+    );
     mkdirSync(resolvedCwd, { recursive: true });
-    const devInstructions = this.buildOperatorDeveloperInstructions(options?.initialMissionId);
+    const devInstructions = isSuperAgent
+      ? this.superagent.buildDeveloperInstructions(options?.initialMissionId)
+      : this.buildOperatorDeveloperInstructions(options?.initialMissionId);
     const syntheticNode: NodeConfig = {
       id: session.id,
       description: 'Muho Global Operator',
@@ -2635,6 +2752,7 @@ export class MuhoDaemon {
     const envWithTheme: Record<string, string> = {
       ...built.env,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
+      ...(isSuperAgent ? { MUHO_SUPERAGENT: '1' } : {}),
     };
 
     const herdrSpaceByName = await this.getHerdrSpaceMap();
@@ -2664,11 +2782,12 @@ export class MuhoDaemon {
 
     if (this.syncHerdrApp) {
       const opRow = this.store.getOperatorSession(session.id);
+      const targetSpaceName = isSuperAgent ? 'Muho SuperAgent' : 'Muho 总控台';
       await this.herdrSync
         .syncTerminalToHerdrSpace({
           machine: 'local',
-          spaceName: 'Muho 总控台',
-          existingSpaceId: herdrSpaceByName['Muho 总控台'],
+          spaceName: targetSpaceName,
+          existingSpaceId: herdrSpaceByName[targetSpaceName],
           tabName: opRow?.title ?? session.hcTag,
           cwd: resolvedCwd,
           address: spawned.address,
@@ -2695,7 +2814,9 @@ export class MuhoDaemon {
   }
 
   private async reconcileOperatorSessions() {
-    const rows = this.store.listOperatorSessions();
+    const rows = this.store
+      .listOperatorSessions()
+      .filter((r) => r.id !== SUPERAGENT_OPERATOR_ID);
     if (rows.length === 0) return [];
     const liveTerms = await this.hc
       .terminalList({ all: true, labels: { 'muho.role': 'operator' } })
@@ -3034,6 +3155,9 @@ export class MuhoDaemon {
         );
       }
       await next();
+      if (c.req.header('x-muho-actor') === 'operator:superagent' && c.res.status < 400) {
+        this.observeSuperAgentApiCall(c.req.method, c.req.path);
+      }
     };
 
     app.use('/api/*', async (c, next) => {
@@ -4971,6 +5095,194 @@ export class MuhoDaemon {
               },
             },
             400,
+          );
+        }
+      });
+
+      // ADR-0011: Global SuperAgent Router endpoints (`/api/ui/superagent/*`)
+      app.get(`${prefix}/superagent/config`, (c) => {
+        return c.json({
+          config: this.superagent.getConfig(),
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      app.put(`${prefix}/superagent/config`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          client?: HarnessClient;
+          model?: string | null;
+          effort?: EffortLevel | null;
+          auto_rotate_turns?: number;
+          proactive_callbacks?: boolean;
+          restart?: boolean;
+        };
+        try {
+          const updated = await this.superagent.updateConfig({
+            ...(body.client !== undefined ? { client: body.client } : {}),
+            ...(body.model !== undefined ? { model: body.model ?? '' } : {}),
+            ...(body.effort !== undefined ? { effort: (body.effort ?? '') as EffortLevel } : {}),
+            ...(typeof body.auto_rotate_turns === 'number'
+              ? { auto_rotate_turns: body.auto_rotate_turns }
+              : {}),
+            ...(typeof body.proactive_callbacks === 'boolean'
+              ? { proactive_callbacks: body.proactive_callbacks }
+              : {}),
+            ...(typeof body.restart === 'boolean' ? { restart: body.restart } : {}),
+          });
+          return c.json(updated);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.get(`${prefix}/superagent/state`, async (c) => {
+        const state = await this.superagent.getRuntimeState(
+          this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID),
+        );
+        const attention = this.subs.listAllAttention({ includeResolved: false });
+        return c.json({
+          state,
+          config: this.superagent.getConfig(),
+          attentionCount: attention.length,
+          muhoHome: this.muhoHome,
+        });
+      });
+
+      app.get(`${prefix}/superagent/entries`, (c) => {
+        const includeFolded = c.req.query('include_folded') !== 'false';
+        const rawLimit = Number.parseInt(c.req.query('limit') ?? '150', 10);
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 150;
+        return c.json({
+          entries: this.superagent.listEntries({ includeFolded, limit }),
+        });
+      });
+
+      app.get(`${prefix}/superagent/history`, (c) => {
+        const search = c.req.query('search')?.trim() || undefined;
+        const aroundId = c.req.query('around')?.trim() || undefined;
+        const rawRecent = Number.parseInt(c.req.query('recent') ?? '20', 10);
+        const recent = Number.isFinite(rawRecent) && rawRecent > 0 ? rawRecent : 20;
+        return c.json(this.superagent.queryHistory({ search, aroundId, recent }));
+      });
+
+      app.post(`${prefix}/superagent/messages`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          text?: string;
+          focus_mission_id?: string | null;
+          focus_node_id?: string | null;
+          mentions?: Array<{ raw: string; mission_id: string; node_id: string }>;
+          reply_to_id?: string | null;
+        };
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) {
+          return c.json(
+            { error: { kind: 'invalid_params', message: 'text is required' } },
+            400,
+          );
+        }
+        try {
+          const sent = await this.superagent.sendUserMessage({
+            text,
+            focusMissionId: body.focus_mission_id ?? null,
+            focusNodeId: body.focus_node_id ?? null,
+            mentions: Array.isArray(body.mentions) ? body.mentions : undefined,
+            replyToId: body.reply_to_id ?? null,
+          });
+          return c.json({ ok: true, ...sent }, 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/superagent/rotate`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { summary?: string };
+        try {
+          const res = await this.superagent.rotateSession({
+            summary: typeof body.summary === 'string' ? body.summary : undefined,
+            reason: 'manual',
+          });
+          return c.json({ ok: true, ...res });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/superagent/restart`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          mission_id?: string;
+          fresh?: boolean;
+        };
+        try {
+          const row = this.superagent.ensureOperatorRow();
+          await this.launchOperatorTerminal(row, {
+            initialMissionId: body.mission_id?.trim() || undefined,
+            forceFresh: Boolean(body.fresh),
+            resetCircuit: true,
+          });
+          if (body.fresh) {
+            this.superagent.resetTranscriptCursor(null, null);
+          }
+          const state = await this.superagent.getRuntimeState(
+            this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID),
+          );
+          return c.json({ ok: true, state });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/superagent/ensure-alive`, async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { mission_id?: string };
+        try {
+          this.superagent.ensureOperatorRow();
+          const res = await this.ensureOperatorAlive(SUPERAGENT_OPERATOR_ID, {
+            missionId: body.mission_id?.trim() || undefined,
+          });
+          const state = await this.superagent.getRuntimeState(
+            this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID),
+          );
+          return c.json({ ok: res.ok, status: res.status, error: res.error, state });
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'internal_error',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
           );
         }
       });
@@ -6952,16 +7264,32 @@ export class MuhoDaemon {
           expects_reply?: boolean;
           kind?: 'task' | 'report' | 'request' | 'review' | 'steer' | 'notice';
         };
+        const isSuperAgentSender =
+          body.from === 'operator:superagent' ||
+          c.req.header('x-muho-actor') === 'operator:superagent';
+        const effectiveFrom = isSuperAgentSender
+          ? 'operator:superagent'
+          : (body.from ?? 'user:web');
         try {
           const receipt = this.delivery.enqueueMessage({
             missionId: id,
-            fromNode: body.from ?? 'user:web',
+            fromNode: effectiveFrom,
             toNode: nid,
             content: body.content,
             urgent: body.urgent,
             expectsReply: body.expects_reply,
             kind: body.kind,
           });
+          if (isSuperAgentSender) {
+            this.superagent.recordOutgoingDelegation({
+              missionId: id,
+              nodeId: nid,
+              messageId: receipt.message_id,
+              deliveryMode: receipt.delivery_mode,
+              status: receipt.status,
+              content: body.content,
+            });
+          }
           return c.json(receipt, 202);
         } catch (err) {
           if (err instanceof RateLimitedError) {
@@ -9468,13 +9796,30 @@ export class MuhoDaemon {
         if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId) {
           void this.captureOperatorSessionId(prevOp).catch(() => {});
         }
-        this.maybeNotifyOperatorTransition(
-          cachedOperatorId,
-          prevOp?.title ?? cachedOperatorId,
-          prevOp?.hcStatus ?? null,
-          nextOpStatus,
-          statusObj?.msg ?? null,
-        );
+        if (cachedOperatorId === SUPERAGENT_OPERATOR_ID) {
+          void this.superagent
+            .onRuntimeTransition(prevOp?.hcStatus ?? null, nextOpStatus)
+            .then((res) => {
+              if (!res.suppressNotification) {
+                this.maybeNotifyOperatorTransition(
+                  cachedOperatorId,
+                  'Muho SuperAgent',
+                  prevOp?.hcStatus ?? null,
+                  nextOpStatus,
+                  statusObj?.msg ?? null,
+                );
+              }
+            })
+            .catch(() => {});
+        } else {
+          this.maybeNotifyOperatorTransition(
+            cachedOperatorId,
+            prevOp?.title ?? cachedOperatorId,
+            prevOp?.hcStatus ?? null,
+            nextOpStatus,
+            statusObj?.msg ?? null,
+          );
+        }
         return;
       }
 
@@ -9533,6 +9878,15 @@ export class MuhoDaemon {
           if (obs.tagged && this.recovery.isWithinWakeWindow()) {
             this.recovery.triggerRecovery(cached.missionId, 'system.wake');
           }
+          if (nextHcStatus === 'error') {
+            this.superagent.onMissionNodeSettled({
+              missionId: cached.missionId,
+              nodeId: cached.nodeId,
+              reason: 'error',
+              turn: prevNode.lastTurn,
+              statusMsg: statusObj?.msg ?? null,
+            });
+          }
           void this.subs
             .handleNodeTransition({
               missionId: cached.missionId,
@@ -9582,13 +9936,30 @@ export class MuhoDaemon {
       if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId && !opShellFallback) {
         void this.captureOperatorSessionId(prevOp).catch(() => {});
       }
-      this.maybeNotifyOperatorTransition(
-        operatorId,
-        prevOp?.title ?? operatorId,
-        prevOp?.hcStatus ?? null,
-        nextStatus,
-        term.status?.msg ?? null,
-      );
+      if (operatorId === SUPERAGENT_OPERATOR_ID) {
+        void this.superagent
+          .onRuntimeTransition(prevOp?.hcStatus ?? null, nextStatus, term)
+          .then((res) => {
+            if (!res.suppressNotification) {
+              this.maybeNotifyOperatorTransition(
+                operatorId,
+                'Muho SuperAgent',
+                prevOp?.hcStatus ?? null,
+                nextStatus,
+                term.status?.msg ?? null,
+              );
+            }
+          })
+          .catch(() => {});
+      } else {
+        this.maybeNotifyOperatorTransition(
+          operatorId,
+          prevOp?.title ?? operatorId,
+          prevOp?.hcStatus ?? null,
+          nextStatus,
+          term.status?.msg ?? null,
+        );
+      }
       return;
     }
 
@@ -9690,6 +10061,36 @@ export class MuhoDaemon {
           if (snap) this.store.patchNodeRuntime(missionId, nodeId, { lastTurnTreeRef: snap.ref });
         })
         .catch(() => {});
+    }
+
+    // ADR-0011 Tier-2 Event Gate: notify SuperAgent only when a tracked delegation settles
+    if (term.state === 'finished' || shellFallback) {
+      this.superagent.onMissionNodeSettled({
+        missionId,
+        nodeId,
+        reason: 'finished',
+        turn: term.turn,
+        statusMsg: term.status?.msg ?? null,
+      });
+    } else if (nextHcStatus === 'error') {
+      this.superagent.onMissionNodeSettled({
+        missionId,
+        nodeId,
+        reason: 'error',
+        turn: term.turn,
+        statusMsg: term.status?.msg ?? null,
+      });
+    } else if (
+      term.turn > prevTurn &&
+      (nextHcStatus === 'idle' || nextHcStatus === 'done')
+    ) {
+      this.superagent.onMissionNodeSettled({
+        missionId,
+        nodeId,
+        reason: 'turn_completed',
+        turn: term.turn,
+        statusMsg: term.status?.msg ?? null,
+      });
     }
 
     void this.subs
@@ -9953,6 +10354,55 @@ export class MuhoDaemon {
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
 
+          if (url.pathname === '/ws/superagent/stream') {
+            const upgraded = server.upgrade(req, {
+              data: { kind: 'superagent_stream', clientTokenId },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
+          if (url.pathname === '/ws/superagent/terminal') {
+            this.superagent.ensureOperatorRow();
+            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
+            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
+            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            const observe = url.searchParams.get('observe') !== 'false';
+            const windowId = url.searchParams.get('window_id')?.trim() || null;
+            const fg = url.searchParams.get('fg')?.trim() || undefined;
+            const bg = url.searchParams.get('bg')?.trim() || undefined;
+            const cursor = url.searchParams.get('cursor')?.trim() || undefined;
+            const cell = parseDisplayCellQuery(url);
+            const display: HcDisplayFacts =
+              fg || bg || cursor || cell
+                ? {
+                    fg: fg ?? this.activeDisplayFacts.fg,
+                    bg: bg ?? this.activeDisplayFacts.bg,
+                    cursor: cursor ?? this.activeDisplayFacts.cursor,
+                    ...(cell || this.activeDisplayFacts.cell
+                      ? { cell: cell ?? this.activeDisplayFacts.cell }
+                      : {}),
+                  }
+                : { ...this.activeDisplayFacts };
+            if (fg || bg || cursor || cell) {
+              this.activeDisplayFacts = display;
+            }
+            const upgraded = server.upgrade(req, {
+              data: {
+                kind: 'operator_terminal',
+                operatorId: SUPERAGENT_OPERATOR_ID,
+                cols,
+                rows,
+                observe,
+                history,
+                display,
+                clientTokenId,
+                windowId,
+                lastPongAt: Date.now(),
+              },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
           const opTermMatch = /^\/ws\/operators\/([^/]+)\/terminal$/.exec(url.pathname);
           if (opTermMatch) {
             const operatorId = decodeURIComponent(opTermMatch[1]);
@@ -10019,6 +10469,17 @@ export class MuhoDaemon {
             );
             return;
           }
+          if (ws.data.kind === 'superagent_stream') {
+            this.superagentStreamSockets.add(ws);
+            ws.send(
+              JSON.stringify({
+                type: 'connected',
+                channel: 'superagent',
+                serverId: this.identity.server_id,
+              }),
+            );
+            return;
+          }
           if (ws.data.kind === 'mission_events') {
             const set = this.missionEventSockets.get(ws.data.missionId) ?? new Set();
             set.add(ws);
@@ -10047,6 +10508,10 @@ export class MuhoDaemon {
           if (ws.data.kind === 'system_events') {
             this.systemEventSockets.delete(ws);
             this.desktopNotifySockets.delete(ws);
+            return;
+          }
+          if (ws.data.kind === 'superagent_stream') {
+            this.superagentStreamSockets.delete(ws);
             return;
           }
           if (ws.data.kind === 'mission_events') {
@@ -10108,6 +10573,7 @@ export class MuhoDaemon {
       }
       this.syncLocalMuhoSkill();
       this.delivery.start();
+      this.superagent.startBackgroundPolling();
       await this.startHcEventBridge();
       this.startKanbanWatchers();
       this.sleepMonitorTimer = setInterval(() => {
@@ -10544,6 +11010,7 @@ export class MuhoDaemon {
       stopWatch();
     }
     this.kanbanWatchers.clear();
+    this.superagent.dispose();
     this.subs.dispose();
     this.delivery.stop();
     this.hcEventSub?.close();
@@ -10562,6 +11029,7 @@ export class MuhoDaemon {
     this.terminalControllers.clear();
     this.missionEventSockets.clear();
     this.systemEventSockets.clear();
+    this.superagentStreamSockets.clear();
     this.desktopNotifySockets.clear();
     this.socketsByTokenId.clear();
     this.tunnelManager.stopAll();

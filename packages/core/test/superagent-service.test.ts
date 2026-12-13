@@ -1,0 +1,323 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { MissionFileSchema } from '@muho/shared';
+import { runCli } from '../../cli/src/runner.ts';
+import { MuhoDaemon } from '../src/daemon/server.ts';
+import { SUPERAGENT_OPERATOR_ID } from '../src/superagent/superagent-service.ts';
+
+describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge, Tier-2 callbacks, and chained history recall', () => {
+  const tmpDirs: string[] = [];
+  const daemons: MuhoDaemon[] = [];
+
+  function makeTmpDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    tmpDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    while (daemons.length > 0) {
+      const d = daemons.pop();
+      await d?.stop();
+    }
+    while (tmpDirs.length > 0) {
+      const dir = tmpDirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('SuperAgent lazy-launches in $MUHO_HOME/superagent with MUHO_SUPERAGENT=1, injects [ui_focus], batches while busy, and isolates from legacy /operators', async () => {
+    const home = makeTmpDir('muho-m2-sa-');
+    const hc = new MockHcClient();
+    const runCalls: Array<{
+      cwd?: string;
+      env?: Record<string, string>;
+      labels?: Record<string, string>;
+    }> = [];
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async (params) => {
+      runCalls.push({ cwd: params.cwd, env: params.env, labels: params.labels });
+      return origRun(params);
+    };
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    expect(existsSync(join(home, 'superagent', 'AGENTS.md'))).toBe(true);
+    expect(existsSync(join(home, 'superagent', 'MEMORY.md'))).toBe(true);
+
+    // Send user message with UI focus & @mention -> lazy-spawns _superagent and injects [ui_focus: ...]
+    const sendRes = await fetch(`${info.url}/api/ui/superagent/messages`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        text: '@developer 检查一下登录超时配置',
+        focus_mission_id: 'Muho-Dev',
+        focus_node_id: 'developer',
+        mentions: [{ raw: '@developer', mission_id: 'Muho-Dev', node_id: 'developer' }],
+      }),
+    });
+    expect(sendRes.status).toBe(201);
+    const sendJson = (await sendRes.json()) as {
+      ok: boolean;
+      delivery: string;
+      entry: { id: string; role: string };
+    };
+    expect(sendJson.delivery).toBe('sent');
+    expect(sendJson.entry.id).toMatch(/^SAE-/);
+
+    // Verify underlying hc terminal launched with MUHO_SUPERAGENT=1, no MUHO_NODE_TOKEN, & $MUHO_HOME/superagent cwd
+    const opRow = daemon.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
+    expect(opRow?.hcAddress).toBeTruthy();
+    const allTerms = await hc.terminalList({ all: true });
+    const saTerm = allTerms.find((t) => t.address === opRow?.hcAddress);
+    const saLaunch = runCalls.find(
+      (c) => c.labels?.['muho.operator_id'] === SUPERAGENT_OPERATOR_ID,
+    );
+    expect(saLaunch?.env?.MUHO_SUPERAGENT).toBe('1');
+    expect(saLaunch?.env?.MUHO_NODE_TOKEN).toBeUndefined();
+    expect(saLaunch?.cwd).toContain('superagent');
+    expect(hc.sentMessages[0]?.text).toContain(
+      `[ui_focus: mission=Muho-Dev active_node=developer entry_id=${sendJson.entry.id} mentions=@developer->Muho-Dev/developer]`,
+    );
+
+    // Legacy /api/ui/operators list stays clean (does NOT expose internal `_superagent` singleton)
+    const legacyOpsRes = await fetch(`${info.url}/api/ui/operators`, { headers: authHeaders });
+    const legacyOpsJson = (await legacyOpsRes.json()) as { operators: Array<{ id: string }> };
+    expect(legacyOpsJson.operators).toHaveLength(0);
+
+    // While SuperAgent is `working`, two follow-up prompts queue and coalesce into a single batch on `idle`
+    hc.setTerminalStatus(opRow!.hcAddress!, { state: 'working' });
+    const q1 = await daemon.superagent.sendUserMessage({
+      text: '补充：超时改成 15s',
+      focusMissionId: 'Muho-Dev',
+    });
+    const q2 = await daemon.superagent.sendUserMessage({
+      text: '顺便跑一下单测',
+      focusMissionId: 'Muho-Dev',
+    });
+    expect(q1.delivery).toBe('queued');
+    expect(q2.delivery).toBe('queued');
+    expect(hc.sentMessages).toHaveLength(1);
+
+    hc.setTerminalStatus(opRow!.hcAddress!, { state: 'idle' });
+    await daemon.superagent.onRuntimeTransition('working', 'idle');
+    expect(hc.sentMessages).toHaveLength(2);
+    expect(hc.sentMessages[1]?.text).toContain('补充：超时改成 15s');
+    expect(hc.sentMessages[1]?.text).toContain('顺便跑一下单测');
+  });
+
+  test('Deterministic CLI capture, Tier-1 vs Tier-2 event gate, [SILENT_ACK] folding, Epoch rotation, and chained `muho superagent history` work end-to-end', async () => {
+    const home = makeTmpDir('muho-m2-flow-');
+    const ws = makeTmpDir('muho-m2-ws2-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome: home,
+      hc,
+      enableBackgroundLoops: false,
+      superagentCallbackBatchMs: 0,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    const tTracked = await hc.terminalRun({ cwd: ws });
+    tTracked.status = { state: 'working' };
+    const tUntracked = await hc.terminalRun({ cwd: ws });
+    tUntracked.status = { state: 'working' };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'Muho-Dev', name: 'Muho 开发', background: 'Core dev' },
+        nodes: [
+          {
+            id: 'developer',
+            description: 'Tracked worker',
+            parent: null,
+            hc: { machine: 'local', space: 'Muho-Dev', tag: 'dev', address: tTracked.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dev' },
+          },
+          {
+            id: 'other_worker',
+            description: 'Untracked worker',
+            parent: null,
+            hc: { machine: 'local', space: 'Muho-Dev', tag: 'other', address: tUntracked.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'other' },
+          },
+        ],
+      }),
+    );
+    daemon.store.patchNodeRuntime('Muho-Dev', 'developer', {
+      address: tTracked.address,
+      hcStatus: 'working',
+      lastTurn: 2,
+      reconcileState: 'synced',
+    });
+    daemon.store.patchNodeRuntime('Muho-Dev', 'other_worker', {
+      address: tUntracked.address,
+      hcStatus: 'working',
+      lastTurn: 1,
+      reconcileState: 'synced',
+    });
+
+    // 1) User sends instruction to SuperAgent
+    const userMsg = await daemon.superagent.sendUserMessage({
+      text: '@developer 把登录超时改成 15s',
+      focusMissionId: 'Muho-Dev',
+    });
+    const saOp = daemon.store.getOperatorSession(SUPERAGENT_OPERATOR_ID)!;
+    const saAddr = saOp.hcAddress!;
+
+    // 2) Inside SuperAgent (`MUHO_SUPERAGENT=1`), it silently checks status, then dispatches `muho send`
+    const runAsSuperAgent = async (args: string[]) => {
+      const out: string[] = [];
+      const code = await runCli(args, {
+        cwd: daemon.superagent.superagentDir,
+        env: { MUHO_HOME: home, MUHO_SUPERAGENT: '1' },
+        isTty: false,
+        stdout: (s) => out.push(s),
+        stderr: () => {},
+        readStdin: async () => '',
+      });
+      return { code, text: out.join('') };
+    };
+
+    const stRes = await runAsSuperAgent(['status', '-m', 'Muho-Dev']);
+    expect(stRes.code).toBe(0);
+    const sendRes = await runAsSuperAgent([
+      'send',
+      'developer',
+      '请将登录超时改为 15s 并跑通测试',
+      '-m',
+      'Muho-Dev',
+    ]);
+    expect(sendRes.code).toBe(0);
+    const sentReceipt = JSON.parse(sendRes.text) as { message_id: string };
+
+    // Verify folded tool_loop capsule + visible delivery_track card were automatically recorded
+    const entriesAfterSend = daemon.superagent.listEntries({ includeFolded: true });
+    expect(entriesAfterSend.some((e) => e.kind === 'tool_loop' && e.visibility === 'folded')).toBe(
+      true,
+    );
+    const trackCard = entriesAfterSend.find(
+      (e) => e.kind === 'delivery_track' && e.linked_message_id === sentReceipt.message_id,
+    );
+    expect(trackCard).toBeDefined();
+    expect(trackCard?.visibility).toBe('visible');
+    expect(trackCard?.reply_to_id).toBe(userMsg.entry.id);
+    expect(trackCard?.meta.status).toBe('queued');
+
+    // 3) Bind mock local JSONL transcript for SuperAgent and verify incremental assistant turn ingestion
+    const transcriptFile = join(home, 'superagent', 'mock-rollout.jsonl');
+    writeFileSync(
+      transcriptFile,
+      `${JSON.stringify({
+        type: 'response_item',
+        payload: {
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '已向 @developer 派发任务，等它空闲后会自动执行。' }],
+        },
+      })}\n`,
+      'utf8',
+    );
+    daemon.superagent.bindSessionTranscript('ses-epoch-1', transcriptFile);
+    const turn1 = await daemon.superagent.onRuntimeTransition('working', 'idle');
+    expect(turn1.newEntries).toHaveLength(1);
+    expect(turn1.newEntries[0]?.visibility).toBe('visible');
+    expect(turn1.suppressNotification).toBe(false);
+
+    // 4) Tier-1 vs Tier-2 Event Gate:
+    // Untracked `other_worker` finishes turn 2 -> 0 messages sent to SuperAgent!
+    const sentCountBefore = hc.sentMessages.filter((m) => m.terminal === saAddr).length;
+    const wokeUntracked = daemon.superagent.onMissionNodeSettled({
+      missionId: 'Muho-Dev',
+      nodeId: 'other_worker',
+      reason: 'turn_completed',
+      turn: 2,
+    });
+    expect(wokeUntracked).toBe(false);
+    expect(hc.sentMessages.filter((m) => m.terminal === saAddr)).toHaveLength(sentCountBefore);
+
+    // Tracked `developer` receives queued message and finishes turn 3 -> wakes SuperAgent with `<muho_event>`!
+    tTracked.status = { state: 'idle' };
+    await daemon.delivery.flushTarget('Muho-Dev', 'developer');
+    const wokeTracked = daemon.superagent.onMissionNodeSettled({
+      missionId: 'Muho-Dev',
+      nodeId: 'developer',
+      reason: 'turn_completed',
+      turn: 3,
+    });
+    expect(wokeTracked).toBe(true);
+    await Bun.sleep(20);
+    const saPrompts = hc.sentMessages.filter((m) => m.terminal === saAddr);
+    expect(saPrompts[saPrompts.length - 1]?.text).toContain('<muho_event kind="delegation_settled"');
+    expect(saPrompts[saPrompts.length - 1]?.text).toContain('@Muho-Dev/developer');
+
+    // 5) SuperAgent responds with `[SILENT_ACK]` -> folded silently, suppressNotification = true!
+    writeFileSync(
+      transcriptFile,
+      `${readFileSync(transcriptFile, 'utf8')}${JSON.stringify({
+        type: 'response_item',
+        payload: {
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '[SILENT_ACK]' }],
+        },
+      })}\n`,
+      'utf8',
+    );
+    const turn2 = await daemon.superagent.onRuntimeTransition('working', 'idle');
+    expect(turn2.newEntries).toHaveLength(1);
+    expect(turn2.newEntries[0]?.kind).toBe('silent_ack');
+    expect(turn2.newEntries[0]?.visibility).toBe('folded');
+    expect(turn2.suppressNotification).toBe(true);
+
+    // Visible entries exclude folded tool_loop, delegation_event, and silent_ack!
+    const visibleOnly = daemon.superagent.listEntries({ includeFolded: false });
+    expect(visibleOnly.some((e) => e.kind === 'silent_ack')).toBe(false);
+    expect(visibleOnly.some((e) => e.kind === 'tool_loop')).toBe(false);
+
+    // 6) Rotate session via CLI (`muho superagent rotate`) -> saves MEMORY.md & keeps history searchable via `muho superagent history --around`
+    const rotRes = await runAsSuperAgent([
+      'superagent',
+      'rotate',
+      '--summary',
+      'Muho-Dev 登录超时已派给 developer 改为 15s。',
+    ]);
+    expect(rotRes.code).toBe(0);
+    expect(daemon.superagent.readMemoryMd()).toContain('登录超时已派给 developer 改为 15s');
+
+    const histRes = await runAsSuperAgent([
+      'superagent',
+      'history',
+      '--around',
+      trackCard!.id,
+    ]);
+    expect(histRes.code).toBe(0);
+    const histJson = JSON.parse(histRes.text) as {
+      entries: Array<{ id: string }>;
+      replyChain: Array<{ id: string }>;
+    };
+    expect(histJson.entries.some((e) => e.id === userMsg.entry.id)).toBe(true);
+    expect(histJson.replyChain.map((e) => e.id)).toEqual([userMsg.entry.id, trackCard!.id]);
+
+    // 7) Managed Node mode is strictly forbidden from calling `muho superagent` (exit code 4)
+    const nodeBlockedCode = await runCli(['superagent', 'status'], {
+      cwd: ws,
+      env: { MUHO_HOME: home, MUHO_NODE_TOKEN: 'tok-managed-node' },
+      isTty: false,
+      stdout: () => {},
+      stderr: () => {},
+      readStdin: async () => '',
+    });
+    expect(nodeBlockedCode).toBe(4);
+  });
+});
