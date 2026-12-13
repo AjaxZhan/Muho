@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-04]
-related_adrs: [0002, 0003, 0009]
+related_adrs: [0002, 0003, 0009, 0010]
 diagram: ../diagrams/02-domain-class-er.html
 ---
 
@@ -22,6 +22,10 @@ $MUHO_HOME/
 ├── muho.db                         # SQLite WAL 索引与账本主存
 ├── daemon.json                     # 运行期 PID / Port / Local Token (0600)
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
+├── identity.json                   # 本机/Server 规范身份 (server_id / machine_id / display_name, ADR-0010)
+├── servers.yaml                    # 客户端 Server Profile 登记表（Desktop 与 CLI 共享, ADR-0010）
+├── server-credentials.json         # 各远端 Server 可吊销 client_token 凭据库 (0600, ADR-0010)
+├── tunnels.json                    # Desktop 活跃 SSH 隧道运行态（供 CLI 校验 PID 后复用, ADR-0010）
 ├── models.yaml                     # 全局模型能力目录（继承原生 Provider，标注 model_name + effort + 自然语言描述）
 ├── archives/                       # 跨 Mission 持久化会话归档镜像（删除 Mission 时转存）
 ├── .trash/                         # Mission 安全软删暂存区
@@ -63,3 +67,4 @@ $MUHO_HOME/
 | **`archived_sessions`** | `archive_id (PK)`, `mission_id`, `origin_mission_deleted`, `title`, `summary`, `tags_json`, `origin_node_id`, `kanban_card_id`, `client`, `session_id`, `rollout_path`, `mirror_path`, `machine`, `workspace_path`, `effective_workspace_path`, `isolation`, `worktree_preserved`, `model`, `effort`, `resume_mode`, `archived_at` | ADR-0008 会话级归档中心索引（支持跨 Mission 全局搜索与多 Harness 原生 Resume / 降级恢复） |
 | **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 位于所有 Mission 之上的全局总控台多会话索引（独立托管于 `local` 的 `_muho-operator` space，不注入 `MUHO_NODE_TOKEN` 以拥有完整 Operator CLI 权限，且跨 Daemon 重启自动对账续接） |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
+| **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |

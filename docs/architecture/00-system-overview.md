@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [Global, NFR]
-related_adrs: [0001, 0002, 0003]
+related_adrs: [0001, 0002, 0003, 0010]
 diagram: ../diagrams/01-system-architecture.html
 ---
 
@@ -15,8 +15,8 @@ diagram: ../diagrams/01-system-architecture.html
 - **统一交互协议（ADR-0006）**：v1.0 不内置 MCP Server；人、Meta Agent 与所有本地/远端执行节点**统一使用 `muho` CLI（纯薄客户端）+ 全局 Muho Skill** 调用中心 Daemon REST API。远端机器无需手动安装 `muho`，由本机 Daemon 经 `hc file.write` 自动下发单文件薄客户端至 `~/.muho/bin/muho` 并注入受管终端 `PATH`。
 
 ## 2. 四层职责边界
-1. **外部控制面入口（External Operators）**：Web 工作台、`muho` CLI，以及**直接打开在 Mission `root_path`（`.muho/missions/<id>/`）的 Meta Agent** 三者平级。该 Meta Agent 天然拥有 `mission.yaml`、`AGENTS.md`、`shared/`、`sessions/` 与 `events.jsonl` 的全局视野，可通过 `muho` CLI 与全局 Skill 完成初始化、动态调整拓扑、Reconcile 与向任意节点发送受审计消息；**所有写操作统一经 Daemon REST/WS API 鉴权执行**，不直接竞争写 SQLite 或 `mission.yaml`。
-2. **Muho Core Daemon（单进程控制面）**：承载 `Auth Guard`、`HTTP/WS API（含 Web 端与 /api/agent/* 节点端）`、`Topology Reconciler`、`Async Delivery Engine`、`Subscription & Watchdog`、`Kanban & Shared Engine`、`TunnelManager` 与 `Session Collector`。
+1. **客户端入口（External Operators — 纯外壳层，ADR-0010）**：Muho Desktop（支持单窗口切换与多窗口并行连接多个独立的 `Muho Server`）、浏览器 Web 工作台、`muho` CLI（`--server/-S` 切换 `Server Profile`），以及打开在 Mission `root_path`（`.muho/missions/<id>/`）的 Meta Agent。客户端不存业务真值、不作跨机同步中介；剪贴板与 `Cmd+Click` URL/本机路径按操作机分流，Desktop 经 `LoopbackProxy` 三重安全门禁与 `ssh -L` / Direct HTTPS 接入目标 `Muho Server`。
+2. **Muho Server（单进程控制面 Daemon，`muho serve [--headless]`）**：承载 `Auth Guard`（含可吊销 `client_tokens` 与高熵配对）、`HTTP/WS API（含 Web 端与 /api/agent/* 节点端）`、`Topology Reconciler`、`Async Delivery Engine`、`Subscription & Watchdog`、`Kanban & Shared Engine`、`TunnelManager` 与 `Session Collector`。可本机启动，亦可在常在线 Mac Mini / Linux 服务器上 `--headless` 常驻，供多台电脑共享强一致视图。
 3. **存储与控制树**：SQLite WAL（`$MUHO_HOME/muho.db`）作结构化索引与账本主存；`$MUHO_HOME/`（默认 `~/.muho/`）存放极简 `.muho/` 控制树（绝不挂载 FUSE、绝不投影远端业务源码）。
 4. **物理运行时（`hc-core`）**：单条 `hc connect` Framed JSON-RPC 长连接统一代理本地与远端机器（如 `gpu-box` / `gpu1.tailnet`）的 PTY、状态流、文件原子写与命令执行。
 

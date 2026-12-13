@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-02, FR-03, FR-04, FR-06]
-related_adrs: [0001, 0005, 0006, 0009]
+related_adrs: [0001, 0005, 0006, 0009, 0010]
 ---
 
 # 07 · 统一 `muho` CLI 语法与协议规范（v1.0）
@@ -27,11 +27,9 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 2. 环境变量 `MUHO_MISSION`；
 3. **当前工作目录自动识别**：若 `cwd` 位于 `.muho/missions/<id>/` 及其子目录内（向上找到 `mission.yaml`），自动锁定该 `<id>`——打开在 Mission `root_path` 的 Meta Agent 敲命令**全程免写 `-m`**。
 
-### Hub 连接解析优先级（远端 Thin Client & 本地通用）
-1. `MUHO_HUB_SOCK`（Unix Domain Socket，经 `ssh -R` 转发，穿透严格禁网沙箱，`curl --unix-socket` / Bun fetch `unix`）；
-2. `MUHO_HUB_URL`（Direct Tailscale/LAN 或 `ssh -R 127.0.0.1:<rport>`）；
-3. `$MUHO_HOME/daemon.json`（本地直连）；
-4. `MUHO_TRANSPORT=hc-relay`（兜底经 `hc doc` 中继）。
+### Hub / Server 连接解析优先级
+- **Node 模式（`MUHO_NODE_TOKEN` 存在）**：严格忽略 `--server`、`MUHO_SERVER` 与 `servers.yaml`，仅按 `MUHO_HUB_SOCK` → `MUHO_HUB_URL` → `daemon.json` → `hc-relay` 回连所属控制面。
+- **Operator 模式（ADR-0010）**：`--server / -S <id>` → `MUHO_SERVER` → `$MUHO_HOME/servers.yaml` 的 `active_server`（`ssh-tunnel` 优先复用经 PID 探活校验的 `$MUHO_HOME/tunnels.json`，否则按需建立 `ControlMaster` 转发；`direct` 直连并带 `client_token`）→ 本机 `$MUHO_HOME/daemon.json`。
 
 ---
 
@@ -52,8 +50,12 @@ CLI 启动时自动判定调用身份，避免每次重复传参：
 ## 3. Group A：Daemon、Mission 与拓扑管理（Operator 模式）
 
 ```text
-# 守护进程与系统更新（Operator-Only）
-muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>]
+# 守护进程、多 Server 上下文与系统更新（Operator-Only，全局支持 --server / -S <id>）
+muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>] [--headless] [--allow-insecure-bind] [--allow-insecure-http] [--display-name <name>]
+muho server ls | use <id> | rm <id>              # 查看 / 切换 / 移除 Server Profile（$MUHO_HOME/servers.yaml）
+muho server add <id> (--ssh-host <host> [--remote-port 3721] | --pair <muho-pair://...> | --url <url> --token <tok>) [--name <n>] [--use]
+muho server info | pair [--public-url <url>] [--tls-sha256 <hex>] | install-service [--write]
+muho server token ls | create --name <name> [--client-machine-id <m>] | revoke <token_id>
 muho daemon status | restart                     # 查看 Daemon 状态 / 无感重启（不中断 hc 终端）
 muho update [--check] [--force] [--restart]      # 检测或从 AjaxZhan/muho GitHub Releases 校验安装更新
 muho version                                     # 查看 CLI / Daemon / hc-core 版本信息

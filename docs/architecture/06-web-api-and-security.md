@@ -2,21 +2,25 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-05]
-related_adrs: [0001, 0005, 0009]
+related_adrs: [0001, 0005, 0009, 0010]
 ---
 
 # 06 · Web 工作台前后端契约、CLI 与安全鉴权（v1.0）
 
 ## 1. 安全鉴权与防 CSWSH（必须内建于 v1.0）
 WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`，若无鉴权仍会遭遇跨站 WebSocket 劫持（CSWSH）：
-- **Web / REST / WS 鉴权**：Daemon 首次启动生成高熵 `ui_token`（`0600` 存于 `$MUHO_HOME/auth.json`），通过一次性 `?bootstrap=<code>` 换取 `HttpOnly; SameSite=Strict` Cookie；所有 `/api/ui/*` 与 `/ws/*` 强制校验 Cookie（或 Local Operator Token）+ 严格 `Origin` 白名单。
+- **Web / REST / WS 鉴权**：Daemon 首次启动生成高熵 `ui_token`（`0600` 存于 `$MUHO_HOME/auth.json`），通过一次性 `?bootstrap=<code>` 换取 `HttpOnly; SameSite=Strict`（HTTPS 下附带 `Secure`）Cookie；所有 `/api/ui/*` 与 `/ws/*` 强制校验 Cookie（或 Local / 可吊销 `client_token` Bearer）+ 严格 `Origin` 白名单。
+- **多 Desktop `LoopbackProxy` 三重防线与可吊销配对（ADR-0010）**：
+  - Desktop 为每个连接中的 Server 分配确定性优先回环代理端口（`47200–48199`），强制校验入站 `Host === 127.0.0.1:<port>`、`Origin === http://127.0.0.1:<port>` 及端口专属 Cookie `__muho_p_<port>`；转发上游前**剥离 `Cookie` 与 `Origin`** 并注入可吊销 `Bearer <client_token>`，回传前**剥离上游 `Set-Cookie`**，彻底杜绝 CSWSH 与 RFC 6265 同 Host 跨端口 Cookie 串泄；
+  - `POST /api/auth/pair` 实施 ≥128-bit 一次性配对串（`muho-pair://`）、5 分钟 TTL、3 次错码熔断、IP 限流与 HTTPS/回环/Tailscale 传输限制；吊销令牌时立即按 `clientTokenId` 以 `4001` 断开全部活跃 WebSocket。
 - **Agent 节点级最小权限（`/api/agent/*`）**：每个 Node 独立签发 `MUHO_NODE_TOKEN`（自动由薄客户端 `muho` CLI 读取并放入 `Authorization: Bearer`），仅允许访问所属 `mission_id` 的 `/api/agent/*` 接口，无权调用管理端 `/api/ui/*` 或冒充其他 `from_node`。
 - **脱敏**：所有写入 `events.jsonl` 与 `sessions/*.jsonl` 的内容自动脱敏 Bearer Token 与常见 API Key。
 
 ## 2. Web 工作台核心 REST & WebSocket 契约
 | 端点 | 用途 |
 | :--- | :--- |
-| `GET / POST /api/auth/bootstrap?code=<code>` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie |
+| `GET / POST /api/auth/bootstrap?code=<code>`, `POST /api/auth/pair` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie；ADR-0010 高熵一次性配对串换取可吊销 `client_token` |
+| `GET /api/ui/server/identity`, `GET / POST /api/ui/server/tokens`, `DELETE /api/ui/server/tokens/:id`, `POST /api/ui/server/pair` | ADR-0010 服务端规范身份（`server_id`/`machine_id`/`display_name`）、可吊销客户端令牌列表/签发/吊销（即时 `4001` 断连）与一次性配对串生成 |
 | `GET /api/ui/health`, `POST /api/ui/clipboard`, `POST /api/ui/open`, `GET /api/ui/fs/dirs?machine=<m>&path=<p>`, `GET /api/ui/fs/image?machine=<m>&path=<p>`, `GET /api/ui/hc/terminals` | Daemon/hc 探活、Operator 剪贴板写入兜底（支撑远端 OSC 52 复制）、终端 `Cmd/Ctrl+Click` 外部 URL 与本地路径（`http(s)://`/`file://`/`~/...`/相对路径与折行回退）安全直开、Herdr Space 发现、现有活跃 `hc` 终端列表、本机/远端工作目录层级浏览与 Kitty Graphics Protocol (`t=f`) 图片代理读取（仅允许 PNG/JPEG/GIF/WEBP 且限 16 MiB） |
 | `GET /api/ui/system/info`, `POST /api/ui/system/daemon/restart`, `GET /api/ui/system/hc/check`, `POST /api/ui/system/hc/{update,restart}`, `GET /api/ui/system/update/status`, `POST /api/ui/system/update/{check,apply}`, `PUT /api/ui/system/update/config`, `GET / PUT /api/ui/system/notifications`, `POST /api/ui/system/notifications/test` | 系统生命周期、更新与系统通知（仅 Operator）：Daemon 运行时元信息与无感重启；`hc-core` 最新版检测、本机无损更新/重启与远端漂移同步；基于 `AjaxZhan/muho` GitHub Releases 的检测（ETag 缓存）、SHA-256 校验、原子替换与 100% 就绪后由用户决定立即/稍后重启；以及系统通知（Muho 桌面端在线时经 `WS /ws/system/events?desktop_notify=1` 走 macOS 原生 `UNUserNotificationCenter` 实现点击直达对应 Mission/Node，离线时回退 `osascript`）开关、提示音、按事件粒度配置与测试通知 |
 | `GET / POST /api/ui/missions`, `GET / PATCH / DELETE /api/ui/missions/:id`, `GET /api/ui/git/sync-status?mission=<id>&fetch=0\|1` | Mission 列表、向导初始化、完整编辑（含 `background/knowledge/scheduler/recovery`）、安全删除（含 `kill_terminals/archive_sessions/purge_files`）与跨节点 Git 仓库本地分支落后/领先远程计数查询（按 `(machine, cwd)` 去重缓存与可选按需 `git fetch`） |
@@ -38,7 +42,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `POST /api/agent/{context,send,ask-human,delegate,spawn-terminal,kanban/*,shared/*,session/*,terminal/read,hook/*}` | 受管节点薄客户端 `muho` CLI 统一调用入口（`MUHO_NODE_TOKEN` 鉴权 + 强制审计） |
 | `WS /ws/system/events?desktop_notify=1` | 全局系统事件流（更新进度 + 桌面端原生系统通知派发；在线桌面端开启 `desktop_notify=1` 时由 Tauri 原生 `UNUserNotificationCenter` 接管并携带 `missionId`/`nodeId` 点击跳转，同时抑制 `osascript` 重复弹窗） |
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
-| `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管） |
+| `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true&window_id=<wid>` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管；含 15s Ping/Pong 心跳与同 `window_id` 断线重连无缝继承控制权） |
 | `WS /ws/operators/:id/terminal?cols=<c>&rows=<r>&history=500&observe=false` | 双向桥接全局总控台（Operator）`hc` PTY 字节流，支持全屏与右侧分屏抽屉零断开无缝切换 |
 
 ## 3. 统一 `muho` CLI 规范
