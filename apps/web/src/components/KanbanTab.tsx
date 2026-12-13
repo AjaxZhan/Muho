@@ -12,6 +12,8 @@ import {
   Trash2,
   SlidersHorizontal,
   Play,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import {
   CardAcceptanceType,
@@ -57,6 +59,23 @@ const PRIORITY_DOT: Record<'P0' | 'P1' | 'P2', string> = {
   P2: 'bg-zinc-400',
 };
 
+const ACCEPTANCE_LABELS: Record<CardAcceptanceType, string> = {
+  dispatcher_quick: '快速验收',
+  review_agent: 'Review Agent 验收',
+  ask_human: '人工验收',
+};
+
+const COMPLEXITY_LABELS: Record<CardComplexity, string> = {
+  low: '低',
+  medium: '中',
+  high: '高',
+};
+
+const LIFECYCLE_LABELS: Record<NodeLifecycle, string> = {
+  ephemeral: '用完归档',
+  normal: '常驻节点',
+};
+
 export const KanbanTab: React.FC<KanbanTabProps> = ({
   mission,
   onUpdateCard,
@@ -77,6 +96,8 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   const [showSchemaDrawer, setShowSchemaDrawer] = useState(false);
   const [inspectCardId, setInspectCardId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'edit' | 'yaml'>('edit');
+  const [showCreateAdvanced, setShowCreateAdvanced] = useState(false);
+  const [showInspectorAdvanced, setShowInspectorAdvanced] = useState(false);
 
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<KanbanStatus | null>(null);
@@ -175,7 +196,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
     const newCard: KanbanCard = {
       id: nextKanbanCardId(mission),
       title: cardTitle.trim(),
-      summary: cardSummary.trim() || '新建任务卡片',
+      summary: cardSummary.trim(),
       status: cardStatus,
       priority: cardPriority,
       assigneeNodeId: cardAssignee || null,
@@ -194,12 +215,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
     onCreateCard(newCard);
     setCardTitle('');
     setCardSummary('');
+    setCardAssignee('');
     setCardComplexity('');
     setCardTMachine('');
     setCardTWorkspace('');
     setCardDependsOnRaw('');
     setCardAcceptanceCriteria('');
     setCardCustomValues({});
+    setShowCreateAdvanced(false);
     setShowNewCard(false);
   };
 
@@ -704,61 +727,97 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       </div>
 
       {/* Card Inspector Slide-Over */}
-      {inspectedCard && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setInspectCardId(null);
-          }}
-          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
-        >
-          <div className="flex h-full w-full max-w-lg flex-col border-l border-strong bg-surface shadow-2xl">
-            <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
-              <div className="flex items-center gap-2">
-                <span className="font-mono-code text-[13px] font-semibold text-primary">
-                  {inspectedCard.id}
-                </span>
-                <span className="font-mono-code text-[10.5px] text-muted">
-                  v{inspectedCard.version}
-                </span>
+      {inspectedCard && (() => {
+        const agentMetaSummaryParts: string[] = [];
+        if (inspectedCard.complexity) {
+          agentMetaSummaryParts.push(`复杂度 ${COMPLEXITY_LABELS[inspectedCard.complexity]}`);
+        }
+        if (inspectedCard.acceptanceType && inspectedCard.acceptanceType !== 'dispatcher_quick') {
+          agentMetaSummaryParts.push(ACCEPTANCE_LABELS[inspectedCard.acceptanceType]);
+        }
+        if ((inspectedCard.dependsOn ?? []).length > 0) {
+          agentMetaSummaryParts.push(`依赖 ${(inspectedCard.dependsOn ?? []).join(', ')}`);
+        }
+        if (inspectedCard.tMachine) {
+          agentMetaSummaryParts.push(`设备 ${inspectedCard.tMachine}`);
+        }
+        const agentMetaSummary =
+          agentMetaSummaryParts.length > 0 ? agentMetaSummaryParts.join(' · ') : '由 Agent 自动评估';
+
+        return (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setInspectCardId(null);
+                setShowInspectorAdvanced(false);
+                setInspectorTab('edit');
+              }
+            }}
+            className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+          >
+            <div className="flex h-full w-full max-w-xl flex-col border-l border-strong bg-surface shadow-2xl">
+              {/* Minimal Top Bar */}
+              <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono-code text-[12.5px] font-semibold text-secondary">
+                    {inspectedCard.id}
+                  </span>
+                  {inspectedCard.updatedAt && (
+                    <span className="text-[11px] text-muted">更新于 {inspectedCard.updatedAt}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab((t) => (t === 'edit' ? 'yaml' : 'edit'))}
+                    title={inspectorTab === 'yaml' ? '返回详情视图' : `查看原始 YAML (cards/${inspectedCard.id}.yaml)`}
+                    className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono-code text-[11px] transition-colors cursor-pointer ${
+                      inspectorTab === 'yaml'
+                        ? 'bg-elevated text-primary'
+                        : 'text-muted hover:bg-elevated hover:text-primary'
+                    }`}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    <span>YAML</span>
+                  </button>
+                  {onDeleteCard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = inspectedCard.id;
+                        setInspectCardId(null);
+                        setShowInspectorAdvanced(false);
+                        setInspectorTab('edit');
+                        onDeleteCard(targetId);
+                      }}
+                      title="删除卡片"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectCardId(null);
+                      setShowInspectorAdvanced(false);
+                      setInspectorTab('edit');
+                    }}
+                    title="关闭"
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-              <button
-                onClick={() => setInspectCardId(null)}
-                className="rounded-lg p-1 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <div className="flex items-center gap-1.5 border-b border-hairline bg-elevated/40 px-5 py-1.5 text-[12px]">
-              <button
-                onClick={() => setInspectorTab('edit')}
-                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
-                  inspectorTab === 'edit'
-                    ? 'bg-surface text-primary border border-hairline'
-                    : 'text-secondary hover:text-primary'
-                }`}
-              >
-                编辑
-              </button>
-              <button
-                onClick={() => setInspectorTab('yaml')}
-                className={`rounded-md px-2.5 py-1 font-mono-code text-[11.5px] cursor-pointer ${
-                  inspectorTab === 'yaml'
-                    ? 'bg-surface text-primary border border-hairline'
-                    : 'text-secondary hover:text-primary'
-                }`}
-              >
-                cards/{inspectedCard.id}.yaml
-              </button>
-            </div>
-
-            {inspectorTab === 'edit' ? (
-              <div className="flex-1 overflow-y-auto p-5 space-y-3 text-[12px]">
-                <div>
-                  <label className="text-[11px] text-muted">标题（失焦或回车保存）</label>
+              {inspectorTab === 'edit' ? (
+                <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+                  {/* Prominent editable title */}
                   <input
                     key={`title-${inspectedCard.id}-v${inspectedCard.version}`}
                     defaultValue={inspectedCard.title}
+                    placeholder="任务标题…"
                     onBlur={(e) => {
                       const nextTitle = e.target.value.trim();
                       if (nextTitle && nextTitle !== inspectedCard.title) {
@@ -768,262 +827,303 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                     }}
-                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
+                    className="w-full rounded-lg border border-transparent bg-transparent px-1.5 py-1 -mx-1.5 text-[18px] font-semibold text-primary placeholder:text-muted hover:border-hairline focus:border-accent focus:bg-canvas focus:outline-none transition-colors"
                   />
-                </div>
-                <div>
-                  <label className="text-[11px] text-muted">摘要（失焦保存）</label>
-                  <textarea
-                    key={`summary-${inspectedCard.id}-v${inspectedCard.version}`}
-                    rows={3}
-                    defaultValue={inspectedCard.summary}
-                    onBlur={(e) => {
-                      const nextSummary = e.target.value;
-                      if (nextSummary !== inspectedCard.summary) {
-                        patchCard(inspectedCard, { summary: nextSummary });
-                      }
-                    }}
-                    className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
-                  />
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-muted mb-1">状态</label>
-                    <Select
-                      size="md"
-                      value={inspectedCard.status}
-                      options={statusOptions}
-                      onChange={(v) => patchCard(inspectedCard, { status: v as KanbanStatus })}
-                      className="w-full"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-muted mb-1">优先级</label>
-                    <Select
-                      size="md"
-                      value={inspectedCard.priority}
-                      options={priorityOptions}
-                      onChange={(v) =>
-                        patchCard(inspectedCard, { priority: v as 'P0' | 'P1' | 'P2' })
-                      }
-                      className="w-full"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-muted mb-1">认领节点</label>
-                    <Select
-                      size="md"
-                      mono
-                      value={inspectedCard.assigneeNodeId ?? ''}
-                      options={assigneeOptions}
-                      onChange={(v) => patchCard(inspectedCard, { assigneeNodeId: v || null })}
-                      align="right"
-                      className="w-full"
-                    />
-                  </div>
-                </div>
 
-                {/* ADR-0007 Scheduling Fields in Inspector */}
-                <div className="rounded-lg border border-hairline bg-canvas/40 p-3 space-y-2.5">
-                  <div className="text-[11px] font-semibold text-secondary">自动调度与验收元数据</div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">复杂度</label>
-                      <select
-                        value={inspectedCard.complexity ?? ''}
-                        onChange={(e) =>
-                          patchCard(inspectedCard, {
-                            complexity: (e.target.value || null) as CardComplexity | null,
-                          })
-                        }
-                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
-                      >
-                        <option value="">待评估</option>
-                        <option value="low">low</option>
-                        <option value="medium">medium</option>
-                        <option value="high">high</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">验收方式</label>
-                      <select
-                        value={inspectedCard.acceptanceType ?? 'dispatcher_quick'}
-                        onChange={(e) =>
-                          patchCard(inspectedCard, {
-                            acceptanceType: e.target.value as CardAcceptanceType,
-                          })
-                        }
-                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
-                      >
-                        <option value="dispatcher_quick">dispatcher_quick</option>
-                        <option value="review_agent">review_agent</option>
-                        <option value="ask_human">ask_human</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">节点周期</label>
-                      <select
-                        value={inspectedCard.lifecycle ?? 'ephemeral'}
-                        onChange={(e) =>
-                          patchCard(inspectedCard, {
-                            lifecycle: e.target.value as NodeLifecycle,
-                          })
-                        }
-                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-primary"
-                      >
-                        <option value="ephemeral">ephemeral (验收归档)</option>
-                        <option value="normal">normal (常驻)</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">目标机器 (t_machine)</label>
-                      <input
-                        key={`tm-${inspectedCard.id}-v${inspectedCard.version}`}
-                        defaultValue={inspectedCard.tMachine ?? ''}
-                        placeholder="local / gpu1"
-                        onBlur={(e) =>
-                          patchCard(inspectedCard, { tMachine: e.target.value.trim() || null })
-                        }
-                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10.5px] text-muted mb-1">前置依赖 (depends_on)</label>
-                      <input
-                        key={`dep-${inspectedCard.id}-v${inspectedCard.version}`}
-                        defaultValue={(inspectedCard.dependsOn ?? []).join(', ')}
-                        placeholder="KB-01, KB-02"
-                        onBlur={(e) =>
-                          patchCard(inspectedCard, {
-                            dependsOn: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          })
-                        }
-                        className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] text-muted mb-1">目标工作区 (t_workspace)</label>
-                    <input
-                      key={`tw-${inspectedCard.id}-v${inspectedCard.version}`}
-                      defaultValue={inspectedCard.tWorkspace ?? ''}
-                      placeholder="/data/work/repo"
-                      onBlur={(e) =>
-                        patchCard(inspectedCard, { tWorkspace: e.target.value.trim() || null })
-                      }
-                      className="h-8 w-full rounded-md border border-hairline bg-surface px-2 font-mono-code text-[11.5px] text-primary"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] text-muted mb-1">验收标准 (acceptance_criteria)</label>
-                    <textarea
-                      key={`ac-${inspectedCard.id}-v${inspectedCard.version}`}
-                      rows={2}
-                      defaultValue={inspectedCard.acceptanceCriteria ?? ''}
-                      placeholder="如：bun test 全通过，结果写入 shared/report.md"
-                      onBlur={(e) =>
-                        patchCard(inspectedCard, {
-                          acceptanceCriteria: e.target.value.trim() || null,
-                        })
-                      }
-                      className="w-full rounded-md border border-hairline bg-surface p-2 text-[11.5px] text-primary"
-                    />
-                  </div>
-                </div>
-
-                {mission.kanbanFields.map((field) => (
-                  <div key={field.key}>
-                    <label className="block text-[11px] text-muted mb-1">{field.label}</label>
-                    {field.options ? (
+                  {/* Clean compact property bar */}
+                  <div className="flex flex-wrap items-center gap-2 pb-4 border-b border-hairline">
+                    <div className="w-[126px]">
                       <Select
-                        size="md"
-                        value={inspectedCard.customValues[field.key] ?? ''}
-                        options={[
-                          { value: '', label: '-' },
-                          ...field.options.map((opt) => ({ value: opt, label: opt })),
-                        ]}
+                        size="sm"
+                        value={inspectedCard.status}
+                        options={statusOptions}
+                        onChange={(v) => patchCard(inspectedCard, { status: v as KanbanStatus })}
+                        className="w-full"
+                      />
+                    </div>
+                    <div className="w-[86px]">
+                      <Select
+                        size="sm"
+                        value={inspectedCard.priority}
+                        options={priorityOptions}
                         onChange={(v) =>
-                          patchCard(inspectedCard, {
-                            customValues: {
-                              ...inspectedCard.customValues,
-                              [field.key]: v,
-                            },
-                          })
+                          patchCard(inspectedCard, { priority: v as 'P0' | 'P1' | 'P2' })
                         }
                         className="w-full"
                       />
-                    ) : (
-                      <input
-                        key={`field-${inspectedCard.id}-${field.key}-v${inspectedCard.version}`}
-                        defaultValue={inspectedCard.customValues[field.key] ?? ''}
-                        onBlur={(e) => {
-                          const nextVal = e.target.value;
-                          if (nextVal !== (inspectedCard.customValues[field.key] ?? '')) {
-                            patchCard(inspectedCard, {
-                              customValues: {
-                                ...inspectedCard.customValues,
-                                [field.key]: nextVal,
-                              },
-                            });
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                        }}
-                        className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                    </div>
+                    <div className="min-w-[140px] flex-1 max-w-[210px]">
+                      <Select
+                        size="sm"
+                        mono
+                        value={inspectedCard.assigneeNodeId ?? ''}
+                        options={assigneeOptions}
+                        onChange={(v) => patchCard(inspectedCard, { assigneeNodeId: v || null })}
+                        align="left"
+                        className="w-full"
                       />
+                    </div>
+                    {inspectedCard.assigneeNodeId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = inspectedCard.assigneeNodeId!;
+                          setInspectCardId(null);
+                          onJumpToNode(target);
+                        }}
+                        title={`打开 ${inspectedCard.assigneeNodeId} 窗口`}
+                        className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] font-medium text-secondary hover:border-accent hover:text-primary transition-colors cursor-pointer"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>打开窗口</span>
+                      </button>
                     )}
                   </div>
-                ))}
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-hairline">
-                  {inspectedCard.assigneeNodeId ? (
-                    <button
-                      onClick={() => {
-                        const target = inspectedCard.assigneeNodeId!;
-                        setInspectCardId(null);
-                        onJumpToNode(target);
+                  {/* Spacious Task Description */}
+                  <div className="space-y-1.5">
+                    <label className="block text-[12px] font-medium text-secondary">任务描述</label>
+                    <textarea
+                      key={`summary-${inspectedCard.id}-v${inspectedCard.version}`}
+                      rows={6}
+                      defaultValue={inspectedCard.summary}
+                      placeholder="补充任务背景、目标或具体要求…"
+                      onBlur={(e) => {
+                        const nextSummary = e.target.value;
+                        if (nextSummary !== inspectedCard.summary) {
+                          patchCard(inspectedCard, { summary: nextSummary });
+                        }
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-[12px] font-medium text-primary cursor-pointer"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      打开 {inspectedCard.assigneeNodeId} 窗口
-                    </button>
-                  ) : (
-                    <span />
+                      className="min-h-[140px] w-full resize-y rounded-xl border border-hairline bg-canvas/70 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-primary placeholder:text-muted focus:border-accent focus:bg-canvas focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Show Acceptance Criteria directly only when already filled */}
+                  {inspectedCard.acceptanceCriteria && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[12px] font-medium text-secondary">验收标准</label>
+                      <textarea
+                        key={`ac-top-${inspectedCard.id}-v${inspectedCard.version}`}
+                        rows={2}
+                        defaultValue={inspectedCard.acceptanceCriteria}
+                        onBlur={(e) =>
+                          patchCard(inspectedCard, {
+                            acceptanceCriteria: e.target.value.trim() || null,
+                          })
+                        }
+                        className="w-full resize-y rounded-xl border border-hairline bg-canvas/70 px-3.5 py-2 text-[13px] leading-relaxed text-primary focus:border-accent focus:bg-canvas focus:outline-none"
+                      />
+                    </div>
                   )}
 
-                  {onDeleteCard && (
+                  {/* Custom Fields (compact 2-col grid if present) */}
+                  {mission.kanbanFields.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      {mission.kanbanFields.map((field) => (
+                        <div key={field.key}>
+                          <label className="block text-[11.5px] font-medium text-secondary mb-1">
+                            {field.label}
+                          </label>
+                          {field.options ? (
+                            <Select
+                              size="sm"
+                              value={inspectedCard.customValues[field.key] ?? ''}
+                              options={[
+                                { value: '', label: '-' },
+                                ...field.options.map((opt) => ({ value: opt, label: opt })),
+                              ]}
+                              onChange={(v) =>
+                                patchCard(inspectedCard, {
+                                  customValues: {
+                                    ...inspectedCard.customValues,
+                                    [field.key]: v,
+                                  },
+                                })
+                              }
+                              className="w-full"
+                            />
+                          ) : (
+                            <input
+                              key={`field-${inspectedCard.id}-${field.key}-v${inspectedCard.version}`}
+                              defaultValue={inspectedCard.customValues[field.key] ?? ''}
+                              onBlur={(e) => {
+                                const nextVal = e.target.value;
+                                if (nextVal !== (inspectedCard.customValues[field.key] ?? '')) {
+                                  patchCard(inspectedCard, {
+                                    customValues: {
+                                      ...inspectedCard.customValues,
+                                      [field.key]: nextVal,
+                                    },
+                                  });
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                              }}
+                              className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary focus:border-accent focus:outline-none"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Collapsible Agent & Scheduling Metadata (hidden by default to reduce clutter) */}
+                  <div className="rounded-xl border border-hairline bg-canvas/40">
                     <button
                       type="button"
-                      onClick={() => {
-                        const targetId = inspectedCard.id;
-                        setInspectCardId(null);
-                        onDeleteCard(targetId);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                      onClick={() => setShowInspectorAdvanced((v) => !v)}
+                      className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-elevated/40 rounded-xl transition-colors cursor-pointer"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      删除卡片
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-secondary shrink-0">
+                        {showInspectorAdvanced ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        <span>Agent 调度与验收配置</span>
+                      </span>
+                      {!showInspectorAdvanced && (
+                        <span className="truncate text-[11.5px] text-muted">
+                          {agentMetaSummary}
+                        </span>
+                      )}
                     </button>
-                  )}
+
+                    {showInspectorAdvanced && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-hairline text-[12px]">
+                        <div className="grid grid-cols-3 gap-2 pt-2">
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">复杂度</label>
+                            <select
+                              value={inspectedCard.complexity ?? ''}
+                              onChange={(e) =>
+                                patchCard(inspectedCard, {
+                                  complexity: (e.target.value || null) as CardComplexity | null,
+                                })
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                            >
+                              <option value="">待 Agent 评估</option>
+                              <option value="low">{COMPLEXITY_LABELS.low}</option>
+                              <option value="medium">{COMPLEXITY_LABELS.medium}</option>
+                              <option value="high">{COMPLEXITY_LABELS.high}</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">验收方式</label>
+                            <select
+                              value={inspectedCard.acceptanceType ?? 'dispatcher_quick'}
+                              onChange={(e) =>
+                                patchCard(inspectedCard, {
+                                  acceptanceType: e.target.value as CardAcceptanceType,
+                                })
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                            >
+                              <option value="dispatcher_quick">
+                                {ACCEPTANCE_LABELS.dispatcher_quick}
+                              </option>
+                              <option value="review_agent">
+                                {ACCEPTANCE_LABELS.review_agent}
+                              </option>
+                              <option value="ask_human">{ACCEPTANCE_LABELS.ask_human}</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">节点周期</label>
+                            <select
+                              value={inspectedCard.lifecycle ?? 'ephemeral'}
+                              onChange={(e) =>
+                                patchCard(inspectedCard, {
+                                  lifecycle: e.target.value as NodeLifecycle,
+                                })
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                            >
+                              <option value="ephemeral">{LIFECYCLE_LABELS.ephemeral}</option>
+                              <option value="normal">{LIFECYCLE_LABELS.normal}</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">目标设备</label>
+                            <input
+                              key={`tm-${inspectedCard.id}-v${inspectedCard.version}`}
+                              defaultValue={inspectedCard.tMachine ?? ''}
+                              placeholder="留空由调度决定"
+                              onBlur={(e) =>
+                                patchCard(inspectedCard, { tMachine: e.target.value.trim() || null })
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">前置依赖</label>
+                            <input
+                              key={`dep-${inspectedCard.id}-v${inspectedCard.version}`}
+                              defaultValue={(inspectedCard.dependsOn ?? []).join(', ')}
+                              placeholder="如 KB-01, KB-02"
+                              onBlur={(e) =>
+                                patchCard(inspectedCard, {
+                                  dependsOn: e.target.value
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean),
+                                })
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-muted mb-1">目标工作区</label>
+                          <input
+                            key={`tw-${inspectedCard.id}-v${inspectedCard.version}`}
+                            defaultValue={inspectedCard.tWorkspace ?? ''}
+                            placeholder="留空继承 Mission 工作区"
+                            onBlur={(e) =>
+                              patchCard(inspectedCard, { tWorkspace: e.target.value.trim() || null })
+                            }
+                            className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                          />
+                        </div>
+
+                        {!inspectedCard.acceptanceCriteria && (
+                          <div>
+                            <label className="block text-[11px] text-muted mb-1">验收标准</label>
+                            <textarea
+                              key={`ac-${inspectedCard.id}-v${inspectedCard.version}`}
+                              rows={2}
+                              defaultValue={inspectedCard.acceptanceCriteria ?? ''}
+                              placeholder="可选：测试命令或产出文件预期"
+                              onBlur={(e) =>
+                                patchCard(inspectedCard, {
+                                  acceptanceCriteria: e.target.value.trim() || null,
+                                })
+                              }
+                              className="w-full resize-y rounded-lg border border-hairline bg-surface p-2 text-[12px] text-primary placeholder:text-muted"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="flex-1 overflow-auto bg-terminal p-5">
-                <pre className="font-mono-code text-[12px] leading-relaxed text-zinc-200 whitespace-pre-wrap">
-                  {generateKanbanCardYaml(inspectedCard)}
-                </pre>
-              </div>
-            )}
+              ) : (
+                <div className="flex-1 overflow-auto bg-terminal p-5">
+                  <pre className="font-mono-code text-[12px] leading-relaxed text-zinc-200 whitespace-pre-wrap">
+                    {generateKanbanCardYaml(inspectedCard)}
+                  </pre>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* _schema.yaml Drawer */}
       {showSchemaDrawer && (
@@ -1054,208 +1154,251 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
         </div>
       )}
 
-      {/* Create Card Modal */}
+      {/* Create Card Modal — Linear-style lightweight quick create */}
       {showNewCard && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowNewCard(false);
+            if (e.target === e.currentTarget) {
+              setShowNewCard(false);
+              setShowCreateAdvanced(false);
+            }
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
         >
           <form
             onSubmit={handleCreateCardSubmit}
-            className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && cardTitle.trim()) {
+                e.preventDefault();
+                e.currentTarget.requestSubmit();
+              }
+            }}
+            className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-              <h3 className="text-[14px] font-semibold text-primary">新建看板卡片</h3>
+            <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
+              <h3 className="text-[14px] font-semibold text-primary">新建任务</h3>
               <button
                 type="button"
-                onClick={() => setShowNewCard(false)}
-                className="text-secondary hover:text-primary cursor-pointer"
+                onClick={() => {
+                  setShowNewCard(false);
+                  setShowCreateAdvanced(false);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-[12px]">
-              <div>
-                <label className="text-[11px] text-muted">标题</label>
-                <input
-                  required
-                  value={cardTitle}
-                  onChange={(e) => setCardTitle(e.target.value)}
-                  placeholder="任务标题…"
-                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] text-muted">摘要</label>
-                <textarea
-                  rows={2}
-                  value={cardSummary}
-                  onChange={(e) => setCardSummary(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
-                />
-              </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+              {/* Primary User Inputs: Title + Spacious Description */}
+              <input
+                required
+                autoFocus
+                value={cardTitle}
+                onChange={(e) => setCardTitle(e.target.value)}
+                placeholder="任务标题…"
+                className="w-full rounded-lg border border-transparent bg-transparent px-1 py-1 -mx-1 text-[16px] font-semibold text-primary placeholder:text-muted focus:border-accent focus:bg-canvas focus:outline-none"
+              />
 
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">状态</label>
+              <textarea
+                rows={5}
+                value={cardSummary}
+                onChange={(e) => setCardSummary(e.target.value)}
+                placeholder="补充任务背景、目标或具体要求（可选）…"
+                className="min-h-[120px] w-full resize-y rounded-xl border border-hairline bg-canvas/70 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-primary placeholder:text-muted focus:border-accent focus:bg-canvas focus:outline-none"
+              />
+
+              {/* Lightweight inline metadata strip */}
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <div className="w-[122px]">
                   <Select
-                    size="md"
+                    size="sm"
                     value={cardStatus}
                     options={statusOptions}
                     onChange={(v) => setCardStatus(v as KanbanStatus)}
                     className="w-full"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">优先级</label>
+                <div className="w-[86px]">
                   <Select
-                    size="md"
+                    size="sm"
                     value={cardPriority}
                     options={priorityOptions}
                     onChange={(v) => setCardPriority(v as 'P0' | 'P1' | 'P2')}
                     className="w-full"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">认领节点</label>
-                  <Select
-                    size="md"
-                    mono
-                    value={cardAssignee}
-                    options={assigneeOptions}
-                    onChange={setCardAssignee}
-                    align="right"
-                    className="w-full"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">复杂度</label>
-                  <select
-                    value={cardComplexity}
-                    onChange={(e) => setCardComplexity(e.target.value)}
-                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
-                  >
-                    <option value="">待 Agent 评估</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">验收方式</label>
-                  <select
-                    value={cardAcceptanceType}
-                    onChange={(e) => setCardAcceptanceType(e.target.value as CardAcceptanceType)}
-                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
-                  >
-                    <option value="dispatcher_quick">dispatcher_quick</option>
-                    <option value="review_agent">review_agent</option>
-                    <option value="ask_human">ask_human</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">节点周期</label>
-                  <select
-                    value={cardLifecycle}
-                    onChange={(e) => setCardLifecycle(e.target.value as NodeLifecycle)}
-                    className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-primary"
-                  >
-                    <option value="ephemeral">ephemeral</option>
-                    <option value="normal">normal</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">目标机器 (t_machine)</label>
-                  <input
-                    value={cardTMachine}
-                    onChange={(e) => setCardTMachine(e.target.value)}
-                    placeholder="local / gpu1"
-                    className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-muted mb-1">前置依赖 (depends_on)</label>
-                  <input
-                    value={cardDependsOnRaw}
-                    onChange={(e) => setCardDependsOnRaw(e.target.value)}
-                    placeholder="KB-01, KB-02"
-                    className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-muted mb-1">目标工作区 (t_workspace)</label>
-                <input
-                  value={cardTWorkspace}
-                  onChange={(e) => setCardTWorkspace(e.target.value)}
-                  placeholder="/path/to/workspace"
-                  className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-muted mb-1">验收标准 (acceptance_criteria)</label>
-                <input
-                  value={cardAcceptanceCriteria}
-                  onChange={(e) => setCardAcceptanceCriteria(e.target.value)}
-                  placeholder="可选：测试命令或产出文件预期"
-                  className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary"
-                />
-              </div>
-
-              {mission.kanbanFields.map((field) => (
-                <div key={field.key}>
-                  <label className="block text-[11px] text-muted mb-1">{field.label}</label>
-                  {field.options ? (
-                    <Select
-                      size="md"
-                      value={cardCustomValues[field.key] ?? ''}
-                      options={[
-                        { value: '', label: '-' },
-                        ...field.options.map((opt) => ({ value: opt, label: opt })),
-                      ]}
-                      onChange={(v) =>
-                        setCardCustomValues((prev) => ({ ...prev, [field.key]: v }))
-                      }
-                      className="w-full"
-                    />
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAdvanced((v) => !v)}
+                  className="ml-auto inline-flex h-7.5 items-center gap-1 rounded-lg px-2 text-[12px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  {showCreateAdvanced ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
                   ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>更多选项（默认由 Agent 填充）</span>
+                </button>
+              </div>
+
+              {/* Collapsed Agent / Scheduling / Custom Fields */}
+              {showCreateAdvanced && (
+                <div className="rounded-xl border border-hairline bg-canvas/40 p-3.5 space-y-3 text-[12px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">指定认领节点</label>
+                      <Select
+                        size="sm"
+                        mono
+                        value={cardAssignee}
+                        options={assigneeOptions}
+                        onChange={setCardAssignee}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">前置依赖</label>
+                      <input
+                        value={cardDependsOnRaw}
+                        onChange={(e) => setCardDependsOnRaw(e.target.value)}
+                        placeholder="如 KB-01, KB-02"
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-muted mb-1">验收标准</label>
                     <input
-                      value={cardCustomValues[field.key] ?? ''}
-                      onChange={(e) =>
-                        setCardCustomValues((prev) => ({ ...prev, [field.key]: e.target.value }))
-                      }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-primary"
+                      value={cardAcceptanceCriteria}
+                      onChange={(e) => setCardAcceptanceCriteria(e.target.value)}
+                      placeholder="可选：测试命令或产出文件预期"
+                      className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary placeholder:text-muted"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">复杂度</label>
+                      <select
+                        value={cardComplexity}
+                        onChange={(e) => setCardComplexity(e.target.value)}
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                      >
+                        <option value="">待 Agent 评估</option>
+                        <option value="low">{COMPLEXITY_LABELS.low}</option>
+                        <option value="medium">{COMPLEXITY_LABELS.medium}</option>
+                        <option value="high">{COMPLEXITY_LABELS.high}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">验收方式</label>
+                      <select
+                        value={cardAcceptanceType}
+                        onChange={(e) => setCardAcceptanceType(e.target.value as CardAcceptanceType)}
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                      >
+                        <option value="dispatcher_quick">
+                          {ACCEPTANCE_LABELS.dispatcher_quick}
+                        </option>
+                        <option value="review_agent">{ACCEPTANCE_LABELS.review_agent}</option>
+                        <option value="ask_human">{ACCEPTANCE_LABELS.ask_human}</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">节点周期</label>
+                      <select
+                        value={cardLifecycle}
+                        onChange={(e) => setCardLifecycle(e.target.value as NodeLifecycle)}
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
+                      >
+                        <option value="ephemeral">{LIFECYCLE_LABELS.ephemeral}</option>
+                        <option value="normal">{LIFECYCLE_LABELS.normal}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">目标设备</label>
+                      <input
+                        value={cardTMachine}
+                        onChange={(e) => setCardTMachine(e.target.value)}
+                        placeholder="留空由调度决定"
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-muted mb-1">目标工作区</label>
+                      <input
+                        value={cardTWorkspace}
+                        onChange={(e) => setCardTWorkspace(e.target.value)}
+                        placeholder="留空继承 Mission 工作区"
+                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                      />
+                    </div>
+                  </div>
+
+                  {mission.kanbanFields.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-hairline">
+                      {mission.kanbanFields.map((field) => (
+                        <div key={field.key}>
+                          <label className="block text-[11px] text-muted mb-1">{field.label}</label>
+                          {field.options ? (
+                            <Select
+                              size="sm"
+                              value={cardCustomValues[field.key] ?? ''}
+                              options={[
+                                { value: '', label: '-' },
+                                ...field.options.map((opt) => ({ value: opt, label: opt })),
+                              ]}
+                              onChange={(v) =>
+                                setCardCustomValues((prev) => ({ ...prev, [field.key]: v }))
+                              }
+                              className="w-full"
+                            />
+                          ) : (
+                            <input
+                              value={cardCustomValues[field.key] ?? ''}
+                              onChange={(e) =>
+                                setCardCustomValues((prev) => ({
+                                  ...prev,
+                                  [field.key]: e.target.value,
+                                }))
+                              }
+                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-              ))}
+              )}
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
-              <button
-                type="button"
-                onClick={() => setShowNewCard(false)}
-                className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
-              >
-                创建
-              </button>
+            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-elevated/30 px-5 py-3">
+              <span className="text-[11px] text-muted">⌘↵ 快速创建</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewCard(false);
+                    setShowCreateAdvanced(false);
+                  }}
+                  className="h-8 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!cardTitle.trim()}
+                  className="h-8 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                >
+                  创建
+                </button>
+              </div>
             </div>
           </form>
         </div>

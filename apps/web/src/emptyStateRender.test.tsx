@@ -3,6 +3,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
 import { ConsoleHeader } from './components/ConsoleHeader';
+import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
 import { MissionOverview } from './components/MissionOverview';
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
@@ -180,5 +181,20 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(withGlossaryHtml).toContain('Inbox');
     expect(withGlossaryHtml).toContain('术语');
+  });
+
+  test('KanbanTab renders cleanly with 0 cards and 0 nodes', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      React.createElement(KanbanTab, {
+        mission: makeEmptyMission('m-kanban', []),
+        onUpdateCard: noop,
+        onCreateCard: noop,
+        onAddField: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(html).toContain('Backlog');
+    expect(html).toContain('新建');
   });
 });
