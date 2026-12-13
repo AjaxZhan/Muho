@@ -1,8 +1,8 @@
 use crate::servers::{deterministic_proxy_port, random_hex};
 use bytes::Bytes;
 use http::header::{
-    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, LOCATION,
-    ORIGIN, SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
+    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN,
+    SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
 };
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full};
@@ -545,15 +545,24 @@ async fn handle_proxy_request(
                 } else {
                     format!("/?{}", remaining.join("&"))
                 };
+                // Use SameSite=Lax + 200 OK JS redirect (instead of SameSite=Strict + 302) so macOS WKWebView
+                // reliably commits the HttpOnly cookie across the tauri:// -> http://127.0.0.1 transition.
+                // Cross-site mutations & WebSockets remain strictly blocked by Gate 2 (exact Origin check).
                 let cookie = format!(
-                    "{}={}; HttpOnly; SameSite=Strict; Path=/",
+                    "{}={}; HttpOnly; SameSite=Lax; Path=/",
                     state.cookie_name, state.cookie_secret
                 );
+                let next_loc_json =
+                    serde_json::to_string(&next_loc).unwrap_or_else(|_| "\"/\"".to_string());
+                let boot_html = format!(
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><script>window.location.replace({next_loc_json});</script></head><body></body></html>"
+                );
                 return Ok(Response::builder()
-                    .status(StatusCode::FOUND)
+                    .status(StatusCode::OK)
                     .header(SET_COOKIE, cookie)
-                    .header(LOCATION, next_loc)
-                    .body(Full::new(Bytes::new()))
+                    .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header("cache-control", "no-store")
+                    .body(Full::new(Bytes::from(boot_html)))
                     .unwrap());
             }
         }
@@ -574,11 +583,18 @@ async fn handle_proxy_request(
         ));
     }
 
-    // Gate 3: Port-scoped Cookie check across ALL Cookie headers (blocks other local processes / cross-port abuse)
+    // Gate 3: Port-scoped Cookie check across ALL Cookie headers (blocks other local processes / cross-port abuse).
+    // Note: Vite emits `<script type="module" crossorigin>` and `<link rel="stylesheet" crossorigin>` which
+    // WebKit/WKWebView fetches WITHOUT cookies (`credentials: "omit"`). Allow read-only static frontend assets
+    // (non-`/api/*`, non-`/ws/*`) without cookie, while NEVER injecting `Authorization: Bearer` unless the
+    // proxy session cookie is verified!
+    let req_path = req.uri().path();
+    let requires_auth_cookie =
+        is_ws || is_mutation || req_path.starts_with("/api/") || req_path.starts_with("/ws/");
     let cookie_ok = extract_cookie_value_from_headers(req.headers(), &state.cookie_name)
         .map(|val| constant_time_eq(val.as_bytes(), state.cookie_secret.as_bytes()))
         .unwrap_or(false);
-    if !cookie_ok {
+    if requires_auth_cookie && !cookie_ok {
         return Ok(text_response(
             StatusCode::UNAUTHORIZED,
             "Proxy session cookie required",
@@ -606,13 +622,14 @@ async fn handle_proxy_request(
         return Ok(handle_websocket_proxy(req, state, upstream).await);
     }
 
-    Ok(handle_http_proxy(req, state, upstream).await)
+    Ok(handle_http_proxy(req, state, upstream, cookie_ok).await)
 }
 
 async fn handle_http_proxy(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
     upstream: ProxyUpstream,
+    inject_auth: bool,
 ) -> Response<BoxBody> {
     let parsed = match url::Url::parse(&upstream.base_url) {
         Ok(u) => u,
@@ -685,8 +702,11 @@ async fn handle_http_proxy(
         .method(method)
         .uri(path_and_query)
         .version(Version::HTTP_11)
-        .header(HOST, upstream_host)
-        .header(AUTHORIZATION, format!("Bearer {}", upstream.bearer_token));
+        .header(HOST, upstream_host);
+    if inject_auth && !upstream.bearer_token.is_empty() {
+        out_req_builder = out_req_builder
+            .header(AUTHORIZATION, format!("Bearer {}", upstream.bearer_token));
+    }
 
     // Strictly strip Cookie, Origin, Host, Authorization, and ALL hop-by-hop / Transfer-Encoding headers (ADR-0010 P0-4)
     for (name, val) in incoming_headers.iter() {
@@ -990,17 +1010,19 @@ mod tests {
         .await;
         assert!(bad_redir.starts_with("HTTP/1.1 400"));
 
-        // 3. Valid bootstrap -> 302 Location: / + port-scoped cookie
+        // 3. Valid bootstrap -> 200 OK JS redirect + port-scoped SameSite=Lax cookie
         let boot_res = raw_http_call(
             p,
             &format!("GET /?{boot_query} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
         )
         .await;
-        assert!(boot_res.starts_with("HTTP/1.1 302"));
+        assert!(boot_res.starts_with("HTTP/1.1 200"));
+        assert!(boot_res.contains("window.location.replace(\"/\")"));
         let cookie_line = boot_res
             .lines()
             .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
             .expect("set-cookie header");
+        assert!(cookie_line.contains("SameSite=Lax"));
         let proxy_cookie = cookie_line
             .split(':')
             .nth(1)
@@ -1010,6 +1032,26 @@ mod tests {
             .unwrap()
             .trim()
             .to_string();
+
+        // 3b. Vite `crossorigin` static asset without Cookie -> allowed (200) WITHOUT injecting Bearer token!
+        let asset_res = raw_http_call(
+            p,
+            &format!(
+                "GET /assets/index.js HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(asset_res.starts_with("HTTP/1.1 200"));
+        let (_, asset_body) = asset_res.split_once("\r\n\r\n").unwrap();
+        assert!(!asset_body.to_ascii_lowercase().contains("authorization:"));
+
+        // 3c. Protected /api/* without Cookie -> 401 Unauthorized
+        let unauth_api = raw_http_call(
+            p,
+            &format!("GET /api/ui/health HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(unauth_api.starts_with("HTTP/1.1 401"));
 
         // 4. CSWSH WS upgrade with evil Origin -> 403
         let cswsh = raw_http_call(

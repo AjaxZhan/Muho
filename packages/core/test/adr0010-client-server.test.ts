@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HcAttachStream, HcClient, HcMachine, HcTerminal } from '@muho/hc-client';
@@ -486,5 +486,28 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
       headers: { Cookie: cookiePair },
     });
     expect(afterRevoke.status).toBe(401);
+  });
+
+  test('ensureLocalCliBin atomically replaces symlinks without ever overwriting symlink target binaries', async () => {
+    const muhoHome = createTempMuhoHome();
+    const fakeBundleDir = createTempMuhoHome();
+    cleanups.push(() => rmSync(muhoHome, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(fakeBundleDir, { recursive: true, force: true }));
+
+    const fakeSidecar = join(fakeBundleDir, 'muho-daemon');
+    writeFileSync(fakeSidecar, 'ORIGINAL_SIDECAR_BINARY_BYTES', 'utf8');
+    mkdirSync(join(muhoHome, 'bin'), { recursive: true });
+    const shimPath = join(muhoHome, 'bin', 'muho');
+    symlinkSync(fakeSidecar, shimPath);
+
+    const { hc } = createFakeHcClient();
+    const daemon = new MuhoDaemon({ muhoHome, hc });
+    daemon.ensureLocalCliBin();
+
+    // Target binary MUST remain completely untouched
+    expect(readFileSync(fakeSidecar, 'utf8')).toBe('ORIGINAL_SIDECAR_BINARY_BYTES');
+    // Shim itself is now a regular executable script, no longer a symlink
+    expect(lstatSync(shimPath).isSymbolicLink()).toBe(false);
+    expect(readFileSync(shimPath, 'utf8')).toContain('#!/bin/sh');
   });
 });

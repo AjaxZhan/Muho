@@ -532,12 +532,14 @@ fn find_sidecar_binary() -> Option<PathBuf> {
     None
 }
 
-/// Best-effort symlink `$MUHO_HOME/bin/muho -> muho-daemon` for packaged Desktop installs
-/// so remote SSH pairing works even when the user only installed `Muho.app` without standalone CLI.
+/// Best-effort atomic wrapper shim `$MUHO_HOME/bin/muho` delegating to the packaged `muho-daemon`
+/// sidecar so remote SSH pairing works even when the user only installed `Muho.app` without standalone CLI.
+/// Uses a regular wrapper script replaced via atomic rename (NEVER a symlink to `muho-daemon`) so no
+/// process can ever overwrite the bundle binary by following a symlink.
 fn ensure_muho_bin_symlink() {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::PermissionsExt;
         let Some(sidecar) = find_sidecar_binary() else {
             return;
         };
@@ -545,21 +547,33 @@ fn ensure_muho_bin_symlink() {
         if fs::create_dir_all(&bin_dir).is_err() {
             return;
         }
-        let link_path = bin_dir.join("muho");
-        match fs::symlink_metadata(&link_path) {
-            Ok(meta) => {
-                if !meta.file_type().is_symlink() {
-                    // Preserve any real user-installed binary at ~/.muho/bin/muho
+        let shim_path = bin_dir.join("muho");
+        let sidecar_str = sidecar.to_string_lossy();
+        let quoted = format!("'{}'", sidecar_str.replace('\'', "'\\''"));
+        let script = format!("#!/bin/sh\nexec {quoted} \"$@\"\n");
+
+        if let Ok(meta) = fs::symlink_metadata(&shim_path) {
+            if meta.file_type().is_file() {
+                if let Ok(existing) = fs::read_to_string(&shim_path) {
+                    if existing == script {
+                        return;
+                    }
+                    // Preserve any real non-script binary installed by the user at ~/.muho/bin/muho
+                    if !existing.starts_with("#!/bin/sh\n") {
+                        return;
+                    }
+                } else {
+                    // Non-UTF8 binary file: do not overwrite
                     return;
                 }
-                if fs::read_link(&link_path).ok().as_deref() == Some(sidecar.as_path()) {
-                    return;
-                }
-                let _ = fs::remove_file(&link_path);
             }
-            Err(_) => {}
         }
-        let _ = symlink(&sidecar, &link_path);
+
+        let tmp_path = bin_dir.join(format!(".muho.tmp.{}", std::process::id()));
+        if fs::write(&tmp_path, script.as_bytes()).is_ok() {
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755));
+            let _ = fs::rename(&tmp_path, &shim_path);
+        }
     }
 }
 

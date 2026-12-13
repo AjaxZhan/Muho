@@ -4,15 +4,17 @@ import {
   chmodSync,
   existsSync,
   constants as fsConstants,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   type HcAttachStream,
   type HcClient,
@@ -9570,6 +9572,10 @@ export class MuhoDaemon {
    * Ensures `$MUHO_HOME/bin/muho` exists and is executable on the local host so
    * every local managed Agent Node and Global Operator terminal can run `muho` directly
    * without searching for source paths.
+   *
+   * Safety: ALWAYS writes via temp file + atomic `renameSync` so if `$MUHO_HOME/bin/muho`
+   * is a symlink (e.g. pointing to `/Applications/Muho.app/Contents/MacOS/muho-daemon`),
+   * the symlink target binary is NEVER overwritten.
    */
   ensureLocalCliBin(): string {
     const binDir = join(this.muhoHome, 'bin');
@@ -9577,13 +9583,32 @@ export class MuhoDaemon {
     try {
       mkdirSync(binDir, { recursive: true });
       const cliEntry = resolve(dirname(import.meta.path), '../../../cli/src/bin.ts');
+      const exeBase = basename(process.execPath).toLowerCase();
+      const isCompiledMuhoBinary =
+        exeBase === 'muho' ||
+        exeBase === 'muho.exe' ||
+        exeBase === 'muho-daemon' ||
+        exeBase === 'muho-daemon.exe' ||
+        exeBase.startsWith('muho-daemon-');
       const script = existsSync(cliEntry)
         ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cliEntry)} "$@"\n`
-        : buildThinClientScript();
-      const existing = existsSync(binPath) ? readFileSync(binPath, 'utf8') : null;
-      if (existing !== script) {
-        writeFileSync(binPath, script, 'utf8');
-        chmodSync(binPath, 0o755);
+        : isCompiledMuhoBinary
+          ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`
+          : buildThinClientScript();
+      let existingMatches = false;
+      try {
+        const st = lstatSync(binPath);
+        if (st.isFile() && !st.isSymbolicLink()) {
+          existingMatches = readFileSync(binPath, 'utf8') === script;
+        }
+      } catch {
+        existingMatches = false;
+      }
+      if (!existingMatches) {
+        const tmpPath = `${binPath}.tmp.${process.pid}.${Date.now()}`;
+        writeFileSync(tmpPath, script, { encoding: 'utf8', mode: 0o755 });
+        chmodSync(tmpPath, 0o755);
+        renameSync(tmpPath, binPath);
       }
     } catch {
       // Best-effort local CLI shim provisioning
