@@ -730,7 +730,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
         const recoverIssue = recoverIssueByOp[op.id];
         const isStopped = op.hcStatus === 'stopped' || Boolean(op.agentLost) || !op.hcAddress;
         const liveWsUrl =
-          liveMode && !isStopped && !isRecoveringThis
+          liveMode && isTabVisible && !isStopped && !isRecoveringThis
             ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/operators/${encodeURIComponent(op.id)}/terminal`
             : undefined;
         const syntheticNode = buildSyntheticNode(op);

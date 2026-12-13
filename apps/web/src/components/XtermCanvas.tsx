@@ -1284,8 +1284,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     });
 
     const syncFitAndResize = () => {
-      if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
+      if (el.offsetWidth < 160 || el.offsetHeight < 80) return;
       try {
+        const proposed = fit.proposeDimensions();
+        if (!proposed || proposed.cols < 20 || proposed.rows < 6) return;
         fit.fit();
         const ws = wsRef.current;
         if (
@@ -1293,6 +1295,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           !serverObserveRef.current &&
           ws &&
           ws.readyState === WebSocket.OPEN &&
+          term.cols >= 20 &&
+          term.rows >= 6 &&
           (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows)
         ) {
           lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
@@ -1695,8 +1699,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       const el = containerRef.current;
       const term = termRef.current;
       const fit = fitRef.current;
-      if (!el || !term || !fit || el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
+      if (!el || !term || !fit || el.offsetWidth < 160 || el.offsetHeight < 80) return;
       try {
+        const proposed = fit.proposeDimensions();
+        if (!proposed || proposed.cols < 20 || proposed.rows < 6) return;
         fit.fit();
         const ws = wsRef.current;
         if (
@@ -1704,6 +1710,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           !serverObserveRef.current &&
           ws &&
           ws.readyState === WebSocket.OPEN &&
+          term.cols >= 20 &&
+          term.rows >= 6 &&
           (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows)
         ) {
           lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
@@ -1780,7 +1788,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const openSocket = (isReconnect: boolean) => {
       if (disposed) return;
       try {
-        fit?.fit();
+        const el = containerRef.current;
+        if (el && el.offsetWidth >= 160 && el.offsetHeight >= 80) {
+          const proposed = fit?.proposeDimensions();
+          if (proposed && proposed.cols >= 20 && proposed.rows >= 6) {
+            fit?.fit();
+          }
+        }
       } catch {
         // ignore
       }
@@ -1875,9 +1889,16 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 }
                 try {
                   const el = containerRef.current;
-                  if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
-                    fit?.fit();
-                    if (term.cols !== msg.cols || term.rows !== msg.rows) {
+                  if (el && el.offsetWidth >= 160 && el.offsetHeight >= 80) {
+                    const proposed = fit?.proposeDimensions();
+                    if (proposed && proposed.cols >= 20 && proposed.rows >= 6) {
+                      fit?.fit();
+                    }
+                    if (
+                      term.cols >= 20 &&
+                      term.rows >= 6 &&
+                      (term.cols !== msg.cols || term.rows !== msg.rows)
+                    ) {
                       lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
                       ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
                     }
@@ -1907,8 +1928,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 const proposed = fit?.proposeDimensions();
                 const maxCols = proposed?.cols ?? msg.cols;
                 const maxRows = proposed?.rows ?? msg.rows;
-                const safeCols = Math.max(2, Math.min(msg.cols, maxCols));
-                const safeRows = Math.max(2, Math.min(msg.rows, maxRows));
+                const safeCols = Math.max(20, Math.min(msg.cols, maxCols));
+                const safeRows = Math.max(6, Math.min(msg.rows, maxRows));
                 term.resize(safeCols, safeRows);
               }
             } else if (msg.type === 'closed') {

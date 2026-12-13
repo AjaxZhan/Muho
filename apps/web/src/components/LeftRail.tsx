@@ -234,7 +234,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectOverview}
-            title="全部 Missions"
+            title="总览"
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'overview'
                 ? 'bg-elevated text-primary'
@@ -382,7 +382,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           }`}
         >
           <Layers className="h-4 w-4 shrink-0" />
-          <span>全部 Missions</span>
+          <span>总览</span>
         </button>
 
         <button
