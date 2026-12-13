@@ -109,7 +109,12 @@ export function waitForDesktopBridge(): Promise<DesktopBridgeInfo | null> {
     return Promise.resolve(cached);
   }
   if (!bridgeFetchPromise) {
-    bridgeFetchPromise = fetchDesktopBridgeInfo();
+    bridgeFetchPromise = fetchDesktopBridgeInfo().then((info) => {
+      if (!info) {
+        bridgeFetchPromise = null;
+      }
+      return info;
+    });
   }
   return bridgeFetchPromise;
 }

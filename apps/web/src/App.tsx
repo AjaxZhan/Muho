@@ -145,6 +145,8 @@ export const App: React.FC = () => {
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
   const missionsRef = useRef<Mission[]>(missions);
   missionsRef.current = missions;
+  const daemonConnectedRef = useRef<boolean>(daemonConnected);
+  daemonConnectedRef.current = daemonConnected;
   const refreshSeqRef = useRef(0);
 
   // Diff comments & toasts
@@ -264,7 +266,7 @@ export const App: React.FC = () => {
         const health = await daemonApi.checkHealth();
         if (!health.ok) throw new Error('Daemon unhealthy');
         setRuntimeServerDisplayName(health.serverIdentity?.display_name ?? null);
-        const liveMissions = await daemonApi.listMissions(daemonConnected ? missionsRef.current : []);
+        const liveMissions = await daemonApi.listMissions(daemonConnectedRef.current ? missionsRef.current : []);
         setDaemonHealth(health);
         setDaemonConnected(true);
         if (liveMissions.length > 0) {
@@ -414,10 +416,14 @@ export const App: React.FC = () => {
   // Keep non-active Missions' node statuses & inbox counts live in LeftRail (both expanded & collapsed)
   useEffect(() => {
     if (!daemonConnected) return;
+    let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
-      if (document.visibilityState === 'hidden') return;
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const latest = await daemonApi.listMissions(missionsRef.current);
+        if (cancelled) return;
         setMissions((prev) => {
           const prevById = new Map(prev.map((m) => [m.id, m]));
           return latest.map((fresh) => {
@@ -441,10 +447,15 @@ export const App: React.FC = () => {
         });
       } catch {
         // Ignore transient polling failures
+      } finally {
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void poll(), 5000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [daemonConnected, activeMissionId]);
 
   // Poll git behind-remote status across Mission workspaces for sidebar indicators
@@ -586,8 +597,22 @@ export const App: React.FC = () => {
         }
         scheduleRefresh();
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (closed) return;
+        if (ev.code === 4001) {
+          closed = true;
+          if (daemonConnectedRef.current) {
+            daemonConnectedRef.current = false;
+            setDaemonConnected(false);
+            setDaemonHealth(null);
+            pushToast({
+              tone: 'warning',
+              title: '客户端令牌已被远端 Server 吊销',
+              description: ev.reason || '连接已终止，请重新配对或切换至其他 Muho Server',
+            });
+          }
+          return;
+        }
         retryCount += 1;
         if (retryCount >= 4) {
           void daemonApi.checkHealth().catch(() => {
@@ -607,7 +632,7 @@ export const App: React.FC = () => {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon]);
+  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon, pushToast]);
 
   // Persistent `/ws/system/events` bridge for native Tauri Desktop notifications (click-to-jump to Mission/Node)
   const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
@@ -732,8 +757,22 @@ export const App: React.FC = () => {
           // Ignore malformed WS payload
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (closed) return;
+        if (ev.code === 4001) {
+          closed = true;
+          if (daemonConnectedRef.current) {
+            daemonConnectedRef.current = false;
+            setDaemonConnected(false);
+            setDaemonHealth(null);
+            pushToast({
+              tone: 'warning',
+              title: '客户端令牌已被远端 Server 吊销',
+              description: ev.reason || '连接已终止，请重新配对或切换至其他 Muho Server',
+            });
+          }
+          return;
+        }
         retryCount += 1;
         const delayMs = Math.min(8000, 1000 * 2 ** Math.min(retryCount - 1, 3));
         reconnectTimer = window.setTimeout(openSystemWs, delayMs);
@@ -746,7 +785,7 @@ export const App: React.FC = () => {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady]);
+  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast]);
 
   // Live Diff fetch when viewing Diff tab in Daemon mode — batch-scan all mission nodes in parallel!
   const activeMissionNodeIdsKey = activeMission?.nodes.map((n) => n.id).join(',') ?? '';
@@ -3027,17 +3066,25 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!daemonConnected || !operatorVisible) return;
-    void refreshOperators();
+    let cancelled = false;
+    let inFlight = false;
+    const pollOperators = async () => {
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        await refreshOperators();
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pollOperators();
     const timer = window.setInterval(() => {
-      void refreshOperators();
-      void daemonApi
-        .listMissions(missionsRef.current)
-        .then((liveMissions) => {
-          setMissions(liveMissions);
-        })
-        .catch(() => {});
+      void pollOperators();
     }, 4000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [daemonConnected, operatorVisible, refreshOperators]);
 
   useEffect(() => {

@@ -1905,13 +1905,16 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 const proposed = fit?.proposeDimensions();
                 const maxCols = proposed?.cols ?? msg.cols;
                 const maxRows = proposed?.rows ?? msg.rows;
-                term.resize(Math.min(msg.cols, maxCols), Math.min(msg.rows, maxRows));
+                const safeCols = Math.max(2, Math.min(msg.cols, maxCols));
+                const safeRows = Math.max(2, Math.min(msg.rows, maxRows));
+                term.resize(safeCols, safeRows);
               }
             } else if (msg.type === 'closed') {
               intentionalPtyClosed = true;
               term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
               latestRef.current.onWsStatusChange?.('closed');
             } else if (msg.type === 'error') {
+              intentionalPtyClosed = true;
               term.writeln(`\r\n${RED}[PTY 错误] ${msg.message ?? 'unknown'}${RST}`);
               latestRef.current.onWsStatusChange?.('error');
             }
