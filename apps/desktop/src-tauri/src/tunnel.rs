@@ -1,6 +1,7 @@
 use crate::servers::{write_tunnels_file, ActiveTunnelEntry, ServerIdentity};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -15,6 +16,16 @@ struct TunnelRecord {
     local_port: u16,
     started_at: u64,
     child: Option<Child>,
+    stderr_tail: Arc<Mutex<String>>,
+}
+
+impl Drop for TunnelRecord {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Supervises `ssh -N -L` loopback tunnels for remote Muho Servers (ADR-0010 D2 §4)
@@ -31,6 +42,26 @@ pub struct SshPairResponse {
     pub token_id: String,
     pub client_token: String,
     pub identity: Option<ServerIdentity>,
+}
+
+/// Validates an SSH host target against option injection (`-o...`) and whitespace/control chars.
+pub fn validate_ssh_host(raw: &str) -> Result<String, String> {
+    let host = raw.trim();
+    if host.is_empty() {
+        return Err("SSH 主机名不能为空".to_string());
+    }
+    if host.starts_with('-') {
+        return Err(format!("无效 SSH 主机名 \"{host}\"：不允许以 '-' 开头"));
+    }
+    if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("无效 SSH 主机名 \"{host}\"：不允许包含空白或控制字符"));
+    }
+    Ok(host.to_string())
+}
+
+/// Safe POSIX single-quote escaping preventing `$(...)`, `` `...` ``, and `$VAR` expansion.
+pub fn posix_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn unix_now_ms() -> u64 {
@@ -55,8 +86,39 @@ fn is_port_accepting(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
-fn spawn_ssh_forward(ssh_host: &str, local_port: u16, remote_port: u16) -> Result<Child, String> {
-    Command::new("ssh")
+/// End-to-end HTTP probe through the SSH tunnel (detects half-open/dead tunnels after sleep/wake!).
+fn is_tunnel_http_responsive(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
+    let req = format!(
+        "GET /api/ui/system/info HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    match stream.read(&mut buf) {
+        Ok(n) if n >= 12 => {
+            // Any valid HTTP response (200 or 401) proves the remote Muho Server answered end-to-end!
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.")
+        }
+        _ => false,
+    }
+}
+
+fn spawn_ssh_forward(
+    ssh_host: &str,
+    local_port: u16,
+    remote_port: u16,
+    stderr_sink: Arc<Mutex<String>>,
+) -> Result<Child, String> {
+    let safe_host = validate_ssh_host(ssh_host)?;
+    let mut child = Command::new("ssh")
         .args([
             "-N",
             "-o",
@@ -73,13 +135,40 @@ fn spawn_ssh_forward(ssh_host: &str, local_port: u16, remote_port: u16) -> Resul
             "StrictHostKeyChecking=accept-new",
             "-L",
             &format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
-            ssh_host,
+            "--",
+            &safe_host,
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("无法启动 ssh 隧道进程: {e}"))
+        .map_err(|e| format!("无法启动 ssh 隧道进程: {e}"))?;
+
+    // Continuously drain stderr so ssh NEVER deadlocks on a full 64 KiB pipe buffer (ADR-0010 P0-3)
+    if let Some(mut stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = stderr.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                if let Ok(mut guard) = stderr_sink.lock() {
+                    guard.push_str(&chunk);
+                    if guard.len() > 2048 {
+                        let excess = guard.len() - 2048;
+                        let mut cut = excess;
+                        while cut < guard.len() && !guard.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        guard.drain(..cut);
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(child)
 }
 
 impl SshTunnelSupervisor {
@@ -111,24 +200,45 @@ impl SshTunnelSupervisor {
                     .unwrap_or(false);
                 last_tick = now;
 
+                // Snapshot candidates without holding mutex during network HTTP probe
+                let probe_targets: Vec<(String, u16)> = tunnels
+                    .lock()
+                    .ok()
+                    .map(|g| g.values().map(|r| (r.server_id.clone(), r.local_port)).collect())
+                    .unwrap_or_default();
+
+                let mut failed_probe = std::collections::HashSet::new();
+                if woke_from_sleep {
+                    for (sid, port) in &probe_targets {
+                        if !is_tunnel_http_responsive(*port) {
+                            failed_probe.insert(sid.clone());
+                        }
+                    }
+                }
+
                 let mut changed = false;
                 if let Ok(mut guard) = tunnels.lock() {
                     for rec in guard.values_mut() {
-                        let exited = rec
+                        // Treat child == None (previous respawn failure) as dead so we keep retrying!
+                        let dead = rec
                             .child
                             .as_mut()
-                            .and_then(|c| c.try_wait().ok())
-                            .flatten()
-                            .is_some();
-                        let need_respawn = exited || (woke_from_sleep && !is_port_accepting(rec.local_port));
+                            .map_or(true, |c| c.try_wait().ok().flatten().is_some());
+                        let need_respawn = dead || failed_probe.contains(&rec.server_id);
                         if need_respawn {
                             if let Some(mut old) = rec.child.take() {
                                 let _ = old.kill();
                                 let _ = old.wait();
                             }
-                            if let Ok(child) =
-                                spawn_ssh_forward(&rec.ssh_host, rec.local_port, rec.remote_port)
-                            {
+                            if let Ok(mut s) = rec.stderr_tail.lock() {
+                                s.clear();
+                            }
+                            if let Ok(child) = spawn_ssh_forward(
+                                &rec.ssh_host,
+                                rec.local_port,
+                                rec.remote_port,
+                                rec.stderr_tail.clone(),
+                            ) {
                                 rec.child = Some(child);
                                 rec.started_at = unix_now_ms();
                                 changed = true;
@@ -151,10 +261,12 @@ impl SshTunnelSupervisor {
         ssh_host: &str,
         remote_port: u16,
     ) -> Result<u16, String> {
+        let safe_host = validate_ssh_host(ssh_host)?;
         self.ensure_monitor_running();
 
-        // Check existing healthy tunnel
-        if let Ok(mut guard) = self.tunnels.lock() {
+        // Check existing healthy tunnel (end-to-end responsive)
+        let existing_port = {
+            let mut guard = self.tunnels.lock().map_err(|_| "Tunnel lock poisoned".to_string())?;
             if let Some(rec) = guard.get_mut(server_id) {
                 let alive = rec
                     .child
@@ -162,33 +274,35 @@ impl SshTunnelSupervisor {
                     .and_then(|c| c.try_wait().ok())
                     .flatten()
                     .is_none();
-                if alive
-                    && rec.ssh_host == ssh_host
-                    && rec.remote_port == remote_port
-                    && is_port_accepting(rec.local_port)
-                {
-                    return Ok(rec.local_port);
+                if alive && rec.ssh_host == safe_host && rec.remote_port == remote_port {
+                    Some(rec.local_port)
+                } else {
+                    None
                 }
-                if let Some(mut old) = rec.child.take() {
-                    let _ = old.kill();
-                    let _ = old.wait();
-                }
+            } else {
+                None
+            }
+        };
+        if let Some(port) = existing_port {
+            if is_tunnel_http_responsive(port) {
+                return Ok(port);
             }
         }
 
         let local_port = pick_ephemeral_port()?;
-        let mut child = spawn_ssh_forward(ssh_host, local_port, remote_port)?;
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let mut child = spawn_ssh_forward(&safe_host, local_port, remote_port, stderr_tail.clone())?;
 
-        // Wait up to 8s for local port to accept TCP connections
+        // Wait up to 8s for local port to accept TCP connections (and verify ssh didn't exit)
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut ready = false;
         while Instant::now() < deadline {
             if let Ok(Some(status)) = child.try_wait() {
-                let mut err_buf = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = stderr.read_to_string(&mut err_buf);
-                }
+                let err_buf = stderr_tail
+                    .lock()
+                    .ok()
+                    .map(|g| g.trim().to_string())
+                    .unwrap_or_default();
                 let hint = if err_buf.contains("Permission denied")
                     || err_buf.contains("passphrase")
                     || err_buf.contains("Host key verification")
@@ -198,8 +312,7 @@ impl SshTunnelSupervisor {
                     "请确认远端主机可达且 `muho serve` 正在运行。"
                 };
                 return Err(format!(
-                    "SSH 隧道连接 {ssh_host} 失败（{status}）：{} {hint}",
-                    err_buf.trim()
+                    "SSH 隧道连接 {safe_host} 失败（{status}）：{err_buf} {hint}"
                 ));
             }
             if is_port_accepting(local_port) {
@@ -213,20 +326,22 @@ impl SshTunnelSupervisor {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!(
-                "SSH 隧道连接 {ssh_host} 超时（8s）。如使用加密私钥或 2FA，请先在终端执行 `ssh-add` 或使用 ControlMaster。"
+                "SSH 隧道连接 {safe_host} 超时（8s）。如使用加密私钥或 2FA，请先在终端执行 `ssh-add` 或使用 ControlMaster。"
             ));
         }
 
         if let Ok(mut guard) = self.tunnels.lock() {
+            // Replacing old entry drops it cleanly, killing any superseded ssh child
             guard.insert(
                 server_id.to_string(),
                 TunnelRecord {
                     server_id: server_id.to_string(),
-                    ssh_host: ssh_host.to_string(),
+                    ssh_host: safe_host,
                     remote_port,
                     local_port,
                     started_at: unix_now_ms(),
                     child: Some(child),
+                    stderr_tail,
                 },
             );
             let snapshot = snapshot_entries(&guard);
@@ -238,12 +353,7 @@ impl SshTunnelSupervisor {
 
     pub fn stop_tunnel(&self, server_id: &str) {
         if let Ok(mut guard) = self.tunnels.lock() {
-            if let Some(mut rec) = guard.remove(server_id) {
-                if let Some(mut child) = rec.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
+            guard.remove(server_id);
             let snapshot = snapshot_entries(&guard);
             let _ = write_tunnels_file(&self.muho_home, &snapshot);
         }
@@ -251,12 +361,7 @@ impl SshTunnelSupervisor {
 
     pub fn stop_all(&self) {
         if let Ok(mut guard) = self.tunnels.lock() {
-            for (_, mut rec) in guard.drain() {
-                if let Some(mut child) = rec.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
+            guard.clear();
             let _ = write_tunnels_file(&self.muho_home, &[]);
         }
     }
@@ -278,16 +383,18 @@ fn snapshot_entries(map: &HashMap<String, TunnelRecord>) -> Vec<ActiveTunnelEntr
         .collect()
 }
 
-/// Runs one-shot SSH pairing against `ssh_host` with enriched remote PATH (ADR-0010 D2 §5).
+/// Runs one-shot SSH pairing against `ssh_host` with enriched remote PATH, POSIX single-quoting,
+/// `--` option terminator, and explicit `--server local` (ADR-0010 P0-2).
 pub fn pair_via_ssh(
     ssh_host: &str,
     client_name: &str,
     client_machine_id: &str,
 ) -> Result<SshPairResponse, String> {
-    let name_json = serde_json::to_string(client_name).unwrap_or_else(|_| "\"Muho Desktop\"".to_string());
-    let mid_json = serde_json::to_string(client_machine_id).unwrap_or_else(|_| "\"\"".to_string());
+    let safe_host = validate_ssh_host(ssh_host)?;
+    let name_arg = posix_single_quote(client_name);
+    let mid_arg = posix_single_quote(client_machine_id);
     let remote_cmd = format!(
-        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" muho server token create --name {name_json} --client-machine-id {mid_json} --json"
+        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" muho server token create --server local --name {name_arg} --client-machine-id {mid_arg} --json"
     );
     let out = Command::new("ssh")
         .args([
@@ -297,7 +404,8 @@ pub fn pair_via_ssh(
             "ConnectTimeout=8",
             "-o",
             "StrictHostKeyChecking=accept-new",
-            ssh_host,
+            "--",
+            &safe_host,
             &remote_cmd,
         ])
         .stdin(Stdio::null())
@@ -312,6 +420,25 @@ pub fn pair_via_ssh(
         ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    serde_json::from_str::<SshPairResponse>(stdout.trim())
-        .map_err(|e| format!("解析远端配对响应失败: {e}（输出: {}）", stdout.trim()))
+    let trimmed = stdout.trim();
+    let json_slice = trimmed
+        .find('{')
+        .map(|i| &trimmed[i..])
+        .unwrap_or(trimmed);
+    serde_json::from_str::<SshPairResponse>(json_slice)
+        .map_err(|e| format!("解析远端配对响应失败: {e}（输出: {trimmed}）"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_ssh_host_and_escapes_posix_single_quotes() {
+        assert!(validate_ssh_host("-oProxyCommand=id").is_err());
+        assert!(validate_ssh_host("bad host").is_err());
+        assert!(validate_ssh_host("host\nnewline").is_err());
+        assert_eq!(validate_ssh_host("mac-mini").unwrap(), "mac-mini");
+        assert_eq!(posix_single_quote("$(whoami)'s Mac"), "'$(whoami)'\\''s Mac'");
+    }
 }

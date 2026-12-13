@@ -413,6 +413,7 @@ pub fn spawn_server_notification_watcher(
     server_name: String,
     base_url: String,
     bearer_token: String,
+    tls_sha256: Option<String>,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
@@ -423,6 +424,14 @@ pub fn spawn_server_notification_watcher(
             .replacen("https://", "wss://", 1)
             .replacen("http://", "ws://", 1);
         let ws_url = format!("{ws_base}/ws/system/events?desktop_notify=1");
+        let is_tls = ws_url.starts_with("wss://");
+        let tls_connector = if is_tls {
+            crate::proxy::build_tls_client_config(tls_sha256.as_deref())
+                .ok()
+                .map(tokio_tungstenite::Connector::Rustls)
+        } else {
+            None
+        };
 
         let mut backoff_ms: u64 = 1_000;
         loop {
@@ -435,7 +444,14 @@ pub fn spawn_server_notification_watcher(
             if let Ok(hv) = format!("Bearer {bearer_token}").parse() {
                 req.headers_mut().insert("Authorization", hv);
             }
-            match tokio_tungstenite::connect_async(req).await {
+            match tokio_tungstenite::connect_async_tls_with_config(
+                req,
+                None,
+                false,
+                tls_connector.clone(),
+            )
+            .await
+            {
                 Ok((mut ws, _)) => {
                     backoff_ms = 1_000;
                     let mut cancel_rx = cancel.clone();

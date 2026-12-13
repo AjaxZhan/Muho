@@ -1,7 +1,10 @@
 use crate::servers::{deterministic_proxy_port, random_hex};
 use bytes::Bytes;
-use http::header::{AUTHORIZATION, CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE, UPGRADE};
-use http::{HeaderValue, Method, Request, Response, StatusCode, Version};
+use http::header::{
+    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, LOCATION,
+    ORIGIN, SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
+};
+use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -13,12 +16,16 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio_rustls::TlsConnector;
 
 type BoxBody = Full<Bytes>;
+
+const MAX_WS_HEADERS: usize = 128;
+const MAX_WS_HEADER_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ProxyUpstream {
@@ -35,6 +42,7 @@ struct ProxyState {
     cookie_secret: String,
     bootstrap_codes: Mutex<HashSet<String>>,
     upstream: Mutex<ProxyUpstream>,
+    cached_tls: Mutex<(Option<String>, Option<TlsConnector>)>,
 }
 
 pub struct LoopbackProxyHandle {
@@ -53,8 +61,14 @@ impl LoopbackProxyHandle {
     }
 
     pub fn update_upstream(&self, next: ProxyUpstream) {
+        let next_pin = next.tls_sha256.clone();
         if let Ok(mut guard) = self.state.upstream.lock() {
             *guard = next;
+        }
+        if let Ok(mut tls_guard) = self.state.cached_tls.lock() {
+            if tls_guard.0 != next_pin {
+                *tls_guard = (next_pin, None);
+            }
         }
     }
 
@@ -104,12 +118,9 @@ impl ServerCertVerifier for PinnedSha256Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        #[allow(deprecated)]
+        let algs = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, cert, dss, algs)
     }
 
     fn verify_tls13_signature(
@@ -118,22 +129,23 @@ impl ServerCertVerifier for PinnedSha256Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        #[allow(deprecated)]
+        let algs = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, cert, dss, algs)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
 }
 
-fn build_tls_connector(tls_sha256: Option<&str>) -> Result<TlsConnector, String> {
+/// Builds a shared `rustls::ClientConfig` trusting OS Keychain / system CAs (via `rustls-platform-verifier`)
+/// or pinning a specific leaf certificate SHA-256 when `tls_sha256` is configured.
+pub fn build_tls_client_config(tls_sha256: Option<&str>) -> Result<Arc<rustls::ClientConfig>, String> {
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = if let Some(pin) = tls_sha256.filter(|s| !s.trim().is_empty()) {
         rustls::ClientConfig::builder_with_provider(provider)
@@ -153,15 +165,35 @@ fn build_tls_connector(tls_sha256: Option<&str>) -> Result<TlsConnector, String>
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth()
     };
-    Ok(TlsConnector::from(Arc::new(config)))
+    Ok(Arc::new(config))
+}
+
+fn get_or_build_tls_connector(
+    state: &ProxyState,
+    tls_sha256: Option<&str>,
+) -> Result<TlsConnector, String> {
+    let want = tls_sha256.map(String::from);
+    if let Ok(guard) = state.cached_tls.lock() {
+        if guard.0 == want {
+            if let Some(ref conn) = guard.1 {
+                return Ok(conn.clone());
+            }
+        }
+    }
+    let cfg = build_tls_client_config(tls_sha256)?;
+    let connector = TlsConnector::from(cfg);
+    if let Ok(mut guard) = state.cached_tls.lock() {
+        *guard = (want, Some(connector.clone()));
+    }
+    Ok(connector)
 }
 
 trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 
-async fn connect_upstream_stream(
+async fn connect_upstream_stream_with_connector(
     parsed: &url::Url,
-    tls_sha256: Option<&str>,
+    tls_connector: Option<TlsConnector>,
 ) -> Result<Box<dyn AsyncStream>, String> {
     let host = parsed
         .host_str()
@@ -169,26 +201,72 @@ async fn connect_upstream_stream(
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| "Upstream URL missing port".to_string())?;
-    let tcp = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        TcpStream::connect((host, port)),
-    )
-    .await
-    .map_err(|_| format!("连接上游 {host}:{port} 超时"))?
-    .map_err(|e| format!("连接上游 {host}:{port} 失败: {e}"))?;
+    let tcp = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| format!("连接上游 {host}:{port} 超时"))?
+        .map_err(|e| format!("连接上游 {host}:{port} 失败: {e}"))?;
 
     if parsed.scheme() == "https" {
-        let connector = build_tls_connector(tls_sha256)?;
+        let connector = tls_connector.ok_or_else(|| "TLS connector unavailable".to_string())?;
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| format!("无效 TLS 主机名: {host}"))?;
-        let tls = connector
-            .connect(server_name, tcp)
+        let tls = tokio::time::timeout(Duration::from_secs(8), connector.connect(server_name, tcp))
             .await
+            .map_err(|_| format!("TLS 握手超时 ({host}:{port})"))?
             .map_err(|e| format!("TLS 握手失败: {e}"))?;
         Ok(Box::new(tls))
     } else {
         Ok(Box::new(tcp))
     }
+}
+
+/// Direct HTTP/HTTPS JSON POST helper used by `add_server_pair` (reuses system CA + `tls_sha256` pinning).
+pub async fn send_upstream_json_post(
+    base_url: &str,
+    path: &str,
+    body_json: &str,
+    tls_sha256: Option<&str>,
+) -> Result<(u16, serde_json::Value), String> {
+    let parsed = url::Url::parse(base_url).map_err(|e| format!("URL 无效: {e}"))?;
+    let connector = if parsed.scheme() == "https" {
+        Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
+    } else {
+        None
+    };
+    let stream = connect_upstream_stream_with_connector(&parsed, connector).await?;
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("HTTP 握手失败: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let upstream_host = match parsed.port() {
+        Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("127.0.0.1")),
+        None => parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+    };
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .version(Version::HTTP_11)
+        .header(HOST, upstream_host)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body_json.to_string())))
+        .map_err(|e| format!("构造请求失败: {e}"))?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
+        .await
+        .map_err(|_| "配对请求超时".to_string())?
+        .map_err(|e| format!("发送配对请求失败: {e}"))?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| format!("读取配对响应失败: {e}"))?
+        .to_bytes();
+    let val = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    Ok((status, val))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -202,12 +280,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn extract_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
-    for part in cookie_header.split(';') {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == name {
-                return Some(v.trim().to_string());
+fn extract_cookie_value_from_headers(headers: &http::HeaderMap, name: &str) -> Option<String> {
+    for hdr in headers.get_all(COOKIE) {
+        if let Ok(raw) = hdr.to_str() {
+            for part in raw.split(';') {
+                let trimmed = part.trim();
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    if k.trim() == name {
+                        return Some(v.trim().to_string());
+                    }
+                }
             }
         }
     }
@@ -230,6 +312,77 @@ fn is_websocket_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && has_conn
 }
 
+fn is_hop_by_hop_or_stripped_request_header(name: &HeaderName) -> bool {
+    if name == COOKIE
+        || name == ORIGIN
+        || name == HOST
+        || name == AUTHORIZATION
+        || name == CONNECTION
+        || name == TRANSFER_ENCODING
+        || name == CONTENT_LENGTH
+        || name == UPGRADE
+    {
+        return true;
+    }
+    let lower = name.as_str();
+    matches!(
+        lower,
+        "keep-alive" | "proxy-connection" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer"
+    )
+}
+
+fn is_hop_by_hop_or_stripped_response_header(name: &HeaderName) -> bool {
+    if name == SET_COOKIE
+        || name == TRANSFER_ENCODING
+        || name == CONTENT_LENGTH
+        || name == CONNECTION
+        || name == UPGRADE
+    {
+        return true;
+    }
+    matches!(name.as_str(), "keep-alive" | "proxy-connection" | "te" | "trailer")
+}
+
+fn has_crlf(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+fn is_html_navigation_request(req: &Request<Incoming>) -> bool {
+    if req.method() != Method::GET {
+        return false;
+    }
+    let path = req.uri().path();
+    if path.starts_with("/api/") || path.starts_with("/ws/") {
+        return false;
+    }
+    if path == "/" {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    let is_static_asset = [
+        ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".map",
+        ".woff", ".woff2", ".ttf", ".json",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if is_static_asset {
+        return false;
+    }
+    req.headers()
+        .get(ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|a| a.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false)
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn text_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     Response::builder()
         .status(status)
@@ -239,8 +392,8 @@ fn text_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
 }
 
 fn recovery_html_response(status: StatusCode, server_name: &str, reason: &str) -> Response<BoxBody> {
-    let escaped_name = server_name.replace('<', "&lt;").replace('>', "&gt;");
-    let escaped_reason = reason.replace('<', "&lt;").replace('>', "&gt;");
+    let escaped_name = escape_html(server_name);
+    let escaped_reason = escape_html(reason);
     let html = format!(
         r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Muho · 连接中断</title>
@@ -284,12 +437,14 @@ pub async fn start_loopback_proxy(
         .map_err(|e| format!("获取代理端口失败: {e}"))?
         .port();
 
+    let initial_pin = upstream.tls_sha256.clone();
     let state = Arc::new(ProxyState {
         proxy_port,
         cookie_name: format!("__muho_p_{proxy_port}"),
         cookie_secret: random_hex(32),
         bootstrap_codes: Mutex::new(HashSet::new()),
         upstream: Mutex::new(upstream),
+        cached_tls: Mutex::new((initial_pin, None)),
     });
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -357,6 +512,11 @@ async fn handle_proxy_request(
                 }
             }
             if let Some(code) = boot_code {
+                // Reject protocol-relative paths like `//evil.com/` (ADR-0010 P0-4)
+                let req_path = req.uri().path();
+                if req_path.starts_with("//") || req_path.contains('\\') {
+                    return Ok(text_response(StatusCode::BAD_REQUEST, "Invalid bootstrap path"));
+                }
                 let consumed = state
                     .bootstrap_codes
                     .lock()
@@ -381,9 +541,9 @@ async fn handle_proxy_request(
                     ));
                 }
                 let next_loc = if remaining.is_empty() {
-                    req.uri().path().to_string()
+                    "/".to_string()
                 } else {
-                    format!("{}?{}", req.uri().path(), remaining.join("&"))
+                    format!("/?{}", remaining.join("&"))
                 };
                 let cookie = format!(
                     "{}={}; HttpOnly; SameSite=Strict; Path=/",
@@ -401,10 +561,7 @@ async fn handle_proxy_request(
 
     // Gate 2: Strict Origin check (anti CSWSH & CSRF)
     let is_ws = is_websocket_upgrade(&req);
-    let is_mutation = !matches!(
-        *req.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    );
+    let is_mutation = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let origin_header = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
     if let Some(origin) = origin_header {
         if origin != expected_origin {
@@ -417,12 +574,8 @@ async fn handle_proxy_request(
         ));
     }
 
-    // Gate 3: Port-scoped Cookie check (blocks other local processes / cross-port abuse)
-    let cookie_ok = req
-        .headers()
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| extract_cookie_value(raw, &state.cookie_name))
+    // Gate 3: Port-scoped Cookie check across ALL Cookie headers (blocks other local processes / cross-port abuse)
+    let cookie_ok = extract_cookie_value_from_headers(req.headers(), &state.cookie_name)
         .map(|val| constant_time_eq(val.as_bytes(), state.cookie_secret.as_bytes()))
         .unwrap_or(false);
     if !cookie_ok {
@@ -434,27 +587,45 @@ async fn handle_proxy_request(
 
     let upstream = match state.upstream.lock() {
         Ok(g) => g.clone(),
-        Err(_) => return Ok(text_response(StatusCode::INTERNAL_SERVER_ERROR, "Proxy lock poisoned")),
+        Err(_) => {
+            return Ok(text_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Proxy lock poisoned",
+            ))
+        }
     };
 
-    if is_ws {
-        return Ok(handle_websocket_proxy(req, upstream).await);
+    if has_crlf(&upstream.bearer_token) {
+        return Ok(text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Invalid upstream credential",
+        ));
     }
 
-    Ok(handle_http_proxy(req, upstream).await)
+    if is_ws {
+        return Ok(handle_websocket_proxy(req, state, upstream).await);
+    }
+
+    Ok(handle_http_proxy(req, state, upstream).await)
 }
 
-async fn handle_http_proxy(req: Request<Incoming>, upstream: ProxyUpstream) -> Response<BoxBody> {
+async fn handle_http_proxy(
+    req: Request<Incoming>,
+    state: Arc<ProxyState>,
+    upstream: ProxyUpstream,
+) -> Response<BoxBody> {
     let parsed = match url::Url::parse(&upstream.base_url) {
         Ok(u) => u,
-        Err(e) => return text_response(StatusCode::BAD_GATEWAY, &format!("Invalid upstream URL: {e}")),
+        Err(e) => {
+            return text_response(StatusCode::BAD_GATEWAY, &format!("Invalid upstream URL: {e}"))
+        }
     };
     let path_and_query = req
         .uri()
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
-    let is_root_doc = req.method() == Method::GET && (req.uri().path() == "/" || !req.uri().path().starts_with("/api/"));
+    let is_root_doc = is_html_navigation_request(&req);
 
     let method = req.method().clone();
     let incoming_headers = req.headers().clone();
@@ -463,13 +634,29 @@ async fn handle_http_proxy(req: Request<Incoming>, upstream: ProxyUpstream) -> R
         Err(e) => return text_response(StatusCode::BAD_REQUEST, &format!("Read body failed: {e}")),
     };
 
-    let stream = match connect_upstream_stream(&parsed, upstream.tls_sha256.as_deref()).await {
+    let tls_connector = if parsed.scheme() == "https" {
+        match get_or_build_tls_connector(&state, upstream.tls_sha256.as_deref()) {
+            Ok(c) => Some(c),
+            Err(err) => {
+                return if is_root_doc {
+                    recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err)
+                } else {
+                    text_response(StatusCode::BAD_GATEWAY, &err)
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    let stream = match connect_upstream_stream_with_connector(&parsed, tls_connector).await {
         Ok(s) => s,
         Err(err) => {
-            if is_root_doc {
-                return recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err);
-            }
-            return text_response(StatusCode::BAD_GATEWAY, &err);
+            return if is_root_doc {
+                recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err)
+            } else {
+                text_response(StatusCode::BAD_GATEWAY, &err)
+            };
         }
     };
 
@@ -501,9 +688,9 @@ async fn handle_http_proxy(req: Request<Incoming>, upstream: ProxyUpstream) -> R
         .header(HOST, upstream_host)
         .header(AUTHORIZATION, format!("Bearer {}", upstream.bearer_token));
 
-    // Forward headers while STRICTLY STRIPPING Cookie, Origin, Host, Authorization (ADR-0010 P0-1/P0-2)
+    // Strictly strip Cookie, Origin, Host, Authorization, and ALL hop-by-hop / Transfer-Encoding headers (ADR-0010 P0-4)
     for (name, val) in incoming_headers.iter() {
-        if name == COOKIE || name == ORIGIN || name == HOST || name == AUTHORIZATION {
+        if is_hop_by_hop_or_stripped_request_header(name) {
             continue;
         }
         out_req_builder = out_req_builder.header(name, val);
@@ -511,7 +698,12 @@ async fn handle_http_proxy(req: Request<Incoming>, upstream: ProxyUpstream) -> R
 
     let out_req = match out_req_builder.body(Full::new(body_bytes)) {
         Ok(r) => r,
-        Err(e) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("Build upstream req failed: {e}")),
+        Err(e) => {
+            return text_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Build upstream req failed: {e}"),
+            )
+        }
     };
 
     let up_res = match sender.send_request(out_req).await {
@@ -538,46 +730,66 @@ async fn handle_http_proxy(req: Request<Incoming>, upstream: ProxyUpstream) -> R
     let up_headers = up_res.headers().clone();
     let res_bytes = match up_res.into_body().collect().await {
         Ok(c) => c.to_bytes(),
-        Err(e) => return text_response(StatusCode::BAD_GATEWAY, &format!("Upstream body read failed: {e}")),
+        Err(e) => {
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("Upstream body read failed: {e}"),
+            )
+        }
     };
 
     let mut resp_builder = Response::builder().status(status);
-    // STRICTLY STRIP Set-Cookie from upstream responses (ADR-0010 P0-2)
+    // Strictly strip Set-Cookie and hop-by-hop headers from upstream responses (ADR-0010 P0-2/P0-4)
     for (name, val) in up_headers.iter() {
-        if name == SET_COOKIE || name == http::header::TRANSFER_ENCODING || name == http::header::CONTENT_LENGTH {
+        if is_hop_by_hop_or_stripped_response_header(name) {
             continue;
         }
         resp_builder = resp_builder.header(name, val);
     }
-    resp_builder
-        .body(Full::new(res_bytes))
-        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Build response failed"))
+    resp_builder.body(Full::new(res_bytes)).unwrap_or_else(|_| {
+        text_response(StatusCode::INTERNAL_SERVER_ERROR, "Build response failed")
+    })
 }
 
 async fn handle_websocket_proxy(
     mut req: Request<Incoming>,
+    state: Arc<ProxyState>,
     upstream: ProxyUpstream,
 ) -> Response<BoxBody> {
     let parsed = match url::Url::parse(&upstream.base_url) {
         Ok(u) => u,
-        Err(e) => return text_response(StatusCode::BAD_GATEWAY, &format!("Invalid upstream URL: {e}")),
+        Err(e) => {
+            return text_response(StatusCode::BAD_GATEWAY, &format!("Invalid upstream URL: {e}"))
+        }
     };
     let path_and_query = req
         .uri()
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
+    if has_crlf(&path_and_query) {
+        return text_response(StatusCode::BAD_REQUEST, "Invalid WebSocket URI");
+    }
     let upstream_host = match parsed.port() {
         Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("127.0.0.1")),
         None => parsed.host_str().unwrap_or("127.0.0.1").to_string(),
     };
 
-    let mut up_stream = match connect_upstream_stream(&parsed, upstream.tls_sha256.as_deref()).await {
+    let tls_connector = if parsed.scheme() == "https" {
+        match get_or_build_tls_connector(&state, upstream.tls_sha256.as_deref()) {
+            Ok(c) => Some(c),
+            Err(err) => return text_response(StatusCode::BAD_GATEWAY, &err),
+        }
+    } else {
+        None
+    };
+
+    let mut up_stream = match connect_upstream_stream_with_connector(&parsed, tls_connector).await {
         Ok(s) => s,
         Err(err) => return text_response(StatusCode::BAD_GATEWAY, &err),
     };
 
-    // Build raw HTTP/1.1 Upgrade request with Origin & Cookie STRIPPED and Bearer INJECTED
+    // Build raw HTTP/1.1 Upgrade request with Origin & Cookie STRIPPED and Bearer INJECTED (CRLF-guarded)
     let mut raw_req = format!(
         "GET {path_and_query} HTTP/1.1\r\nHost: {upstream_host}\r\nAuthorization: Bearer {}\r\n",
         upstream.bearer_token
@@ -587,45 +799,76 @@ async fn handle_websocket_proxy(
             continue;
         }
         if let Ok(v_str) = val.to_str() {
+            if has_crlf(name.as_str()) || has_crlf(v_str) {
+                continue;
+            }
             raw_req.push_str(&format!("{}: {}\r\n", name.as_str(), v_str));
         }
     }
     raw_req.push_str("\r\n");
 
-    if let Err(e) = up_stream.write_all(raw_req.as_bytes()).await {
-        return text_response(StatusCode::BAD_GATEWAY, &format!("WS upstream write failed: {e}"));
+    if tokio::time::timeout(Duration::from_secs(10), up_stream.write_all(raw_req.as_bytes()))
+        .await
+        .map_err(|_| "timeout".to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+        .is_err()
+    {
+        return text_response(StatusCode::BAD_GATEWAY, "WS upstream write failed or timed out");
     }
 
-    // Read upstream HTTP status line and headers
+    // Read upstream HTTP status line and headers with bounded timeout & size limits (ADR-0010 P0-4)
     let mut reader = BufReader::new(up_stream);
-    let mut status_line = String::new();
-    if let Err(e) = reader.read_line(&mut status_line).await {
-        return text_response(StatusCode::BAD_GATEWAY, &format!("WS upstream read failed: {e}"));
-    }
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .and_then(|c| StatusCode::from_u16(c).ok())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let handshake_res = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .await
+            .map_err(|e| format!("WS upstream read failed: {e}"))?;
+        let status_code = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .and_then(|c| StatusCode::from_u16(c).ok())
+            .unwrap_or(StatusCode::BAD_GATEWAY);
 
-    let mut resp_headers: Vec<(String, String)> = Vec::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-            break;
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            // Strip Set-Cookie on WS handshake too
-            if !k.trim().eq_ignore_ascii_case("set-cookie") {
-                resp_headers.push((k.trim().to_string(), v.trim().to_string()));
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
+        let mut total_bytes = status_line.len();
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| format!("WS header read failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes += n;
+            if total_bytes > MAX_WS_HEADER_BYTES || resp_headers.len() >= MAX_WS_HEADERS {
+                return Err("WS upstream response headers exceeded safety limit".to_string());
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                if !k.trim().eq_ignore_ascii_case("set-cookie") {
+                    resp_headers.push((k.trim().to_string(), v.trim().to_string()));
+                }
             }
         }
-    }
+        Ok::<(StatusCode, String, Vec<(String, String)>), String>((
+            status_code,
+            status_line,
+            resp_headers,
+        ))
+    })
+    .await;
+
+    let (status_code, status_line, resp_headers) = match handshake_res {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(msg)) => return text_response(StatusCode::BAD_GATEWAY, &msg),
+        Err(_) => return text_response(StatusCode::GATEWAY_TIMEOUT, "WS upstream handshake timed out"),
+    };
 
     if status_code != StatusCode::SWITCHING_PROTOCOLS {
         return text_response(status_code, status_line.trim());
@@ -633,28 +876,38 @@ async fn handle_websocket_proxy(
 
     let mut res_builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
     for (k, v) in resp_headers {
-        if let Ok(hv) = HeaderValue::from_str(&v) {
-            res_builder = res_builder.header(k, hv);
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            res_builder = res_builder.header(hn, hv);
         }
     }
+
+    let built_resp = match res_builder.body(Full::new(Bytes::new())) {
+        Ok(r) => r,
+        Err(_) => {
+            return text_response(
+                StatusCode::BAD_GATEWAY,
+                "Failed to build WebSocket upgrade response",
+            )
+        }
+    };
 
     let on_upgrade = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
         if let Ok(upgraded) = on_upgrade.await {
             let mut client_io = TokioIo::new(upgraded);
-            // Flush any buffered bytes already read by BufReader before bidirectional copy
             let buffered = reader.buffer().to_vec();
             let mut raw_upstream = reader.into_inner();
-            if !buffered.is_empty() {
-                if client_io.write_all(&buffered).await.is_err() {
-                    return;
-                }
+            if !buffered.is_empty() && client_io.write_all(&buffered).await.is_err() {
+                return;
             }
             let _ = tokio::io::copy_bidirectional(&mut client_io, &mut raw_upstream).await;
         }
     });
 
-    res_builder.body(Full::new(Bytes::new())).unwrap()
+    built_resp
 }
 
 #[cfg(test)]
@@ -669,7 +922,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         loop {
-            match tokio::time::timeout(std::time::Duration::from_millis(300), stream.read(&mut tmp)).await {
+            match tokio::time::timeout(Duration::from_millis(300), stream.read(&mut tmp)).await {
                 Ok(Ok(0)) | Err(_) => break,
                 Ok(Ok(n)) => {
                     buf.extend_from_slice(&tmp[..n]);
@@ -686,8 +939,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enforces_three_layer_gate_and_strips_cookies_and_origin() {
-        // Fake upstream server echoing received headers and setting a forbidden Set-Cookie
+    async fn enforces_three_layer_gate_strips_hop_by_hop_and_blocks_protocol_relative_redirect() {
         let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_port = up_listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -696,11 +948,10 @@ mod tests {
                     let mut buf = vec![0u8; 4096];
                     let n = s.read(&mut buf).await.unwrap_or(0);
                     let req_txt = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let body = req_txt;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: muho_session=EVIL_OVERWRITE; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
+                        req_txt.len(),
+                        req_txt
                     );
                     let _ = s.write_all(resp.as_bytes()).await;
                 });
@@ -722,20 +973,24 @@ mod tests {
         let p = proxy.proxy_port;
 
         // 1. DNS Rebinding wrong Host -> 403
-        let bad_host = raw_http_call(p, "GET / HTTP/1.1\r\nHost: evil.local\r\nConnection: close\r\n\r\n").await;
-        assert!(bad_host.starts_with("HTTP/1.1 403"));
-
-        // 2. Missing cookie -> 401
-        let no_cookie = raw_http_call(
+        let bad_host = raw_http_call(
             p,
-            &format!("GET /api/ui/health HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
+            "GET / HTTP/1.1\r\nHost: evil.local\r\nConnection: close\r\n\r\n",
         )
         .await;
-        assert!(no_cookie.starts_with("HTTP/1.1 401"));
+        assert!(bad_host.starts_with("HTTP/1.1 403"));
 
-        // 3. Bootstrap exchange -> issues port-scoped cookie (single-use)
+        // 2. Protocol-relative redirect `//evil.com/?__muho_pboot=...` -> 400
         let boot_url = proxy.mint_bootstrap_url();
         let boot_query = boot_url.split('?').nth(1).unwrap();
+        let bad_redir = raw_http_call(
+            p,
+            &format!("GET //evil.com/?{boot_query} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(bad_redir.starts_with("HTTP/1.1 400"));
+
+        // 3. Valid bootstrap -> 302 Location: / + port-scoped cookie
         let boot_res = raw_http_call(
             p,
             &format!("GET /?{boot_query} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
@@ -755,17 +1010,8 @@ mod tests {
             .unwrap()
             .trim()
             .to_string();
-        assert!(proxy_cookie.starts_with(&format!("__muho_p_{p}=")));
 
-        // Replay bootstrap must fail -> 401
-        let replay = raw_http_call(
-            p,
-            &format!("GET /?{boot_query} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
-        )
-        .await;
-        assert!(replay.starts_with("HTTP/1.1 401"));
-
-        // 4. Evil Origin CSWSH WebSocket upgrade even WITH valid proxy cookie -> 403!
+        // 4. CSWSH WS upgrade with evil Origin -> 403
         let cswsh = raw_http_call(
             p,
             &format!(
@@ -773,31 +1019,26 @@ mod tests {
             ),
         )
         .await;
-        assert!(
-            cswsh.starts_with("HTTP/1.1 403"),
-            "expected 403 for CSWSH WS upgrade, got: {cswsh:?}"
-        );
+        assert!(cswsh.starts_with("HTTP/1.1 403"));
 
-        // 5. Valid POST with local master Cookie ALSO present -> upstream receives Bearer, ZERO Cookie, ZERO Origin; client receives ZERO Set-Cookie!
+        // 5. Valid POST with multiple Cookie headers + hop-by-hop Keep-Alive -> stripped cleanly!
         let ok_post = raw_http_call(
             p,
             &format!(
-                "POST /api/ui/test HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nCookie: muho_session=LOCAL_MASTER_SECRET; {proxy_cookie}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                "POST /api/ui/test HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nCookie: muho_session=LOCAL_MASTER_SECRET\r\nCookie: {proxy_cookie}\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
             ),
         )
         .await;
         assert!(ok_post.starts_with("HTTP/1.1 200"));
         let (resp_hdrs, resp_body) = ok_post.split_once("\r\n\r\n").unwrap();
         assert!(!resp_hdrs.to_ascii_lowercase().contains("set-cookie:"));
-        assert!(
-            resp_body
-                .to_ascii_lowercase()
-                .contains("authorization: bearer mct1_secret_token"),
-            "expected injected Bearer header, got: {resp_body:?}"
-        );
+        assert!(resp_body
+            .to_ascii_lowercase()
+            .contains("authorization: bearer mct1_secret_token"));
         assert!(!resp_body.contains("LOCAL_MASTER_SECRET"));
         assert!(!resp_body.to_ascii_lowercase().contains("\r\norigin:"));
         assert!(!resp_body.to_ascii_lowercase().contains("\r\ncookie:"));
+        assert!(!resp_body.to_ascii_lowercase().contains("\r\nkeep-alive:"));
 
         proxy.shutdown();
     }

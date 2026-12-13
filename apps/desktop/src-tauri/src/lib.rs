@@ -74,7 +74,7 @@ struct ManagedDaemon {
     last_error: Arc<Mutex<Option<StartupErrorPayload>>>,
     shutting_down: Arc<AtomicBool>,
     supervisor_started: Arc<AtomicBool>,
-    booting: Arc<AtomicBool>,
+    local_boot_lock: Arc<Mutex<()>>,
 }
 
 impl ManagedDaemon {
@@ -85,7 +85,7 @@ impl ManagedDaemon {
             last_error: Arc::new(Mutex::new(None)),
             shutting_down: Arc::new(AtomicBool::new(false)),
             supervisor_started: Arc::new(AtomicBool::new(false)),
-            booting: Arc::new(AtomicBool::new(false)),
+            local_boot_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -372,7 +372,11 @@ fn loopback_http_request(
     token: &str,
     read_timeout_ms: u64,
 ) -> Option<(u16, String)> {
-    let addr_host = if host == "localhost" { "127.0.0.1" } else { host };
+    let addr_host = if host == "localhost" || host == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        host
+    };
     let addr: SocketAddr = format!("{addr_host}:{port}").parse().ok()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)));
@@ -1041,6 +1045,7 @@ impl DesktopServerHub {
         let server_name = upstream.server_name.clone();
         let base_url = upstream.base_url.clone();
         let bearer_token = upstream.bearer_token.clone();
+        let tls_sha256 = upstream.tls_sha256.clone();
 
         let (proxy_port, boot_url) = {
             let mut guard = self
@@ -1074,11 +1079,80 @@ impl DesktopServerHub {
                 server_name,
                 base_url,
                 bearer_token,
+                tls_sha256,
                 rx,
             );
         }
 
         Ok((proxy_port, boot_url))
+    }
+
+    fn stop_server_resources(&self, server_id: &str) {
+        if let Ok(mut cancels) = self.notify_cancels.lock() {
+            if let Some(tx) = cancels.remove(server_id) {
+                let _ = tx.send(true);
+            }
+        }
+        if let Ok(mut proxies) = self.proxies.lock() {
+            if let Some(mut handle) = proxies.remove(server_id) {
+                handle.shutdown();
+            }
+        }
+        self.tunnels.stop_tunnel(server_id);
+    }
+
+    fn cleanup_unused_server_resources(&self, app: &tauri::AppHandle, server_id: &str) {
+        if server_id == "local" {
+            return;
+        }
+        let still_in_use = self
+            .windows
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard.iter().any(|(label, binding)| {
+                    binding.server_id == server_id && app.get_webview_window(label).is_some()
+                })
+            })
+            .unwrap_or(false);
+        if !still_in_use {
+            self.stop_server_resources(server_id);
+        }
+    }
+
+    fn release_window(&self, app: &tauri::AppHandle, window_label: &str) {
+        let removed_server_id = self
+            .windows
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(window_label))
+            .map(|b| b.server_id);
+        if let Some(sid) = removed_server_id {
+            self.cleanup_unused_server_resources(app, &sid);
+        }
+    }
+
+    fn prebind_window(&self, window_label: &str, profile: &ServerProfile) -> DesktopBridgeInfo {
+        let server_mode = match profile.transport {
+            Some(ServerTransport::SshTunnel { .. }) => "ssh-tunnel",
+            Some(ServerTransport::Direct { .. }) => "direct",
+            None => "local",
+        }
+        .to_string();
+        let window_id = format!("win-{window_label}-{}", random_hex(4));
+        if let Ok(mut guard) = self.windows.lock() {
+            guard.insert(
+                window_label.to_string(),
+                WindowBinding {
+                    server_id: profile.id.clone(),
+                    server_name: profile.name.clone(),
+                    server_mode,
+                    window_id,
+                    proxy_port: crate::servers::deterministic_proxy_port(&profile.id),
+                },
+            );
+        }
+        self.bridge_info_for_window(window_label)
     }
 
     fn shutdown_all(&self) {
@@ -1100,7 +1174,7 @@ pub fn resolve_window_label_for_server(app: &tauri::AppHandle, server_id: &str) 
     let hub = app.try_state::<DesktopServerHub>()?;
     let guard = hub.windows.lock().ok()?;
     for (label, binding) in guard.iter() {
-        if binding.server_id == server_id {
+        if binding.server_id == server_id && app.get_webview_window(label).is_some() {
             return Some(label.clone());
         }
     }
@@ -1145,6 +1219,258 @@ fn inject_bridge_into_window(app: &tauri::AppHandle, window_label: &str) {
     }
 }
 
+fn connect_window_to_server_blocking(
+    handle: &tauri::AppHandle,
+    window_label: &str,
+    server_id: &str,
+    force_restart_daemon: bool,
+    hc_action: Option<&str>,
+    emit_splash_on_error: bool,
+) -> Result<(), StartupErrorPayload> {
+    let resource_dir = handle.path().resource_dir().ok();
+    let muho_home = muho_home_dir();
+    let Some(hub) = handle.try_state::<DesktopServerHub>() else {
+        return Err(build_startup_error(
+            "hub_unavailable",
+            "桌面端 Server Hub 未初始化",
+            "内部状态异常，请重启 Muho Desktop。",
+            &HcProbe::default(),
+            false,
+            None,
+        ));
+    };
+
+    let result: Result<(ProxyUpstream, String), StartupErrorPayload> = if server_id == "local" {
+        let Some(state) = handle.try_state::<ManagedDaemon>() else {
+            return Err(build_startup_error(
+                "daemon_unavailable",
+                "本地 Daemon 管理器未初始化",
+                "内部状态异常，请重启 Muho Desktop。",
+                &HcProbe::default(),
+                false,
+                None,
+            ));
+        };
+        // Serialize concurrent local daemon boot requests instead of dropping the second window
+        let _boot_guard = state
+            .local_boot_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut err_guard) = state.last_error.lock() {
+            *err_guard = None;
+        }
+        let local_res = ensure_daemon_login_url(
+            handle,
+            &state,
+            resource_dir.as_deref(),
+            force_restart_daemon,
+            hc_action,
+        );
+        match local_res {
+            Ok(_legacy_url) => {
+                spawn_daemon_supervisor(
+                    state.child.clone(),
+                    state.stderr_tail.clone(),
+                    state.shutting_down.clone(),
+                    state.supervisor_started.clone(),
+                    resource_dir,
+                );
+                if let Some(info) = read_daemon_json() {
+                    Ok((
+                        ProxyUpstream {
+                            server_id: "local".to_string(),
+                            server_name: "本机 (Local)".to_string(),
+                            base_url: info.url,
+                            bearer_token: info.token,
+                            tls_sha256: None,
+                        },
+                        "local".to_string(),
+                    ))
+                } else {
+                    Err(build_startup_error(
+                        "daemon_missing",
+                        "未找到本机 daemon.json",
+                        "本机 Muho Daemon 已启动但无法读取运行态信息。",
+                        &probe_hc_core(),
+                        false,
+                        None,
+                    ))
+                }
+            }
+            Err(err_payload) => Err(err_payload),
+        }
+    } else {
+        if emit_splash_on_error {
+            emit_window_splash_status(
+                handle,
+                window_label,
+                &format!("正在连接远端 Server ({server_id})..."),
+            );
+        }
+        let cfg = load_servers_config(&muho_home);
+        let Some(profile) = cfg.servers.into_iter().find(|s| s.id == server_id) else {
+            let err = build_startup_error(
+                "remote_not_found",
+                "未找到远端 Server 配置",
+                format!("配置中不存在 Server \"{server_id}\"，可一键切回本机 (Local)。"),
+                &HcProbe::default(),
+                false,
+                None,
+            );
+            if emit_splash_on_error {
+                emit_window_splash_error(handle, window_label, &err);
+            }
+            return Err(err);
+        };
+        let creds = load_credentials(&muho_home);
+        let token = profile
+            .credential_ref
+            .as_deref()
+            .and_then(|k| creds.get(k))
+            .cloned()
+            .unwrap_or_default();
+        if token.is_empty() {
+            let err = build_startup_error(
+                "remote_auth_missing",
+                format!("Server \"{}\" 缺少客户端令牌", profile.name),
+                "请重新配对该远端 Server，或一键切回本机 (Local)。".to_string(),
+                &HcProbe::default(),
+                false,
+                None,
+            );
+            if emit_splash_on_error {
+                emit_window_splash_error(handle, window_label, &err);
+            }
+            return Err(err);
+        }
+        match profile.transport {
+            Some(ServerTransport::SshTunnel {
+                ssh_host,
+                remote_port,
+            }) => {
+                if emit_splash_on_error {
+                    emit_window_splash_status(
+                        handle,
+                        window_label,
+                        &format!("正在建立 SSH 隧道 ({ssh_host})..."),
+                    );
+                }
+                match hub.tunnels.ensure_tunnel(&profile.id, &ssh_host, remote_port) {
+                    Ok(local_port) => Ok((
+                        ProxyUpstream {
+                            server_id: profile.id.clone(),
+                            server_name: profile.name.clone(),
+                            base_url: format!("http://127.0.0.1:{local_port}"),
+                            bearer_token: token,
+                            tls_sha256: None,
+                        },
+                        "ssh-tunnel".to_string(),
+                    )),
+                    Err(msg) => Err(build_startup_error(
+                        "remote_tunnel_failed",
+                        format!("连接远端 Server \"{}\" 失败", profile.name),
+                        msg,
+                        &HcProbe::default(),
+                        false,
+                        None,
+                    )),
+                }
+            }
+            Some(ServerTransport::Direct { url, tls_sha256 }) => Ok((
+                ProxyUpstream {
+                    server_id: profile.id.clone(),
+                    server_name: profile.name.clone(),
+                    base_url: url,
+                    bearer_token: token,
+                    tls_sha256,
+                },
+                "direct".to_string(),
+            )),
+            None => Err(build_startup_error(
+                "remote_invalid",
+                format!("Server \"{}\" 传输配置无效", profile.name),
+                "缺少 ssh-tunnel 或 direct 传输配置。".to_string(),
+                &HcProbe::default(),
+                false,
+                None,
+            )),
+        }
+    };
+
+    match result {
+        Ok((upstream, server_mode)) => {
+            let server_name = upstream.server_name.clone();
+            match hub.ensure_proxy_and_watcher(upstream) {
+                Ok((proxy_port, boot_url)) => {
+                    let prev_server_id = {
+                        let mut guard = hub.windows.lock().unwrap_or_else(|e| e.into_inner());
+                        let prev_sid = guard.get(window_label).map(|b| b.server_id.clone());
+                        let existing_wid = guard
+                            .get(window_label)
+                            .map(|b| b.window_id.clone())
+                            .unwrap_or_else(|| format!("win-{window_label}-{}", random_hex(4)));
+                        guard.insert(
+                            window_label.to_string(),
+                            WindowBinding {
+                                server_id: server_id.to_string(),
+                                server_name: server_name.clone(),
+                                server_mode,
+                                window_id: existing_wid,
+                                proxy_port,
+                            },
+                        );
+                        prev_sid
+                    };
+                    if let Some(old_sid) = prev_server_id {
+                        if old_sid != server_id {
+                            hub.cleanup_unused_server_resources(handle, &old_sid);
+                        }
+                    }
+                    if let Some(win) = handle.get_webview_window(window_label) {
+                        let title = if server_id == "local" {
+                            "Muho".to_string()
+                        } else {
+                            format!("Muho · {server_name}")
+                        };
+                        let _ = win.set_title(&title);
+                        if let Ok(url) = boot_url.parse() {
+                            let _ = win.navigate(url);
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                    inject_bridge_into_window(handle, window_label);
+                    Ok(())
+                }
+                Err(err_msg) => {
+                    let err = build_startup_error(
+                        "proxy_failed",
+                        "启动本机安全回环代理失败",
+                        err_msg,
+                        &HcProbe::default(),
+                        false,
+                        None,
+                    );
+                    if emit_splash_on_error {
+                        emit_window_splash_error(handle, window_label, &err);
+                    }
+                    Err(err)
+                }
+            }
+        }
+        Err(err_payload) => {
+            if let Some(state) = handle.try_state::<ManagedDaemon>() {
+                if let Ok(mut err_guard) = state.last_error.lock() {
+                    *err_guard = Some(err_payload.clone());
+                }
+            }
+            if emit_splash_on_error {
+                emit_window_splash_error(handle, window_label, &err_payload);
+            }
+            Err(err_payload)
+        }
+    }
+}
+
 fn connect_window_to_server_async(
     handle: tauri::AppHandle,
     window_label: String,
@@ -1152,216 +1478,15 @@ fn connect_window_to_server_async(
     force_restart_daemon: bool,
     hc_action: Option<String>,
 ) {
-    let resource_dir = handle.path().resource_dir().ok();
     thread::spawn(move || {
-        let muho_home = muho_home_dir();
-        let Some(hub) = handle.try_state::<DesktopServerHub>() else {
-            return;
-        };
-
-        let result: Result<(ProxyUpstream, String), StartupErrorPayload> = if server_id == "local" {
-            let Some(state) = handle.try_state::<ManagedDaemon>() else {
-                return;
-            };
-            if state.booting.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            if let Ok(mut err_guard) = state.last_error.lock() {
-                *err_guard = None;
-            }
-            let local_res = ensure_daemon_login_url(
-                &handle,
-                &state,
-                resource_dir.as_deref(),
-                force_restart_daemon,
-                hc_action.as_deref(),
-            );
-            state.booting.store(false, Ordering::SeqCst);
-            match local_res {
-                Ok(_legacy_url) => {
-                    spawn_daemon_supervisor(
-                        state.child.clone(),
-                        state.stderr_tail.clone(),
-                        state.shutting_down.clone(),
-                        state.supervisor_started.clone(),
-                        resource_dir,
-                    );
-                    if let Some(info) = read_daemon_json() {
-                        Ok((
-                            ProxyUpstream {
-                                server_id: "local".to_string(),
-                                server_name: "本机 (Local)".to_string(),
-                                base_url: info.url,
-                                bearer_token: info.token,
-                                tls_sha256: None,
-                            },
-                            "local".to_string(),
-                        ))
-                    } else {
-                        Err(build_startup_error(
-                            "daemon_missing",
-                            "未找到本机 daemon.json",
-                            "本机 Muho Daemon 已启动但无法读取运行态信息。",
-                            &probe_hc_core(),
-                            false,
-                            None,
-                        ))
-                    }
-                }
-                Err(err_payload) => Err(err_payload),
-            }
-        } else {
-            emit_window_splash_status(
-                &handle,
-                &window_label,
-                &format!("正在连接远端 Server ({server_id})..."),
-            );
-            let cfg = load_servers_config(&muho_home);
-            let Some(profile) = cfg.servers.into_iter().find(|s| s.id == server_id) else {
-                let err = build_startup_error(
-                    "remote_not_found",
-                    "未找到远端 Server 配置",
-                    format!("配置中不存在 Server \"{server_id}\"，可一键切回本机 (Local)。"),
-                    &HcProbe::default(),
-                    false,
-                    None,
-                );
-                emit_window_splash_error(&handle, &window_label, &err);
-                return;
-            };
-            let creds = load_credentials(&muho_home);
-            let token = profile
-                .credential_ref
-                .as_deref()
-                .and_then(|k| creds.get(k))
-                .cloned()
-                .unwrap_or_default();
-            if token.is_empty() {
-                let err = build_startup_error(
-                    "remote_auth_missing",
-                    format!("Server \"{}\" 缺少客户端令牌", profile.name),
-                    "请重新配对该远端 Server，或一键切回本机 (Local)。".to_string(),
-                    &HcProbe::default(),
-                    false,
-                    None,
-                );
-                emit_window_splash_error(&handle, &window_label, &err);
-                return;
-            }
-            match profile.transport {
-                Some(ServerTransport::SshTunnel {
-                    ssh_host,
-                    remote_port,
-                }) => {
-                    emit_window_splash_status(
-                        &handle,
-                        &window_label,
-                        &format!("正在建立 SSH 隧道 ({ssh_host})..."),
-                    );
-                    match hub.tunnels.ensure_tunnel(&profile.id, &ssh_host, remote_port) {
-                        Ok(local_port) => Ok((
-                            ProxyUpstream {
-                                server_id: profile.id.clone(),
-                                server_name: profile.name.clone(),
-                                base_url: format!("http://127.0.0.1:{local_port}"),
-                                bearer_token: token,
-                                tls_sha256: None,
-                            },
-                            "ssh-tunnel".to_string(),
-                        )),
-                        Err(msg) => Err(build_startup_error(
-                            "remote_tunnel_failed",
-                            format!("连接远端 Server \"{}\" 失败", profile.name),
-                            msg,
-                            &HcProbe::default(),
-                            false,
-                            None,
-                        )),
-                    }
-                }
-                Some(ServerTransport::Direct { url, tls_sha256 }) => Ok((
-                    ProxyUpstream {
-                        server_id: profile.id.clone(),
-                        server_name: profile.name.clone(),
-                        base_url: url,
-                        bearer_token: token,
-                        tls_sha256,
-                    },
-                    "direct".to_string(),
-                )),
-                None => Err(build_startup_error(
-                    "remote_invalid",
-                    format!("Server \"{}\" 传输配置无效", profile.name),
-                    "缺少 ssh-tunnel 或 direct 传输配置。".to_string(),
-                    &HcProbe::default(),
-                    false,
-                    None,
-                )),
-            }
-        };
-
-        match result {
-            Ok((upstream, server_mode)) => {
-                let server_name = upstream.server_name.clone();
-                match hub.ensure_proxy_and_watcher(upstream) {
-                    Ok((proxy_port, boot_url)) => {
-                        let win_id = {
-                            let mut guard = hub.windows.lock().unwrap();
-                            let existing_wid = guard
-                                .get(&window_label)
-                                .map(|b| b.window_id.clone())
-                                .unwrap_or_else(|| {
-                                    format!("win-{window_label}-{}", random_hex(4))
-                                });
-                            guard.insert(
-                                window_label.clone(),
-                                WindowBinding {
-                                    server_id: server_id.clone(),
-                                    server_name: server_name.clone(),
-                                    server_mode,
-                                    window_id: existing_wid.clone(),
-                                    proxy_port,
-                                },
-                            );
-                            existing_wid
-                        };
-                        let _ = win_id;
-                        if let Some(win) = handle.get_webview_window(&window_label) {
-                            let title = if server_id == "local" {
-                                "Muho".to_string()
-                            } else {
-                                format!("Muho · {server_name}")
-                            };
-                            let _ = win.set_title(&title);
-                            if let Ok(url) = boot_url.parse() {
-                                let _ = win.navigate(url);
-                            }
-                        }
-                        thread::sleep(Duration::from_millis(250));
-                        inject_bridge_into_window(&handle, &window_label);
-                    }
-                    Err(err_msg) => {
-                        let err = build_startup_error(
-                            "proxy_failed",
-                            "启动本机安全回环代理失败",
-                            err_msg,
-                            &HcProbe::default(),
-                            false,
-                            None,
-                        );
-                        emit_window_splash_error(&handle, &window_label, &err);
-                    }
-                }
-            }
-            Err(err_payload) => {
-                if let Some(state) = handle.try_state::<ManagedDaemon>() {
-                    if let Ok(mut err_guard) = state.last_error.lock() {
-                        *err_guard = Some(err_payload.clone());
-                    }
-                }
-                emit_window_splash_error(&handle, &window_label, &err_payload);
-            }
-        }
+        let _ = connect_window_to_server_blocking(
+            &handle,
+            &window_label,
+            &server_id,
+            force_restart_daemon,
+            hc_action.as_deref(),
+            true,
+        );
     });
 }
 
@@ -1382,7 +1507,7 @@ fn list_servers() -> ServersConfig {
 }
 
 #[tauri::command]
-fn switch_server(
+async fn switch_server(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     server_id: String,
@@ -1392,17 +1517,31 @@ fn switch_server(
     if !cfg.servers.iter().any(|s| s.id == server_id) {
         return Err(format!("Server \"{server_id}\" 不存在"));
     }
-    if window.label() == "main" {
-        let _ = save_servers_config(
-            &muho_home,
-            ServersConfig {
-                active_server: server_id.clone(),
-                ..cfg
-            },
-        );
+    let win_label = window.label().to_string();
+    let app_clone = app.clone();
+    let target_id = server_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
+    })
+    .await
+    .map_err(|e| format!("切换 Server 任务异常: {e}"))?;
+
+    match res {
+        Ok(()) => {
+            if window.label() == "main" {
+                let latest_cfg = load_servers_config(&muho_home);
+                let _ = save_servers_config(
+                    &muho_home,
+                    ServersConfig {
+                        active_server: server_id,
+                        ..latest_cfg
+                    },
+                );
+            }
+            Ok(())
+        }
+        Err(err_payload) => Err(format!("{}：{}", err_payload.title, err_payload.message)),
     }
-    connect_window_to_server_async(app, window.label().to_string(), server_id, false, None);
-    Ok(())
 }
 
 #[tauri::command]
@@ -1434,6 +1573,16 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
         .collect();
     let label = format!("server-{safe_id}-{seq}");
 
+    let init_bridge = hub.prebind_window(&label, profile);
+    let expected_port = crate::servers::deterministic_proxy_port(&server_id);
+    let init_script = serde_json::to_string(&init_bridge)
+        .ok()
+        .map(|json| {
+            format!(
+                "if (window.location && window.location.port === '{expected_port}') {{ window.__MUHO_DESKTOP_BRIDGE__ = {json}; }}"
+            )
+        });
+
     let mut builder = tauri::WebviewWindowBuilder::new(
         &app,
         &label,
@@ -1443,22 +1592,26 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
     .inner_size(1400.0, 900.0)
     .min_inner_size(1024.0, 680.0)
     .center();
+    if let Some(script) = init_script {
+        builder = builder.initialization_script(&script);
+    }
     #[cfg(target_os = "macos")]
     {
         builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
     }
-    builder
-        .build()
-        .map_err(|e| format!("创建新 Server 窗口失败: {e}"))?;
+    if let Err(e) = builder.build() {
+        hub.release_window(&app, &label);
+        return Err(format!("创建新 Server 窗口失败: {e}"));
+    }
 
     connect_window_to_server_async(app, label.clone(), server_id, false, None);
     Ok(label)
 }
 
 #[tauri::command]
-fn add_server_ssh(
+async fn add_server_ssh(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     id: String,
@@ -1476,11 +1629,21 @@ fn add_server_ssh(
         return Err("SSH 主机名不能为空".to_string());
     }
     let muho_home = muho_home_dir();
-    let hub = app
-        .try_state::<DesktopServerHub>()
-        .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
-    let client_label = format!("{} (Desktop)", hub.client_identity.display_name);
-    let pair_res = pair_via_ssh(&clean_host, &client_label, &hub.client_identity.machine_id)?;
+    let (client_label, client_machine_id) = {
+        let hub = app
+            .try_state::<DesktopServerHub>()
+            .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        (
+            format!("{} (Desktop)", hub.client_identity.display_name),
+            hub.client_identity.machine_id.clone(),
+        )
+    };
+    let ssh_host_clone = clean_host.clone();
+    let pair_res = tauri::async_runtime::spawn_blocking(move || {
+        pair_via_ssh(&ssh_host_clone, &client_label, &client_machine_id)
+    })
+    .await
+    .map_err(|e| format!("SSH 配对任务异常: {e}"))??;
 
     let cred_ref = format!("cred_{clean_id}");
     save_credential(&muho_home, &cred_ref, &pair_res.client_token)?;
@@ -1505,19 +1668,43 @@ fn add_server_ssh(
     let mut cfg = load_servers_config(&muho_home);
     cfg.servers.retain(|s| s.id != clean_id);
     cfg.servers.push(profile.clone());
-    if switch_now.unwrap_or(true) {
-        cfg.active_server = clean_id.clone();
-    }
     save_servers_config(&muho_home, cfg)?;
 
     if switch_now.unwrap_or(true) {
-        connect_window_to_server_async(app, window.label().to_string(), clean_id, false, None);
+        let win_label = window.label().to_string();
+        let app_clone = app.clone();
+        let target_id = clean_id.clone();
+        let conn_res = tauri::async_runtime::spawn_blocking(move || {
+            connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
+        })
+        .await
+        .map_err(|e| format!("连接新 Server 异常: {e}"))?;
+        match conn_res {
+            Ok(()) => {
+                if window.label() == "main" {
+                    let latest = load_servers_config(&muho_home);
+                    let _ = save_servers_config(
+                        &muho_home,
+                        ServersConfig {
+                            active_server: clean_id,
+                            ..latest
+                        },
+                    );
+                }
+            }
+            Err(err_payload) => {
+                return Err(format!(
+                    "已保存 Server，但建立连接失败（{}：{}）",
+                    err_payload.title, err_payload.message
+                ));
+            }
+        }
     }
     Ok(profile)
 }
 
 #[tauri::command]
-fn add_server_pair(
+async fn add_server_pair(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     id: String,
@@ -1531,88 +1718,39 @@ fn add_server_pair(
     }
     let payload = parse_pairing_uri(&pairing_uri)?;
     let muho_home = muho_home_dir();
-    let hub = app
-        .try_state::<DesktopServerHub>()
-        .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
-    let client_label = format!("{} (Desktop)", hub.client_identity.display_name);
+    let (client_label, client_machine_id) = {
+        let hub = app
+            .try_state::<DesktopServerHub>()
+            .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        (
+            format!("{} (Desktop)", hub.client_identity.display_name),
+            hub.client_identity.machine_id.clone(),
+        )
+    };
     let pair_body = serde_json::json!({
         "code": payload.code,
         "client_name": client_label,
-        "client_machine_id": hub.client_identity.machine_id,
+        "client_machine_id": client_machine_id,
     });
     let body_str = serde_json::to_string(&pair_body).map_err(|e| e.to_string())?;
 
-    // Exchange via temporary LoopbackProxy-style TLS/HTTP helper using curl-free hyper/rustls or std
-    let parsed_url = url::Url::parse(&payload.url).map_err(|e| format!("URL 无效: {e}"))?;
-    let exchange_json: serde_json::Value = hub.runtime.block_on(async {
-        let up = ProxyUpstream {
-            server_id: clean_id.clone(),
-            server_name: clean_id.clone(),
-            base_url: payload.url.trim_end_matches('/').to_string(),
-            bearer_token: String::new(),
-            tls_sha256: payload.tls_sha256.clone(),
-        };
-        let mut temp_proxy = start_loopback_proxy(up, Some(0)).await?;
-        let boot_url = temp_proxy.mint_bootstrap_url();
-        let boot_q = boot_url.split('?').nth(1).unwrap_or("");
-        let p = temp_proxy.proxy_port;
+    let base_url = payload.url.trim_end_matches('/').to_string();
+    let (status_code, exchange_json) = crate::proxy::send_upstream_json_post(
+        &base_url,
+        "/api/auth/pair",
+        &body_str,
+        payload.tls_sha256.as_deref(),
+    )
+    .await?;
 
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", p))
-            .await
-            .map_err(|e| e.to_string())?;
-        s1.write_all(
-            format!("GET /?{boot_q} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let mut r1 = Vec::new();
-        let _ = s1.read_to_end(&mut r1).await;
-        let r1_txt = String::from_utf8_lossy(&r1);
-        let cookie = r1_txt
-            .lines()
-            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
-            .and_then(|l| l.split(':').nth(1))
-            .and_then(|v| v.split(';').next())
-            .map(|s| s.trim().to_string())
-            .ok_or_else(|| "无法建立临时配对代理会话".to_string())?;
+    if status_code != 200 {
+        let msg = exchange_json
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("配对失败");
+        return Err(format!("{msg} (HTTP {status_code})"));
+    }
 
-        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", p))
-            .await
-            .map_err(|e| e.to_string())?;
-        let req2 = format!(
-            "POST /api/auth/pair HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nOrigin: http://127.0.0.1:{p}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
-            body_str.len()
-        );
-        s2.write_all(req2.as_bytes()).await.map_err(|e| e.to_string())?;
-        let mut r2 = Vec::new();
-        let _ = s2.read_to_end(&mut r2).await;
-        temp_proxy.shutdown();
-
-        let r2_txt = String::from_utf8_lossy(&r2);
-        let (head, body) = r2_txt
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| "配对响应格式异常".to_string())?;
-        let status_code = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(500);
-        let val: serde_json::Value =
-            serde_json::from_str(body.trim()).unwrap_or_else(|_| serde_json::json!({}));
-        if status_code != 200 {
-            let msg = val
-                .pointer("/error/message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("配对失败");
-            return Err(format!("{msg} (HTTP {status_code})"));
-        }
-        Ok::<serde_json::Value, String>(val)
-    })?;
-
-    let _ = parsed_url;
     let client_token = exchange_json
         .get("client_token")
         .and_then(|v| v.as_str())
@@ -1648,7 +1786,7 @@ fn add_server_pair(
             .unwrap_or_else(|| clean_id.clone()),
         kind: "remote".to_string(),
         transport: Some(ServerTransport::Direct {
-            url: payload.url.trim_end_matches('/').to_string(),
+            url: base_url,
             tls_sha256: payload.tls_sha256,
         }),
         credential_ref: Some(cred_ref),
@@ -1660,13 +1798,37 @@ fn add_server_pair(
     let mut cfg = load_servers_config(&muho_home);
     cfg.servers.retain(|s| s.id != clean_id);
     cfg.servers.push(profile.clone());
-    if switch_now.unwrap_or(true) {
-        cfg.active_server = clean_id.clone();
-    }
     save_servers_config(&muho_home, cfg)?;
 
     if switch_now.unwrap_or(true) {
-        connect_window_to_server_async(app, window.label().to_string(), clean_id, false, None);
+        let win_label = window.label().to_string();
+        let app_clone = app.clone();
+        let target_id = clean_id.clone();
+        let conn_res = tauri::async_runtime::spawn_blocking(move || {
+            connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
+        })
+        .await
+        .map_err(|e| format!("连接新 Server 异常: {e}"))?;
+        match conn_res {
+            Ok(()) => {
+                if window.label() == "main" {
+                    let latest = load_servers_config(&muho_home);
+                    let _ = save_servers_config(
+                        &muho_home,
+                        ServersConfig {
+                            active_server: clean_id,
+                            ..latest
+                        },
+                    );
+                }
+            }
+            Err(err_payload) => {
+                return Err(format!(
+                    "已保存 Server，但建立连接失败（{}：{}）",
+                    err_payload.title, err_payload.message
+                ));
+            }
+        }
     }
     Ok(profile)
 }
@@ -1674,7 +1836,7 @@ fn add_server_pair(
 #[tauri::command]
 fn remove_server(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    _window: tauri::WebviewWindow,
     server_id: String,
 ) -> Result<ServersConfig, String> {
     if server_id == "local" {
@@ -1688,28 +1850,35 @@ fn remove_server(
         }
     }
     cfg.servers.retain(|s| s.id != server_id);
-    let was_active = cfg.active_server == server_id;
-    if was_active {
+    if cfg.active_server == server_id {
         cfg.active_server = "local".to_string();
     }
     let saved = save_servers_config(&muho_home, cfg)?;
 
-    if let Some(hub) = app.try_state::<DesktopServerHub>() {
-        if let Ok(mut cancels) = hub.notify_cancels.lock() {
-            if let Some(tx) = cancels.remove(&server_id) {
-                let _ = tx.send(true);
-            }
-        }
-        if let Ok(mut proxies) = hub.proxies.lock() {
-            if let Some(mut handle) = proxies.remove(&server_id) {
-                handle.shutdown();
-            }
-        }
-        hub.tunnels.stop_tunnel(&server_id);
-    }
+    let affected_windows: Vec<String> = app
+        .try_state::<DesktopServerHub>()
+        .and_then(|hub| {
+            let labels = hub
+                .windows
+                .lock()
+                .ok()
+                .map(|guard| {
+                    guard
+                        .iter()
+                        .filter(|(label, b)| {
+                            b.server_id == server_id && app.get_webview_window(label).is_some()
+                        })
+                        .map(|(label, _)| label.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            hub.stop_server_resources(&server_id);
+            Some(labels)
+        })
+        .unwrap_or_default();
 
-    if was_active {
-        connect_window_to_server_async(app, window.label().to_string(), "local".to_string(), false, None);
+    for label in affected_windows {
+        connect_window_to_server_async(app.clone(), label, "local".to_string(), false, None);
     }
     Ok(saved)
 }
@@ -1779,6 +1948,14 @@ pub fn run() {
             notifications::desktop_notification_status,
             notifications::send_desktop_notification,
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle().clone();
+                if let Some(hub) = app.try_state::<DesktopServerHub>() {
+                    hub.release_window(&app, window.label());
+                }
+            }
+        })
         .on_page_load(|window, _payload| {
             let app = window.app_handle().clone();
             inject_bridge_into_window(&app, window.label());
@@ -1806,6 +1983,12 @@ pub fn run() {
             }
             app.on_menu_event(|app_handle, event| {
                 if event.id().as_ref() == "muho_switch_local" {
+                    let target_label = app_handle
+                        .webview_windows()
+                        .into_iter()
+                        .find(|(_, w)| w.is_focused().unwrap_or(false))
+                        .map(|(lbl, _)| lbl)
+                        .unwrap_or_else(|| "main".to_string());
                     let muho_home = muho_home_dir();
                     let cfg = load_servers_config(&muho_home);
                     let _ = save_servers_config(
@@ -1817,7 +2000,7 @@ pub fn run() {
                     );
                     connect_window_to_server_async(
                         app_handle.clone(),
-                        "main".to_string(),
+                        target_label,
                         "local".to_string(),
                         false,
                         None,
