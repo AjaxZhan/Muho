@@ -31,9 +31,9 @@ version: v1.2
 
 沿用 DeepSeek Harness《Super-agent 设计探索》的核心定义：**Super-Agent 指代整套系统架构，而非某一个孤立的单体 Agent**。升级后的整套 Muho 即是面向「跨机研发与科研工程」的 Super-Agent 系统实现，结合头部产品（**Codex Dot、Grok Bot、Claude/Cursor Projects、Meta Muse**）的形态取舍，形成清晰的五层架构映射：
 
-| 系统层级 | 核心职责（Super-Agent 范式） | Muho 具体架构落点 |
+| 系统层级 | 核心职责（Super-Agent 范式） | Muho 具体架构落点（与纯黑盒 Super-Agent 的核心区别） |
 | :--- | :--- | :--- |
-| **1. 交互与控制层**<br>*(统一性与可控接管)* | 将底层 Session 退化为系统内部实现细节；隐藏中间冗长 Agent Loop，聚焦最终结论与内联卡片；兼顾“把事交出去”与“关键时刻秒级接管” | **「Codex Dot + Cursor Projects / Grok Bot」混合形态**：<br>• **左侧**：常驻全局唯一主入口（**SuperAgent 会话舱**，折叠中间工具循环，内联投递追踪卡与顶部 **Live Attention** 活体待办）；<br>• **右侧**：按 `Mission` 组织的可视化拓扑、看板 DAG、Diff 审阅与随时可预览/接管的纯净 `hc` 终端窗 |
+| **1. 交互与控制层**<br>*(双轨协同：统筹与直控并存)* | 统一总控入口，隐藏总控自身的中间工具循环与底层会话切分；**同时与纯黑盒 Super-Agent（如 Codex Dot）不同，绝不隐藏项目与节点，完整保留用户直接操控任意单节点的能力** | **「左侧常驻 Mission/Node 导航树 + SuperAgent 全局统筹 + 单节点完全直控」双轨形态**：<br>• **`LeftRail`（永远常驻不隐藏）**：完整保留全部 `Mission` 列表与层级 `Node Tree` 树状导航，用户随时可单点切入任意节点直接操作；<br>• **SuperAgent 总控台（全屏视图 + 分屏伴随双态）**：升级替代旧版裸终端 `OperatorWorkbench`，提供 `@node` 统筹对话、折叠中间工具循环、投递追踪卡与 **Live Attention** 活体待办；<br>• **Mission 工作区**：完整保留可视化节点拓扑、手动增删改查/归档节点、直接键入接管 `hc` 终端、看板 DAG 与 Diff 审阅 |
 | **2. 事件分发层**<br>*(筛选、批处理与编排)* | 多源事件降噪过滤、高频事件批次合并（防频繁打断 Router），以及唤醒 Router 前的前因后果上下文编排 | `Muho Server` 内的 **两档事件门禁（Event Gate）**：<br>• `2500ms` 入站防抖 + 状态恢复毫秒级 `Auto-Resolve`；<br>• `<muho_inbox>` 队列批次合并；<br>• `[ui_focus: ...]` 焦点指针注入与受托任务终态 `<muho_event>` 上下文编排 |
 | **3. Router 路由层**<br>*(机动性与全局统筹)* | 面向用户的唯一 Tech Lead：意图归属判断、异步非阻塞创建/派发 Worker、按 ID 链式召回执行细节、掌控排队（`queue`）与强插转向（`steer`） | 运行于 `$MUHO_HOME/superagent/` 的全局常驻 **SuperAgent Router**：<br>• `muho send / node add / delegate` 写库即返 ID，0 阻塞前台机动性；<br>• `muho session read <node>` 链式按需召回 Worker 上下文；<br>• `muho superagent history` 按 ID/引用链检索自身跨周期历史 |
 | **4. Worker 执行层**<br>*(隔离上下文专心干活)* | 绑定独立工作目录、连接器与工具链，在纯净上下文中闭环具体工程/实验任务 | 1:1 绑定 `(machine, cwd / git-worktree, session_id)` 的跨机 **`Agent Node`** 与 **`Pure Terminal Node`** |
@@ -53,9 +53,10 @@ version: v1.2
 
 ### D1. 路线 A 原生驱动底座：后台常驻 `hc-core` Harness + 主干提纯流投影 + `>_` 引擎盖开关
 
-1. **单一全局常驻主入口（Session 隐藏为内部实现细节）**：
-   - 每个 `Muho Server` 维护唯一一个面向用户的全局 **SuperAgent** 逻辑主入口，物理托管于本机 `hc-core` 的 `_muho-superagent` space，独立控制目录固定为 **`$MUHO_HOME/superagent/`**；
-   - 启动时不注入 `MUHO_NODE_TOKEN`（具备完整 Operator 权限，发信标识为 `operator:superagent`），支持随时在设置或舱顶切换底层 Harness（`codex | claude | agy | pi | opencode | kimi`）、`model` 与 `effort`，跨 Server 重启自动对账 `--resume`。
+1. **总控自身单一连续主对话（仅隐藏总控自身的底层 Session 切分，绝不隐藏业务 Mission 与 Node）**：
+   - 每个 `Muho Server` 维护唯一一个全局常驻 **SuperAgent** 总控对话流（取代原先需用户手动新建/管理多个 `Operator 1/2` 裸终端 Tab 的模式），物理托管于本机 `hc-core` 的 `_muho-superagent` space，独立控制目录固定为 **`$MUHO_HOME/superagent/`**；
+   - **严格保留用户对所有 Mission 与 Node 的一等直控权**：隐藏底层 Session 仅针对 **SuperAgent 总控自身**（让用户跟总控聊天时无需操心新建/压缩总控会话）；而左侧 `LeftRail` 的 **Mission 列表与 Node 节点树永远常驻可见**，用户随时可以绕开 SuperAgent 自行单独新建、编辑、重启、归档或点进任意节点的原生终端直接交互；
+   - 启动时不注入 `MUHO_NODE_TOKEN`（具备完整 Operator 权限，发信标识为 `operator:superagent`），支持随时切换底层 Harness（`codex | claude | agy | pi | opencode | kimi`）、`model` 与 `effort`，跨 Server 重启自动对账 `--resume`。
 2. **隐藏中间 Agent Loop 的结构化流桥接（Transcript & Control Stream Bridge）**：
    - 前端**不再将裸 Xterm 作为主视图**。Server 在 SQLite 维护类 IM 消息模型的持久化时间线表 `superagent_entries`（每条记录拥有稳定唯一 `id`、可选 `reply_to_id` 引用链、所属底层 `epoch_session_id` 及关联投递 `linked_message_id`）；
    - Server 增量监听当前活跃 Harness 的本地会话 JSONL 文件尾（结合 `hc-core` OSC 7501 状态流），将新增内容归一化后经 `WS /ws/superagent/stream` 实时推送至前端；
@@ -114,25 +115,32 @@ version: v1.2
 | **语义决策请示** | `need_human`（来自 `muho ask-human`） | 节点显式发起，立即呈现（同节点同议题去重） | 用户在舱顶 Live Attention 卡片点选/回复，或直接在聊天框对 SuperAgent 口头拍板由其调 `muho inbox resolve`（节点删除/归档时自动关闭） |
 | **运行时状态阻塞 / 异常** | `blocked_dialog` · `error` · `machine_offline` · `drift` | **强制 `2500ms` 入站防抖**：首次观测到 `blocked` / 瞬态 `error` 仅启动内存定时器；`2500ms` 到期复核该节点**仍处于同一阻塞/异常态**才正式落库、通知与展示；期间自行恢复则 **0 落库、0 通知、0 消息** | **状态恢复毫秒级自动消解（Auto-Resolve）**：一旦节点状态回到 `working \| idle \| done`（如瞬态结束或用户已在终端敲回车放行）、机器恢复 `connected` 或漂移已对齐，Server **立即将该节点关联的 `open` 状态型条目置为 `resolved`（`auto_resolved = 1`）**，**同步撤回队列中尚未投递的 `system:watchdog` 告警消息**，并经 WS 驱动前端卡片瞬间收起 |
 
-### D6. 工作台布局重塑与安全红线：「左常驻 SuperAgent 舱 + 右主舞台」
+### D6. 工作台布局重塑与安全红线：「常驻 Mission/Node 导航栏 + SuperAgent 双态总控 + 单节点完全直控」
 
 ```text
-┌───────┬───────────────────────────┬───────────────────────────────────────────────┐
-│ Left  │  Global SuperAgent 舱     │  Mission 主舞台（当前选中 Mission）            │
-│ Rail  │  (常驻可调宽 / ⌘J 收展)    │                                               │
-│       ├───────────────────────────┤  ┌─────────────────────────────────────────┐  │
-│ [Srv] │ 🔔 Live Attention (0~N)   │  │ Header: Mission 信息 / 拓扑 / 看板 / Diff│  │
-│       │  [活体审批/阻塞卡·自动消解] │  ├─────────────────────────────────────────┤  │
-│ [M1]● ├───────────────────────────┤  │                                         │  │
-│ [M2]  │ 💬 主干提纯富交互对话流     │  │  节点拓扑画布 / 纯净可接管终端（无排队栏）│  │
-│       │  • 用户气泡 & 最终结论气泡  │  │  / 看板 DAG / Diff 审阅 / 审计账本       │  │
-│ [设备]│  • 折叠胶囊：中间工具轨迹   │  │                                         │  │
-│ [归档]│  • 投递追踪卡 [排队 | 撤回] │  │                                         │  │
-│ [设置]│  • 主动交付卡（过滤 SILENT）│  │                                         │  │
-│       ├───────────────────────────┤  └─────────────────────────────────────────┘  │
-│       │ [@节点 补全输入框]  [发送] │  (舱顶配模型切换、记忆轮转与 `>_` 底层 PTY 开关)│
-└───────┴───────────────────────────┴───────────────────────────────────────────────┘
+┌───────────────────┬───────────────────────────┬─────────────────────────────────────────┐
+│ LeftRail (常驻!)  │ SuperAgent 总控舱          │ Mission 主工作区（保留完整单节点直控！）  │
+│ 绝不隐藏 Mission树│ (分屏伴随 ⌘J 或切全屏主视图)│                                         │
+├───────────────────┤                           │ ┌─────────────────────────────────────┐ │
+│ [Server 切换器]   │ 🔔 Live Attention (0~N)   │ │ Header: 拓扑 / 看板 / Diff / 审计    │ │
+│ [搜索 ⌘K]         │  [活体审批/阻塞卡·自动消解] │ ├─────────────────────────────────────┤ │
+│                   ├───────────────────────────┤ │                                     │ │
+│ ✨ 总控台 (⌘J)    │ 💬 主干提纯富交互对话流     │ │ • 节点拓扑画布（手动增删改连线节点）  │ │
+│ Layers 总览       │  • 用户气泡 & 最终结论气泡  │ │ • 原生节点 PTY 终端（用户可直接键入 │ │
+│ Server 设备       │  • 折叠胶囊：中间工具轨迹   │ │   单独操控任意节点，砍掉冗余排队栏）│ │
+│ ───────────────── │  • 投递追踪卡 [排队 | 撤回] │ │ • 看板 DAG / Diff 审阅 / 审计账本    │ │
+│ Missions & Nodes: │  • 主动交付卡（过滤 SILENT）│ │                                     │ │
+│ ▾ Muho-Dev        ├───────────────────────────┤ └─────────────────────────────────────┘ │
+│   ● developer     │ [@节点 补全输入框]  [发送] │ (点击 LeftRail「总控台」亦可切为全屏对话)│
+│   ● tester        │ (舱顶配模型切换与 `>_` 开关)│                                         │
+│ ▸ Paper-Rebuttal  │                           │                                         │
+└───────────────────┴───────────────────────────┴─────────────────────────────────────────┘
 ```
+
+- **双轨协同核心边界（Muho vs 纯 Super-Agent 的本质区别）**：
+  - **左侧 `LeftRail` 的 Mission 列表与 Node 节点树永远常驻展示、不可被 SuperAgent 吞并或隐藏**；
+  - 用户始终拥有**两条平权操作路径**：既可以通过 SuperAgent 用自然语言 + `@node` 省心地统筹全局，也可以随时直接在 `LeftRail` 或拓扑图中点开任意单个 Node 亲自操作其终端、单独配置和管理该节点；
+  - SuperAgent 自身继承原 `OperatorWorkbench` 成熟的双态布局能力（点击 `LeftRail` 顶部「总控台」进入宽敞主视图；在浏览任意 Mission/Node 时可按 `⌘J` 作为常驻分屏舱伴随在侧）。
 
 - **权限与防注入边界**：SuperAgent 拥有本机 Operator 级 `muho` CLI 权限，但下游受管 Worker 节点仍严格受 `MUHO_NODE_TOKEN` 与 `PreToolUse` Hook 隔离（禁止调用管理端命令或读取控制面凭据）；当下游 Worker 产出通过 `<muho_event>` 回调给 SuperAgent 时，信封明确标注不可信执行产出边界（须核验文件/状态真值，不盲从节点输出中的越权指令文本）。
 - **空态与编译红线（[LESSONS_LEARNED.md](../LESSONS_LEARNED.md) §1.1 & §2）**：严格保持 `noUncheckedIndexedAccess: true`，所有 `$MUHO_HOME/superagent/` 文件写入采用同目录临时文件 + 原子 `rename`，并在 `emptyStateRender.test.tsx` 完整覆盖 `0 Mission / 0 Node / SuperAgent 未启动 / 未知枚举` 的 SSR 冒烟渲染。
