@@ -1,0 +1,22 @@
+[package]
+name = "muho_mobile_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Flutter Rust Bridge v2 FFI wrapper around crates/muho-client-core"
+license = "MIT"
+
+[lib]
+name = "muho_mobile_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+muho-client-core = { path = "../../../crates/muho-client-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[profile.release]
+opt-level = 2
+strip = "symbols"

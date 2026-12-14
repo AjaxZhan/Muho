@@ -1,0 +1,16 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - lib/src/rust/**
+    - build/**
+    - android/**
+    - ios/**
+  errors:
+    # Flutter 3.50 soft-deprecates package:flutter/material.dart in favor of package:material_ui,
+    # while keeping package:flutter/material.dart for broad Flutter 3.x compatibility.
+    deprecated_member_use: ignore
+
+linter:
+  rules:
+    prefer_final_fields: true
