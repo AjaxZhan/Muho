@@ -54,6 +54,12 @@ import {
 } from '../comm/delivery.ts';
 import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
+import {
+  MissionFilesError,
+  type MissionFileScope,
+  MissionFilesService,
+  type ResolvedScopeRoot,
+} from '../files/mission-files.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { type GlossaryExplainRunner, GlossaryService } from '../glossary/glossary-service.ts';
 import {
@@ -531,6 +537,7 @@ export class MuhoDaemon {
   readonly subs: SubscriptionAndInboxService;
   readonly mirror: SessionMirrorService;
   readonly turnDiff: TurnDiffService;
+  readonly missionFiles: MissionFilesService;
   readonly tunnelManager: TunnelManager;
   readonly auth: DaemonAuthManager;
   readonly modelCatalog: ModelCatalogService;
@@ -757,6 +764,7 @@ export class MuhoDaemon {
     });
     this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
     this.turnDiff = new TurnDiffService(this.hc);
+    this.missionFiles = new MissionFilesService(this.hc);
     this.herdrSync = new HerdrSpaceSyncService(this.hc);
     this.tunnelManager = new TunnelManager({
       hc: this.hc,
@@ -1202,6 +1210,45 @@ export class MuhoDaemon {
     if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
     if (!isAbsolute(trimmed)) return resolve(baseDir, trimmed);
     return trimmed;
+  }
+
+  private resolveMissionFileScope(missionId: string, rawScope: string): ResolvedScopeRoot {
+    const missionRow = this.store.getMissionRow(missionId);
+    if (!missionRow) {
+      throw new MissionFilesError('not_found', `Mission "${missionId}" not found`);
+    }
+    const trimmed = rawScope.trim();
+    if (trimmed === 'shared') {
+      return {
+        scope: 'shared',
+        machine: 'local',
+        rootPath: this.store.missionSharedDir(missionId),
+        ensureExists: true,
+      };
+    }
+    if (trimmed.startsWith('node:')) {
+      const nodeId = trimmed.slice(5).trim();
+      if (!nodeId) {
+        throw new MissionFilesError('invalid_path', 'Missing node ID in scope');
+      }
+      const nodeRow = this.store.getNodeRow(missionId, nodeId);
+      if (!nodeRow) {
+        throw new MissionFilesError('not_found', `Node "${nodeId}" not found in mission "${missionId}"`);
+      }
+      const rawRoot = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
+      const rootPath =
+        nodeRow.hcMachine === 'local' ? this.resolveLocalWorkspacePath(rawRoot) : rawRoot;
+      const scope: MissionFileScope = `node:${nodeRow.id}`;
+      return {
+        scope,
+        machine: nodeRow.hcMachine,
+        rootPath,
+      };
+    }
+    throw new MissionFilesError(
+      'invalid_path',
+      `Invalid scope "${rawScope}" (expected "shared" or "node:<nodeId>")`,
+    );
   }
 
   private async runLocalShellWithTimeout(
@@ -7412,6 +7459,123 @@ export class MuhoDaemon {
           return c.json(
             { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
             502,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/files/list`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const relPath = c.req.query('path') ?? '';
+        const showHidden = c.req.query('hidden') === '1' || c.req.query('hidden') === 'true';
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = await this.missionFiles.listDirectory({
+            resolvedRoot,
+            relPath,
+            showHidden,
+          });
+          return c.json(result);
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/files/read`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const relPath = c.req.query('path') ?? '';
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = await this.missionFiles.readFile({
+            resolvedRoot,
+            relPath,
+          });
+          return c.json(result);
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/files/raw-image`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const relPath = c.req.query('path') ?? '';
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = await this.missionFiles.readRawImage({
+            resolvedRoot,
+            relPath,
+          });
+          return new Response(Buffer.from(result.bytes), {
+            status: 200,
+            headers: {
+              'Content-Type': result.mime,
+              'Cache-Control': 'private, max-age=60',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
           );
         }
       });

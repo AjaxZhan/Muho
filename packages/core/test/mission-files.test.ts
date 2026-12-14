@@ -1,0 +1,511 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HcRpcError, MockHcClient } from '@muho/hc-client';
+import {
+  MAX_DIR_ENTRIES,
+  MAX_PREVIEW_TEXT_BYTES,
+  MuhoDaemon,
+  normalizeRelativeSubpath,
+} from '../src/index.ts';
+
+const VALID_PNG_BYTES = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+
+async function createTestEnv() {
+  const muhoHome = mkdtempSync(join(tmpdir(), 'muho-files-home-'));
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'muho-files-ws-'));
+  const outsideDir = mkdtempSync(join(tmpdir(), 'muho-files-out-'));
+  const hc = new MockHcClient();
+  const daemon = new MuhoDaemon({
+    muhoHome,
+    hc,
+    port: 0,
+    enableBackgroundLoops: false,
+  });
+  const info = await daemon.start(0);
+  const boot = await fetch(`${info.url}/api/auth/bootstrap?code=${info.bootstrapCode}`);
+  const cookiePair = (boot.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+  const headers = {
+    Cookie: cookiePair,
+    Origin: info.url,
+    'Content-Type': 'application/json',
+  };
+
+  // Seed a mission with one local node and one remote node
+  const createRes = await fetch(`${info.url}/api/ui/missions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      mission: {
+        version: 1,
+        mission: {
+          id: 'files-demo',
+          name: 'Files Demo',
+          background: 'Testing MissionFilesService',
+        },
+        nodes: [
+          {
+            id: 'dev',
+            description: 'Local dev node',
+            parent: null,
+            hc: { machine: 'local', space: 'files-demo', tag: 'dev', address: null },
+            workspace: { path: workspaceDir, isolation: 'none', description: 'Main repo' },
+            agent: null,
+          },
+          {
+            id: 'gpu',
+            description: 'Remote gpu node',
+            parent: 'dev',
+            hc: { machine: 'gpu-box', space: 'files-demo', tag: 'gpu', address: null },
+            workspace: { path: '/data/exp-repo', isolation: 'none', description: 'Remote exp repo' },
+            agent: null,
+          },
+        ],
+        shared: { dir: 'shared' },
+      },
+    }),
+  });
+  expect(createRes.status).toBe(201);
+
+  return {
+    muhoHome,
+    workspaceDir,
+    outsideDir,
+    hc,
+    daemon,
+    info,
+    headers,
+    async cleanup() {
+      await daemon.stop();
+      rmSync(muhoHome, { recursive: true, force: true });
+      rmSync(workspaceDir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
+  test('normalizeRelativeSubpath rejects traversal, absolute paths, and NUL bytes', () => {
+    expect(normalizeRelativeSubpath('')).toBe('');
+    expect(normalizeRelativeSubpath('.')).toBe('');
+    expect(normalizeRelativeSubpath('./docs/./adr/')).toBe('docs/adr');
+    expect(() => normalizeRelativeSubpath('../secret')).toThrow();
+    expect(() => normalizeRelativeSubpath('docs/../../etc/passwd')).toThrow();
+    expect(() => normalizeRelativeSubpath('/etc/passwd')).toThrow();
+    expect(() => normalizeRelativeSubpath('~/secret')).toThrow();
+    expect(() => normalizeRelativeSubpath('a\0b')).toThrow();
+  });
+
+  test('lists local node workspace and shared/, enforces hidden toggle, sorting, and sandbox boundaries', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      mkdirSync(join(env.workspaceDir, 'docs', 'adr'), { recursive: true });
+      mkdirSync(join(env.workspaceDir, 'alpha-dir'), { recursive: true });
+      writeFileSync(join(env.workspaceDir, 'README.md'), '# Hello\n\n中文内容测试\n');
+      writeFileSync(join(env.workspaceDir, 'Makefile'), 'all:\n\techo ok\n');
+      writeFileSync(join(env.workspaceDir, '.env'), 'SECRET=1\n');
+      writeFileSync(join(env.workspaceDir, '.tmp.ignore'), 'temp');
+      writeFileSync(join(env.workspaceDir, 'docs', 'adr', '0012.md'), '## ADR 0012\n');
+
+      // Symlinks: one inside sandbox, one pointing outside, one broken
+      writeFileSync(join(env.outsideDir, 'secret.txt'), 'top-secret');
+      symlinkSync(join(env.workspaceDir, 'README.md'), join(env.workspaceDir, 'readme-link.md'));
+      symlinkSync(join(env.outsideDir, 'secret.txt'), join(env.workspaceDir, 'escape.txt'));
+      symlinkSync(join(env.workspaceDir, 'missing.txt'), join(env.workspaceDir, 'dangling.txt'));
+
+      // 1) Auth isolation: unauthenticated 401, node token 403
+      const unauth = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:dev`);
+      expect(unauth.status).toBe(401);
+      const nodeToken = env.daemon.auth.issueNodeToken('files-demo', 'dev');
+      const nodeRes = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:dev`, {
+        headers: { Authorization: `Bearer ${nodeToken}` },
+      });
+      expect(nodeRes.status).toBe(403);
+
+      // 2) List root (hidden=0): dirs first, dotfiles & .tmp.* excluded
+      const listRes = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:dev`, {
+        headers: env.headers,
+      });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        entries: Array<{ name: string; type: string; symlinkTargetKind?: string; readable: boolean }>;
+        truncated: boolean;
+      };
+      expect(listJson.truncated).toBe(false);
+      const names = listJson.entries.map((e) => e.name);
+      expect(names).not.toContain('.env');
+      expect(names).not.toContain('.tmp.ignore');
+      // Dirs come before files
+      expect(names.slice(0, 2)).toEqual(['alpha-dir', 'docs']);
+      const escapeEntry = listJson.entries.find((e) => e.name === 'escape.txt');
+      expect(escapeEntry?.type).toBe('symlink');
+      expect(escapeEntry?.symlinkTargetKind).toBe('outside_root');
+      expect(escapeEntry?.readable).toBe(false);
+      const danglingEntry = listJson.entries.find((e) => e.name === 'dangling.txt');
+      expect(danglingEntry?.symlinkTargetKind).toBe('broken');
+      const internalLink = listJson.entries.find((e) => e.name === 'readme-link.md');
+      expect(internalLink?.symlinkTargetKind).toBe('file');
+      expect(internalLink?.readable).toBe(true);
+
+      // 3) hidden=1 includes .env but still skips .tmp.*
+      const hiddenRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/list?scope=node:dev&hidden=1`,
+        { headers: env.headers },
+      );
+      const hiddenJson = (await hiddenRes.json()) as { entries: Array<{ name: string }> };
+      expect(hiddenJson.entries.map((e) => e.name)).toContain('.env');
+      expect(hiddenJson.entries.map((e) => e.name)).not.toContain('.tmp.ignore');
+
+      // 4) Escape attempts strictly blocked
+      const dotdotRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=${encodeURIComponent('../outside.txt')}`,
+        { headers: env.headers },
+      );
+      expect(dotdotRes.status).toBe(400);
+
+      const outsideSymlinkRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=escape.txt`,
+        { headers: env.headers },
+      );
+      expect(outsideSymlinkRes.status).toBe(403);
+      expect(((await outsideSymlinkRes.json()) as { error: { kind: string } }).error.kind).toBe(
+        'symlink_outside_root',
+      );
+
+      const brokenSymlinkRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=dangling.txt`,
+        { headers: env.headers },
+      );
+      expect(brokenSymlinkRes.status).toBe(404);
+
+      // Internal symlink reads fine
+      const internalRead = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=readme-link.md`,
+        { headers: env.headers },
+      );
+      expect(internalRead.status).toBe(200);
+      const internalBody = (await internalRead.json()) as {
+        status: string;
+        isMarkdown: boolean;
+        content: string;
+      };
+      expect(internalBody.status).toBe('ok');
+      expect(internalBody.isMarkdown).toBe(true);
+      expect(internalBody.content).toContain('中文内容测试');
+
+      // Extensionless text file reads fine
+      const makeRead = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=Makefile`,
+        { headers: env.headers },
+      );
+      expect(makeRead.status).toBe(200);
+      const makeBody = (await makeRead.json()) as {
+        status: string;
+        isMarkdown: boolean;
+        language: string;
+        content: string;
+      };
+      expect(makeBody.status).toBe('ok');
+      expect(makeBody.isMarkdown).toBe(false);
+      expect(makeBody.language).toBe('makefile');
+      expect(makeBody.content).toContain('echo ok');
+
+      // 5) shared/ scope works directly
+      const sharedDir = env.daemon.store.missionSharedDir('files-demo');
+      writeFileSync(join(sharedDir, 'summary.md'), '# Shared Summary\n');
+      const sharedList = await fetch(
+        `${base}/api/ui/missions/files-demo/files/list?scope=shared`,
+        { headers: env.headers },
+      );
+      expect(sharedList.status).toBe(200);
+      const sharedJson = (await sharedList.json()) as { entries: Array<{ name: string }> };
+      expect(sharedJson.entries.map((e) => e.name)).toContain('summary.md');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('short-circuits large files (>512 KiB), binary files, and serves sandboxed PNG raw-image', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      // Large text file > 512 KiB
+      writeFileSync(join(env.workspaceDir, 'huge.log'), 'a'.repeat(MAX_PREVIEW_TEXT_BYTES + 128));
+      // Binary file with NUL bytes
+      writeFileSync(join(env.workspaceDir, 'model.bin'), Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01, 0x02]));
+      // Valid PNG image
+      writeFileSync(join(env.workspaceDir, 'diagram.png'), VALID_PNG_BYTES);
+      // Fake PNG (text with .png extension)
+      writeFileSync(join(env.workspaceDir, 'fake.png'), 'not actually a png image');
+
+      const hugeRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=huge.log`,
+        { headers: env.headers },
+      );
+      expect(hugeRes.status).toBe(200);
+      const hugeBody = (await hugeRes.json()) as {
+        status: string;
+        content?: string;
+        size: number;
+        maxPreviewBytes: number;
+      };
+      expect(hugeBody.status).toBe('too_large');
+      expect(hugeBody.content).toBeUndefined();
+      expect(hugeBody.size).toBe(MAX_PREVIEW_TEXT_BYTES + 128);
+      expect(hugeBody.maxPreviewBytes).toBe(MAX_PREVIEW_TEXT_BYTES);
+
+      const binRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=model.bin`,
+        { headers: env.headers },
+      );
+      expect(binRes.status).toBe(200);
+      const binBody = (await binRes.json()) as { status: string; content?: string };
+      expect(binBody.status).toBe('binary');
+      expect(binBody.content).toBeUndefined();
+
+      const imgMetaRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=diagram.png`,
+        { headers: env.headers },
+      );
+      expect(imgMetaRes.status).toBe(200);
+      expect(((await imgMetaRes.json()) as { status: string }).status).toBe('image');
+
+      const rawImgRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-image?scope=node:dev&path=diagram.png`,
+        { headers: env.headers },
+      );
+      expect(rawImgRes.status).toBe(200);
+      expect(rawImgRes.headers.get('content-type')).toBe('image/png');
+      expect(rawImgRes.headers.get('x-content-type-options')).toBe('nosniff');
+
+      const fakeImgRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-image?scope=node:dev&path=fake.png`,
+        { headers: env.headers },
+      );
+      expect(fakeImgRes.status).toBe(415);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('truncates directory listing cleanly at MAX_DIR_ENTRIES (1000)', async () => {
+    const env = await createTestEnv();
+    try {
+      const crowdedDir = join(env.workspaceDir, 'crowded');
+      mkdirSync(crowdedDir, { recursive: true });
+      for (let i = 0; i < MAX_DIR_ENTRIES + 12; i += 1) {
+        writeFileSync(join(crowdedDir, `f-${String(i).padStart(4, '0')}.txt`), 'x');
+      }
+      const res = await fetch(
+        `${env.info.url}/api/ui/missions/files-demo/files/list?scope=node:dev&path=crowded`,
+        { headers: env.headers },
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        entries: unknown[];
+        truncated: boolean;
+        totalCount: number;
+      };
+      expect(json.truncated).toBe(true);
+      expect(json.totalCount).toBe(MAX_DIR_ENTRIES + 12);
+      expect(json.entries.length).toBe(MAX_DIR_ENTRIES);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('handles remote machine python3 JSON path, POSIX sh fallback, and machine_offline errors', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+
+      // 1) Remote python3 JSON response for list & read
+      env.hc.execHandler = async (params) => {
+        expect(params.on).toBe('gpu-box');
+        const modeArg = params.argv?.[params.argv.length - 1];
+        if (modeArg === String(MAX_DIR_ENTRIES)) {
+          const payload = JSON.stringify({
+            ok: true,
+            rootPath: '/data/exp-repo',
+            path: '',
+            entries: [
+              { name: 'logs', path: 'logs', type: 'dir', size: 0, mtimeMs: 1000, readable: true },
+              {
+                name: 'report.md',
+                path: 'report.md',
+                type: 'file',
+                size: 24,
+                mtimeMs: 2000,
+                readable: true,
+              },
+            ],
+            truncated: false,
+            totalCount: 2,
+          });
+          return {
+            code: 0,
+            signal: null,
+            stdout: Buffer.from(payload, 'utf8').toString('base64'),
+            stderr: '',
+            truncated: false,
+            timed_out: false,
+            ms: 5,
+          };
+        }
+        const readPayload = JSON.stringify({
+          ok: true,
+          status: 'bytes',
+          absPath: '/data/exp-repo/report.md',
+          size: 16,
+          mtimeMs: 2000,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          dataBase64: Buffer.from('# GPU Report\nOK\n', 'utf8').toString('base64'),
+        });
+        return {
+          code: 0,
+          signal: null,
+          stdout: Buffer.from(readPayload, 'utf8').toString('base64'),
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 5,
+        };
+      };
+
+      const remoteListRes = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:gpu`, {
+        headers: env.headers,
+      });
+      expect(remoteListRes.status).toBe(200);
+      const remoteList = (await remoteListRes.json()) as {
+        machine: string;
+        entries: Array<{ name: string }>;
+      };
+      expect(remoteList.machine).toBe('gpu-box');
+      expect(remoteList.entries.map((e) => e.name)).toEqual(['logs', 'report.md']);
+
+      const remoteReadRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=report.md`,
+        { headers: env.headers },
+      );
+      expect(remoteReadRes.status).toBe(200);
+      const remoteRead = (await remoteReadRes.json()) as {
+        status: string;
+        isMarkdown: boolean;
+        content: string;
+      };
+      expect(remoteRead.status).toBe('ok');
+      expect(remoteRead.isMarkdown).toBe(true);
+      expect(remoteRead.content).toContain('# GPU Report');
+
+      // 2) POSIX sh fallback path when remote lacks python3
+      env.hc.execHandler = async () => ({
+        code: 0,
+        signal: null,
+        stdout: Buffer.from(
+          [
+            '---SH-FALLBACK---',
+            'ROOT\t/data/exp-repo',
+            'D\t-\t0\t1\tsrc',
+            'F\t-\t42\t1\tnotes.txt',
+            'L\toutside_root\t0\t0\tbad-link',
+          ].join('\n'),
+          'utf8',
+        ).toString('base64'),
+        stderr: '',
+        truncated: false,
+        timed_out: false,
+        ms: 5,
+      });
+      const shListRes = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:gpu`, {
+        headers: env.headers,
+      });
+      expect(shListRes.status).toBe(200);
+      const shList = (await shListRes.json()) as {
+        entries: Array<{ name: string; symlinkTargetKind?: string }>;
+      };
+      expect(shList.entries.map((e) => e.name)).toEqual(['src', 'bad-link', 'notes.txt']);
+      expect(shList.entries.find((e) => e.name === 'bad-link')?.symlinkTargetKind).toBe('outside_root');
+
+      // 3) Machine offline maps cleanly to 503 machine_offline
+      env.hc.execHandler = async () => {
+        throw new HcRpcError({ code: -32000, kind: 'unavailable', message: 'gpu-box offline' });
+      };
+      const offlineRes = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:gpu`, {
+        headers: env.headers,
+      });
+      expect(offlineRes.status).toBe(503);
+      expect(((await offlineRes.json()) as { error: { kind: string } }).error.kind).toBe(
+        'machine_offline',
+      );
+
+      // 4) Real shell execution test of the remote python3 wrapper against a real directory
+      mkdirSync(join(env.workspaceDir, 'remote-sub'), { recursive: true });
+      writeFileSync(join(env.workspaceDir, 'remote-sub', 'hello 世界.md'), '# Remote Title\nline 2\n');
+      writeFileSync(join(env.outsideDir, 'out.txt'), 'nope');
+      symlinkSync(join(env.outsideDir, 'out.txt'), join(env.workspaceDir, 'remote-escape.txt'));
+
+      env.hc.execHandler = async (params) => {
+        const argv = params.argv ?? [];
+        // Rewrite the remote root arg to our real temp workspaceDir so we execute the exact generated script
+        const rewrittenArgv = argv.map((a) => (a === '/data/exp-repo' ? env.workspaceDir : a));
+        const proc = Bun.spawn(rewrittenArgv, { stdout: 'pipe', stderr: 'pipe' });
+        const [outBuf, errBuf, code] = await Promise.all([
+          new Response(proc.stdout).arrayBuffer(),
+          new Response(proc.stderr).arrayBuffer(),
+          proc.exited,
+        ]);
+        return {
+          code,
+          signal: null,
+          stdout: Buffer.from(outBuf).toString('base64'),
+          stderr: Buffer.from(errBuf).toString('base64'),
+          truncated: false,
+          timed_out: false,
+          ms: 10,
+        };
+      };
+
+      const realRemoteList = await fetch(`${base}/api/ui/missions/files-demo/files/list?scope=node:gpu`, {
+        headers: env.headers,
+      });
+      expect(realRemoteList.status).toBe(200);
+      const realRemoteListJson = (await realRemoteList.json()) as {
+        entries: Array<{ name: string; symlinkTargetKind?: string }>;
+      };
+      expect(realRemoteListJson.entries.some((e) => e.name === 'remote-sub')).toBe(true);
+      expect(
+        realRemoteListJson.entries.find((e) => e.name === 'remote-escape.txt')?.symlinkTargetKind,
+      ).toBe('outside_root');
+
+      const realRemoteRead = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=${encodeURIComponent('remote-sub/hello 世界.md')}`,
+        { headers: env.headers },
+      );
+      expect(realRemoteRead.status).toBe(200);
+      const realRemoteReadJson = (await realRemoteRead.json()) as {
+        status: string;
+        isMarkdown: boolean;
+        content: string;
+      };
+      expect(realRemoteReadJson.status).toBe('ok');
+      expect(realRemoteReadJson.isMarkdown).toBe(true);
+      expect(realRemoteReadJson.content).toContain('# Remote Title');
+
+      const realRemoteEscape = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
+        { headers: env.headers },
+      );
+      expect(realRemoteEscape.status).toBe(403);
+      expect(((await realRemoteEscape.json()) as { error: { kind: string } }).error.kind).toBe(
+        'symlink_outside_root',
+      );
+    } finally {
+      await env.cleanup();
+    }
+  });
+});

@@ -36,6 +36,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `POST /api/ui/missions/:id/nodes`, `POST .../nodes/adopt`, `PATCH /DELETE .../nodes/:nid`, `POST .../nodes/:nid/{resume,ensure-alive}`, `GET .../nodes/:nid/terminal-read` | 动态派生、批量无损接入已有 `hc` 终端、编辑、安全解绑/删除节点、一键 `--resume` 复活、Agent Node 按需健康检查与掉线/裸 Shell 退化自动恢复（`ensure-alive`，含并发去重、远端离线护栏与连续退出熔断，Pure Terminal 不触发）与实时读屏 |
 | `GET .../nodes/:nid/diff?scope=last_turn\|full` | 经 `hc machine.exec` 实时拉取安全 Turn Diff |
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
+| `GET /api/ui/missions/:id/files/{list,read,raw-image}?scope=node:<nid>\|shared&path=<rel>` | **ADR-0012 Mission 只读文件浏览器**：按 Mission 权威根路径锁定节点工作目录或 `shared/` 沙箱（严禁向上逃逸与外部软链穿透），跨本机/远端执行机懒加载单层目录（上限 `1000` 项）、有界读取文本/Markdown（上限 `512 KiB`，超限与二进制短路不回传正文）及安全代理沙箱图片流（PNG/JPEG/GIF/WEBP，`nosniff`） |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
 | `GET .../messages`, `POST /api/ui/messages/:messageId/cancel`, `GET .../events`, `POST .../inbox/:itemId/resolve`, `POST .../inbox/read-all`, `DELETE .../inbox/:itemId`, `DELETE .../inbox?scope=resolved\|all` | 通信审计、排队未送达消息一键撤回（`cancelled`，支撑 SuperAgent 流内投递追踪卡撤回）、全局事件流与 Live Attention / Inbox 一键回复、静默已读、删除与清空（状态型阻塞在节点恢复时自动 `auto_resolved`） |
 | `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |

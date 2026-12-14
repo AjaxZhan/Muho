@@ -1,0 +1,1719 @@
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import { type HcClient, HcRpcError } from '@muho/hc-client';
+
+export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
+export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_DIR_ENTRIES = 1000;
+const BINARY_SNIFF_BYTES = 8192;
+
+export type MissionFileScope = 'shared' | `node:${string}`;
+
+export type MissionFilesErrorKind =
+  | 'invalid_path'
+  | 'not_found'
+  | 'not_a_directory'
+  | 'is_a_directory'
+  | 'permission_denied'
+  | 'symlink_outside_root'
+  | 'broken_symlink'
+  | 'payload_too_large'
+  | 'unsupported_media_type'
+  | 'machine_offline'
+  | 'timeout'
+  | 'io';
+
+export class MissionFilesError extends Error {
+  readonly kind: MissionFilesErrorKind;
+  readonly httpStatus: number;
+  readonly path?: string;
+
+  constructor(kind: MissionFilesErrorKind, message: string, options?: { path?: string }) {
+    super(message);
+    this.name = 'MissionFilesError';
+    this.kind = kind;
+    this.path = options?.path;
+    this.httpStatus = mapErrorKindToStatus(kind);
+  }
+}
+
+function mapErrorKindToStatus(kind: MissionFilesErrorKind): number {
+  switch (kind) {
+    case 'invalid_path':
+    case 'not_a_directory':
+    case 'is_a_directory':
+      return 400;
+    case 'permission_denied':
+    case 'symlink_outside_root':
+      return 403;
+    case 'not_found':
+    case 'broken_symlink':
+      return 404;
+    case 'payload_too_large':
+      return 413;
+    case 'unsupported_media_type':
+      return 415;
+    case 'machine_offline':
+      return 503;
+    case 'timeout':
+      return 504;
+    default:
+      return 500;
+  }
+}
+
+export interface MissionFileEntry {
+  name: string;
+  /** POSIX-normalized path relative to scope root (e.g. "docs/adr/0012.md"). */
+  path: string;
+  type: 'dir' | 'file' | 'symlink';
+  symlinkTargetKind?: 'dir' | 'file' | 'broken' | 'outside_root';
+  size: number;
+  mtimeMs: number;
+  readable: boolean;
+}
+
+export interface MissionFileListResponse {
+  scope: MissionFileScope;
+  machine: string;
+  rootPath: string;
+  path: string;
+  entries: MissionFileEntry[];
+  truncated: boolean;
+  totalCount: number;
+}
+
+export type MissionFileReadStatus = 'ok' | 'too_large' | 'binary' | 'image';
+
+export interface MissionFileReadResponse {
+  scope: MissionFileScope;
+  machine: string;
+  path: string;
+  /** Canonical absolute path on the target machine (for manual inspection/copy). */
+  absPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  maxPreviewBytes: number;
+  status: MissionFileReadStatus;
+  isMarkdown?: boolean;
+  language?: string;
+  lineCount?: number;
+  content?: string;
+}
+
+export interface MissionFileRawImageResult {
+  bytes: Uint8Array;
+  mime: string;
+  size: number;
+  absPath: string;
+}
+
+export interface ResolvedScopeRoot {
+  scope: MissionFileScope;
+  machine: string;
+  rootPath: string;
+  ensureExists?: boolean;
+}
+
+export function detectImageMimeBytes(bytes: Uint8Array): string | null {
+  if (bytes.length < 12) return null;
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+export function isMarkdownFilename(name: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(name);
+}
+
+export function inferLanguageFromFilename(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return 'dockerfile';
+  if (lower === 'makefile' || lower === 'gnumakefile') return 'makefile';
+  if (lower === 'cargo.toml' || lower === 'pyproject.toml') return 'ini';
+  if (lower === '.gitignore' || lower === '.dockerignore' || lower === '.env' || lower.startsWith('.env.')) {
+    return 'ini';
+  }
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx === -1 || dotIdx === lower.length - 1) return 'plaintext';
+  const ext = lower.slice(dotIdx + 1);
+  switch (ext) {
+    case 'ts':
+    case 'mts':
+    case 'cts':
+    case 'tsx':
+      return 'typescript';
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+    case 'jsx':
+      return 'javascript';
+    case 'py':
+    case 'pyi':
+      return 'python';
+    case 'rs':
+      return 'rust';
+    case 'go':
+      return 'go';
+    case 'c':
+    case 'h':
+      return 'c';
+    case 'cc':
+    case 'cpp':
+    case 'cxx':
+    case 'hpp':
+    case 'hh':
+      return 'cpp';
+    case 'java':
+      return 'java';
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'fish':
+      return 'bash';
+    case 'json':
+    case 'jsonc':
+    case 'jsonl':
+      return 'json';
+    case 'yml':
+    case 'yaml':
+      return 'yaml';
+    case 'toml':
+    case 'ini':
+    case 'cfg':
+    case 'conf':
+      return 'ini';
+    case 'xml':
+    case 'html':
+    case 'htm':
+    case 'svg':
+      return 'xml';
+    case 'css':
+    case 'scss':
+    case 'less':
+      return 'css';
+    case 'sql':
+      return 'sql';
+    case 'md':
+    case 'markdown':
+    case 'mdx':
+      return 'markdown';
+    case 'diff':
+    case 'patch':
+      return 'diff';
+    case 'tex':
+    case 'bib':
+      return 'latex';
+    default:
+      return 'plaintext';
+  }
+}
+
+export function looksLikeBinaryBytes(bytes: Uint8Array): boolean {
+  const sampleLen = Math.min(bytes.length, BINARY_SNIFF_BYTES);
+  if (sampleLen === 0) return false;
+
+  let suspiciousControls = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const b = bytes[i] ?? 0;
+    if (b === 0x00) return true;
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d && b !== 0x0c && b !== 0x0b) {
+      suspiciousControls += 1;
+    }
+  }
+  if (suspiciousControls / sampleLen > 0.15) return true;
+
+  // Check UTF-8 validity ratio on the sample slice (ignoring up to 3 trailing bytes that may split a multibyte char)
+  if (sampleLen >= 32) {
+    const safeEnd = bytes.length > sampleLen ? Math.max(0, sampleLen - 3) : sampleLen;
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, safeEnd));
+    let replacementCount = 0;
+    for (let i = 0; i < decoded.length; i += 1) {
+      if (decoded.charCodeAt(i) === 0xfffd) replacementCount += 1;
+    }
+    if (decoded.length > 0 && replacementCount / decoded.length > 0.1) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function normalizeRelativeSubpath(raw: string): string {
+  if (raw.includes('\0')) {
+    throw new MissionFilesError('invalid_path', 'Path must not contain NUL bytes', { path: raw });
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '.' || trimmed === './') return '';
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.startsWith('~')) {
+    throw new MissionFilesError(
+      'invalid_path',
+      `Path "${raw}" must be relative to the selected root`,
+      { path: raw },
+    );
+  }
+
+  const normalizedSlashes = trimmed.replace(/\\/g, '/');
+  const rawSegments = normalizedSlashes.split('/');
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      throw new MissionFilesError(
+        'invalid_path',
+        `Path "${raw}" cannot escape the selected root directory`,
+        { path: raw },
+      );
+    }
+    out.push(seg);
+  }
+  return out.join('/');
+}
+
+function escapesRoot(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('/');
+}
+
+function isWithinRealRoot(realRoot: string, realTarget: string): boolean {
+  const rel = relative(realRoot, realTarget);
+  return rel === '' || !escapesRoot(rel);
+}
+
+function countLines(text: string): number {
+  if (!text) return 0;
+  let count = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
+function sortEntries(entries: MissionFileEntry[]): MissionFileEntry[] {
+  return [...entries].sort((a, b) => {
+    const aIsDir = a.type === 'dir' || (a.type === 'symlink' && a.symlinkTargetKind === 'dir');
+    const bIsDir = b.type === 'dir' || (b.type === 'symlink' && b.symlinkTargetKind === 'dir');
+    if (aIsDir !== bIsDir) return aIsDir ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
+function readHeadBytesLocal(absPath: string, maxBytes: number): Uint8Array {
+  const fd = openSync(absPath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const REMOTE_LIST_PYTHON = String.raw`
+import json, os, sys
+
+raw_root, rel, show_hidden_s, max_entries_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+show_hidden = show_hidden_s == "1"
+max_entries = int(max_entries_s)
+
+def fail(kind, msg, path=""):
+    print(json.dumps({"ok": False, "kind": kind, "message": msg, "path": path}))
+    sys.exit(0)
+
+root_expanded = os.path.expanduser(raw_root)
+if not os.path.exists(root_expanded):
+    fail("not_found", f"Root directory not found: {raw_root}", raw_root)
+if not os.path.isdir(root_expanded):
+    fail("not_a_directory", f"Root path is not a directory: {raw_root}", raw_root)
+
+try:
+    real_root = os.path.realpath(root_expanded)
+except OSError as e:
+    fail("io", str(e), raw_root)
+
+def within_root(p):
+    try:
+        return os.path.commonpath([real_root, p]) == real_root
+    except ValueError:
+        return False
+
+target_raw = os.path.join(real_root, rel) if rel else real_root
+try:
+    lst = os.lstat(target_raw)
+except FileNotFoundError:
+    fail("not_found", f"Directory not found: {rel or '.'}", rel)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel or '.'}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if os.path.islink(target_raw):
+    if not os.path.exists(target_raw):
+        fail("broken_symlink", f"Broken symlink: {rel}", rel)
+    real_target = os.path.realpath(target_raw)
+    if not within_root(real_target):
+        fail("symlink_outside_root", f"Symlink escapes root sandbox: {rel}", rel)
+else:
+    real_target = os.path.realpath(target_raw)
+    if not within_root(real_target):
+        fail("symlink_outside_root", f"Path escapes root sandbox: {rel}", rel)
+
+if not os.path.isdir(real_target):
+    fail("not_a_directory", f"Not a directory: {rel or '.'}", rel)
+
+try:
+    raw_entries = list(os.scandir(real_target))
+except PermissionError:
+    fail("permission_denied", f"Permission denied reading directory: {rel or '.'}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+items = []
+for ent in raw_entries:
+    name = ent.name
+    if not show_hidden and name.startswith("."):
+        continue
+    if name.startswith(".tmp."):
+        continue
+    entry_rel = f"{rel}/{name}" if rel else name
+    full = os.path.join(real_target, name)
+    try:
+        st_l = os.lstat(full)
+    except OSError:
+        continue
+    if os.path.islink(full):
+        if not os.path.exists(full):
+            items.append({
+                "name": name,
+                "path": entry_rel,
+                "type": "symlink",
+                "symlinkTargetKind": "broken",
+                "size": 0,
+                "mtimeMs": int(st_l.st_mtime * 1000),
+                "readable": False,
+            })
+        else:
+            r_ent = os.path.realpath(full)
+            if not within_root(r_ent):
+                items.append({
+                    "name": name,
+                    "path": entry_rel,
+                    "type": "symlink",
+                    "symlinkTargetKind": "outside_root",
+                    "size": 0,
+                    "mtimeMs": int(st_l.st_mtime * 1000),
+                    "readable": False,
+                })
+            else:
+                try:
+                    st_t = os.stat(r_ent)
+                    is_d = os.path.isdir(r_ent)
+                    acc = os.access(r_ent, os.R_OK | os.X_OK) if is_d else os.access(r_ent, os.R_OK)
+                    items.append({
+                        "name": name,
+                        "path": entry_rel,
+                        "type": "symlink",
+                        "symlinkTargetKind": "dir" if is_d else "file",
+                        "size": 0 if is_d else int(st_t.st_size),
+                        "mtimeMs": int(st_t.st_mtime * 1000),
+                        "readable": bool(acc),
+                    })
+                except OSError:
+                    items.append({
+                        "name": name,
+                        "path": entry_rel,
+                        "type": "symlink",
+                        "symlinkTargetKind": "broken",
+                        "size": 0,
+                        "mtimeMs": int(st_l.st_mtime * 1000),
+                        "readable": False,
+                    })
+    elif os.path.isdir(full):
+        acc = os.access(full, os.R_OK | os.X_OK)
+        items.append({
+            "name": name,
+            "path": entry_rel,
+            "type": "dir",
+            "size": 0,
+            "mtimeMs": int(st_l.st_mtime * 1000),
+            "readable": bool(acc),
+        })
+    else:
+        acc = os.access(full, os.R_OK)
+        items.append({
+            "name": name,
+            "path": entry_rel,
+            "type": "file",
+            "size": int(st_l.st_size),
+            "mtimeMs": int(st_l.st_mtime * 1000),
+            "readable": bool(acc),
+        })
+
+def sort_key(it):
+    is_dir = it["type"] == "dir" or (it["type"] == "symlink" and it.get("symlinkTargetKind") == "dir")
+    return (0 if is_dir else 1, it["name"].lower(), it["name"])
+
+items.sort(key=sort_key)
+total_count = len(items)
+truncated = total_count > max_entries
+if truncated:
+    items = items[:max_entries]
+
+print(json.dumps({
+    "ok": True,
+    "rootPath": real_root,
+    "path": rel,
+    "entries": items,
+    "truncated": truncated,
+    "totalCount": total_count,
+}))
+`.trim();
+
+const REMOTE_READ_PYTHON = String.raw`
+import base64, json, os, sys
+
+raw_root, rel, max_text_s, max_image_s, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+max_text = int(max_text_s)
+max_image = int(max_image_s)
+
+def fail(kind, msg, path=""):
+    print(json.dumps({"ok": False, "kind": kind, "message": msg, "path": path}))
+    sys.exit(0)
+
+root_expanded = os.path.expanduser(raw_root)
+if not os.path.isdir(root_expanded):
+    fail("not_found", f"Root directory not found: {raw_root}", raw_root)
+
+real_root = os.path.realpath(root_expanded)
+def within_root(p):
+    try:
+        return os.path.commonpath([real_root, p]) == real_root
+    except ValueError:
+        return False
+
+target_raw = os.path.join(real_root, rel) if rel else real_root
+try:
+    os.lstat(target_raw)
+except FileNotFoundError:
+    fail("not_found", f"File not found: {rel}", rel)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if os.path.islink(target_raw) and not os.path.exists(target_raw):
+    fail("broken_symlink", f"Broken symlink: {rel}", rel)
+
+real_target = os.path.realpath(target_raw)
+if not within_root(real_target):
+    fail("symlink_outside_root", f"Symlink escapes root sandbox: {rel}", rel)
+
+if os.path.isdir(real_target):
+    fail("is_a_directory", f"Target path is a directory: {rel}", rel)
+
+try:
+    st = os.stat(real_target)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+size = int(st.st_size)
+mtime_ms = int(st.st_mtime * 1000)
+
+def detect_image_mime(b):
+    if len(b) < 12:
+        return None
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:4] == b"GIF8":
+        return "image/gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+if mode == "image":
+    if size > max_image:
+        fail("payload_too_large", "Image exceeds size limit", rel)
+    try:
+        with open(real_target, "rb") as f:
+            head = f.read(16)
+            mime = detect_image_mime(head)
+            if not mime:
+                fail("unsupported_media_type", "File is not a supported image format", rel)
+            rest = f.read(max_image - len(head) + 1)
+            data = head + rest
+            if len(data) > max_image:
+                fail("payload_too_large", "Image exceeds size limit", rel)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading image: {rel}", rel)
+    except OSError as e:
+        fail("io", str(e), rel)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "mime": mime,
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
+head = b""
+try:
+    with open(real_target, "rb") as f:
+        head = f.read(16)
+except PermissionError:
+    fail("permission_denied", f"Permission denied reading file: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+mime = detect_image_mime(head)
+if mime:
+    if size <= max_image:
+        print(json.dumps({
+            "ok": True,
+            "status": "image",
+            "absPath": real_target,
+            "size": size,
+            "mtimeMs": mtime_ms,
+            "maxPreviewBytes": max_image,
+        }))
+    else:
+        print(json.dumps({
+            "ok": True,
+            "status": "too_large",
+            "absPath": real_target,
+            "size": size,
+            "mtimeMs": mtime_ms,
+            "maxPreviewBytes": max_image,
+        }))
+    sys.exit(0)
+
+if size > max_text:
+    print(json.dumps({
+        "ok": True,
+        "status": "too_large",
+        "absPath": real_target,
+        "size": size,
+        "mtimeMs": mtime_ms,
+        "maxPreviewBytes": max_text,
+    }))
+    sys.exit(0)
+
+try:
+    with open(real_target, "rb") as f:
+        data = f.read(max_text + 1)
+except PermissionError:
+    fail("permission_denied", f"Permission denied reading file: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if len(data) > max_text:
+    print(json.dumps({
+        "ok": True,
+        "status": "too_large",
+        "absPath": real_target,
+        "size": len(data),
+        "mtimeMs": mtime_ms,
+        "maxPreviewBytes": max_text,
+    }))
+    sys.exit(0)
+
+print(json.dumps({
+    "ok": True,
+    "status": "bytes",
+    "absPath": real_target,
+    "size": len(data),
+    "mtimeMs": mtime_ms,
+    "maxPreviewBytes": max_text,
+    "dataBase64": base64.b64encode(data).decode("ascii"),
+}))
+`.trim();
+
+/** POSIX sh fallback for remote hosts without python3. */
+const REMOTE_LIST_SH_FALLBACK = [
+  'RAW_ROOT="$1"; REL="$2"; HIDDEN="$3"; MAX="$4"',
+  'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
+  'if [ ! -e "$RAW_ROOT" ]; then echo "---ERR---"; echo "not_found"; echo "Root directory not found"; exit 0; fi',
+  'if [ ! -d "$RAW_ROOT" ]; then echo "---ERR---"; echo "not_a_directory"; echo "Root path is not a directory"; exit 0; fi',
+  'REAL_ROOT=$(cd "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Cannot enter root directory"; exit 0; }',
+  'TARGET="$REAL_ROOT"',
+  'if [ -n "$REL" ]; then TARGET="$REAL_ROOT/$REL"; fi',
+  'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
+  'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "Directory not found"; exit 0; fi',
+  'if [ ! -d "$TARGET" ]; then echo "---ERR---"; echo "not_a_directory"; echo "Target is not a directory"; exit 0; fi',
+  'REAL_TARGET=$(cd "$TARGET" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; }',
+  'case "$REAL_TARGET" in "$REAL_ROOT"|"$REAL_ROOT"/*) ;; *) echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
+  'if [ ! -r "$REAL_TARGET" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
+  'printf "ROOT\\t%s\\n" "$REAL_ROOT"',
+  'cd "$REAL_TARGET" || exit 1',
+  'for entry in * .*; do',
+  '  [ "$entry" = "." ] || [ "$entry" = ".." ] && continue',
+  '  [ ! -e "$entry" ] && [ ! -L "$entry" ] && continue',
+  '  [ "$HIDDEN" != "1" ] && case "$entry" in .*) continue;; esac',
+  '  case "$entry" in .tmp.*) continue;; esac',
+  '  if [ -L "$entry" ]; then',
+  '    if [ ! -e "$entry" ]; then printf "L\\tbroken\\t0\\t0\\t%s\\n" "$entry"; continue; fi',
+  '    if [ -d "$entry" ]; then',
+  '      RT=$(cd "$entry" 2>/dev/null && pwd -P || true)',
+  '      case "$RT" in "$REAL_ROOT"|"$REAL_ROOT"/*) acc=0; [ -r "$entry" ] && [ -x "$entry" ] && acc=1; printf "L\\tdir\\t0\\t%s\\t%s\\n" "$acc" "$entry";; *) printf "L\\toutside_root\\t0\\t0\\t%s\\n" "$entry";; esac',
+  '    else',
+  '      DIR_P=$(dirname "$entry")',
+  '      RT=$(cd "$DIR_P" 2>/dev/null && pwd -P || true)',
+  '      case "$RT" in "$REAL_ROOT"|"$REAL_ROOT"/*) acc=0; [ -r "$entry" ] && acc=1; sz=$(wc -c < "$entry" 2>/dev/null | tr -d " " || echo 0); printf "L\\tfile\\t%s\\t%s\\t%s\\n" "$sz" "$acc" "$entry";; *) printf "L\\toutside_root\\t0\\t0\\t%s\\n" "$entry";; esac',
+  '    fi',
+  '  elif [ -d "$entry" ]; then',
+  '    acc=0; [ -r "$entry" ] && [ -x "$entry" ] && acc=1',
+  '    printf "D\\t-\\t0\\t%s\\t%s\\n" "$acc" "$entry"',
+  '  else',
+  '    acc=0; [ -r "$entry" ] && acc=1',
+  '    sz=$(wc -c < "$entry" 2>/dev/null | tr -d " " || echo 0)',
+  '    printf "F\\t-\\t%s\\t%s\\t%s\\n" "$sz" "$acc" "$entry"',
+  '  fi',
+  'done',
+].join('\n');
+
+const REMOTE_READ_SH_FALLBACK = [
+  'RAW_ROOT="$1"; REL="$2"; MAX_TEXT="$3"; MAX_IMG="$4"; MODE="$5"',
+  'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
+  'REAL_ROOT=$(cd "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "not_found"; echo "Root not found"; exit 0; }',
+  'TARGET="$REAL_ROOT/$REL"',
+  'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
+  'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "File not found"; exit 0; fi',
+  'if [ -d "$TARGET" ]; then echo "---ERR---"; echo "is_a_directory"; echo "Target is a directory"; exit 0; fi',
+  'if [ ! -r "$TARGET" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
+  'PARENT_REAL=$(cd "$(dirname "$TARGET")" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; }',
+  'ABS="$PARENT_REAL/$(basename "$TARGET")"',
+  'if command -v realpath >/dev/null 2>&1; then ABS=$(realpath "$TARGET" 2>/dev/null || printf %s "$ABS"); fi',
+  'case "$ABS" in "$REAL_ROOT"/*) ;; *) echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
+  'SZ=$(wc -c < "$ABS" 2>/dev/null | tr -d " " || echo 0)',
+  'if [ "$MODE" = "image" ]; then',
+  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "Image exceeds limit"; exit 0; fi',
+  '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  echo "---B64---"',
+  '  base64 < "$ABS" | tr -d "\\r\\n"',
+  '  exit 0',
+  'fi',
+  'if [ "$SZ" -gt "$MAX_TEXT" ]; then',
+  '  printf "LARGE\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  exit 0',
+  'fi',
+  'printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  'echo "---B64---"',
+  'base64 < "$ABS" | tr -d "\\r\\n"',
+].join('\n');
+
+function wrapRemoteScript(pythonBody: string, shFallback: string): string {
+  return [
+    'if command -v python3 >/dev/null 2>&1; then',
+    `  python3 -c ${shellSingleQuote(pythonBody)} "$@"`,
+    'else',
+    '  echo "---SH-FALLBACK---"',
+    shFallback,
+    'fi',
+  ].join('\n');
+}
+
+function shellSingleQuote(text: string): string {
+  return `'${text.replace(/'/g, `'"'"'`)}'`;
+}
+
+/**
+ * Sandboxed, read-only Mission Files Service (ADR-0012).
+ *
+ * Strictly locks all list/read/raw-image operations inside the authoritative
+ * root directory of a Mission's Node workspace (`effectivePath ?? path`) or
+ * `shared/` directory across both local and remote Execution Machines.
+ */
+export class MissionFilesService {
+  private readonly hc: HcClient;
+
+  constructor(hc: HcClient) {
+    this.hc = hc;
+  }
+
+  async listDirectory(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath?: string;
+    showHidden?: boolean;
+  }): Promise<MissionFileListResponse> {
+    const normRel = normalizeRelativeSubpath(options.relPath ?? '');
+    const showHidden = Boolean(options.showHidden);
+    const { scope, machine, rootPath, ensureExists } = options.resolvedRoot;
+
+    if (machine === 'local') {
+      return this.listLocal({
+        scope,
+        rootPath,
+        relPath: normRel,
+        showHidden,
+        ensureExists,
+      });
+    }
+
+    return this.listRemote({
+      scope,
+      machine,
+      rootPath,
+      relPath: normRel,
+      showHidden,
+    });
+  }
+
+  async readFile(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+  }): Promise<MissionFileReadResponse> {
+    const normRel = normalizeRelativeSubpath(options.relPath);
+    if (!normRel) {
+      throw new MissionFilesError('is_a_directory', 'Cannot read root directory as a file', {
+        path: '',
+      });
+    }
+    const { scope, machine, rootPath, ensureExists } = options.resolvedRoot;
+
+    if (machine === 'local') {
+      return this.readLocal({
+        scope,
+        rootPath,
+        relPath: normRel,
+        ensureExists,
+      });
+    }
+
+    return this.readRemote({
+      scope,
+      machine,
+      rootPath,
+      relPath: normRel,
+    });
+  }
+
+  async readRawImage(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+  }): Promise<MissionFileRawImageResult> {
+    const normRel = normalizeRelativeSubpath(options.relPath);
+    if (!normRel) {
+      throw new MissionFilesError('is_a_directory', 'Cannot read root directory as an image', {
+        path: '',
+      });
+    }
+    const { machine, rootPath, ensureExists } = options.resolvedRoot;
+
+    if (machine === 'local') {
+      return this.readRawImageLocal({ rootPath, relPath: normRel, ensureExists });
+    }
+
+    return this.readRawImageRemote({ machine, rootPath, relPath: normRel });
+  }
+
+  private resolveLocalSafeTarget(
+    rootPath: string,
+    normRel: string,
+    ensureExists?: boolean,
+  ): { realRoot: string; targetRaw: string; realTarget: string } {
+    if (ensureExists && !existsSync(rootPath)) {
+      mkdirSync(rootPath, { recursive: true });
+    }
+    if (!existsSync(rootPath)) {
+      throw new MissionFilesError('not_found', `根目录不存在：${rootPath}`, { path: rootPath });
+    }
+    let rootStat;
+    try {
+      rootStat = statSync(rootPath);
+    } catch (err) {
+      throw this.mapFsError(err, rootPath);
+    }
+    if (!rootStat.isDirectory()) {
+      throw new MissionFilesError('not_a_directory', `根路径不是目录：${rootPath}`, {
+        path: rootPath,
+      });
+    }
+
+    const realRoot = realpathSync(rootPath);
+    const targetRaw = normRel ? resolve(realRoot, normRel) : realRoot;
+    if (!isWithinRealRoot(realRoot, targetRaw)) {
+      throw new MissionFilesError('invalid_path', `路径 "${normRel}" 超出根目录范围`, {
+        path: normRel,
+      });
+    }
+
+    let lst;
+    try {
+      lst = lstatSync(targetRaw);
+    } catch (err) {
+      throw this.mapFsError(err, normRel || '.');
+    }
+
+    if (lst.isSymbolicLink() && !existsSync(targetRaw)) {
+      throw new MissionFilesError('broken_symlink', `软链已失效：${normRel}`, { path: normRel });
+    }
+
+    let realTarget: string;
+    try {
+      realTarget = realpathSync(targetRaw);
+    } catch (err) {
+      throw this.mapFsError(err, normRel || '.');
+    }
+
+    if (!isWithinRealRoot(realRoot, realTarget)) {
+      throw new MissionFilesError(
+        'symlink_outside_root',
+        `软链指向当前根目录之外，已拒绝访问：${normRel}`,
+        { path: normRel },
+      );
+    }
+
+    return { realRoot, targetRaw, realTarget };
+  }
+
+  private listLocal(options: {
+    scope: MissionFileScope;
+    rootPath: string;
+    relPath: string;
+    showHidden: boolean;
+    ensureExists?: boolean;
+  }): MissionFileListResponse {
+    const { realRoot, realTarget } = this.resolveLocalSafeTarget(
+      options.rootPath,
+      options.relPath,
+      options.ensureExists,
+    );
+
+    let dirStat;
+    try {
+      dirStat = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath || '.');
+    }
+    if (!dirStat.isDirectory()) {
+      throw new MissionFilesError('not_a_directory', `目标路径不是目录：${options.relPath || '.'}`, {
+        path: options.relPath,
+      });
+    }
+
+    let dirents;
+    try {
+      dirents = readdirSync(realTarget, { withFileTypes: true });
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath || '.');
+    }
+
+    const entries: MissionFileEntry[] = [];
+    for (const dirent of dirents) {
+      const name = dirent.name;
+      if (!options.showHidden && name.startsWith('.')) continue;
+      if (name.startsWith('.tmp.')) continue;
+
+      const entryRel = options.relPath ? `${options.relPath}/${name}` : name;
+      const fullPath = join(realTarget, name);
+
+      let lst;
+      try {
+        lst = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+
+      if (lst.isSymbolicLink()) {
+        if (!existsSync(fullPath)) {
+          entries.push({
+            name,
+            path: entryRel,
+            type: 'symlink',
+            symlinkTargetKind: 'broken',
+            size: 0,
+            mtimeMs: Math.round(lst.mtimeMs),
+            readable: false,
+          });
+          continue;
+        }
+        try {
+          const entryReal = realpathSync(fullPath);
+          if (!isWithinRealRoot(realRoot, entryReal)) {
+            entries.push({
+              name,
+              path: entryRel,
+              type: 'symlink',
+              symlinkTargetKind: 'outside_root',
+              size: 0,
+              mtimeMs: Math.round(lst.mtimeMs),
+              readable: false,
+            });
+            continue;
+          }
+          const targetStat = statSync(entryReal);
+          const isDir = targetStat.isDirectory();
+          let readable = true;
+          try {
+            accessSync(entryReal, isDir ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK);
+          } catch {
+            readable = false;
+          }
+          entries.push({
+            name,
+            path: entryRel,
+            type: 'symlink',
+            symlinkTargetKind: isDir ? 'dir' : 'file',
+            size: isDir ? 0 : targetStat.size,
+            mtimeMs: Math.round(targetStat.mtimeMs),
+            readable,
+          });
+        } catch {
+          entries.push({
+            name,
+            path: entryRel,
+            type: 'symlink',
+            symlinkTargetKind: 'broken',
+            size: 0,
+            mtimeMs: Math.round(lst.mtimeMs),
+            readable: false,
+          });
+        }
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        let readable = true;
+        try {
+          accessSync(fullPath, fsConstants.R_OK | fsConstants.X_OK);
+        } catch {
+          readable = false;
+        }
+        entries.push({
+          name,
+          path: entryRel,
+          type: 'dir',
+          size: 0,
+          mtimeMs: Math.round(lst.mtimeMs),
+          readable,
+        });
+      } else {
+        let readable = true;
+        try {
+          accessSync(fullPath, fsConstants.R_OK);
+        } catch {
+          readable = false;
+        }
+        entries.push({
+          name,
+          path: entryRel,
+          type: 'file',
+          size: lst.size,
+          mtimeMs: Math.round(lst.mtimeMs),
+          readable,
+        });
+      }
+    }
+
+    const sorted = sortEntries(entries);
+    const totalCount = sorted.length;
+    const truncated = totalCount > MAX_DIR_ENTRIES;
+    return {
+      scope: options.scope,
+      machine: 'local',
+      rootPath: realRoot,
+      path: options.relPath,
+      entries: truncated ? sorted.slice(0, MAX_DIR_ENTRIES) : sorted,
+      truncated,
+      totalCount,
+    };
+  }
+
+  private readLocal(options: {
+    scope: MissionFileScope;
+    rootPath: string;
+    relPath: string;
+    ensureExists?: boolean;
+  }): MissionFileReadResponse {
+    const { realTarget } = this.resolveLocalSafeTarget(
+      options.rootPath,
+      options.relPath,
+      options.ensureExists,
+    );
+
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录而非文件：${options.relPath}`, {
+        path: options.relPath,
+      });
+    }
+
+    const name = basename(realTarget);
+    const size = st.size;
+    const mtimeMs = Math.round(st.mtimeMs);
+
+    let head: Uint8Array;
+    try {
+      head = readHeadBytesLocal(realTarget, 16);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+
+    const imageMime = detectImageMimeBytes(head);
+    if (imageMime) {
+      if (size <= MAX_PREVIEW_IMAGE_BYTES) {
+        return {
+          scope: options.scope,
+          machine: 'local',
+          path: options.relPath,
+          absPath: realTarget,
+          name,
+          size,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+          status: 'image',
+        };
+      }
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: options.relPath,
+        absPath: realTarget,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+        status: 'too_large',
+      };
+    }
+
+    if (size > MAX_PREVIEW_TEXT_BYTES) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: options.relPath,
+        absPath: realTarget,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
+
+    let bytes: Uint8Array;
+    try {
+      bytes = readFileSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+
+    if (bytes.length > MAX_PREVIEW_TEXT_BYTES) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: options.relPath,
+        absPath: realTarget,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
+
+    if (looksLikeBinaryBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: options.relPath,
+        absPath: realTarget,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'binary',
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      scope: options.scope,
+      machine: 'local',
+      path: options.relPath,
+      absPath: realTarget,
+      name,
+      size: bytes.length,
+      mtimeMs,
+      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+      status: 'ok',
+      isMarkdown: isMarkdownFilename(name),
+      language: inferLanguageFromFilename(name),
+      lineCount: countLines(content),
+      content,
+    };
+  }
+
+  private readRawImageLocal(options: {
+    rootPath: string;
+    relPath: string;
+    ensureExists?: boolean;
+  }): MissionFileRawImageResult {
+    const { realTarget } = this.resolveLocalSafeTarget(
+      options.rootPath,
+      options.relPath,
+      options.ensureExists,
+    );
+
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录：${options.relPath}`, {
+        path: options.relPath,
+      });
+    }
+    if (st.size > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '图片超过 16 MiB 限制', {
+        path: options.relPath,
+      });
+    }
+
+    let bytes: Uint8Array;
+    try {
+      bytes = readFileSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+    const mime = detectImageMimeBytes(bytes);
+    if (!mime) {
+      throw new MissionFilesError('unsupported_media_type', '文件不是受支持的图片格式', {
+        path: options.relPath,
+      });
+    }
+    return { bytes, mime, size: bytes.length, absPath: realTarget };
+  }
+
+  private async runRemoteExec(machine: string, script: string, args: string[]): Promise<string> {
+    let execRes;
+    try {
+      execRes = await this.hc.machineExec({
+        on: machine,
+        argv: ['sh', '-c', script, 'muho-files', ...args],
+        timeout: 10,
+      });
+    } catch (err) {
+      if (
+        err instanceof HcRpcError &&
+        (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+      ) {
+        throw new MissionFilesError('machine_offline', err.message);
+      }
+      throw new MissionFilesError(
+        'machine_offline',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+
+    const stdout = execRes.stdout ? Buffer.from(execRes.stdout, 'base64').toString('utf8') : '';
+    const stderr = execRes.stderr
+      ? Buffer.from(execRes.stderr, 'base64').toString('utf8').trim()
+      : '';
+
+    if (execRes.timed_out) {
+      throw new MissionFilesError('timeout', `远端设备 "${machine}" 读取文件超时`);
+    }
+    if (execRes.truncated) {
+      throw new MissionFilesError('payload_too_large', '远端文件响应超过传输上限');
+    }
+    if (execRes.code !== 0 && !stdout.trim()) {
+      throw new MissionFilesError(
+        'io',
+        stderr || `远端设备 "${machine}" 执行失败 (exit ${String(execRes.code)})`,
+      );
+    }
+    return stdout;
+  }
+
+  private async listRemote(options: {
+    scope: MissionFileScope;
+    machine: string;
+    rootPath: string;
+    relPath: string;
+    showHidden: boolean;
+  }): Promise<MissionFileListResponse> {
+    const script = wrapRemoteScript(REMOTE_LIST_PYTHON, REMOTE_LIST_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(options.machine, script, [
+      options.rootPath,
+      options.relPath,
+      options.showHidden ? '1' : '0',
+      String(MAX_DIR_ENTRIES),
+    ]);
+
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      return this.parseShFallbackList(stdout, options);
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端目录列表输出：${stdout.slice(0, 160)}`);
+    }
+
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端目录';
+      throw new MissionFilesError(kind, message, { path: options.relPath });
+    }
+
+    const entries = Array.isArray(parsed.entries) ? (parsed.entries as MissionFileEntry[]) : [];
+    const totalCount =
+      typeof parsed.totalCount === 'number' ? parsed.totalCount : entries.length;
+    const truncated = Boolean(parsed.truncated);
+
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      rootPath: typeof parsed.rootPath === 'string' ? parsed.rootPath : options.rootPath,
+      path: options.relPath,
+      entries,
+      truncated,
+      totalCount,
+    };
+  }
+
+  private parseShFallbackList(
+    stdout: string,
+    options: { scope: MissionFileScope; machine: string; rootPath: string; relPath: string },
+  ): MissionFileListResponse {
+    const lines = stdout.split(/\r?\n/).slice(1);
+    const errIdx = lines.indexOf('---ERR---');
+    if (errIdx !== -1) {
+      const kind = asErrorKind(lines[errIdx + 1]);
+      const msg = (lines[errIdx + 2] ?? '').trim() || '无法读取远端目录';
+      throw new MissionFilesError(kind, msg, { path: options.relPath });
+    }
+
+    let resolvedRoot = options.rootPath;
+    const entries: MissionFileEntry[] = [];
+    for (const line of lines) {
+      if (!line) continue;
+      if (line.startsWith('ROOT\t')) {
+        resolvedRoot = line.slice(5) || resolvedRoot;
+        continue;
+      }
+      const parts = line.split('\t');
+      if (parts.length < 5) continue;
+      const code = parts[0];
+      const symKind = parts[1];
+      const size = Number.parseInt(parts[2] ?? '0', 10) || 0;
+      const readable = parts[3] === '1';
+      const name = parts.slice(4).join('\t');
+      if (!name) continue;
+      const entryRel = options.relPath ? `${options.relPath}/${name}` : name;
+      if (code === 'D') {
+        entries.push({
+          name,
+          path: entryRel,
+          type: 'dir',
+          size: 0,
+          mtimeMs: 0,
+          readable,
+        });
+      } else if (code === 'L') {
+        const targetKind =
+          symKind === 'dir' || symKind === 'file' || symKind === 'outside_root'
+            ? symKind
+            : 'broken';
+        entries.push({
+          name,
+          path: entryRel,
+          type: 'symlink',
+          symlinkTargetKind: targetKind,
+          size: targetKind === 'file' ? size : 0,
+          mtimeMs: 0,
+          readable,
+        });
+      } else {
+        entries.push({
+          name,
+          path: entryRel,
+          type: 'file',
+          size,
+          mtimeMs: 0,
+          readable,
+        });
+      }
+    }
+
+    const sorted = sortEntries(entries);
+    const totalCount = sorted.length;
+    const truncated = totalCount > MAX_DIR_ENTRIES;
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      rootPath: resolvedRoot,
+      path: options.relPath,
+      entries: truncated ? sorted.slice(0, MAX_DIR_ENTRIES) : sorted,
+      truncated,
+      totalCount,
+    };
+  }
+
+  private async readRemote(options: {
+    scope: MissionFileScope;
+    machine: string;
+    rootPath: string;
+    relPath: string;
+  }): Promise<MissionFileReadResponse> {
+    const script = wrapRemoteScript(REMOTE_READ_PYTHON, REMOTE_READ_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(options.machine, script, [
+      options.rootPath,
+      options.relPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_IMAGE_BYTES),
+      'read',
+    ]);
+
+    const name = options.relPath.split('/').pop() ?? options.relPath;
+
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      return this.parseShFallbackRead(stdout, options, name);
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端文件内容响应：${stdout.slice(0, 160)}`);
+    }
+
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端文件';
+      throw new MissionFilesError(kind, message, { path: options.relPath });
+    }
+
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath
+        ? parsed.absPath
+        : `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
+    const size = typeof parsed.size === 'number' ? parsed.size : 0;
+    const mtimeMs = typeof parsed.mtimeMs === 'number' ? parsed.mtimeMs : 0;
+    const maxPreviewBytes =
+      typeof parsed.maxPreviewBytes === 'number'
+        ? parsed.maxPreviewBytes
+        : MAX_PREVIEW_TEXT_BYTES;
+    const rawStatus = typeof parsed.status === 'string' ? parsed.status : '';
+
+    if (rawStatus === 'image') {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes,
+        status: 'image',
+      };
+    }
+
+    if (rawStatus === 'too_large') {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes,
+        status: 'too_large',
+      };
+    }
+
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (looksLikeBinaryBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'binary',
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      path: options.relPath,
+      absPath,
+      name,
+      size: bytes.length,
+      mtimeMs,
+      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+      status: 'ok',
+      isMarkdown: isMarkdownFilename(name),
+      language: inferLanguageFromFilename(name),
+      lineCount: countLines(content),
+      content,
+    };
+  }
+
+  private parseShFallbackRead(
+    stdout: string,
+    options: { scope: MissionFileScope; machine: string; rootPath: string; relPath: string },
+    name: string,
+  ): MissionFileReadResponse {
+    const lines = stdout.split(/\r?\n/).slice(1);
+    const errIdx = lines.indexOf('---ERR---');
+    if (errIdx !== -1) {
+      const kind = asErrorKind(lines[errIdx + 1]);
+      const msg = (lines[errIdx + 2] ?? '').trim() || '无法读取远端文件';
+      throw new MissionFilesError(kind, msg, { path: options.relPath });
+    }
+    const header = (lines[0] ?? '').split('\t');
+    const tag = header[0];
+    const absPath = header[1] || `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
+    const size = Number.parseInt(header[2] ?? '0', 10) || 0;
+
+    if (tag === 'LARGE') {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size,
+        mtimeMs: 0,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
+
+    const b64Idx = lines.indexOf('---B64---');
+    const b64 = b64Idx !== -1 ? lines.slice(b64Idx + 1).join('').trim() : '';
+    const bytes = Buffer.from(b64, 'base64');
+
+    if (detectImageMimeBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size: bytes.length,
+        mtimeMs: 0,
+        maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+        status: 'image',
+      };
+    }
+
+    if (looksLikeBinaryBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size: bytes.length,
+        mtimeMs: 0,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'binary',
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      path: options.relPath,
+      absPath,
+      name,
+      size: bytes.length,
+      mtimeMs: 0,
+      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+      status: 'ok',
+      isMarkdown: isMarkdownFilename(name),
+      language: inferLanguageFromFilename(name),
+      lineCount: countLines(content),
+      content,
+    };
+  }
+
+  private async readRawImageRemote(options: {
+    machine: string;
+    rootPath: string;
+    relPath: string;
+  }): Promise<MissionFileRawImageResult> {
+    const script = wrapRemoteScript(REMOTE_READ_PYTHON, REMOTE_READ_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(options.machine, script, [
+      options.rootPath,
+      options.relPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_IMAGE_BYTES),
+      'image',
+    ]);
+
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      const lines = stdout.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '无法读取远端图片';
+        throw new MissionFilesError(kind, msg, { path: options.relPath });
+      }
+      const header = (lines[0] ?? '').split('\t');
+      const absPath = header[1] || `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
+      const b64Idx = lines.indexOf('---B64---');
+      const b64 = b64Idx !== -1 ? lines.slice(b64Idx + 1).join('').trim() : '';
+      const bytes = Buffer.from(b64, 'base64');
+      if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+        throw new MissionFilesError('payload_too_large', '远端图片超过 16 MiB 限制', {
+          path: options.relPath,
+        });
+      }
+      const mime = detectImageMimeBytes(bytes);
+      if (!mime) {
+        throw new MissionFilesError('unsupported_media_type', '远端文件不是受支持的图片格式', {
+          path: options.relPath,
+        });
+      }
+      return { bytes, mime, size: bytes.length, absPath };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端图片响应：${stdout.slice(0, 160)}`);
+    }
+
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端图片';
+      throw new MissionFilesError(kind, message, { path: options.relPath });
+    }
+
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '远端图片超过 16 MiB 限制', {
+        path: options.relPath,
+      });
+    }
+    const mime = detectImageMimeBytes(bytes);
+    if (!mime) {
+      throw new MissionFilesError('unsupported_media_type', '远端文件不是受支持的图片格式', {
+        path: options.relPath,
+      });
+    }
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath
+        ? parsed.absPath
+        : `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
+    return { bytes, mime, size: bytes.length, absPath };
+  }
+
+  private mapFsError(err: unknown, path: string): MissionFilesError {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') {
+      return new MissionFilesError('not_found', `路径不存在：${path}`, { path });
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      return new MissionFilesError('permission_denied', `无权限访问：${path}`, { path });
+    }
+    if (code === 'ENOTDIR') {
+      return new MissionFilesError('not_a_directory', `路径不是目录：${path}`, { path });
+    }
+    if (code === 'EISDIR') {
+      return new MissionFilesError('is_a_directory', `路径是目录：${path}`, { path });
+    }
+    return new MissionFilesError(
+      'io',
+      err instanceof Error ? err.message : String(err),
+      { path },
+    );
+  }
+}
+
+function asErrorKind(raw: unknown): MissionFilesErrorKind {
+  switch (raw) {
+    case 'invalid_path':
+    case 'not_found':
+    case 'not_a_directory':
+    case 'is_a_directory':
+    case 'permission_denied':
+    case 'symlink_outside_root':
+    case 'broken_symlink':
+    case 'payload_too_large':
+    case 'unsupported_media_type':
+    case 'machine_offline':
+    case 'timeout':
+    case 'io':
+      return raw;
+    default:
+      return 'io';
+  }
+}
