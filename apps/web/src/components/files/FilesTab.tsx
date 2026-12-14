@@ -1,0 +1,1449 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  FileCode2,
+  FileImage,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderKanban as FolderIconAlt,
+  HardDrive,
+  Link2,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Terminal,
+  WrapText,
+  X,
+} from 'lucide-react';
+import { daemonApi } from '../../api/daemonClient';
+import {
+  Mission,
+  MissionFileEntry,
+  MissionFileJumpTarget,
+  MissionFileListResponse,
+  MissionFileReadResponse,
+  MissionFileScope,
+  nodeDisplayName,
+} from '../../types/muho';
+import {
+  buildRemoteInspectCommand,
+  formatByteSize,
+  formatMtimeShort,
+  getAncestorDirPaths,
+  isSensitiveFilename,
+} from '../../utils/fileSandbox';
+import { shortHost, StatusDot } from '../StatusBadge';
+import { CodeTextViewer } from './CodeTextViewer';
+import { MarkdownFileViewer } from './MarkdownFileViewer';
+
+interface FilesTabProps {
+  mission: Mission;
+  selectedNodeId: string;
+  liveMode?: boolean;
+  jumpTarget?: MissionFileJumpTarget | null;
+  onJumpToNode: (nodeId: string) => void;
+}
+
+interface DirCacheRecord {
+  loading: boolean;
+  error?: { kind: string; message: string };
+  data?: MissionFileListResponse;
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
+const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
+
+function defaultScopeForMission(mission: Mission, selectedNodeId: string): MissionFileScope {
+  if (selectedNodeId && mission.nodes.some((n) => n.id === selectedNodeId)) {
+    return `node:${selectedNodeId}`;
+  }
+  const firstNode = mission.nodes[0];
+  if (firstNode) {
+    return `node:${firstNode.id}`;
+  }
+  return 'shared';
+}
+
+function extractErrorKind(err: unknown): string {
+  if (err && typeof err === 'object' && 'kind' in err) {
+    const kind = (err as { kind?: unknown }).kind;
+    if (typeof kind === 'string' && kind) return kind;
+  }
+  return 'io';
+}
+
+function isDirLikeEntry(entry: MissionFileEntry): boolean {
+  return entry.type === 'dir' || (entry.type === 'symlink' && entry.symlinkTargetKind === 'dir');
+}
+
+function buildDemoListing(mission: Mission, scope: MissionFileScope, relPath: string): MissionFileListResponse {
+  if (scope === 'shared') {
+    if (relPath) {
+      return {
+        scope,
+        machine: 'local',
+        rootPath: `~/.muho/missions/${mission.id}/shared`,
+        path: relPath,
+        entries: [],
+        truncated: false,
+        totalCount: 0,
+      };
+    }
+    return {
+      scope,
+      machine: 'local',
+      rootPath: `~/.muho/missions/${mission.id}/shared`,
+      path: '',
+      entries: [
+        {
+          name: 'README.md',
+          path: 'README.md',
+          type: 'file',
+          size: 420,
+          mtimeMs: Date.now(),
+          readable: true,
+        },
+        {
+          name: 'AGENTS.md',
+          path: 'AGENTS.md',
+          type: 'file',
+          size: mission.agentsMd.length,
+          mtimeMs: Date.now(),
+          readable: true,
+        },
+      ],
+      truncated: false,
+      totalCount: 2,
+    };
+  }
+
+  const nodeId = scope.slice(5);
+  const node = mission.nodes.find((n) => n.id === nodeId);
+  const rootPath = node?.workspace.effectivePath ?? node?.workspace.path ?? '/workspace';
+  const machine = node?.hc.machine ?? 'local';
+  if (relPath) {
+    return {
+      scope,
+      machine,
+      rootPath,
+      path: relPath,
+      entries: [],
+      truncated: false,
+      totalCount: 0,
+    };
+  }
+  return {
+    scope,
+    machine,
+    rootPath,
+    path: '',
+    entries: [
+      {
+        name: 'README.md',
+        path: 'README.md',
+        type: 'file',
+        size: 512,
+        mtimeMs: Date.now(),
+        readable: true,
+      },
+      {
+        name: 'AGENTS.md',
+        path: 'AGENTS.md',
+        type: 'file',
+        size: Math.max(128, mission.agentsMd.length),
+        mtimeMs: Date.now(),
+        readable: true,
+      },
+    ],
+    truncated: false,
+    totalCount: 2,
+  };
+}
+
+function buildDemoFileRead(mission: Mission, scope: MissionFileScope, relPath: string): MissionFileReadResponse {
+  const name = relPath.split('/').pop() ?? relPath;
+  const node = scope.startsWith('node:')
+    ? mission.nodes.find((n) => n.id === scope.slice(5))
+    : undefined;
+  const rootPath =
+    scope === 'shared'
+      ? `~/.muho/missions/${mission.id}/shared`
+      : node?.workspace.effectivePath ?? node?.workspace.path ?? '/workspace';
+  const machine = scope === 'shared' ? 'local' : node?.hc.machine ?? 'local';
+  const content =
+    name === 'AGENTS.md'
+      ? mission.agentsMd || `# ${mission.name}\n\nDemo AGENTS.md preview.`
+      : `# ${mission.name}\n\n> 当前处于离线演示模式（Demo Mode）。连接至真实 \`Muho Server\` 后，可实时浏览本机与远端执行机上的真实目录与文件内容。\n\n- Scope: \`${scope}\`\n- Root: \`${rootPath}\`\n`;
+  return {
+    scope,
+    machine,
+    path: relPath,
+    absPath: `${rootPath.replace(/\/+$/, '')}/${relPath}`,
+    name,
+    size: content.length,
+    mtimeMs: Date.now(),
+    maxPreviewBytes: 512 * 1024,
+    status: 'ok',
+    isMarkdown: MARKDOWN_EXT_RE.test(name),
+    language: MARKDOWN_EXT_RE.test(name) ? 'markdown' : 'plaintext',
+    lineCount: content.split('\n').length,
+    content,
+  };
+}
+
+const SandboxedStandaloneImage: React.FC<{
+  missionId: string;
+  scope: MissionFileScope;
+  relPath: string;
+  name: string;
+  size: number;
+  liveMode: boolean;
+}> = ({ missionId, scope, relPath, name, size, liveMode }) => {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!liveMode) {
+      setLoading(false);
+      setFailed(true);
+      return;
+    }
+    const controller = new AbortController();
+    let activeUrl: string | null = null;
+    setLoading(true);
+    setFailed(false);
+
+    daemonApi
+      .fetchMissionFileImageBlob(missionId, scope, relPath, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setFailed(true);
+          setLoading(false);
+          return;
+        }
+        activeUrl = URL.createObjectURL(blob);
+        setBlobUrl(activeUrl);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFailed(true);
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [missionId, scope, relPath, liveMode]);
+
+  if (loading) {
+    return (
+      <div className="flex h-full items-center justify-center text-[13px] text-muted">
+        正在加载图片…
+      </div>
+    );
+  }
+
+  if (failed || !blobUrl) {
+    return (
+      <div className="flex h-full items-center justify-center p-8 text-[13px] text-muted">
+        无法加载图片预览（可能超过传输上限或格式不受支持）
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center overflow-auto bg-canvas p-6">
+      <div className="muho-image-checkerboard rounded-xl border border-hairline p-3 shadow-2xs max-w-full">
+        <img
+          src={blobUrl}
+          alt={name}
+          className="max-h-[70vh] max-w-full object-contain rounded"
+        />
+      </div>
+      <div className="mt-3 font-mono-code text-[11.5px] text-muted">
+        {name} · {formatByteSize(size)}
+      </div>
+    </div>
+  );
+};
+
+export const FilesTab: React.FC<FilesTabProps> = ({
+  mission,
+  selectedNodeId,
+  liveMode = false,
+  jumpTarget = null,
+  onJumpToNode,
+}) => {
+  const [scope, setScope] = useState<MissionFileScope>(() =>
+    defaultScopeForMission(mission, selectedNodeId),
+  );
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const [treeFilter, setTreeFilter] = useState('');
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [treeWidth, setTreeWidth] = useState(268);
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['']));
+  const [dirCache, setDirCache] = useState<Record<string, DirCacheRecord>>({});
+
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState<{ kind: string; message: string } | null>(null);
+  const [fileData, setFileData] = useState<MissionFileReadResponse | null>(null);
+  const [mdViewMode, setMdViewMode] = useState<'preview' | 'source'>('preview');
+  const [softWrap, setSoftWrap] = useState(false);
+  const [highlightLine, setHighlightLine] = useState<number | null>(null);
+  const [highlightNonce, setHighlightNonce] = useState(0);
+  const [revealedSensitivePath, setRevealedSensitivePath] = useState<string | null>(null);
+  const [copiedFlag, setCopiedFlag] = useState<'path' | 'content' | 'cmd' | null>(null);
+
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
+  const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const fileControllerRef = useRef<AbortController | null>(null);
+  const fileReqSeqRef = useRef(0);
+  const lastJumpNonceRef = useRef<number>(0);
+
+  // Close scope dropdown on outside click
+  useEffect(() => {
+    if (!scopeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (scopeMenuRef.current && !scopeMenuRef.current.contains(e.target as Node)) {
+        setScopeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [scopeMenuOpen]);
+
+  // Abort all in-flight requests on unmount
+  useEffect(() => {
+    return () => {
+      for (const ctrl of dirControllersRef.current.values()) ctrl.abort();
+      dirControllersRef.current.clear();
+      fileControllerRef.current?.abort();
+    };
+  }, []);
+
+  const cancelAllInFlight = useCallback(() => {
+    for (const ctrl of dirControllersRef.current.values()) ctrl.abort();
+    dirControllersRef.current.clear();
+    fileControllerRef.current?.abort();
+    fileControllerRef.current = null;
+  }, []);
+
+  // Reset state whenever Mission changes (LESSONS_LEARNED.md §1.1)
+  useEffect(() => {
+    cancelAllInFlight();
+    const nextScope = defaultScopeForMission(mission, selectedNodeId);
+    setScope(nextScope);
+    setScopeMenuOpen(false);
+    setTreeFilter('');
+    setExpandedDirs(new Set(['']));
+    setDirCache({});
+    setSelectedFilePath(null);
+    setFileData(null);
+    setFileError(null);
+    setFileLoading(false);
+    setHighlightLine(null);
+    setRevealedSensitivePath(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mission.id]);
+
+  // If current scope points to a deleted node, fall back safely
+  useEffect(() => {
+    if (scope.startsWith('node:')) {
+      const nid = scope.slice(5);
+      if (!mission.nodes.some((n) => n.id === nid)) {
+        setScope(defaultScopeForMission(mission, selectedNodeId));
+      }
+    }
+  }, [mission, scope, selectedNodeId]);
+
+  const activeScopeNode = useMemo(() => {
+    if (!scope.startsWith('node:')) return null;
+    const nid = scope.slice(5);
+    return mission.nodes.find((n) => n.id === nid) ?? null;
+  }, [mission.nodes, scope]);
+
+  const cacheKeyFor = useCallback(
+    (targetScope: MissionFileScope, dirPath: string, hidden: boolean) =>
+      `${mission.id}::${targetScope}::${hidden ? '1' : '0'}::${dirPath}`,
+    [mission.id],
+  );
+
+  const fetchDirectory = useCallback(
+    async (
+      targetScope: MissionFileScope,
+      dirPath: string,
+      hidden: boolean,
+      force = false,
+    ) => {
+      const key = cacheKeyFor(targetScope, dirPath, hidden);
+      if (!liveMode) {
+        setDirCache((prev) => ({
+          ...prev,
+          [key]: { loading: false, data: buildDemoListing(mission, targetScope, dirPath) },
+        }));
+        return;
+      }
+
+      if (!force) {
+        let alreadyLoadedOrLoading = false;
+        setDirCache((prev) => {
+          const cur = prev[key];
+          if (cur && (cur.loading || cur.data)) {
+            alreadyLoadedOrLoading = true;
+            return prev;
+          }
+          return { ...prev, [key]: { loading: true } };
+        });
+        if (alreadyLoadedOrLoading) return;
+      } else {
+        setDirCache((prev) => ({ ...prev, [key]: { loading: true } }));
+      }
+
+      const existingCtrl = dirControllersRef.current.get(key);
+      if (existingCtrl) existingCtrl.abort();
+      const ctrl = new AbortController();
+      dirControllersRef.current.set(key, ctrl);
+
+      try {
+        const res = await daemonApi.listMissionFiles(mission.id, targetScope, dirPath, {
+          showHidden: hidden,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        setDirCache((prev) => ({
+          ...prev,
+          [key]: { loading: false, data: res },
+        }));
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        const kind = extractErrorKind(err);
+        const message = err instanceof Error ? err.message : String(err);
+        setDirCache((prev) => ({
+          ...prev,
+          [key]: { loading: false, error: { kind, message } },
+        }));
+      } finally {
+        if (dirControllersRef.current.get(key) === ctrl) {
+          dirControllersRef.current.delete(key);
+        }
+      }
+    },
+    [cacheKeyFor, liveMode, mission],
+  );
+
+  const openFile = useCallback(
+    async (
+      targetScope: MissionFileScope,
+      relPath: string,
+      options?: { line?: number; forceSource?: boolean },
+    ) => {
+      fileControllerRef.current?.abort();
+      const ctrl = new AbortController();
+      fileControllerRef.current = ctrl;
+      const reqSeq = ++fileReqSeqRef.current;
+
+      setSelectedFilePath(relPath);
+      setFileError(null);
+      setFileLoading(true);
+      setRevealedSensitivePath(null);
+      if (options?.line && options.line > 0) {
+        setHighlightLine(options.line);
+        setHighlightNonce((n) => n + 1);
+      } else {
+        setHighlightLine(null);
+      }
+
+      if (!liveMode) {
+        const demo = buildDemoFileRead(mission, targetScope, relPath);
+        setFileData(demo);
+        setFileLoading(false);
+        setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
+        return;
+      }
+
+      try {
+        const res = await daemonApi.readMissionFile(mission.id, targetScope, relPath, {
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
+        setFileData(res);
+        setFileLoading(false);
+        if (res.isMarkdown) {
+          setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
+        const kind = extractErrorKind(err);
+        const message = err instanceof Error ? err.message : String(err);
+        setFileData(null);
+        setFileError({ kind, message });
+        setFileLoading(false);
+      }
+    },
+    [liveMode, mission],
+  );
+
+  // Load root listing whenever scope or showHidden changes
+  useEffect(() => {
+    void fetchDirectory(scope, '', showHidden, false);
+  }, [scope, showHidden, fetchDirectory]);
+
+  // Handle external jumps (Node header "Files" button or terminal Cmd+Click path)
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.nonce === lastJumpNonceRef.current) return;
+    lastJumpNonceRef.current = jumpTarget.nonce;
+
+    const targetScope = jumpTarget.scope;
+    const isScopeValid =
+      targetScope === 'shared' ||
+      (targetScope.startsWith('node:') &&
+        mission.nodes.some((n) => n.id === targetScope.slice(5)));
+    if (!isScopeValid) return;
+
+    const scopeChanged = targetScope !== scope;
+    if (scopeChanged) {
+      cancelAllInFlight();
+      setScope(targetScope);
+      setSelectedFilePath(null);
+      setFileData(null);
+      setFileError(null);
+    }
+
+    if (jumpTarget.path) {
+      const ancestors = getAncestorDirPaths(jumpTarget.path);
+      const needsHidden = jumpTarget.path
+        .split('/')
+        .some((seg) => seg.startsWith('.') && seg.length > 1);
+      const effectiveHidden = needsHidden ? true : showHidden;
+      if (needsHidden && !showHidden) {
+        setShowHidden(true);
+      }
+      setExpandedDirs((prev) => {
+        const next = scopeChanged ? new Set<string>() : new Set(prev);
+        for (const a of ancestors) next.add(a);
+        return next;
+      });
+      for (const a of ancestors) {
+        void fetchDirectory(targetScope, a, effectiveHidden, false);
+      }
+      void openFile(targetScope, jumpTarget.path, {
+        line: jumpTarget.line,
+        forceSource: Boolean(jumpTarget.line),
+      });
+    } else if (scopeChanged) {
+      setExpandedDirs(new Set(['']));
+      void fetchDirectory(targetScope, '', showHidden, false);
+    }
+  }, [jumpTarget, mission.nodes, scope, showHidden, cancelAllInFlight, fetchDirectory, openFile]);
+
+  const handleSwitchScope = (nextScope: MissionFileScope) => {
+    setScopeMenuOpen(false);
+    if (nextScope === scope) return;
+    cancelAllInFlight();
+    setScope(nextScope);
+    setExpandedDirs(new Set(['']));
+    setSelectedFilePath(null);
+    setFileData(null);
+    setFileError(null);
+    setHighlightLine(null);
+    setTreeFilter('');
+  };
+
+  const handleToggleDir = (dirPath: string) => {
+    const isOpen = expandedDirs.has(dirPath);
+    if (isOpen) {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        next.delete(dirPath);
+        return next;
+      });
+    } else {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        next.add(dirPath);
+        return next;
+      });
+      void fetchDirectory(scope, dirPath, showHidden, false);
+    }
+  };
+
+  const handleRefreshAll = () => {
+    // Force refresh all currently expanded directories and current file
+    const dirsToRefresh = Array.from(expandedDirs);
+    if (!dirsToRefresh.includes('')) dirsToRefresh.unshift('');
+    for (const d of dirsToRefresh) {
+      void fetchDirectory(scope, d, showHidden, true);
+    }
+    if (selectedFilePath) {
+      void openFile(scope, selectedFilePath, { line: highlightLine ?? undefined });
+    }
+  };
+
+  const handleCopyText = (flag: 'path' | 'content' | 'cmd', text: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedFlag(flag);
+    window.setTimeout(() => {
+      setCopiedFlag((cur) => (cur === flag ? null : cur));
+    }, 1500);
+  };
+
+  const handleNavigateRelativeFile = useCallback(
+    (relPath: string) => {
+      const ancestors = getAncestorDirPaths(relPath);
+      const needsHidden = relPath.split('/').some((seg) => seg.startsWith('.') && seg.length > 1);
+      const effectiveHidden = needsHidden ? true : showHidden;
+      if (needsHidden && !showHidden) setShowHidden(true);
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        for (const a of ancestors) next.add(a);
+        return next;
+      });
+      for (const a of ancestors) {
+        void fetchDirectory(scope, a, effectiveHidden, false);
+      }
+      void openFile(scope, relPath);
+    },
+    [fetchDirectory, openFile, scope, showHidden],
+  );
+
+  // Drag handle to resize tree width
+  const startTreeResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = treeWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(200, Math.min(440, startW + (ev.clientX - startX)));
+      setTreeWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const rootKey = cacheKeyFor(scope, '', showHidden);
+  const rootRecord = dirCache[rootKey];
+  const rootEntries = rootRecord?.data?.entries ?? [];
+  const rootDisplayPath =
+    rootRecord?.data?.rootPath ||
+    (scope === 'shared'
+      ? `shared/`
+      : activeScopeNode?.workspace.effectivePath ?? activeScopeNode?.workspace.path ?? '');
+  const activeMachine =
+    rootRecord?.data?.machine ||
+    (scope === 'shared' ? 'local' : activeScopeNode?.hc.machine ?? 'local');
+
+  const normalizedFilter = treeFilter.trim().toLowerCase();
+
+  // Recursive tree node renderer with explicit depth & visited guard (LESSONS_LEARNED.md §1.2)
+  const renderDirectoryEntries = (
+    dirPath: string,
+    depth: number,
+    visitedDirs: Set<string>,
+  ): React.ReactNode => {
+    if (depth > 24) return null;
+    const key = cacheKeyFor(scope, dirPath, showHidden);
+    const rec = dirCache[key];
+
+    if (rec?.loading && !rec.data) {
+      return (
+        <div
+          style={{ paddingLeft: `${depth * 14 + 22}px` }}
+          className="py-1.5 text-[11.5px] text-muted"
+        >
+          加载中…
+        </div>
+      );
+    }
+
+    if (rec?.error) {
+      return (
+        <div
+          style={{ paddingLeft: `${depth * 14 + 14}px` }}
+          className="my-1 mr-2 rounded-lg border border-rose-500/25 bg-rose-500/8 px-2.5 py-2 text-[11.5px] text-rose-700 dark:text-rose-300"
+        >
+          <div className="font-medium">
+            {rec.error.kind === 'machine_offline'
+              ? '远端执行机离线'
+              : rec.error.kind === 'permission_denied'
+                ? '无权限访问目录'
+                : '读取目录失败'}
+          </div>
+          <div className="mt-0.5 text-[11px] opacity-85 break-words">{rec.error.message}</div>
+          <button
+            type="button"
+            onClick={() => void fetchDirectory(scope, dirPath, showHidden, true)}
+            className="mt-1.5 inline-flex items-center gap-1 rounded bg-surface px-2 py-0.5 text-[11px] text-primary border border-hairline hover:bg-elevated cursor-pointer"
+          >
+            <RefreshCw className="h-3 w-3" />
+            重试
+          </button>
+        </div>
+      );
+    }
+
+    const entries = rec?.data?.entries ?? [];
+    if (entries.length === 0 && dirPath === '') {
+      return (
+        <div className="px-3 py-6 text-center text-[12px] text-muted">
+          该目录为空{!showHidden ? '（可开启隐藏文件查看点文件）' : ''}
+        </div>
+      );
+    }
+
+    const filteredEntries = normalizedFilter
+      ? entries.filter((ent) => {
+          if (ent.name.toLowerCase().includes(normalizedFilter)) return true;
+          if (ent.path.toLowerCase().includes(normalizedFilter)) return true;
+          // Keep expanded parent directories visible while filtering
+          if (isDirLikeEntry(ent) && expandedDirs.has(ent.path)) return true;
+          return false;
+        })
+      : entries;
+
+    return (
+      <>
+        {filteredEntries.map((entry) => {
+          const isDir = isDirLikeEntry(entry);
+          const isExpanded = isDir && expandedDirs.has(entry.path);
+          const isSelected = !isDir && selectedFilePath === entry.path;
+          const isBlockedSymlink =
+            entry.type === 'symlink' &&
+            (entry.symlinkTargetKind === 'outside_root' || entry.symlinkTargetKind === 'broken');
+          const nextVisited = new Set(visitedDirs);
+          const cycleDetected = isDir && nextVisited.has(entry.path);
+          if (isDir) nextVisited.add(entry.path);
+
+          return (
+            <React.Fragment key={entry.path}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isBlockedSymlink) {
+                    setSelectedFilePath(entry.path);
+                    setFileData(null);
+                    setFileLoading(false);
+                    setFileError({
+                      kind:
+                        entry.symlinkTargetKind === 'outside_root'
+                          ? 'symlink_outside_root'
+                          : 'broken_symlink',
+                      message:
+                        entry.symlinkTargetKind === 'outside_root'
+                          ? `软链 "${entry.path}" 指向当前根目录之外，出于只读沙箱安全限制已拒绝访问。`
+                          : `软链 "${entry.path}" 指向的目标已不存在。`,
+                    });
+                    return;
+                  }
+                  if (isDir) {
+                    handleToggleDir(entry.path);
+                  } else {
+                    void openFile(scope, entry.path);
+                  }
+                }}
+                style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                title={entry.path}
+                className={`group flex w-full items-center gap-1.5 rounded-md pr-2 py-1 text-left text-[12.5px] transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-accent-soft text-primary font-medium'
+                    : isBlockedSymlink || !entry.readable
+                      ? 'text-muted hover:bg-elevated/50'
+                      : 'text-secondary hover:bg-elevated/70 hover:text-primary'
+                }`}
+              >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted">
+                  {isDir ? (
+                    isExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )
+                  ) : null}
+                </span>
+
+                <span className="shrink-0">
+                  {isBlockedSymlink ? (
+                    <Lock className="h-3.5 w-3.5 text-muted" />
+                  ) : isDir ? (
+                    isExpanded ? (
+                      <FolderOpen className="h-3.5 w-3.5 text-amber-500/90" />
+                    ) : (
+                      <Folder className="h-3.5 w-3.5 text-amber-500/80" />
+                    )
+                  ) : MARKDOWN_EXT_RE.test(entry.name) ? (
+                    <FileText className="h-3.5 w-3.5 text-sky-500" />
+                  ) : IMAGE_EXT_RE.test(entry.name) ? (
+                    <FileImage className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <FileCode2 className="h-3.5 w-3.5 text-muted" />
+                  )}
+                </span>
+
+                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+
+                {entry.type === 'symlink' && (
+                  <span
+                    title={
+                      entry.symlinkTargetKind === 'outside_root'
+                        ? '外部软链（禁止越界访问）'
+                        : entry.symlinkTargetKind === 'broken'
+                          ? '失效软链'
+                          : '软链'
+                    }
+                    className="inline-flex items-center gap-0.5 rounded bg-elevated px-1 py-0.2 text-[10px] text-muted shrink-0"
+                  >
+                    <Link2 className="h-2.5 w-2.5" />
+                    {entry.symlinkTargetKind === 'outside_root'
+                      ? '外部'
+                      : entry.symlinkTargetKind === 'broken'
+                        ? '失效'
+                        : ''}
+                  </span>
+                )}
+
+                {!isDir && !isBlockedSymlink && entry.size > 0 && (
+                  <span className="hidden group-hover:inline font-mono-code text-[10px] text-muted shrink-0">
+                    {formatByteSize(entry.size)}
+                  </span>
+                )}
+              </button>
+
+              {isDir && isExpanded && !cycleDetected &&
+                renderDirectoryEntries(entry.path, depth + 1, nextVisited)}
+            </React.Fragment>
+          );
+        })}
+
+        {rec?.data?.truncated && (
+          <div
+            style={{ paddingLeft: `${depth * 14 + 26}px` }}
+            className="py-1 pr-2 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            仅显示前 {entries.length} / {rec.data.totalCount} 项
+          </div>
+        )}
+      </>
+    );
+  };
+
+  const quickStartFiles = useMemo(() => {
+    const preferred = ['README.md', 'readme.md', 'AGENTS.md', 'GLOSSARY.md'];
+    const found: MissionFileEntry[] = [];
+    for (const p of preferred) {
+      const hit = rootEntries.find((e) => !isDirLikeEntry(e) && e.name === p);
+      if (hit) found.push(hit);
+    }
+    return found.slice(0, 3);
+  }, [rootEntries]);
+
+  const isSensitiveLocked =
+    Boolean(fileData && fileData.status === 'ok') &&
+    Boolean(selectedFilePath && isSensitiveFilename(selectedFilePath)) &&
+    revealedSensitivePath !== selectedFilePath;
+
+  const breadcrumbs = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];
+
+  return (
+    <div className="flex h-full min-h-0 bg-canvas">
+      {/* Left Pane: Scope Switcher + Lazy File Tree */}
+      {!treeCollapsed && (
+        <>
+          <aside
+            style={{ width: treeWidth }}
+            className="shrink-0 flex flex-col min-h-0 bg-surface border-r border-hairline"
+          >
+            {/* Scope Root Selector */}
+            <div ref={scopeMenuRef} className="relative shrink-0 border-b border-hairline p-2">
+              <button
+                type="button"
+                onClick={() => setScopeMenuOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-hairline bg-elevated/55 px-2.5 py-1.5 text-left hover:bg-elevated transition-colors cursor-pointer"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    {scope === 'shared' ? (
+                      <FolderIconAlt className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                    ) : activeScopeNode ? (
+                      <StatusDot status={activeScopeNode.status} size="sm" />
+                    ) : (
+                      <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
+                    )}
+                    <span className="truncate font-mono-code text-[12px] font-semibold text-primary">
+                      {scope === 'shared'
+                        ? 'shared/ 共享区'
+                        : activeScopeNode
+                          ? nodeDisplayName(activeScopeNode)
+                          : scope}
+                    </span>
+                    {activeMachine !== 'local' && (
+                      <span className="rounded bg-surface border border-hairline px-1 py-0.2 font-mono-code text-[10px] text-muted shrink-0">
+                        {shortHost(activeMachine)}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    title={rootDisplayPath}
+                    className="mt-0.5 truncate font-mono-code text-[10.5px] text-muted"
+                  >
+                    {rootDisplayPath || '根目录'}
+                  </div>
+                </div>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+              </button>
+
+              {scopeMenuOpen && (
+                <div className="absolute left-2 right-2 top-full mt-1 z-40 max-h-72 overflow-y-auto rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                  <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
+                    Mission 节点目录 ({mission.nodes.length})
+                  </div>
+                  {mission.nodes.length === 0 ? (
+                    <div className="px-2 py-1.5 text-[11.5px] text-muted">
+                      当前 Mission 暂无节点
+                    </div>
+                  ) : (
+                    mission.nodes.map((node) => {
+                      const itemScope: MissionFileScope = `node:${node.id}`;
+                      const active = scope === itemScope;
+                      const nodePath = node.workspace.effectivePath ?? node.workspace.path;
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          onClick={() => handleSwitchScope(itemScope)}
+                          className={`flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-accent-soft text-primary'
+                              : 'text-secondary hover:bg-elevated hover:text-primary'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 w-full">
+                            <span className="flex items-center gap-1.5 min-w-0 font-mono-code font-medium truncate">
+                              <StatusDot status={node.status} size="sm" />
+                              <span className="truncate">{nodeDisplayName(node)}</span>
+                            </span>
+                            <span className="font-mono-code text-[10px] text-muted shrink-0">
+                              {shortHost(node.hc.machine)}
+                            </span>
+                          </div>
+                          <span className="mt-0.5 truncate pl-3 font-mono-code text-[10.5px] text-muted w-full">
+                            {nodePath}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+
+                  <div className="my-1.5 h-px bg-[var(--border-hairline)]" />
+
+                  <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
+                    Mission 共享空间
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchScope('shared')}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                      scope === 'shared'
+                        ? 'bg-accent-soft text-primary font-medium'
+                        : 'text-secondary hover:bg-elevated hover:text-primary'
+                    }`}
+                  >
+                    <FolderIconAlt className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-mono-code text-[12px]">shared/</div>
+                      <div className="text-[10.5px] text-muted">跨节点协作文件、报告与看板数据</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Tree Filter + Hidden Toggle + Refresh */}
+            <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={treeFilter}
+                  onChange={(e) => setTreeFilter(e.target.value)}
+                  placeholder="过滤已展开文件…"
+                  className="h-7 w-full rounded-md border border-hairline bg-canvas pl-7 pr-6 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                />
+                {treeFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setTreeFilter('')}
+                    title="清空过滤"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowHidden((v) => !v)}
+                title={showHidden ? '当前显示隐藏文件（点击隐藏）' : '显示隐藏文件（.开头）'}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                  showHidden
+                    ? 'border-accent bg-accent-soft text-primary'
+                    : 'border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary'
+                }`}
+              >
+                {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRefreshAll}
+                title="刷新目录与当前文件"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${rootRecord?.loading ? 'animate-spin' : ''}`}
+                />
+              </button>
+            </div>
+
+            {/* File Tree Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-1.5 select-none">
+              {renderDirectoryEntries('', 0, new Set(['']))}
+            </div>
+
+            {/* Footer Sandbox Hint */}
+            <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
+              <span className="inline-flex items-center gap-1">
+                <Lock className="h-3 w-3" />
+                只读 · 锁定在当前根目录
+              </span>
+              {rootRecord?.data && (
+                <span className="font-mono-code">{rootRecord.data.totalCount} 项</span>
+              )}
+            </div>
+          </aside>
+
+          {/* Resizer */}
+          <div
+            onMouseDown={startTreeResize}
+            onDoubleClick={() => setTreeWidth(268)}
+            title="拖拽调整目录树宽度（双击重置）"
+            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors"
+          />
+        </>
+      )}
+
+      {/* Right Pane: Read-Only Previewer */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {/* Clean 44px Toolbar */}
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setTreeCollapsed((v) => !v)}
+              title={treeCollapsed ? '展开左侧文件树' : '收起左侧文件树'}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              {treeCollapsed ? (
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              ) : (
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-1 min-w-0 overflow-hidden font-mono-code text-[12px]">
+              <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                {scope === 'shared'
+                  ? 'shared'
+                  : activeScopeNode
+                    ? nodeDisplayName(activeScopeNode)
+                    : scope}
+              </span>
+              {breadcrumbs.length > 0 ? (
+                breadcrumbs.map((seg, idx) => (
+                  <React.Fragment key={`${seg}-${idx}`}>
+                    <span className="text-muted shrink-0">/</span>
+                    <span
+                      className={
+                        idx === breadcrumbs.length - 1
+                          ? 'truncate font-semibold text-primary'
+                          : 'truncate text-muted'
+                      }
+                    >
+                      {seg}
+                    </span>
+                  </React.Fragment>
+                ))
+              ) : (
+                <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
+              )}
+            </div>
+
+            {fileData && (
+              <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[10.5px] text-muted">
+                <span>{formatByteSize(fileData.size)}</span>
+                {typeof fileData.lineCount === 'number' && fileData.status === 'ok' && (
+                  <>
+                    <span>·</span>
+                    <span>{fileData.lineCount} 行</span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Markdown Preview vs Source toggle */}
+            {fileData?.status === 'ok' && fileData.isMarkdown && !isSensitiveLocked && (
+              <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setMdViewMode('preview')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                    mdViewMode === 'preview'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  预览
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMdViewMode('source')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                    mdViewMode === 'source'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  源码
+                </button>
+              </div>
+            )}
+
+            {/* Soft wrap toggle for text/code view */}
+            {fileData?.status === 'ok' &&
+              (!fileData.isMarkdown || mdViewMode === 'source') &&
+              !isSensitiveLocked && (
+                <button
+                  type="button"
+                  onClick={() => setSoftWrap((v) => !v)}
+                  title={softWrap ? '关闭自动换行' : '开启自动换行'}
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors cursor-pointer ${
+                    softWrap
+                      ? 'border-accent bg-accent-soft text-primary'
+                      : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <WrapText className="h-3 w-3" />
+                  <span className="hidden sm:inline">换行</span>
+                </button>
+              )}
+
+            {/* Copy content */}
+            {fileData?.status === 'ok' &&
+              typeof fileData.content === 'string' &&
+              !isSensitiveLocked && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyText('content', fileData.content ?? '')}
+                  title="复制文件全部文本内容"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                >
+                  {copiedFlag === 'content' ? (
+                    <Check className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedFlag === 'content' ? '已复制' : '复制内容'}
+                  </span>
+                </button>
+              )}
+
+            {/* Copy absolute path */}
+            {fileData?.absPath && (
+              <button
+                type="button"
+                onClick={() => handleCopyText('path', fileData.absPath)}
+                title={`复制绝对路径：${fileData.absPath}`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                {copiedFlag === 'path' ? (
+                  <Check className="h-3 w-3 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">
+                  {copiedFlag === 'path' ? '已复制路径' : '路径'}
+                </span>
+              </button>
+            )}
+
+            {/* Jump back to Node terminal */}
+            {activeScopeNode && (
+              <button
+                type="button"
+                onClick={() => onJumpToNode(activeScopeNode.id)}
+                title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span className="hidden sm:inline">终端</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Main Content Area */}
+        <div className="flex-1 min-h-0 overflow-hidden bg-canvas">
+          {!selectedFilePath ? (
+            <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-hairline bg-surface text-muted shadow-2xs">
+                <FolderOpen className="h-5 w-5" />
+              </div>
+              <div className="mt-3 text-[14px] font-semibold text-primary">
+                只读文件浏览器
+              </div>
+              <div className="mt-1 max-w-md text-[12.5px] text-secondary">
+                在左侧选择任意文本或 Markdown 文件进行只读查看；当前视图锁定在{' '}
+                <span className="font-mono-code text-primary">{rootDisplayPath || scope}</span>
+                {activeMachine !== 'local' ? ` (${shortHost(activeMachine)})` : ''}。
+              </div>
+              {quickStartFiles.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {quickStartFiles.map((qf) => (
+                    <button
+                      key={qf.path}
+                      type="button"
+                      onClick={() => void openFile(scope, qf.path)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 font-mono-code text-[12px] text-primary hover:bg-elevated transition-colors cursor-pointer"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-sky-500" />
+                      {qf.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : fileLoading ? (
+            <div className="flex h-full items-center justify-center text-[13px] text-muted">
+              正在读取 {selectedFilePath}…
+            </div>
+          ) : fileError ? (
+            <div className="flex h-full items-center justify-center p-8">
+              <div className="w-full max-w-md rounded-2xl border border-hairline bg-surface p-6 text-center shadow-2xs">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/10 text-rose-500">
+                  {fileError.kind === 'symlink_outside_root' ||
+                  fileError.kind === 'permission_denied' ? (
+                    <Lock className="h-5 w-5" />
+                  ) : (
+                    <AlertTriangle className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="mt-3 text-[14px] font-semibold text-primary">
+                  {fileError.kind === 'symlink_outside_root'
+                    ? '软链超出当前根目录范围'
+                    : fileError.kind === 'broken_symlink'
+                      ? '软链已失效'
+                      : fileError.kind === 'permission_denied'
+                        ? '无权限读取该文件'
+                        : fileError.kind === 'machine_offline'
+                          ? '远端执行机当前离线'
+                          : '无法读取文件'}
+                </div>
+                <p className="mt-1.5 text-[12.5px] text-secondary break-words">
+                  {fileError.message}
+                </p>
+                {fileError.kind !== 'symlink_outside_root' &&
+                  fileError.kind !== 'broken_symlink' && (
+                    <button
+                      type="button"
+                      onClick={() => void openFile(scope, selectedFilePath)}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重新加载
+                    </button>
+                  )}
+              </div>
+            </div>
+          ) : !fileData ? null : fileData.status === 'too_large' ? (
+            <div className="flex h-full items-center justify-center p-8">
+              <div className="w-full max-w-lg rounded-2xl border border-hairline bg-surface p-6 shadow-2xs">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-semibold text-primary">
+                      文件过大，暂不在线渲染
+                    </div>
+                    <p className="mt-1 text-[12.5px] text-secondary">
+                      当前文件体积为{' '}
+                      <span className="font-mono-code font-semibold text-primary">
+                        {formatByteSize(fileData.size)}
+                      </span>
+                      ，超过在线只读预览上限（{formatByteSize(fileData.maxPreviewBytes)}
+                      ）。请自行前往对应机器打开查看。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-1.5 rounded-xl border border-hairline bg-elevated/50 p-3 font-mono-code text-[11.5px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted">机器</span>
+                    <span className="text-primary">{fileData.machine}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted">修改时间</span>
+                    <span className="text-primary">{formatMtimeShort(fileData.mtimeMs)}</span>
+                  </div>
+                  <div className="pt-1 border-t border-hairline">
+                    <div className="text-muted mb-0.5">路径</div>
+                    <div className="break-all text-primary select-all">{fileData.absPath}</div>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('path', fileData.absPath)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
+                  >
+                    {copiedFlag === 'path' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedFlag === 'path' ? '已复制路径' : '复制完整路径'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyText(
+                        'cmd',
+                        buildRemoteInspectCommand(fileData.machine, fileData.absPath),
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    {copiedFlag === 'cmd' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5" />
+                    )}
+                    {copiedFlag === 'cmd' ? '已复制命令' : '复制终端查看命令'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : fileData.status === 'binary' ? (
+            <div className="flex h-full items-center justify-center p-8">
+              <div className="w-full max-w-md rounded-2xl border border-hairline bg-surface p-6 text-center shadow-2xs">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-elevated text-muted">
+                  <FileCode2 className="h-5 w-5" />
+                </div>
+                <div className="mt-3 text-[14px] font-semibold text-primary">
+                  二进制文件暂不支持文本预览
+                </div>
+                <p className="mt-1 text-[12.5px] text-secondary">
+                  {fileData.name} · {formatByteSize(fileData.size)} · {fileData.machine}
+                </p>
+                <div className="mt-3 rounded-lg border border-hairline bg-elevated/50 px-3 py-2 font-mono-code text-[11px] text-secondary break-all select-all">
+                  {fileData.absPath}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyText('path', fileData.absPath)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
+                >
+                  {copiedFlag === 'path' ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedFlag === 'path' ? '已复制路径' : '复制路径'}
+                </button>
+              </div>
+            </div>
+          ) : fileData.status === 'image' ? (
+            <SandboxedStandaloneImage
+              missionId={mission.id}
+              scope={scope}
+              relPath={fileData.path}
+              name={fileData.name}
+              size={fileData.size}
+              liveMode={liveMode}
+            />
+          ) : isSensitiveLocked ? (
+            <div className="flex h-full items-center justify-center p-8">
+              <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-surface p-6 text-center shadow-2xs">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                  <ShieldAlert className="h-5 w-5" />
+                </div>
+                <div className="mt-3 text-[14px] font-semibold text-primary">
+                  疑似包含敏感凭据或密钥
+                </div>
+                <p className="mt-1 text-[12.5px] text-secondary">
+                  文件 <span className="font-mono-code text-primary">{fileData.name}</span>{' '}
+                  可能包含环境变量或密钥，默认已遮罩以防投屏/录屏误点泄露。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setRevealedSensitivePath(selectedFilePath)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/12 px-3.5 py-1.5 text-[12px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  确认只读展开
+                </button>
+              </div>
+            </div>
+          ) : fileData.isMarkdown && mdViewMode === 'preview' ? (
+            <MarkdownFileViewer
+              content={fileData.content ?? ''}
+              missionId={mission.id}
+              scope={scope}
+              currentRelPath={fileData.path}
+              liveMode={liveMode}
+              onNavigateRelativeFile={handleNavigateRelativeFile}
+            />
+          ) : (
+            <CodeTextViewer
+              content={fileData.content ?? ''}
+              language={fileData.language}
+              softWrap={softWrap}
+              highlightLine={highlightLine}
+              highlightNonce={highlightNonce}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default FilesTab;

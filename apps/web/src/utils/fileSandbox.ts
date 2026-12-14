@@ -1,0 +1,239 @@
+import { MissionFileScope, MuhoNode } from '../types/muho';
+
+export interface ParsedTerminalPathMatch {
+  scope: MissionFileScope;
+  relPath: string;
+  line?: number;
+}
+
+/**
+ * Strips `:line` or `:line:col` suffix from a terminal file path token.
+ */
+export function splitPathAndLine(raw: string): { path: string; line?: number } {
+  const trimmed = raw.trim().replace(/^['"`(]+|['"`),.;]+$/g, '');
+  const match = /^(.*?):(\d+)(?::(\d+))?$/.exec(trimmed);
+  if (match && match[1] && match[2]) {
+    const lineNum = Number.parseInt(match[2], 10);
+    if (Number.isFinite(lineNum) && lineNum > 0) {
+      return { path: match[1], line: lineNum };
+    }
+  }
+  return { path: trimmed };
+}
+
+/**
+ * Normalizes a POSIX relative path within a sandbox root; returns null if it escapes root.
+ */
+export function resolveRelativeSandboxPath(baseFileRelPath: string, href: string): string | null {
+  const cleanHref = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  if (!cleanHref) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref) || cleanHref.startsWith('//')) {
+    return null;
+  }
+
+  let decoded = cleanHref;
+  try {
+    decoded = decodeURIComponent(cleanHref);
+  } catch {
+    decoded = cleanHref;
+  }
+
+  if (decoded.includes('\0') || decoded.startsWith('/')) {
+    return null;
+  }
+
+  const baseSegments = baseFileRelPath
+    .split('/')
+    .filter((s) => s.length > 0 && s !== '.');
+  // Pop filename to get current file's directory
+  if (baseSegments.length > 0) {
+    baseSegments.pop();
+  }
+
+  const relSegments = decoded.replace(/\\/g, '/').split('/');
+  const stack = [...baseSegments];
+  for (const seg of relSegments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.join('/');
+}
+
+/**
+ * Returns true if a URL uses an allowed external scheme (blocks javascript:, data:, vbscript:).
+ */
+export function isSafeExternalHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  return /^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed);
+}
+
+/**
+ * Normalizes a POSIX-like absolute path (collapses `.`, `..`, duplicate `/`).
+ */
+function normalizePosixAbsolute(abs: string): string {
+  const parts = abs.replace(/\\/g, '/').split('/');
+  const stack: string[] = [];
+  for (const p of parts) {
+    if (!p || p === '.') continue;
+    if (p === '..') {
+      stack.pop();
+    } else {
+      stack.push(p);
+    }
+  }
+  return `/${stack.join('/')}`;
+}
+
+/**
+ * Matches a clicked terminal path token against a Node's workspace root or the Mission's `shared/` root.
+ * Returns null if the target lies outside both sandboxes (allowing caller to fall back cleanly).
+ */
+export function resolveTerminalPathToMissionFile(options: {
+  rawTarget: string;
+  missionId: string;
+  node: Pick<MuhoNode, 'id' | 'workspace'>;
+}): ParsedTerminalPathMatch | null {
+  const { rawTarget, missionId, node } = options;
+  let cleaned = rawTarget.trim();
+  if (!cleaned) return null;
+  if (/^https?:\/\//i.test(cleaned)) return null;
+  if (/^file:\/\//i.test(cleaned)) {
+    cleaned = cleaned.replace(/^file:\/\//i, '');
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // keep raw
+    }
+  }
+
+  const { path: rawPath, line } = splitPathAndLine(cleaned);
+  if (!rawPath || rawPath.includes('\0')) return null;
+
+  const nodeRootRaw = (node.workspace.effectivePath ?? node.workspace.path ?? '').trim();
+  const nodeRootNorm = nodeRootRaw ? nodeRootRaw.replace(/\/+$/, '') : '';
+
+  // 1) Absolute path check
+  if (rawPath.startsWith('/')) {
+    const absNorm = normalizePosixAbsolute(rawPath);
+
+    // Check Mission shared/ directory pattern (`.../missions/<missionId>/shared/...`)
+    const sharedMarker = `/missions/${missionId}/shared/`;
+    const sharedIdx = absNorm.indexOf(sharedMarker);
+    if (sharedIdx !== -1) {
+      const rel = absNorm.slice(sharedIdx + sharedMarker.length).replace(/^\/+/, '');
+      if (rel) {
+        return { scope: 'shared', relPath: rel, line };
+      }
+    }
+
+    // Check Node workspace prefix
+    if (nodeRootNorm.startsWith('/')) {
+      const rootAbs = normalizePosixAbsolute(nodeRootNorm);
+      if (absNorm.startsWith(`${rootAbs}/`)) {
+        const rel = absNorm.slice(rootAbs.length + 1);
+        if (rel) {
+          return { scope: `node:${node.id}`, relPath: rel, line };
+        }
+      }
+    }
+    return null;
+  }
+
+  // 2) Home-relative `~/...` matches only if node workspace root also uses `~/...`
+  if (rawPath.startsWith('~/')) {
+    if (nodeRootNorm.startsWith('~/')) {
+      const targetRest = rawPath.slice(2).replace(/^\/+/, '');
+      const rootRest = nodeRootNorm.slice(2).replace(/^\/+/, '').replace(/\/+$/, '');
+      if (rootRest && targetRest.startsWith(`${rootRest}/`)) {
+        const rel = targetRest.slice(rootRest.length + 1);
+        const safe = resolveRelativeSandboxPath('', rel);
+        if (safe) return { scope: `node:${node.id}`, relPath: safe, line };
+      }
+    }
+    return null;
+  }
+
+  // 3) Relative path inside node workspace (must not escape via `..`)
+  const safeRel = resolveRelativeSandboxPath('', rawPath);
+  if (!safeRel) return null;
+  return { scope: `node:${node.id}`, relPath: safeRel, line };
+}
+
+/**
+ * Returns ancestor directory paths to expand in the file tree for a given relative file path.
+ * Example: "docs/adr/0012.md" -> ["", "docs", "docs/adr"].
+ */
+export function getAncestorDirPaths(relFilePath: string): string[] {
+  const parts = relFilePath.split('/').filter(Boolean);
+  const dirs: string[] = [''];
+  let cursor = '';
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const seg = parts[i];
+    if (!seg) continue;
+    cursor = cursor ? `${cursor}/${seg}` : seg;
+    dirs.push(cursor);
+  }
+  return dirs;
+}
+
+const SENSITIVE_NAME_PATTERNS: RegExp[] = [
+  /^\.env(\..+)?$/i,
+  /^auth\.json$/i,
+  /^server-credentials\.json$/i,
+  /^credentials(\..+)?$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)$/i,
+  /\.(pem|key|p12|pfx|jks|keystore)$/i,
+  /^\.npmrc$/i,
+  /^\.netrc$/i,
+];
+
+/**
+ * Identifies files likely to hold secrets/credentials so the viewer can show a
+ * gentle one-click reveal shield during screen sharing or casual browsing.
+ */
+export function isSensitiveFilename(name: string): boolean {
+  const base = name.split('/').pop() ?? name;
+  if (/^\.env\.(example|sample|template)$/i.test(base)) return false;
+  return SENSITIVE_NAME_PATTERNS.some((re) => re.test(base));
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)} KiB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MiB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GiB`;
+}
+
+export function formatMtimeShort(mtimeMs: number): string {
+  if (!Number.isFinite(mtimeMs) || mtimeMs <= 0) return '—';
+  try {
+    const d = new Date(mtimeMs);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+  } catch {
+    return '—';
+  }
+}
+
+export function buildRemoteInspectCommand(machine: string, absPath: string): string {
+  const quotedPath = `'${absPath.replace(/'/g, `'"'"'`)}'`;
+  if (!machine || machine === 'local') {
+    return `less ${quotedPath}`;
+  }
+  const safeHost = machine.replace(/[^A-Za-z0-9._:@-]/g, '');
+  return `ssh ${safeHost || machine} "less ${absPath.replace(/(["\\$`])/g, '\\$1')}"`;
+}

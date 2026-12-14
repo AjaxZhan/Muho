@@ -24,6 +24,11 @@ import {
   MachineTelemetry,
   ManagedSkill,
   Mission,
+  MissionFileEntry,
+  MissionFileListResponse,
+  MissionFileReadResponse,
+  MissionFileReadStatus,
+  MissionFileScope,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
   MuhoNode,
@@ -1265,6 +1270,54 @@ export const daemonApi = {
     const res = await fetch(`/api/ui/fs/image?${qs.toString()}`, {
       credentials: 'include',
     });
+    if (!res.ok) return null;
+    return res.blob();
+  },
+
+  async listMissionFiles(
+    missionId: string,
+    scope: MissionFileScope,
+    path = '',
+    options?: { showHidden?: boolean; signal?: AbortSignal },
+  ): Promise<MissionFileListResponse> {
+    const qs = new URLSearchParams({ scope });
+    if (path) qs.set('path', path);
+    if (options?.showHidden) qs.set('hidden', '1');
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/list?${qs.toString()}`,
+      { signal: options?.signal },
+    );
+    return normalizeMissionFileList(raw, scope, path);
+  },
+
+  async readMissionFile(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<MissionFileReadResponse> {
+    const qs = new URLSearchParams({ scope, path });
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/read?${qs.toString()}`,
+      { signal: options?.signal },
+    );
+    return normalizeMissionFileRead(raw, scope, path);
+  },
+
+  async fetchMissionFileImageBlob(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Blob | null> {
+    const qs = new URLSearchParams({ scope, path });
+    const res = await fetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-image?${qs.toString()}`,
+      {
+        credentials: 'include',
+        signal,
+      },
+    );
     if (!res.ok) return null;
     return res.blob();
   },
@@ -2632,5 +2685,109 @@ export function normalizeGlobalAttentionItem(raw: unknown): GlobalLiveAttentionI
     resolutionText: typeof obj.resolutionText === 'string' ? obj.resolutionText : null,
     createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
     resolvedAt: typeof obj.resolvedAt === 'number' ? obj.resolvedAt : null,
+  };
+}
+
+export function normalizeMissionFileList(
+  raw: unknown,
+  fallbackScope: MissionFileScope,
+  fallbackPath: string,
+): MissionFileListResponse {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  const rawEntries = Array.isArray(obj.entries) ? obj.entries : [];
+  const entries: MissionFileEntry[] = [];
+  for (const item of rawEntries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name : '';
+    const path = typeof rec.path === 'string' ? rec.path : name;
+    if (!name) continue;
+    const type: MissionFileEntry['type'] =
+      rec.type === 'dir' || rec.type === 'symlink' ? rec.type : 'file';
+    const rawSym = rec.symlinkTargetKind;
+    const symlinkTargetKind: MissionFileEntry['symlinkTargetKind'] =
+      rawSym === 'dir' || rawSym === 'file' || rawSym === 'broken' || rawSym === 'outside_root'
+        ? rawSym
+        : undefined;
+    entries.push({
+      name,
+      path,
+      type,
+      ...(symlinkTargetKind ? { symlinkTargetKind } : {}),
+      size: typeof rec.size === 'number' && Number.isFinite(rec.size) ? rec.size : 0,
+      mtimeMs: typeof rec.mtimeMs === 'number' && Number.isFinite(rec.mtimeMs) ? rec.mtimeMs : 0,
+      readable: typeof rec.readable === 'boolean' ? rec.readable : true,
+    });
+  }
+
+  const scopeVal =
+    typeof obj.scope === 'string' && (obj.scope === 'shared' || obj.scope.startsWith('node:'))
+      ? (obj.scope as MissionFileScope)
+      : fallbackScope;
+
+  return {
+    scope: scopeVal,
+    machine: typeof obj.machine === 'string' && obj.machine ? obj.machine : 'local',
+    rootPath: typeof obj.rootPath === 'string' ? obj.rootPath : '',
+    path: typeof obj.path === 'string' ? obj.path : fallbackPath,
+    entries,
+    truncated: Boolean(obj.truncated),
+    totalCount:
+      typeof obj.totalCount === 'number' && Number.isFinite(obj.totalCount)
+        ? obj.totalCount
+        : entries.length,
+  };
+}
+
+const VALID_FILE_READ_STATUSES = new Set<MissionFileReadStatus>([
+  'ok',
+  'too_large',
+  'binary',
+  'image',
+]);
+
+export function normalizeMissionFileRead(
+  raw: unknown,
+  fallbackScope: MissionFileScope,
+  fallbackPath: string,
+): MissionFileReadResponse {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  const scopeVal =
+    typeof obj.scope === 'string' && (obj.scope === 'shared' || obj.scope.startsWith('node:'))
+      ? (obj.scope as MissionFileScope)
+      : fallbackScope;
+  const rawStatus = typeof obj.status === 'string' ? obj.status : 'binary';
+  const status: MissionFileReadStatus = VALID_FILE_READ_STATUSES.has(
+    rawStatus as MissionFileReadStatus,
+  )
+    ? (rawStatus as MissionFileReadStatus)
+    : 'binary';
+  const relPath = typeof obj.path === 'string' ? obj.path : fallbackPath;
+  const fallbackName = relPath.split('/').pop() || relPath || 'file';
+
+  return {
+    scope: scopeVal,
+    machine: typeof obj.machine === 'string' && obj.machine ? obj.machine : 'local',
+    path: relPath,
+    absPath: typeof obj.absPath === 'string' ? obj.absPath : relPath,
+    name: typeof obj.name === 'string' && obj.name ? obj.name : fallbackName,
+    size: typeof obj.size === 'number' && Number.isFinite(obj.size) ? obj.size : 0,
+    mtimeMs: typeof obj.mtimeMs === 'number' && Number.isFinite(obj.mtimeMs) ? obj.mtimeMs : 0,
+    maxPreviewBytes:
+      typeof obj.maxPreviewBytes === 'number' && Number.isFinite(obj.maxPreviewBytes)
+        ? obj.maxPreviewBytes
+        : 512 * 1024,
+    status,
+    isMarkdown: typeof obj.isMarkdown === 'boolean' ? obj.isMarkdown : undefined,
+    language: typeof obj.language === 'string' ? obj.language : undefined,
+    lineCount:
+      typeof obj.lineCount === 'number' && Number.isFinite(obj.lineCount)
+        ? obj.lineCount
+        : undefined,
+    content: typeof obj.content === 'string' ? obj.content : undefined,
   };
 }

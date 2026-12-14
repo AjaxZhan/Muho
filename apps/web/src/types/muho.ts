@@ -18,7 +18,57 @@ export type ReconcileState =
 
 export type HarnessClient = 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi';
 
-export type ConsoleTab = 'topology' | 'kanban' | 'diff' | 'audit';
+export type ConsoleTab = 'topology' | 'kanban' | 'diff' | 'files' | 'audit';
+
+export type MissionFileScope = 'shared' | `node:${string}`;
+
+export interface MissionFileEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file' | 'symlink';
+  symlinkTargetKind?: 'dir' | 'file' | 'broken' | 'outside_root';
+  size: number;
+  mtimeMs: number;
+  readable: boolean;
+}
+
+export interface MissionFileListResponse {
+  scope: MissionFileScope;
+  machine: string;
+  rootPath: string;
+  path: string;
+  entries: MissionFileEntry[];
+  truncated: boolean;
+  totalCount: number;
+}
+
+export type MissionFileReadStatus = 'ok' | 'too_large' | 'binary' | 'image';
+
+export interface MissionFileReadResponse {
+  scope: MissionFileScope;
+  machine: string;
+  path: string;
+  absPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  maxPreviewBytes: number;
+  status: MissionFileReadStatus;
+  isMarkdown?: boolean;
+  language?: string;
+  lineCount?: number;
+  content?: string;
+}
+
+export interface MissionFileJumpTarget {
+  scope: MissionFileScope;
+  /** Relative POSIX path inside the scope root; omit or empty to just open the root tree. */
+  path?: string;
+  /** Optional 1-based line number to scroll into view and highlight. */
+  line?: number;
+  /** Monotonic nonce so repeated jumps to the same file/line still re-trigger focus. */
+  nonce: number;
+}
 
 export interface TerminalLine {
   id: string;

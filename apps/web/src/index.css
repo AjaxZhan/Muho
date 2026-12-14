@@ -446,3 +446,217 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
 .muho-tour-flow-line-delayed {
   animation: muhoTourFlowDash 1.8s linear 0.6s infinite;
 }
+
+/* ADR-0012: Read-only Files Viewer — Markdown Prose, Highlight.js Tokens & Image Checkerboard */
+.muho-image-checkerboard {
+  background-image:
+    linear-gradient(45deg, var(--border-hairline) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--border-hairline) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--border-hairline) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--border-hairline) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Light themes (Porcelain, Paper) syntax tokens */
+:root .muho-hljs,
+[data-theme="porcelain"] .muho-hljs,
+[data-theme="paper"] .muho-hljs {
+  --hl-comment: #71717a;
+  --hl-keyword: #9333ea;
+  --hl-string: #0f766e;
+  --hl-number: #c2410c;
+  --hl-title: #1d4ed8;
+  --hl-attr: #0369a1;
+  --hl-built-in: #b45309;
+  --hl-addition-bg: rgba(16, 185, 129, 0.14);
+  --hl-addition-fg: #047857;
+  --hl-deletion-bg: rgba(244, 63, 94, 0.14);
+  --hl-deletion-fg: #be123c;
+}
+
+/* Dark themes (Obsidian, Espresso, Nordic) syntax tokens */
+[data-theme="obsidian"] .muho-hljs,
+[data-theme="espresso"] .muho-hljs,
+[data-theme="nordic"] .muho-hljs,
+.dark .muho-hljs {
+  --hl-comment: #7c8596;
+  --hl-keyword: #c084fc;
+  --hl-string: #5eead4;
+  --hl-number: #fb923c;
+  --hl-title: #60a5fa;
+  --hl-attr: #7dd3fc;
+  --hl-built-in: #fcd34d;
+  --hl-addition-bg: rgba(16, 185, 129, 0.16);
+  --hl-addition-fg: #6ee7b7;
+  --hl-deletion-bg: rgba(244, 63, 94, 0.16);
+  --hl-deletion-fg: #fda4af;
+}
+
+.muho-hljs .hljs-comment,
+.muho-hljs .hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.muho-hljs .hljs-keyword,
+.muho-hljs .hljs-selector-tag,
+.muho-hljs .hljs-subst,
+.muho-hljs .hljs-meta {
+  color: var(--hl-keyword);
+}
+
+.muho-hljs .hljs-string,
+.muho-hljs .hljs-doctag,
+.muho-hljs .hljs-regexp,
+.muho-hljs .hljs-template-tag {
+  color: var(--hl-string);
+}
+
+.muho-hljs .hljs-number,
+.muho-hljs .hljs-literal,
+.muho-hljs .hljs-variable,
+.muho-hljs .hljs-template-variable,
+.muho-hljs .hljs-symbol {
+  color: var(--hl-number);
+}
+
+.muho-hljs .hljs-title,
+.muho-hljs .hljs-section,
+.muho-hljs .hljs-selector-id,
+.muho-hljs .hljs-function {
+  color: var(--hl-title);
+}
+
+.muho-hljs .hljs-attr,
+.muho-hljs .hljs-attribute,
+.muho-hljs .hljs-name,
+.muho-hljs .hljs-tag,
+.muho-hljs .hljs-property {
+  color: var(--hl-attr);
+}
+
+.muho-hljs .hljs-type,
+.muho-hljs .hljs-built_in,
+.muho-hljs .hljs-class .hljs-title {
+  color: var(--hl-built-in);
+}
+
+.muho-hljs .hljs-addition {
+  background-color: var(--hl-addition-bg);
+  color: var(--hl-addition-fg);
+}
+
+.muho-hljs .hljs-deletion {
+  background-color: var(--hl-deletion-bg);
+  color: var(--hl-deletion-fg);
+}
+
+.muho-md-prose {
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.72;
+  word-break: break-word;
+}
+
+.muho-md-prose > :first-child {
+  margin-top: 0;
+}
+
+.muho-md-prose h1 {
+  font-size: 1.65em;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1.5em 0 0.7em;
+  padding-bottom: 0.35em;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.muho-md-prose h2 {
+  font-size: 1.32em;
+  font-weight: 650;
+  line-height: 1.35;
+  margin: 1.4em 0 0.6em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.muho-md-prose h3 {
+  font-size: 1.12em;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 1.2em 0 0.45em;
+}
+
+.muho-md-prose h4,
+.muho-md-prose h5,
+.muho-md-prose h6 {
+  font-size: 1em;
+  font-weight: 600;
+  margin: 1em 0 0.4em;
+}
+
+.muho-md-prose p {
+  margin: 0.75em 0;
+}
+
+.muho-md-prose ul {
+  list-style: disc;
+  padding-left: 1.5em;
+  margin: 0.65em 0;
+}
+
+.muho-md-prose ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+  margin: 0.65em 0;
+}
+
+.muho-md-prose li {
+  margin: 0.28em 0;
+}
+
+.muho-md-prose li > ul,
+.muho-md-prose li > ol {
+  margin: 0.25em 0;
+}
+
+.muho-md-prose blockquote {
+  margin: 0.9em 0;
+  padding: 0.35em 0.95em;
+  border-left: 3px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-secondary);
+}
+
+.muho-md-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-hairline);
+  margin: 1.4em 0;
+}
+
+.muho-md-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 13px;
+}
+
+.muho-md-prose th,
+.muho-md-prose td {
+  border: 1px solid var(--border-hairline);
+  padding: 0.48em 0.75em;
+  text-align: left;
+  vertical-align: top;
+}
+
+.muho-md-prose th {
+  background-color: var(--bg-elevated);
+  font-weight: 600;
+}
+
+.muho-md-prose input[type="checkbox"] {
+  margin-right: 0.45em;
+  accent-color: var(--accent);
+}
