@@ -7601,11 +7601,16 @@ export class MuhoDaemon {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
 
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        const isJsonBody = contentType.includes('application/json');
+        const maxWireBytes = isJsonBody
+          ? Math.ceil(MAX_FS_IMAGE_BYTES * 1.4)
+          : MAX_FS_IMAGE_BYTES;
+
         const contentLengthHeader = c.req.header('content-length');
         if (contentLengthHeader) {
           const declaredLen = Number.parseInt(contentLengthHeader, 10);
-          // Allow ~35% overhead for JSON base64 payloads over the 16 MiB binary ceiling
-          if (Number.isFinite(declaredLen) && declaredLen > Math.ceil(MAX_FS_IMAGE_BYTES * 1.4)) {
+          if (Number.isFinite(declaredLen) && declaredLen > maxWireBytes) {
             return c.json(
               { error: { kind: 'payload_too_large', message: 'Image exceeds 16 MiB limit' } },
               413,
@@ -7613,11 +7618,46 @@ export class MuhoDaemon {
           }
         }
 
-        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        // Stream-read with a strict byte ceiling so chunked requests without Content-Length cannot OOM
+        const readBoundedBody = async (): Promise<Uint8Array> => {
+          const stream = c.req.raw.body;
+          if (!stream) return new Uint8Array(0);
+          const reader = stream.getReader();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              total += value.byteLength;
+              if (total > maxWireBytes) {
+                try {
+                  await reader.cancel();
+                } catch {
+                  // ignore cancel error
+                }
+                throw new MissionFilesError('payload_too_large', 'Image exceeds 16 MiB limit');
+              }
+              chunks.push(value);
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          const out = new Uint8Array(total);
+          let offset = 0;
+          for (const ch of chunks) {
+            out.set(ch, offset);
+            offset += ch.byteLength;
+          }
+          return out;
+        };
+
         let bytes: Uint8Array;
         try {
-          if (contentType.includes('application/json')) {
-            const body = (await c.req.json().catch(() => null)) as {
+          const rawBytes = await readBoundedBody();
+          if (isJsonBody) {
+            const body = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as {
               dataBase64?: unknown;
             } | null;
             if (!body || typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
@@ -7628,10 +7668,15 @@ export class MuhoDaemon {
             }
             bytes = Buffer.from(body.dataBase64.trim(), 'base64');
           } else {
-            const buf = await c.req.arrayBuffer();
-            bytes = new Uint8Array(buf);
+            bytes = rawBytes;
           }
         } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
           return c.json(
             {
               error: {

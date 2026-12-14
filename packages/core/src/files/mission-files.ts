@@ -12,6 +12,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -1199,8 +1200,14 @@ export class MissionFilesService {
     const fileName = `muho-paste-${Date.now()}-${randomBytes(4).toString('hex')}.${ext}`;
 
     if (machine === 'local') {
-      const pasteDir = join(tmpdir(), 'muho-paste');
+      const uidSuffix = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
+      const pasteDir = join(tmpdir(), `muho-paste-${uidSuffix}`);
       mkdirSync(pasteDir, { recursive: true, mode: 0o700 });
+      try {
+        chmodSync(pasteDir, 0o700);
+      } catch {
+        // Ignore on filesystems that do not support POSIX chmod
+      }
       const realPasteDir = realpathSync(pasteDir);
       const finalPath = join(realPasteDir, fileName);
       const tmpPath = join(realPasteDir, `.tmp.${fileName}.${randomBytes(4).toString('hex')}`);
@@ -1209,6 +1216,11 @@ export class MissionFilesService {
         chmodSync(tmpPath, 0o600);
         renameSync(tmpPath, finalPath);
       } catch (err) {
+        try {
+          rmSync(tmpPath, { force: true });
+        } catch {
+          // best-effort cleanup
+        }
         throw this.mapFsError(err, finalPath);
       }
       return {
@@ -1219,12 +1231,14 @@ export class MissionFilesService {
       };
     }
 
-    const remoteDir = '/tmp/muho-paste';
-    const remotePath = `${remoteDir}/${fileName}`;
     try {
       const mkdirRes = await this.hc.machineExec({
         on: machine,
-        argv: ['sh', '-c', 'mkdir -p -m 700 /tmp/muho-paste'],
+        argv: [
+          'sh',
+          '-c',
+          'DIR="/tmp/muho-paste-$(id -u)" && mkdir -p -m 700 "$DIR" && chmod 700 "$DIR" && printf "%s" "$DIR"',
+        ],
         timeout: 10,
       });
       if (mkdirRes.timed_out) {
@@ -1239,6 +1253,13 @@ export class MissionFilesService {
           stderr || `无法在远端设备 "${machine}" 创建临时目录`,
         );
       }
+      const resolvedDir = mkdirRes.stdout
+        ? Buffer.from(mkdirRes.stdout, 'base64').toString('utf8').trim()
+        : '';
+      const remoteDir = resolvedDir.startsWith('/tmp/muho-paste-')
+        ? resolvedDir
+        : '/tmp/muho-paste';
+      const remotePath = `${remoteDir}/${fileName}`;
       await this.hc.fileWrite({
         on: machine,
         path: remotePath,

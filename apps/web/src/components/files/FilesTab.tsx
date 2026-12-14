@@ -501,6 +501,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       const displayTarget = options?.externalPath ?? relPath;
       setSelectedFilePath(displayTarget);
       setSelectedFileIsExternal(isExt);
+      setFileData(null);
       setFileError(null);
       setFileLoading(true);
       setRevealedSensitivePath(null);
@@ -970,7 +971,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   const isSensitiveLocked =
     Boolean(fileData && fileData.status === 'ok') &&
-    Boolean(selectedFilePath && isSensitiveFilename(selectedFilePath)) &&
+    Boolean(
+      (selectedFilePath && isSensitiveFilename(selectedFilePath)) ||
+        (fileData?.absPath && isSensitiveFilename(fileData.absPath)),
+    ) &&
     revealedSensitivePath !== selectedFilePath;
 
   const breadcrumbs = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];

@@ -1077,9 +1077,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       webgl = null;
     }
 
-    const sendLiveBytes = (seq: string) => {
+    const sendLiveBytes = (seq: string): boolean => {
       const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       if (serverObserveRef.current) {
         serverObserveRef.current = false;
         lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
@@ -1093,6 +1093,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         latestRef.current.onModeSync?.(false);
       }
       ws.send(UTF8_ENCODER.encode(seq));
+      return true;
     };
 
     // Kitty Graphics Protocol controller (inline thumbnails, e.g. Codex pasted images)
@@ -1342,10 +1343,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           missionId: mId,
           machine: targetMachine,
           disabled: isDis,
-          readOnly: isRo,
         } = latestRef.current;
         const needsCrossMachineImagePaste = isRemoteServerContext() || targetMachine !== 'local';
-        if (isLive && mId && !isDis && !isRo && needsCrossMachineImagePaste) {
+        if (isLive && mId && !isDis && needsCrossMachineImagePaste) {
           ev.preventDefault();
           void handleCrossMachineCtrlV();
           return false;
@@ -1654,15 +1654,14 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     window.addEventListener('keyup', onModifierKeyChange);
     window.addEventListener('blur', onWindowBlur);
 
-    const injectPastedImagePathToPty = (targetPath: string) => {
+    const injectPastedImagePathToPty = (targetPath: string): boolean => {
       if (term.modes.bracketedPasteMode) {
-        sendLiveBytes(`\x1b[200~${targetPath}\x1b[201~`);
-      } else {
-        const quoted = /\s/.test(targetPath)
-          ? `'${targetPath.replace(/'/g, `'"'"'`)}'`
-          : targetPath;
-        sendLiveBytes(`${quoted} `);
+        return sendLiveBytes(`\x1b[200~${targetPath}\x1b[201~`);
       }
+      const quoted = /\s/.test(targetPath)
+        ? `'${targetPath.replace(/'/g, `'"'"'`)}'`
+        : targetPath;
+      return sendLiveBytes(`${quoted} `);
     };
 
     const uploadAndInjectPastedImage = async (
@@ -1682,9 +1681,23 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       flashCapturedToast(`正在上传截图至 ${hostLabel}…`);
       try {
         const saved = await daemonApi.uploadNodePasteImage(mId, nId, payload);
-        injectPastedImagePathToPty(saved.path);
+        // P1-4: Verify target node & live WS are still valid before injecting into PTY
+        if (
+          !latestRef.current.liveMode ||
+          latestRef.current.disabled ||
+          latestRef.current.missionId !== mId ||
+          latestRef.current.nodeId !== nId
+        ) {
+          flashCapturedToast(`截图已上传但当前终端已切换：${saved.path}`, 'error');
+          return true;
+        }
+        const injected = injectPastedImagePathToPty(saved.path);
         const fileName = saved.path.split('/').pop() || saved.path;
-        flashCapturedToast(`已粘贴截图至 ${hostLabel}：${fileName}`);
+        if (injected) {
+          flashCapturedToast(`已粘贴截图至 ${hostLabel}：${fileName}`);
+        } else {
+          flashCapturedToast(`截图已上传但终端连接已断开：${saved.path}`, 'error');
+        }
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1716,9 +1729,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const handleCrossMachineCtrlV = async () => {
       // 1) Try native Desktop clipboard image first (macOS NSPasteboard / Linux wl-paste/xclip)
       if (isTauriDesktop()) {
-        const nativeImg = await invokeLocalClipboardReadImage();
-        if (nativeImg) {
-          await uploadAndInjectPastedImage({ dataBase64: nativeImg.dataBase64 });
+        const nativeRes = await invokeLocalClipboardReadImage();
+        if (nativeRes.kind === 'image') {
+          await uploadAndInjectPastedImage({ dataBase64: nativeRes.payload.dataBase64 });
+          return;
+        }
+        if (nativeRes.kind === 'error') {
+          flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
           return;
         }
       }
@@ -1734,9 +1751,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     // Intercept DOM paste (Cmd+V / Edit -> Paste) when clipboard contains an image screenshot
     const onContainerPaste = (ev: ClipboardEvent) => {
-      const { liveMode: isLive, missionId: mId, disabled: isDis, readOnly: isRo } =
-        latestRef.current;
-      if (!isLive || !mId || isDis || isRo || !ev.clipboardData) return;
+      const { liveMode: isLive, missionId: mId, disabled: isDis } = latestRef.current;
+      if (!isLive || !mId || isDis || !ev.clipboardData) return;
       let imageFile: File | null = null;
       const items = ev.clipboardData.items;
       if (items) {
@@ -1764,9 +1780,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         const plainText = ev.clipboardData.getData('text/plain');
         if (!plainText && isTauriDesktop()) {
           // macOS WKWebView may omit TIFF screenshots from DOM clipboardData; fall back to native NSPasteboard read
-          void invokeLocalClipboardReadImage().then((nativeImg) => {
-            if (nativeImg) {
-              void uploadAndInjectPastedImage({ dataBase64: nativeImg.dataBase64 });
+          void invokeLocalClipboardReadImage().then((nativeRes) => {
+            if (nativeRes.kind === 'image') {
+              void uploadAndInjectPastedImage({ dataBase64: nativeRes.payload.dataBase64 });
+            } else if (nativeRes.kind === 'error') {
+              flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
             }
           });
         }

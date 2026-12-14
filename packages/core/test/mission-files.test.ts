@@ -773,13 +773,13 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       });
       expect(nodeRes.status).toBe(403);
 
-      // 4) Remote node JSON base64 upload creates /tmp/muho-paste and writes via hc.fileWrite
+      // 4) Remote node JSON base64 upload creates per-UID /tmp/muho-paste-<uid> and writes via hc.fileWrite
       env.hc.execHandler = async (params) => {
         expect(params.on).toBe('gpu-box');
         return {
           code: 0,
           signal: null,
-          stdout: '',
+          stdout: Buffer.from('/tmp/muho-paste-1000', 'utf8').toString('base64'),
           stderr: '',
           truncated: false,
           timed_out: false,
@@ -801,9 +801,34 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       };
       expect(remoteJson.ok).toBe(true);
       expect(remoteJson.machine).toBe('gpu-box');
-      expect(remoteJson.path.startsWith('/tmp/muho-paste/muho-paste-')).toBe(true);
+      expect(remoteJson.path.startsWith('/tmp/muho-paste-1000/muho-paste-')).toBe(true);
       expect(remoteJson.path.endsWith('.png')).toBe(true);
       expect(remoteJson.bytes).toBe(VALID_PNG_BYTES.length);
+
+      // 5) Chunked streaming upload exceeding 16 MiB without Content-Length is rejected with 413 (P1-2)
+      let pushed = 0;
+      const oversizedStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pushed >= 17 * 1024 * 1024) {
+            controller.close();
+            return;
+          }
+          const chunk = new Uint8Array(1024 * 1024);
+          if (pushed === 0) chunk.set(VALID_PNG_BYTES, 0);
+          pushed += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      });
+      const chunkedRes = await fetch(`${base}/api/ui/missions/files-demo/nodes/dev/paste-image`, {
+        method: 'POST',
+        headers: {
+          Cookie: env.headers.Cookie,
+          Origin: env.headers.Origin,
+          'Content-Type': 'image/png',
+        },
+        body: oversizedStream,
+      });
+      expect(chunkedRes.status).toBe(413);
     } finally {
       await env.cleanup();
     }

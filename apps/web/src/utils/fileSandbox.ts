@@ -115,9 +115,11 @@ function normalizePosixAbsolute(abs: string): string {
  * (e.g. `/tmp/report.md` + `./chart.png` -> `/tmp/chart.png`).
  */
 export function resolveRelativeExternalPath(baseAbsFilePath: string, href: string): string | null {
-  const cleanHref = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  let cleanHref = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
   if (!cleanHref) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref) || cleanHref.startsWith('//')) {
+  if (/^file:\/\//i.test(cleanHref)) {
+    cleanHref = cleanHref.replace(/^file:\/\//i, '');
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref) || cleanHref.startsWith('//')) {
     return null;
   }
   let decoded = cleanHref;
@@ -134,6 +136,13 @@ export function resolveRelativeExternalPath(baseAbsFilePath: string, href: strin
     return decoded;
   }
   const baseNorm = baseAbsFilePath.replace(/\\/g, '/');
+  if (baseNorm.startsWith('~/')) {
+    const rest = baseNorm.slice(2);
+    const lastSlash = rest.lastIndexOf('/');
+    const parentRel = lastSlash > 0 ? rest.slice(0, lastSlash) : '';
+    const joined = normalizePosixAbsolute(`/${parentRel}/${decoded.replace(/\\/g, '/')}`);
+    return joined === '/' ? '~' : `~${joined}`;
+  }
   if (!baseNorm.startsWith('/')) return null;
   const lastSlash = baseNorm.lastIndexOf('/');
   const parentDir = lastSlash > 0 ? baseNorm.slice(0, lastSlash) : '/';
@@ -174,19 +183,24 @@ export function resolveTerminalPathToMissionFile(options: {
     const absNorm = normalizePosixAbsolute(rawPath);
     if (absNorm === '/') return null;
 
-    // Check Mission shared/ directory pattern (`.../missions/<missionId>/shared/...`)
-    const sharedMarker = `/missions/${missionId}/shared/`;
+    // Check Mission shared/ directory pattern (`.../missions/<missionId>/shared` or `.../shared/...`)
+    const sharedExactSuffix = `/missions/${missionId}/shared`;
+    if (absNorm.endsWith(sharedExactSuffix)) {
+      return { kind: 'sandbox', scope: 'shared', relPath: '', line };
+    }
+    const sharedMarker = `${sharedExactSuffix}/`;
     const sharedIdx = absNorm.indexOf(sharedMarker);
     if (sharedIdx !== -1) {
       const rel = absNorm.slice(sharedIdx + sharedMarker.length).replace(/^\/+/, '');
-      if (rel) {
-        return { kind: 'sandbox', scope: 'shared', relPath: rel, line };
-      }
+      return { kind: 'sandbox', scope: 'shared', relPath: rel, line };
     }
 
-    // Check Node workspace prefix
+    // Check Node workspace prefix (including exact root directory)
     if (nodeRootNorm.startsWith('/')) {
       const rootAbs = normalizePosixAbsolute(nodeRootNorm);
+      if (absNorm === rootAbs) {
+        return { kind: 'sandbox', scope: `node:${node.id}`, relPath: '', line };
+      }
       if (absNorm.startsWith(`${rootAbs}/`)) {
         const rel = absNorm.slice(rootAbs.length + 1);
         if (rel) {

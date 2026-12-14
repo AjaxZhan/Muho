@@ -205,16 +205,24 @@ export interface LocalClipboardImagePayload {
   bytes: number;
 }
 
-export async function invokeLocalClipboardReadImage(): Promise<LocalClipboardImagePayload | null> {
+export type LocalClipboardImageReadResult =
+  | { kind: 'image'; payload: LocalClipboardImagePayload }
+  | { kind: 'empty' }
+  | { kind: 'error'; message: string };
+
+export async function invokeLocalClipboardReadImage(): Promise<LocalClipboardImageReadResult> {
   const invoke = getTauriInvoke();
-  if (!invoke) return null;
+  if (!invoke) return { kind: 'empty' };
   try {
     const res = await invoke<LocalClipboardImagePayload | null>('read_local_clipboard_image');
-    if (!res || typeof res.dataBase64 !== 'string' || !res.dataBase64) return null;
-    return res;
+    if (!res || typeof res.dataBase64 !== 'string' || !res.dataBase64) {
+      return { kind: 'empty' };
+    }
+    return { kind: 'image', payload: res };
   } catch (err) {
     console.warn('[muho] read_local_clipboard_image IPC failed:', err);
-    return null;
+    const message = err instanceof Error ? err.message : String(err);
+    return { kind: 'error', message };
   }
 }
 

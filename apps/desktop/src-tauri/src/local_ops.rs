@@ -115,8 +115,11 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
 pub fn read_local_clipboard_image() -> Result<Option<LocalClipboardImagePayload>, String> {
     #[cfg(target_os = "macos")]
     {
-        // JXA via macOS system `/usr/bin/osascript`: handles PNG, TIFF screenshots (auto-converted
-        // to PNG via NSBitmapImageRep), JPEG, and Finder-copied image file URLs with zero extra crates.
+        // JXA via macOS system `/usr/bin/osascript`:
+        // 1) Check `NSPasteboardTypeFileURL` FIRST so Finder file copies never fall through into
+        //    Finder's low-res `NSPasteboardTypeTIFF` file icon thumbnail (and non-image files return '').
+        // 2) Stat file size before reading file contents to prevent huge allocations.
+        // 3) Otherwise handle PNG, TIFF screenshots (converted to PNG via NSBitmapImageRep), and JPEG.
         const JXA_SCRIPT: &str = r#"
 ObjC.import('AppKit');
 ObjC.import('Foundation');
@@ -125,40 +128,55 @@ function run() {
   var pb = $.NSPasteboard.generalPasteboard;
   if (!pb || pb.isNil()) return '';
 
+  var fileUrlStr = pb.stringForType($.NSPasteboardTypeFileURL);
+  if (fileUrlStr && !fileUrlStr.isNil()) {
+    var url = $.NSURL.URLWithString(fileUrlStr);
+    if (url && !url.isNil() && url.isFileURL) {
+      var filePath = ObjC.unwrap(url.path);
+      if (!/\.(png|jpe?g|gif|webp)$/i.test(filePath)) {
+        return '';
+      }
+      var fm = $.NSFileManager.defaultManager;
+      var attrs = fm.attributesOfItemAtPathError(filePath, null);
+      if (!attrs || attrs.isNil()) return '';
+      var sizeNum = attrs.objectForKey($.NSFileSize);
+      var fsize = sizeNum && !sizeNum.isNil() ? Number(ObjC.unwrap(sizeNum)) : 0;
+      if (fsize <= 0) return '';
+      if (fsize > MAX) return '__TOO_LARGE__';
+      var data = $.NSData.dataWithContentsOfFile(filePath);
+      if (data && !data.isNil() && data.length > 0) {
+        if (data.length > MAX) return '__TOO_LARGE__';
+        return ObjC.unwrap(data.base64EncodedStringWithOptions(0));
+      }
+      return '';
+    }
+  }
+
   var png = pb.dataForType($.NSPasteboardTypePNG);
-  if (png && !png.isNil() && png.length > 0 && png.length <= MAX) {
+  if (png && !png.isNil() && png.length > 0) {
+    if (png.length > MAX) return '__TOO_LARGE__';
     return ObjC.unwrap(png.base64EncodedStringWithOptions(0));
   }
 
   var tiff = pb.dataForType($.NSPasteboardTypeTIFF);
-  if (tiff && !tiff.isNil() && tiff.length > 0 && tiff.length <= MAX * 2) {
+  if (tiff && !tiff.isNil() && tiff.length > 0) {
+    if (tiff.length > MAX * 3) return '__TOO_LARGE__';
     var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
     if (rep && !rep.isNil()) {
       var conv = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
-      if (conv && !conv.isNil() && conv.length > 0 && conv.length <= MAX) {
+      if (conv && !conv.isNil() && conv.length > 0) {
+        if (conv.length > MAX) return '__TOO_LARGE__';
         return ObjC.unwrap(conv.base64EncodedStringWithOptions(0));
       }
     }
   }
 
   var jpg = pb.dataForType($('public.jpeg'));
-  if (jpg && !jpg.isNil() && jpg.length > 0 && jpg.length <= MAX) {
+  if (jpg && !jpg.isNil() && jpg.length > 0) {
+    if (jpg.length > MAX) return '__TOO_LARGE__';
     return ObjC.unwrap(jpg.base64EncodedStringWithOptions(0));
   }
 
-  var fileUrlStr = pb.stringForType($.NSPasteboardTypeFileURL);
-  if (fileUrlStr && !fileUrlStr.isNil()) {
-    var url = $.NSURL.URLWithString(fileUrlStr);
-    if (url && !url.isNil() && url.isFileURL) {
-      var filePath = ObjC.unwrap(url.path);
-      if (/\.(png|jpe?g|gif|webp)$/i.test(filePath)) {
-        var data = $.NSData.dataWithContentsOfFile(filePath);
-        if (data && !data.isNil() && data.length > 0 && data.length <= MAX) {
-          return ObjC.unwrap(data.base64EncodedStringWithOptions(0));
-        }
-      }
-    }
-  }
   return '';
 }
 "#;
@@ -174,6 +192,9 @@ function run() {
         let raw_b64 = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if raw_b64.is_empty() {
             return Ok(None);
+        }
+        if raw_b64 == "__TOO_LARGE__" {
+            return Err("剪贴板图片超过 16 MiB 限制".to_string());
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&raw_b64)

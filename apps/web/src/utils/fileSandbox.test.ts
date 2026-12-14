@@ -138,13 +138,42 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
       line: undefined,
     });
 
-    // Relative external links resolve against external file directory
+    // Relative external links resolve against absolute and ~/ external file directories (P2-4)
     expect(resolveRelativeExternalPath('/tmp/notes/report.md', './chart.png')).toBe(
       '/tmp/notes/chart.png',
     );
     expect(resolveRelativeExternalPath('/tmp/notes/report.md', '../other.md#s1')).toBe(
       '/tmp/other.md',
     );
+    expect(resolveRelativeExternalPath('~/.gemini/brain/123/plan.md', './fig.png')).toBe(
+      '~/.gemini/brain/123/fig.png',
+    );
+
+    // Exact node workspace root or shared/ directory stays sandbox (P2-2)
+    expect(
+      resolveTerminalPathToMissionFile({
+        rawTarget: '/Users/dev/tools/muho',
+        missionId: 'Muho-Dev',
+        node,
+      }),
+    ).toEqual({
+      kind: 'sandbox',
+      scope: 'node:developer',
+      relPath: '',
+      line: undefined,
+    });
+    expect(
+      resolveTerminalPathToMissionFile({
+        rawTarget: '/Users/dev/.muho/missions/Muho-Dev/shared',
+        missionId: 'Muho-Dev',
+        node,
+      }),
+    ).toEqual({
+      kind: 'sandbox',
+      scope: 'shared',
+      relPath: '',
+      line: undefined,
+    });
 
     // Relative escapes & HTTP URLs still return null
     expect(
