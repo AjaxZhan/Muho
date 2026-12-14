@@ -81,13 +81,18 @@ import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
 import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
 import {
+  isValidMachineName,
   listLocalListeningPorts,
+  listRemoteListeningPorts,
   MAX_GLOBAL_PORT_TUNNELS,
   MAX_WS_BACKPRESSURE_BYTES,
   PORT_TUNNEL_CLOSE_LIMIT_EXCEEDED,
   PORT_TUNNEL_CLOSE_TOKEN_REVOKED,
+  type PortTunnelController,
   PortTunnelSession,
+  SshStdioPortTunnelSession,
   validatePortTunnelParams,
+  validateSshTarget,
 } from '../ports/port-tunnel.ts';
 import {
   buildManagedLabels,
@@ -225,10 +230,11 @@ type WsData =
     }
   | {
       kind: 'port_tunnel';
-      machine: 'local';
+      machine: string;
+      sshTarget?: string;
       port: number;
       clientTokenId?: string | null;
-      portTunnel?: PortTunnelSession;
+      portTunnel?: PortTunnelController;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -3289,25 +3295,53 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/system/info`, (c) => c.json(this.getSystemInfo()));
 
-      // ADR-0014 D5: Read-only loopback listening port discovery on Muho Server host
+      // ADR-0014 D5 & Phase 2: Read-only loopback listening port discovery on Server or downstream Execution Machine
       app.get(`${prefix}/ports/listening`, async (c) => {
         const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
-        if (machine !== 'local') {
+        if (machine === 'local') {
+          const excludePorts = new Set<number>();
+          if (this.runtimeInfo?.port) {
+            excludePorts.add(this.runtimeInfo.port);
+          }
+          const result = await listLocalListeningPorts(excludePorts);
+          return c.json(result);
+        }
+        if (!isValidMachineName(machine)) {
           return c.json(
             {
               error: {
-                kind: 'unsupported_machine',
-                message: `Phase 1 listening port discovery only supports machine="local" (got "${machine}")`,
+                kind: 'invalid_machine',
+                message: `Invalid execution machine name "${machine}"`,
               },
             },
             400,
           );
         }
-        const excludePorts = new Set<number>();
-        if (this.runtimeInfo?.port) {
-          excludePorts.add(this.runtimeInfo.port);
+        const machines = await this.hc.machineList().catch(() => []);
+        const found = machines.find((m) => m.name === machine);
+        if (!found) {
+          return c.json(
+            {
+              error: {
+                kind: 'machine_not_found',
+                message: `Execution machine "${machine}" not found`,
+              },
+            },
+            404,
+          );
         }
-        const result = await listLocalListeningPorts(excludePorts);
+        if (found.state !== 'connected') {
+          return c.json(
+            {
+              error: {
+                kind: 'machine_offline',
+                message: `Execution machine "${machine}" is currently ${found.state}`,
+              },
+            },
+            503,
+          );
+        }
+        const result = await listRemoteListeningPorts(this.hc, machine);
         return c.json(result);
       });
 
@@ -10604,7 +10638,7 @@ export class MuhoDaemon {
     this.server = Bun.serve<WsData>({
       hostname: this.host,
       port: requestedPort,
-      fetch: (req, server) => {
+      fetch: async (req, server) => {
         const peerAddr = server.requestIP(req)?.address;
         if (peerAddr) {
           this.requestPeerIps.set(req, peerAddr);
@@ -10683,10 +10717,52 @@ export class MuhoDaemon {
                 { status: validated.status, headers: { 'content-type': 'application/json' } },
               );
             }
+            let sshTarget: string | undefined;
+            if (validated.machine !== 'local') {
+              const machines = await this.hc.machineList().catch(() => []);
+              const found = machines.find((m) => m.name === validated.machine);
+              if (!found) {
+                return new Response(
+                  JSON.stringify({
+                    error: {
+                      kind: 'machine_not_found',
+                      message: `Execution machine "${validated.machine}" not found`,
+                    },
+                  }),
+                  { status: 404, headers: { 'content-type': 'application/json' } },
+                );
+              }
+              if (found.state !== 'connected') {
+                return new Response(
+                  JSON.stringify({
+                    error: {
+                      kind: 'machine_offline',
+                      message: `Execution machine "${validated.machine}" is currently ${found.state}`,
+                    },
+                  }),
+                  { status: 503, headers: { 'content-type': 'application/json' } },
+                );
+              }
+              const rawTarget = !found.via ? (found.target ?? found.host ?? null) : null;
+              const validTarget = rawTarget ? validateSshTarget(rawTarget) : null;
+              if (!validTarget) {
+                return new Response(
+                  JSON.stringify({
+                    error: {
+                      kind: 'unsupported_machine_transport',
+                      message: `Execution machine "${validated.machine}" does not expose an SSH target (Layer 3 forwarding requires SSH-backed hc machines)`,
+                    },
+                  }),
+                  { status: 400, headers: { 'content-type': 'application/json' } },
+                );
+              }
+              sshTarget = validTarget;
+            }
             const upgraded = server.upgrade(req, {
               data: {
                 kind: 'port_tunnel',
                 machine: validated.machine,
+                sshTarget,
                 port: validated.port,
                 clientTokenId,
               },
@@ -10870,12 +10946,22 @@ export class MuhoDaemon {
               return;
             }
             this.portTunnelSockets.add(ws);
-            const session = new PortTunnelSession(ws, {
-              port: ws.data.port,
-              onDispose: () => {
-                this.portTunnelSockets.delete(ws);
-              },
-            });
+            const session: PortTunnelController =
+              ws.data.machine !== 'local' && ws.data.sshTarget
+                ? new SshStdioPortTunnelSession(ws, {
+                    machine: ws.data.machine,
+                    sshTarget: ws.data.sshTarget,
+                    port: ws.data.port,
+                    onDispose: () => {
+                      this.portTunnelSockets.delete(ws);
+                    },
+                  })
+                : new PortTunnelSession(ws, {
+                    port: ws.data.port,
+                    onDispose: () => {
+                      this.portTunnelSockets.delete(ws);
+                    },
+                  });
             ws.data.portTunnel = session;
             void session.start();
             return;

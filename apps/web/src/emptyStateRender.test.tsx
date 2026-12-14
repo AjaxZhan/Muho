@@ -776,5 +776,32 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(remoteActiveHtml).toContain(':5173 → localhost:15173');
     expect(remoteActiveHtml).toContain('5173 端口正被本机其他进程占用');
+
+    // 5. Phase 2 Layer 3: Local Server with connected remote Execution Machine shows machine selector & forwards
+    const layer3Html = renderToStaticMarkup(
+      React.createElement(PortsPopover, {
+        liveMode: true,
+        machines: [{ name: 'gpu-box', state: 'connected', target: 'user@gpu-box', via: false }],
+        initialBridge: localBridge,
+        initialForwards: [
+          {
+            ...macMiniForward,
+            id: 'pf_l3',
+            serverId: 'local',
+            serverName: '本机 (Local)',
+            targetMachine: 'gpu-box',
+            targetPort: 6006,
+            localPort: 6006,
+            status: 'active',
+            reassignedFrom: null,
+            conflictOwner: null,
+            conflictReason: null,
+          },
+        ],
+        initialOpen: true,
+      }),
+    );
+    expect(layer3Html).toContain('gpu-box:6006 → localhost:6006');
+    expect(layer3Html).toContain('gpu-box 正在监听的回环端口');
   });
 });

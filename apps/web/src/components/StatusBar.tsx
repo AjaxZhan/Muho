@@ -283,7 +283,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           )}
         </div>
 
-        <PortsPopover liveMode={liveMode} />
+        <PortsPopover liveMode={liveMode} machines={daemonHealth?.machines} />
 
         {mission && (
           <button

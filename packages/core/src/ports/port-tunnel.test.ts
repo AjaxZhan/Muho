@@ -5,11 +5,17 @@ import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import { MuhoDaemon } from '../daemon/server.ts';
 import {
+  buildSshControlSocketPath,
+  buildSshStdioForwardArgs,
+  ensurePrivateControlDir,
+  listRemoteListeningPorts,
   PORT_TUNNEL_CLOSE_REMOTE_REFUSED,
   PORT_TUNNEL_CLOSE_TOKEN_REVOKED,
   parseLsofListeningOutput,
   parseSsListeningOutput,
+  SshStdioPortTunnelSession,
   validatePortTunnelParams,
+  validateSshTarget,
 } from './port-tunnel.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -64,11 +70,32 @@ describe('validatePortTunnelParams', () => {
       new URLSearchParams('machine=gpu-1&port=6006'),
       3721,
     );
-    expect(machineRes.ok).toBe(false);
-    if (!machineRes.ok) {
-      expect(machineRes.status).toBe(400);
-      expect(machineRes.code).toBe('unsupported_machine');
+    expect(machineRes).toEqual({
+      ok: true,
+      machine: 'gpu-1',
+      port: 6006,
+    });
+
+    const badMachineRes = validatePortTunnelParams(
+      new URLSearchParams('machine=-oProxyCommand=id&port=6006'),
+      3721,
+    );
+    expect(badMachineRes.ok).toBe(false);
+    if (!badMachineRes.ok) {
+      expect(badMachineRes.status).toBe(400);
+      expect(badMachineRes.code).toBe('invalid_machine');
     }
+
+    // Remote machine port equal to daemonPort is allowed (different host!)
+    expect(validatePortTunnelParams(new URLSearchParams('machine=gpu-1&port=3721'), 3721)).toEqual({
+      ok: true,
+      machine: 'gpu-1',
+      port: 3721,
+    });
+
+    expect(validateSshTarget('gpu-box')).toBe('gpu-box');
+    expect(validateSshTarget('-oProxyCommand=id')).toBeNull();
+    expect(validateSshTarget('bad host')).toBeNull();
 
     const selfRes = validatePortTunnelParams(new URLSearchParams('port=3721'), 3721);
     expect(selfRes.ok).toBe(false);
@@ -376,5 +403,253 @@ describe('MuhoDaemon WS /ws/ports/tunnel & GET /api/ui/ports/listening', () => {
     expect(body.ok).toBe(true);
     expect(body.machine).toBe('local');
     expect(Array.isArray(body.ports)).toBe(true);
+  });
+
+  test('Phase 2 Layer 3: SshStdioPortTunnelSession relays bytes, falls back to ::1, and preserves half-close', async () => {
+    const sentTexts: string[] = [];
+    const sentBins: Uint8Array[] = [];
+    let closedCode: number | null = null;
+    const fakeWs = {
+      sendText(s: string) {
+        sentTexts.push(s);
+        return s.length;
+      },
+      sendBinary(b: Uint8Array) {
+        sentBins.push(new Uint8Array(b));
+        return b.byteLength;
+      },
+      getBufferedAmount() {
+        return 0;
+      },
+      close(code?: number) {
+        closedCode = code ?? 1000;
+      },
+    } as unknown as import('bun').ServerWebSocket<unknown>;
+
+    const spawnedArgs: string[][] = [];
+    const session = new SshStdioPortTunnelSession(fakeWs, {
+      machine: 'gpu-box',
+      sshTarget: 'user@gpu-box',
+      port: 6006,
+      probeGraceMs: 25,
+      spawnSsh: (argv) => {
+        spawnedArgs.push(argv);
+        // Simulate 127.0.0.1 failing with Connection refused, and [::1] succeeding!
+        if (argv.includes('127.0.0.1:6006')) {
+          return {
+            stdin: { write: () => 0, end: () => {} },
+            stdout: new ReadableStream({ start: (c) => c.close() }),
+            stderr: new ReadableStream({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('channel 0: open failed: Connection refused'));
+                c.close();
+              },
+            }),
+            exited: Promise.resolve(255),
+            kill: () => {},
+          };
+        }
+
+        const receivedStdin: Uint8Array[] = [];
+        let stdoutCtrl!: ReadableStreamDefaultController<Uint8Array>;
+        let resolveExit!: (code: number) => void;
+        const exited = new Promise<number>((r) => {
+          resolveExit = r;
+        });
+        return {
+          stdin: {
+            write(chunk) {
+              receivedStdin.push(new Uint8Array(chunk));
+              return chunk.byteLength;
+            },
+            end() {
+              const all = Buffer.concat(receivedStdin);
+              stdoutCtrl.enqueue(Buffer.concat([Buffer.from('GPU:'), all]));
+              stdoutCtrl.close();
+              resolveExit(0);
+            },
+          },
+          stdout: new ReadableStream({
+            start(c) {
+              stdoutCtrl = c;
+            },
+          }),
+          stderr: new ReadableStream({ start: (c) => c.close() }),
+          exited,
+          kill: () => resolveExit(0),
+        };
+      },
+    });
+
+    await session.start();
+    expect(spawnedArgs.length).toBe(2);
+    expect(spawnedArgs[0]).toContain('127.0.0.1:6006');
+    expect(spawnedArgs[1]).toContain('[::1]:6006');
+    expect(JSON.parse(sentTexts[0] ?? '{}')).toEqual({ type: 'ready', resolvedHost: '::1' });
+
+    session.handleWsMessage(new TextEncoder().encode('tensorboard-ping'));
+    session.handleWsMessage(JSON.stringify({ type: 'eof' }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(new TextDecoder().decode(Buffer.concat(sentBins))).toBe('GPU:tensorboard-ping');
+    expect(sentTexts.some((t) => JSON.parse(t).type === 'eof')).toBe(true);
+    expect(closedCode === 1000).toBe(true);
+
+    // Also verify SSH argv builder uses `--` terminator, hardened options, and macOS sun_path safety (<103B)
+    const longTmp = '/var/folders/q3/jph0hr454nv92551_6bq897h0000gn/T';
+    const safeDir = ensurePrivateControlDir(longTmp);
+    expect(safeDir).not.toBeNull();
+    const ctrlPath = buildSshControlSocketPath(safeDir as string, 'very-long-user@gpu-box.cluster.internal');
+    expect(Buffer.byteLength(ctrlPath, 'utf8') + 17).toBeLessThan(103);
+    const args = buildSshStdioForwardArgs('gpu-box', '127.0.0.1', 6006, safeDir);
+    expect(args).toContain('ClearAllForwardings=yes');
+    expect(args).toContain('PermitLocalCommand=no');
+    expect(args).toContain('RequestTTY=no');
+    expect(args).toContain('EscapeChar=none');
+    expect(args.slice(-4)).toEqual(['-W', '127.0.0.1:6006', '--', 'gpu-box']);
+  });
+
+  test('Phase 2 P0-1 regression: SshStdioPortTunnelSession handles stdout EOF racing ahead of child.exited(255) on real OS pipes', async () => {
+    const sentTexts: string[] = [];
+    let closedCode: number | null = null;
+    const fakeWs = {
+      sendText(s: string) {
+        sentTexts.push(s);
+        return s.length;
+      },
+      sendBinary(b: Uint8Array) {
+        return b.byteLength;
+      },
+      getBufferedAmount() {
+        return 0;
+      },
+      close(code?: number) {
+        closedCode = code ?? 1000;
+      },
+    } as unknown as import('bun').ServerWebSocket<unknown>;
+
+    const spawnedHosts: string[] = [];
+    const session = new SshStdioPortTunnelSession(fakeWs, {
+      machine: 'gpu-box',
+      sshTarget: 'user@gpu-box',
+      port: 6006,
+      probeGraceMs: 50,
+      spawnSsh: (argv) => {
+        const spec = argv[argv.indexOf('-W') + 1] ?? '';
+        spawnedHosts.push(spec);
+        // Real-subprocess reproduction: stdout closes immediately, exited(255) resolves 15ms later!
+        return {
+          stdin: { write: () => 0, end: () => {} },
+          stdout: new ReadableStream({ start: (c) => c.close() }),
+          stderr: new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode('Connection refused'));
+              c.close();
+            },
+          }),
+          exited: new Promise<number>((r) => setTimeout(() => r(255), 15)),
+          kill: () => {},
+        };
+      },
+    });
+
+    await session.start();
+    // MUST attempt both 127.0.0.1 and [::1], NEVER emit false ready, and close with 4020!
+    expect(spawnedHosts).toEqual(['127.0.0.1:6006', '[::1]:6006']);
+    expect(sentTexts.some((t) => JSON.parse(t).type === 'ready')).toBe(false);
+    expect(sentTexts.some((t) => JSON.parse(t).type === 'error' && JSON.parse(t).code === 'connection_refused')).toBe(true);
+    expect(closedCode === PORT_TUNNEL_CLOSE_REMOTE_REFUSED).toBe(true);
+  });
+
+  test('Phase 2 Layer 3: daemon validates downstream machine existence/state/transport and discovers remote listening ports', async () => {
+    const muhoHome = mkdtempSync(join(tmpdir(), 'muho-port-l3-test-'));
+    const hc = new MockHcClient({
+      machines: [
+        { name: 'gpu-box', state: 'connected', target: 'user@gpu-box', via: false },
+        { name: 'offline-box', state: 'unreachable', target: 'user@offline', via: false },
+        { name: 'via-box', state: 'connected', target: null, via: true },
+      ],
+    });
+    hc.execHandler = (params) => {
+      if (params.on === 'gpu-box') {
+        return {
+          stdout:
+            'FMT=SS\nLISTEN 0 128 127.0.0.1:6006 0.0.0.0:* users:(("tensorboard",pid=999,fd=5))\n',
+          stderr: '',
+          code: 0,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 5,
+        };
+      }
+      return {
+        stdout: 'FMT=NONE\n',
+        stderr: '',
+        code: 0,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 2,
+      };
+    };
+
+    const daemon = new MuhoDaemon({ muhoHome, hc, enableBackgroundLoops: false });
+    const info = await daemon.start(0);
+    cleanups.push(async () => {
+      await daemon.stop();
+      rmSync(muhoHome, { recursive: true, force: true });
+    });
+
+    // Missing machine -> 404
+    const notFound = await fetch(`${info.url}/ws/ports/tunnel?machine=ghost&port=6006`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(notFound.status).toBe(404);
+
+    // Offline machine -> 503
+    const offline = await fetch(`${info.url}/ws/ports/tunnel?machine=offline-box&port=6006`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(offline.status).toBe(503);
+
+    // Non-SSH --via machine -> 400
+    const viaDenied = await fetch(`${info.url}/ws/ports/tunnel?machine=via-box&port=6006`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(viaDenied.status).toBe(400);
+
+    // Remote listening ports discovery via hc.machineExec
+    const remoteListResp = await fetch(`${info.url}/api/ui/ports/listening?machine=gpu-box`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    expect(remoteListResp.status).toBe(200);
+    const remoteBody = (await remoteListResp.json()) as {
+      ok: boolean;
+      machine: string;
+      supported: boolean;
+      ports: Array<{
+        port: number;
+        processName: string;
+        pid: number | null;
+        addresses: string[];
+        machine: string;
+      }>;
+    };
+    expect(remoteBody.ok).toBe(true);
+    expect(remoteBody.supported).toBe(true);
+    expect(remoteBody.ports).toEqual([
+      {
+        port: 6006,
+        processName: 'tensorboard',
+        pid: 999,
+        addresses: ['127.0.0.1'],
+        machine: 'gpu-box',
+      },
+    ]);
+
+    // Direct helper check
+    const directRes = await listRemoteListeningPorts(hc, 'gpu-box');
+    expect(directRes.ports.length).toBe(1);
   });
 });

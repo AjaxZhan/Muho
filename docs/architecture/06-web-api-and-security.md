@@ -38,7 +38,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `POST .../nodes/:nid/diff-comments` | 行级 Diff 批注格式化并走状态感知投递回注 `hc` 窗口 |
 | `GET /api/ui/missions/:id/files/{list,read,raw-image}?scope=node:<nid>\|shared&path=<rel>` | **ADR-0012 Mission 只读文件浏览器**：按 Mission 权威根路径锁定节点工作目录或 `shared/` 沙箱（严禁向上逃逸与外部软链穿透），跨本机/远端执行机懒加载单层目录（上限 `1000` 项）、有界读取文本/Markdown（上限 `512 KiB`，超限与二进制短路不回传正文）及安全代理沙箱图片流（PNG/JPEG/GIF/WEBP，`nosniff`）；`read` 与 `raw-image` 同时支持终端 `Cmd+Click` 显式传入的 `external_path` 单文件只读直览（不放开任意目录列举） |
 | `POST /api/ui/missions/:id/nodes/:nid/paste-image` | **跨机终端截图粘贴**：接收客户端剪贴板图片（PNG/JPEG/GIF/WEBP，魔数校验且限 `16 MiB`），原子落盘至目标节点所在执行机临时目录（本机直写 `$TMPDIR/muho-paste/`，远端经 `hc file.write` 写 `/tmp/muho-paste/`）并返回目标机绝对路径供终端经 bracketed paste 注入 |
-| `GET /api/ui/ports/listening?machine=local` | **ADR-0014 远端回环监听端口只读发现**：按需扫描远端 `Muho Server` 宿主机监听在回环/通配地址上的 TCP 端口（macOS `lsof` / Linux `ss`，自动过滤 Muho 与 `hc-core` 及桌面系统噪声，不支持时平滑降级空列表），供 Desktop `Ports` 面板一键转发（严禁 `MUHO_NODE_TOKEN`） |
+| `GET /api/ui/ports/listening?machine=local\|<m>` | **ADR-0014 远端回环监听端口只读发现**：按需扫描目标 `Muho Server` 宿主机（`machine=local`，macOS `lsof` / Linux `ss`）或下游已连接 `hc` 执行机（Layer 3，经 `hc.machineExec`）监听在回环/通配地址上的 TCP 端口，自动过滤 Muho 与 `hc-core` 及桌面系统噪声，不支持时平滑降级空列表（严禁 `MUHO_NODE_TOKEN`） |
 | `GET/POST/PATCH .../kanban/cards`, `PATCH .../kanban/schema` | 看板卡片增删改拖放与自定义字段扩展 |
 | `GET .../messages`, `POST /api/ui/messages/:messageId/cancel`, `GET .../events`, `POST .../inbox/:itemId/resolve`, `POST .../inbox/read-all`, `DELETE .../inbox/:itemId`, `DELETE .../inbox?scope=resolved\|all` | 通信审计、排队未送达消息一键撤回（`cancelled`，支撑 SuperAgent 流内投递追踪卡撤回）、全局事件流与 Live Attention / Inbox 一键回复、静默已读、删除与清空（状态型阻塞在节点恢复时自动 `auto_resolved`） |
 | `GET/PUT .../agents-md` | 在线查看与编辑项目 `AGENTS.md` 并实时推送至活跃节点 |
@@ -47,7 +47,7 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `WS /ws/missions/:id/events` | 实时推送节点状态、队列、看板、Inbox 与 Reconcile 变更 |
 | `WS /ws/nodes/:nid/terminal?mission=<id>&cols=<c>&rows=<r>&history=500&observe=true&window_id=<wid>` | 双向桥接 `hc` `terminal.attach` PTY 字节流（默认 `observe: true` 只读与 `takeover` 单控接管；含 15s Ping/Pong 心跳与同 `window_id` 断线重连无缝继承控制权） |
 | `WS /ws/superagent/stream`, `WS /ws/superagent/terminal?cols=<c>&rows=<r>&history=500&observe=false` | **ADR-0011 SuperAgent 双通道实时桥接**：`stream` 实时推送结构化对话增量、工具动作卡片、投递回执跳变与跨 Mission Live Attention 自动消解事件；`terminal` 为右上角 `>_` 引擎盖逃生舱提供底层 `hc-core` PTY 直连（同时向后兼容 `/ws/operators/:id/terminal`） |
-| `WS /ws/ports/tunnel?machine=local&port=<1..65535>` | **ADR-0014 客户端端口转发 Raw TCP-over-WebSocket 中继**：仅 Operator / 可吊销 `client_token` 可用（严禁 `MUHO_NODE_TOKEN`、拒绝任意 `host` 与 Server 自身控制端口），Binary 帧透传原始 TCP 流、Text 帧同步 `ready`/`eof`/`error` 半关闭与状态信号，自动 `127.0.0.1 → ::1` 双栈回退并纳入 `socketsByTokenId` 实现吊销即 `4001` 断连 |
+| `WS /ws/ports/tunnel?machine=local\|<m>&port=<1..65535>` | **ADR-0014 客户端端口转发 Raw TCP-over-WebSocket 中继**：仅 Operator / 可吊销 `client_token` 原生 Bearer 可用（拒绝 Cookie 与浏览器 `Origin` 防跨端口 CSWSH、严禁 `MUHO_NODE_TOKEN`、拒绝任意 `host` 与 Server 自身控制端口）；`machine=local` 直拨本机回环（`127.0.0.1 → ::1`），`machine=<m>` 经 SSH `ssh -W` 复用 ControlMaster 拨号下游执行机回环（Layer 3，零中间监听端口）；Binary 帧透传原始 TCP 流、Text 帧同步 `ready`/`eof`/`error`，纳入 `socketsByTokenId` 实现吊销即 `4001` 断连 |
 
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

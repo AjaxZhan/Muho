@@ -1257,6 +1257,20 @@ impl DesktopServerHub {
     }
 
     fn resolve_live_forward_upstream(&self, server_id: &str) -> Result<ForwardUpstream, String> {
+        // Phase 2 Layer 3: Local Server can forward ports from its downstream Execution Machines
+        if server_id == "local" {
+            let path = self.muho_home.join("daemon.json");
+            let raw = fs::read_to_string(&path)
+                .map_err(|_| "本机 Muho Server 尚未就绪（缺少 daemon.json）".to_string())?;
+            let info: DaemonRuntimeInfo = serde_json::from_str(&raw)
+                .map_err(|_| "解析本机 daemon.json 失败".to_string())?;
+            return Ok(ForwardUpstream {
+                server_name: "本机 (Local)".to_string(),
+                base_url: info.url,
+                bearer_token: info.token,
+                tls_sha256: None,
+            });
+        }
         let cfg = load_servers_config(&self.muho_home);
         let profile = cfg
             .servers
@@ -2136,6 +2150,9 @@ async fn start_port_forward(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "local".to_string());
 
+        if machine != "local" && !crate::port_forward::is_valid_machine_name(&machine) {
+            return Err(format!("无效的执行机名称 \"{machine}\""));
+        }
         if sid == "local" && machine == "local" {
             return Err("当前已连接本机 Server，无需对本机端口进行转发".to_string());
         }

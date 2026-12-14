@@ -162,6 +162,19 @@ fn unix_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn is_valid_machine_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphanumeric())
+            .unwrap_or(false)
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
 pub fn is_reserved_local_port(port: u16, extra_reserved: &HashSet<u16>) -> bool {
     port == 0
         || port == DEFAULT_DAEMON_PORT
@@ -324,12 +337,10 @@ impl PortForwardManager {
         if sid.is_empty() {
             return Err("server_id 不能为空".to_string());
         }
-        if machine != "local" {
-            return Err(format!(
-                "一期端口转发仅支持远端 Server 本机（machine=\"local\"），暂不支持 \"{machine}\""
-            ));
+        if machine != "local" && !is_valid_machine_name(machine) {
+            return Err(format!("无效的执行机名称 \"{machine}\""));
         }
-        if sid == "local" {
+        if sid == "local" && machine == "local" {
             return Err("当前已连接本机 Server，无需对本机端口进行转发".to_string());
         }
         if target_port == 0 {
@@ -367,7 +378,13 @@ impl PortForwardManager {
             let owner = guard
                 .values()
                 .find(|e| e.local_port == preferred_port)
-                .map(|e| e.server_name.clone());
+                .map(|e| {
+                    if e.key.target_machine != "local" {
+                        format!("{} / {}", e.server_name, e.key.target_machine)
+                    } else {
+                        e.server_name.clone()
+                    }
+                });
             let ports = guard.values().map(|e| e.local_port).collect();
             (owner, ports)
         };
@@ -858,6 +875,11 @@ async fn relay_tcp_connection(
         Ok(Ok((ws, _))) => ws,
         Ok(Err(WsError::Http(resp))) => {
             let status = resp.status().as_u16();
+            let err_kind = resp
+                .body()
+                .as_ref()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                .and_then(|v| v.pointer("/error/kind").and_then(|k| k.as_str()).map(String::from));
             if status == 401 {
                 mark_server_auth_error(
                     &entries,
@@ -874,6 +896,35 @@ async fn relay_tcp_connection(
                     &last_emit,
                     "error",
                     Some("远端 Server 拒绝转发该端口（如 Server 自身控制端口）".to_string()),
+                );
+            } else if status == 404 || err_kind.as_deref() == Some("machine_not_found") {
+                update_runtime_status(
+                    &rt_state,
+                    &entries,
+                    &cb,
+                    &last_emit,
+                    "error",
+                    Some(format!("远端执行机 \"{target_machine}\" 不存在")),
+                );
+            } else if status == 503 || err_kind.as_deref() == Some("machine_offline") {
+                update_runtime_status(
+                    &rt_state,
+                    &entries,
+                    &cb,
+                    &last_emit,
+                    "waiting",
+                    Some(format!("远端执行机 \"{target_machine}\" 当前离线")),
+                );
+            } else if err_kind.as_deref() == Some("unsupported_machine_transport") {
+                update_runtime_status(
+                    &rt_state,
+                    &entries,
+                    &cb,
+                    &last_emit,
+                    "error",
+                    Some(format!(
+                        "执行机 \"{target_machine}\" 非 SSH 通道（--via），暂不支持端口转发"
+                    )),
                 );
             } else {
                 update_runtime_status(
@@ -1132,7 +1183,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_local_server_and_non_local_machine() {
+    fn rejects_local_to_local_and_invalid_machine_names_but_allows_layer3() {
         let rt = test_runtime();
         let mgr = PortForwardManager::new(rt);
         let err = mgr
@@ -1149,11 +1200,11 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("本机"));
 
-        let err2 = mgr
+        let bad_machine = mgr
             .start_forward(
                 "mac-mini",
                 "Mac mini",
-                "gpu-1",
+                "-oProxyCommand=id",
                 6006,
                 None,
                 None,
@@ -1161,7 +1212,25 @@ mod tests {
                 empty_reserved(),
             )
             .unwrap_err();
-        assert!(err2.contains("gpu-1"));
+        assert!(bad_machine.contains("无效的执行机名称"));
+
+        // Layer 3: local Server -> remote execution machine gpu-1 is allowed!
+        let l3_item = mgr
+            .start_forward(
+                "local",
+                "本机 (Local)",
+                "gpu-1",
+                6006,
+                None,
+                Some("TensorBoard".into()),
+                dummy_resolver("http://127.0.0.1:1".into()),
+                empty_reserved(),
+            )
+            .unwrap();
+        assert_eq!(l3_item.server_id, "local");
+        assert_eq!(l3_item.target_machine, "gpu-1");
+        assert_eq!(l3_item.target_port, 6006);
+        mgr.stop_all();
     }
 
     #[test]

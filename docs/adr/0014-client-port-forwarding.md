@@ -230,10 +230,10 @@ diagrams:
 4. **活文档同步**：
    - 实施时同步更新 [docs/architecture/06-web-api-and-security.md](../architecture/06-web-api-and-security.md) 的 REST/WS 契约表，并将本 ADR 推进为 `accepted`。
 
-### Phase 2 · 后续演进
-- **Layer 3 下游执行机转发**：扩展 `machine != "local"`，由 `Muho Server` 经下游 SSH / `hc-core` 链路拨号至远端 GPU 机的回环端口（如 TensorBoard `6006`），客户端协议与 UI 零破坏升级；
-- **`muho` CLI 端口转发**：新增 `muho --server <id> port ls|forward|stop`；
-- **可选端口书签**：按 Server 记住常用开发端口备注（仍需用户显式点击启用，绝不悄悄自动抢占）。
+### Phase 2 · Layer 3 下游执行机与 `muho port` CLI（已完成）
+- **Layer 3 下游执行机转发**：扩展 `WS /ws/ports/tunnel?machine=<name>&port=<p>` 与 `GET /api/ui/ports/listening?machine=<name>` 支持已连接的 SSH `hc` 执行机——Server 侧经 `ssh -W`（复用受限 `0700` ControlMaster，满足 macOS 104B `sun_path` 安全裕度并附加 `ClearAllForwardings=yes`、`PermitLocalCommand=no`、`RequestTTY=no`、`EscapeChar=none`）零中间端口拨号下游执行机回环（自动 `127.0.0.1 → [::1]` 回退），监听发现经 `hc.machineExec` 兼容 `ss -tlnp` / `lsof`；
+- **Desktop / Web Layer 3 联动**：本机 `local` Server 与远端 Server 均支持在 `PortsPopover` 切换目标执行机并转发其回环端口，终端 `Cmd+Click` 自动覆盖 Layer 2 与 Layer 3 回环链接；
+- **`muho port` CLI（Operator-Only）**：新增 `muho [--server <id>] port listening|ls [--machine <m>] [--json]` 与前台 `muho [--server <id>] port forward <remote_port> [--local <p>] [--machine <m>] [--json]`（含 `allowHalfOpen` 双栈回环监听、强制 `tls_sha256` 证书指纹校验、与受管节点退出码 `4 (forbidden)` 严格隔离），同步更新 `GLOBAL_MUHO_SKILL_MD`、`GLOBAL_AGENTS_MD`、`--help` 与 [07-cli-spec.md](../architecture/07-cli-spec.md)。
 
 ---
 

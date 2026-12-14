@@ -30,6 +30,14 @@ import {
 
 export interface PortsPopoverProps {
   liveMode: boolean;
+  /** Connected/known Execution Machines under the active Muho Server (for Layer 3 forwarding). */
+  machines?: Array<{
+    name: string;
+    state: string;
+    target?: string | null;
+    host?: string | null;
+    via?: boolean;
+  }>;
   /** Optional override primarily for SSR / unit tests. */
   initialBridge?: DesktopBridgeInfo | null;
   initialForwards?: PortForwardItem[];
@@ -60,6 +68,7 @@ function getStatusLabel(status: string): string {
 
 export const PortsPopover: React.FC<PortsPopoverProps> = ({
   liveMode,
+  machines,
   initialBridge,
   initialForwards,
   initialOpen = false,
@@ -82,11 +91,40 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const listeningSeqRef = useRef(0);
 
   const hasCapability = Boolean(bridge?.capabilities?.includes('port_forwarding'));
   const activeServerId = bridge?.activeServerId ?? 'local';
   const activeServerName = bridge?.activeServerName || activeServerId;
   const isRemoteServer = Boolean(bridge?.isRemoteServer);
+
+  const selectableMachines = useMemo(() => {
+    const list: Array<{ id: string; label: string; kind: 'server' | 'execution' }> = [];
+    if (isRemoteServer) {
+      list.push({ id: 'local', label: `${activeServerName} (Server)`, kind: 'server' });
+    }
+    for (const m of machines ?? []) {
+      if (!m || !m.name || m.name === 'local') continue;
+      if (m.state === 'connected' && !m.via && Boolean(m.target || m.host)) {
+        list.push({ id: m.name, label: m.name, kind: 'execution' });
+      }
+    }
+    return list;
+  }, [isRemoteServer, activeServerName, machines]);
+
+  const [selectedMachine, setSelectedMachine] = useState<string>(() =>
+    isRemoteServer ? 'local' : (selectableMachines[0]?.id ?? 'local'),
+  );
+
+  // Derive effectiveMachine synchronously so render/submit never uses a stale machine ID (ADR-0014 P1-5)
+  const effectiveMachine = useMemo(() => {
+    if (selectableMachines.some((m) => m.id === selectedMachine)) {
+      return selectedMachine;
+    }
+    return selectableMachines[0]?.id ?? 'local';
+  }, [selectableMachines, selectedMachine]);
+
+  const canForwardOnCurrentServer = selectableMachines.length > 0;
 
   const refreshForwards = useCallback(async () => {
     try {
@@ -98,21 +136,28 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
   }, []);
 
   const refreshListening = useCallback(async () => {
-    if (!isRemoteServer || !liveMode) {
+    const seq = ++listeningSeqRef.current;
+    if (!canForwardOnCurrentServer || !liveMode) {
       setListeningPorts([]);
+      setLoadingListening(false);
       return;
     }
+    setListeningPorts([]);
     setLoadingListening(true);
     try {
-      const res = await daemonApi.listListeningPorts('local');
+      const res = await daemonApi.listListeningPorts(effectiveMachine);
+      if (listeningSeqRef.current !== seq) return;
       setListeningSupported(res.supported);
       setListeningPorts(res.ports);
     } catch {
+      if (listeningSeqRef.current !== seq) return;
       setListeningPorts([]);
     } finally {
-      setLoadingListening(false);
+      if (listeningSeqRef.current === seq) {
+        setLoadingListening(false);
+      }
     }
-  }, [isRemoteServer, liveMode]);
+  }, [canForwardOnCurrentServer, liveMode, effectiveMachine]);
 
   useEffect(() => {
     if (initialBridge !== undefined) return;
@@ -181,14 +226,15 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     return [...map.values()];
   }, [otherServerForwards]);
 
-  const forwardedTargetPorts = useMemo(
-    () => new Set(currentServerForwards.map((f) => f.targetPort)),
+  const forwardedTargetKeys = useMemo(
+    () => new Set(currentServerForwards.map((f) => `${f.targetMachine}:${f.targetPort}`)),
     [currentServerForwards],
   );
 
-  // Progressive disclosure (ADR-0014 D5): hidden outside Desktop, and hidden on local Server unless background forwards exist
+  // Progressive disclosure (ADR-0014 D5 & Phase 2): hidden outside Desktop, and hidden on local Server
+  // unless remote Execution Machines or background forwards exist.
   if (!hasCapability) return null;
-  if (!isRemoteServer && otherServerForwards.length === 0) return null;
+  if (!canForwardOnCurrentServer && otherServerForwards.length === 0) return null;
 
   const hasAnyError = forwards.some((f) => f.status === 'auth_error' || f.status === 'error');
   const hasAnyActive = forwards.length > 0;
@@ -257,6 +303,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         targetPort: parsedTarget,
         localPort: parsedLocal,
         label: labelDraft.trim() || undefined,
+        targetMachine: effectiveMachine,
       });
       setTargetPortDraft('');
       setLocalPortDraft('');
@@ -277,6 +324,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         serverId: activeServerId,
         targetPort: portInfo.port,
         label: portInfo.processName !== 'unknown' ? portInfo.processName : undefined,
+        targetMachine: portInfo.machine || effectiveMachine,
       });
       await refreshForwards();
     } catch (err) {
@@ -346,7 +394,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
               )}
             </div>
             <div className="flex items-center gap-1">
-              {isRemoteServer && liveMode && (
+              {canForwardOnCurrentServer && liveMode && (
                 <button
                   type="button"
                   onClick={() => {
@@ -378,9 +426,28 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
             </div>
           )}
 
-          {/* Section 1: Current Remote Server forwards + Manual Add */}
-          {isRemoteServer && (
+          {/* Section 1: Current Server / Execution Machine forwards + Manual Add */}
+          {canForwardOnCurrentServer && (
             <div className="space-y-2">
+              {(selectableMachines.length > 1 || effectiveMachine !== 'local') && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="text-[10.5px] text-muted mr-0.5">目标机:</span>
+                  {selectableMachines.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedMachine(m.id)}
+                      className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+                        effectiveMachine === m.id
+                          ? 'bg-sky-500/20 text-sky-500 border border-sky-500/35'
+                          : 'border border-hairline bg-rail text-secondary hover:text-primary'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <form onSubmit={handleAddForward} className="space-y-1.5">
                 <div className="flex items-center gap-1.5">
                   <input
@@ -452,12 +519,14 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
           )}
 
           {/* Section 2: Remote Listening Ports Discovery */}
-          {isRemoteServer && liveMode && (
+          {canForwardOnCurrentServer && liveMode && (
             <div className="space-y-1.5 border-t border-hairline pt-2.5">
               <div className="flex items-center justify-between text-[11px] text-muted">
                 <span className="inline-flex items-center gap-1 font-medium">
                   <Radio className="h-3 w-3" />
-                  远端正在监听的回环端口
+                  {effectiveMachine === 'local'
+                    ? '远端正在监听的回环端口'
+                    : `${effectiveMachine} 正在监听的回环端口`}
                 </span>
                 <span className="font-mono-code text-[10.5px]">
                   {loadingListening ? '扫描中…' : `${listeningPorts.length} 个`}
@@ -472,7 +541,9 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
               ) : (
                 <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
                   {listeningPorts.map((p) => {
-                    const alreadyForwarded = forwardedTargetPorts.has(p.port);
+                    const alreadyForwarded = forwardedTargetKeys.has(
+                      `${p.machine || effectiveMachine}:${p.port}`,
+                    );
                     return (
                       <div
                         key={p.port}
@@ -570,7 +641,8 @@ const ForwardRow: React.FC<ForwardRowProps> = ({ item, copied, onOpen, onCopy, o
             title={item.lastError || getStatusLabel(item.status)}
           />
           <span className="font-mono-code text-[11.5px] text-primary truncate">
-            :{item.targetPort} → localhost:{item.localPort}
+            {item.targetMachine !== 'local' ? `${item.targetMachine}:` : ':'}
+            {item.targetPort} → localhost:{item.localPort}
           </span>
           {item.label && (
             <span className="truncate rounded bg-surface px-1 py-0.5 text-[10px] text-secondary">

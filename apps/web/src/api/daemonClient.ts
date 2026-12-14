@@ -55,6 +55,8 @@ export interface DaemonMachineInfo {
   name: string;
   state: 'connecting' | 'connected' | 'needs_login' | 'unreachable';
   target?: string | null;
+  host?: string | null;
+  via?: boolean;
   why?: string | null;
 }
 

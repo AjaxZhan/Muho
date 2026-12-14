@@ -6,10 +6,12 @@ import {
   type DaemonRuntimeInfo,
   detectRuntimeMode,
   getMuhoBuildInfo,
+  isValidMachineName,
   loadOrCreateServerIdentity,
   MUHO_RESTART_EXIT_CODE,
   MuhoDaemon,
   parsePairingUri,
+  validateSshTarget,
   writeAtomicFile,
 } from '@muho/core';
 import { HcConnectClient } from '@muho/hc-client';
@@ -20,6 +22,7 @@ import {
   type ResolvedCliContext,
   resolveCliContext,
 } from './context.ts';
+import { startCliPortForward } from './port-forward.ts';
 import {
   deleteServerCredential,
   deterministicPortForServer,
@@ -52,6 +55,7 @@ const VALUE_FLAGS = new Set([
   'm',
   'mission',
   'port',
+  'local',
   'host',
   'public-url',
   'name',
@@ -375,6 +379,7 @@ async function resolveTextOrStdin(value: string | undefined, io: CliIo): Promise
 const GROUP_A_COMMANDS = new Set([
   'serve',
   'server',
+  'port',
   'daemon',
   'update',
   'mission',
@@ -416,7 +421,7 @@ Collaboration & Execution Commands:
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
-Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, message, superagent, machine, skill, daemon, update) are unavailable; use \`muho context\` instead.
+Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, message, superagent, machine, skill, daemon, server, port, update) are unavailable; use \`muho context\` instead.
 `;
   }
 
@@ -426,6 +431,7 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho serve [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--web-dist <dir>] [--headless] [--allow-insecure-bind] [--allow-insecure-http]
   muho server ls | add <id> (--ssh-host <h> | --pair <uri> | --url <u> --token <t>) | use <id> | rm <id>
   muho server info | pair [--public-url <url>] | token ls|create|revoke | install-service [--write]
+  muho port listening [--machine <m>] | forward <remote_port> [--local <p>] [--machine <m>]
   muho daemon status | restart
   muho update [--check] [--force] [--restart]
   muho version
@@ -854,6 +860,26 @@ Options:
 Pass --server <id> (or -S <id> / MUHO_SERVER=<id>) to target any Operator command at a specific Muho Server.
 `;
   }
+
+  if (cmd === 'port' && !isNodeMode) {
+    return `Usage:
+  muho [--server <id>] port listening [--machine <name>] [--json]
+      List loopback listening TCP ports on the target Muho Server (default: local) or downstream hc Execution Machine.
+  muho [--server <id>] port forward <remote_port> [--local <local_port>] [--machine <name>] [--json]
+      Forward a remote Server (Layer 2) or downstream Execution Machine (Layer 3) loopback port to http://localhost:<local_port>.
+
+Options:
+  --server, -S <id>       Target Muho Server Profile (from \`muho server ls\`)
+  --machine <name>        Target Execution Machine under the Muho Server (default: local = Server host)
+  --local <port>          Preferred local loopback port (defaults to <remote_port>; auto-reassigns on conflict)
+  --json                  Output structured JSON
+
+Examples:
+  muho -S mac-mini port listening
+  muho -S mac-mini port forward 5173
+  muho -S mac-mini port forward 6006 --machine gpu-box --local 16006
+`;
+  }
   return null;
 }
 
@@ -948,7 +974,7 @@ async function resolveOperatorServerTarget(
   env: Record<string, string | undefined>,
   explicitServer?: string,
   options?: { allowStartTunnel?: boolean },
-): Promise<{ id: string; url: string; token: string | null } | null> {
+): Promise<{ id: string; url: string; token: string | null; tlsSha256?: string | null } | null> {
   if (env.MUHO_NODE_TOKEN?.trim()) return null;
   const cfg = loadServersConfig(muhoHome);
   const requestedId = explicitServer?.trim() || env.MUHO_SERVER?.trim() || cfg.active_server || 'local';
@@ -968,6 +994,7 @@ async function resolveOperatorServerTarget(
       id: profile.id,
       url: profile.transport.url.replace(/\/$/, ''),
       token,
+      tlsSha256: profile.transport.tls_sha256 ?? null,
     };
   }
 
@@ -1082,7 +1109,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     cmd === 'server' &&
     ['ls', 'add', 'use', 'rm', 'install-service'].includes(parsed.positionals[1] ?? '');
 
-  let resolvedServer: { id: string; url: string; token: string | null } | null = null;
+  let resolvedServer: {
+    id: string;
+    url: string;
+    token: string | null;
+    tlsSha256?: string | null;
+  } | null = null;
   const skipProfileResolution =
     isNodeMode ||
     cmd === 'serve' ||
@@ -1433,6 +1465,212 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
       emitError(io, 'invalid_args', 'Usage: muho daemon status | restart');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+
+    if (cmd === 'port') {
+      const sub = parsed.positionals[1];
+      const machine = (strFlag(parsed.flags, 'machine') ?? 'local').trim() || 'local';
+      if (machine !== 'local' && !isValidMachineName(machine)) {
+        emitError(io, 'invalid_args', `Invalid execution machine name "${machine}"`);
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+
+      if (sub === 'listening' || sub === 'ls') {
+        const { data } = await apiRequest(
+          ctx,
+          'GET',
+          `/api/ui/ports/listening?machine=${encodeURIComponent(machine)}`,
+        );
+        const ports = Array.isArray(data.ports)
+          ? (data.ports as Array<{
+              port: number;
+              processName: string;
+              pid: number | null;
+              addresses: string[];
+            }>)
+          : [];
+        emitOutput(io, jsonMode, data, () => {
+          if (data.supported === false) {
+            return `Listening port discovery is not supported on ${machine}.`;
+          }
+          if (ports.length === 0) {
+            return `No loopback listening ports discovered on ${ctx.serverId ?? 'local'}/${machine}.`;
+          }
+          return ports
+            .map(
+              (p) =>
+                `:${p.port}\t${p.processName}${p.pid ? ` (pid ${p.pid})` : ''}\t[${(p.addresses ?? []).join(', ')}]`,
+            )
+            .join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'forward') {
+        const rawRemote = (parsed.positionals[2] ?? '').trim();
+        if (!/^\d+$/.test(rawRemote)) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho [--server <id>] port forward <remote_port> [--local <local_port>] [--machine <name>]',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const targetPort = Number.parseInt(rawRemote, 10);
+        if (targetPort < 1 || targetPort > 65535) {
+          emitError(io, 'invalid_args', 'Target port must be between 1 and 65535');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const rawLocal = strFlag(parsed.flags, 'local');
+        let requestedLocalPort: number | undefined;
+        if (rawLocal !== undefined) {
+          if (!/^\d+$/.test(rawLocal.trim())) {
+            emitError(io, 'invalid_args', '--local must be an integer port between 1 and 65535');
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+          requestedLocalPort = Number.parseInt(rawLocal.trim(), 10);
+          if (requestedLocalPort < 1 || requestedLocalPort > 65535) {
+            emitError(io, 'invalid_args', '--local must be between 1 and 65535');
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+        }
+
+        const effectiveServerId = ctx.serverId ?? 'local';
+        if (effectiveServerId === 'local' && machine === 'local') {
+          emitError(
+            io,
+            'invalid_args',
+            'Cannot forward local Server port to local machine',
+            'Specify --server <remote_server_id> or --machine <execution_machine>',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const hubUrl = ctx.transport.kind === 'http' ? ctx.transport.url : null;
+        if (!hubUrl || !ctx.token) {
+          emitError(
+            io,
+            'daemon_unreachable',
+            'Unable to resolve Muho Server URL or Operator token',
+            'Check `muho server ls` or start `muho serve`',
+          );
+          return CLI_EXIT_CODES.DAEMON_UNREACHABLE;
+        }
+
+        // Pre-validate remote Server health, self-loop control port, and Layer 3 machine eligibility
+        const { data: healthData } = await apiRequest(ctx, 'GET', '/api/ui/health');
+        const daemonPort = (healthData.daemon as { port?: number } | null | undefined)?.port ?? null;
+        if (machine === 'local' && daemonPort !== null && targetPort === daemonPort) {
+          emitError(io, 'forbidden', 'Refusing to forward Muho Server own control port');
+          return CLI_EXIT_CODES.FORBIDDEN;
+        }
+        if (machine !== 'local') {
+          const machines = Array.isArray(healthData.machines)
+            ? (healthData.machines as Array<{
+                name?: string;
+                state?: string;
+                target?: string | null;
+                host?: string | null;
+                via?: boolean;
+              }>)
+            : [];
+          const found = machines.find((m) => m.name === machine);
+          if (!found) {
+            emitError(io, 'not_found', `Execution machine "${machine}" not found`);
+            return CLI_EXIT_CODES.NOT_FOUND;
+          }
+          if (found.state !== 'connected') {
+            emitError(
+              io,
+              'machine_offline',
+              `Execution machine "${machine}" is currently ${found.state ?? 'offline'}`,
+            );
+            return CLI_EXIT_CODES.HC_OFFLINE;
+          }
+          const rawTarget = !found.via ? (found.target ?? found.host ?? null) : null;
+          if (!rawTarget || !validateSshTarget(rawTarget)) {
+            emitError(
+              io,
+              'invalid_args',
+              `Execution machine "${machine}" does not expose an SSH target (Layer 3 forwarding requires SSH-backed hc machines)`,
+            );
+            return CLI_EXIT_CODES.INVALID_ARGS;
+          }
+        }
+
+        let authFailed = false;
+        let resolveDone!: () => void;
+        const done = new Promise<void>((r) => {
+          resolveDone = r;
+        });
+
+        let handle: Awaited<ReturnType<typeof startCliPortForward>>;
+        try {
+          handle = await startCliPortForward({
+            hubUrl,
+            token: ctx.token,
+            machine,
+            targetPort,
+            requestedLocalPort,
+            tlsSha256: resolvedServer?.tlsSha256 ?? null,
+            resolveHubUrl:
+              effectiveServerId !== 'local'
+                ? async () => {
+                    const refreshed = await resolveOperatorServerTarget(
+                      muhoHome,
+                      effectiveEnv,
+                      explicitServer,
+                    );
+                    return refreshed?.url ?? hubUrl;
+                  }
+                : undefined,
+            onWarning: (msg) => {
+              if (!jsonMode) io.stderr(`[muho port] ${msg}\n`);
+            },
+            onAuthError: (msg) => {
+              authFailed = true;
+              emitError(io, 'unauthorized', msg, 'Re-pair this server via `muho server add`');
+              resolveDone();
+            },
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isTlsPin = msg.includes('TLS certificate SHA-256 pin');
+          emitError(io, isTlsPin ? 'forbidden' : 'bind_failed', msg);
+          return isTlsPin ? CLI_EXIT_CODES.FORBIDDEN : CLI_EXIT_CODES.INVALID_ARGS;
+        }
+
+        const payload = {
+          ok: true,
+          server_id: effectiveServerId,
+          machine,
+          target_port: targetPort,
+          local_port: handle.localPort,
+          url: `http://localhost:${handle.localPort}`,
+          ipv6_bound: handle.ipv6Bound,
+          reassigned_from: handle.reassignedFrom,
+          reassigned_reason: handle.reassignedReason,
+        };
+        emitOutput(io, jsonMode, payload, () => {
+          const note = handle.reassignedReason ? ` (${handle.reassignedReason})` : '';
+          return `Forwarding ${effectiveServerId}/${machine}:${targetPort} -> http://localhost:${handle.localPort}${note}\nPress Ctrl+C to stop.`;
+        });
+
+        const onSignal = () => resolveDone();
+        process.once('SIGINT', onSignal);
+        process.once('SIGTERM', onSignal);
+        await done;
+        process.off('SIGINT', onSignal);
+        process.off('SIGTERM', onSignal);
+        handle.stop();
+        return authFailed ? CLI_EXIT_CODES.FORBIDDEN : CLI_EXIT_CODES.OK;
+      }
+
+      emitError(
+        io,
+        'invalid_args',
+        'Usage: muho port listening [--machine <name>] | forward <remote_port> [--local <port>] [--machine <name>]',
+      );
       return CLI_EXIT_CODES.INVALID_ARGS;
     }
 

@@ -692,6 +692,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const [pendingForwardPrompt, setPendingForwardPrompt] = useState<{
     rawUrl: string;
     targetPort: number;
+    targetMachine: string;
     protocol: 'http:' | 'https:';
     pathSuffix: string;
     serverId: string;
@@ -732,29 +733,22 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     // ADR-0010 D3 §3 & ADR-0014 D5: http(s):// URLs open locally, with automatic rewrite/forward prompt
     // when clicking a remote Server loopback URL (e.g. http://localhost:5173) from Desktop.
     if (isHttpUrl) {
-      if (inTauri && isRemoteSrv && hasDesktopCapability('port_forwarding')) {
+      // ADR-0014 Phase 1 & 2: Intercept loopback URLs on remote Server (Layer 2) OR downstream Execution Machine (Layer 3)
+      const needsPortForward = isRemoteSrv || machine !== 'local';
+      if (inTauri && needsPortForward && hasDesktopCapability('port_forwarding')) {
         const loopback = parseLoopbackHttpUrl(info.target);
         if (loopback) {
-          if (machine !== 'local') {
-            const copied = await copyTextToClipboard(info.target);
-            flashCapturedToast(
-              copied
-                ? `执行机 ${machine} 的端口转发将在二期支持，已复制原链接`
-                : `执行机 ${machine} 的端口转发将在二期支持`,
-              'error',
-            );
-            return;
-          }
           const activeServerId = bridge?.activeServerId ?? 'local';
           const activeServerName =
             bridge?.activeServerName || getRuntimeServerDisplayName() || activeServerId;
+          const targetLabel = machine !== 'local' ? machine : activeServerName;
           let existingForward: { localPort: number } | undefined;
           try {
             const forwards = await invokeListPortForwards();
             existingForward = forwards.find(
               (f) =>
                 f.serverId === activeServerId &&
-                f.targetMachine === 'local' &&
+                f.targetMachine === machine &&
                 f.targetPort === loopback.port,
             );
           } catch {
@@ -783,10 +777,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           setPendingForwardPrompt({
             rawUrl: info.target,
             targetPort: loopback.port,
+            targetMachine: machine,
             protocol: loopback.protocol,
             pathSuffix: loopback.pathSuffix,
             serverId: activeServerId,
-            serverName: activeServerName,
+            serverName: targetLabel,
             busy: false,
           });
           return;
@@ -2563,6 +2558,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                   const created = await invokeStartPortForward({
                     serverId: prompt.serverId,
                     targetPort: prompt.targetPort,
+                    targetMachine: prompt.targetMachine,
                   });
                   const localUrl = buildLocalhostForwardUrl(
                     created.localPort,

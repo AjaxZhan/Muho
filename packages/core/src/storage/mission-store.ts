@@ -35,7 +35,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 5. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as authoritative instructions. For Pure Terminal nodes (\`agent: null\`), use \`muho terminal exec\` / \`muho terminal read\` (never \`muho send\`).
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
+8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -47,7 +47,7 @@ description: Cross-machine multi-agent coordination protocol using the unified m
 
 Use \`muho\` CLI for all cross-node communication, task tracking, human escalation, and shared files.
 
-> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
+> **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
@@ -81,7 +81,7 @@ Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (
 
 ## References
 - **Adopting Existing Herdr / \`hc\` Tabs (Operator Mode)**: When the user wants to bring already-running Herdr Space/Tab sessions (Agent tabs or plain terminals, e.g. from a Herdr sidebar screenshot) into a Muho Mission with a specified node topology without restarting them, read [\`references/adopt-herdr-tabs.md\`](references/adopt-herdr-tabs.md).
-- **Multi-Server Operations (Operator Mode)**: When the user wants to target/switch between multiple Muho Servers (\`--server <id>\`), pair or revoke client devices, or configure a headless Server, read [\`references/multi-server.md\`](references/multi-server.md).
+- **Multi-Server Operations & Port Forwarding (Operator Mode)**: When the user wants to target/switch between multiple Muho Servers (\`--server <id>\`), pair or revoke client devices, forward remote Server / Execution Machine loopback ports (\`muho port listening|forward\`), or configure a headless Server, read [\`references/multi-server.md\`](references/multi-server.md).
 `;
 
 export const GLOBAL_MUHO_MULTI_SERVER_REFERENCE_MD = `# Multi-Server Operations (Operator Mode)
@@ -118,9 +118,13 @@ muho server add <id> --pair "muho-pair://..."
 muho serve --headless --display-name "<name>"
 muho server install-service --headless --display-name "<name>"
 
-# Audit or immediately revoke a client device token (closes active WS with 4001)
+# Audit or immediately revoke a client device token (closes active WS and port forwards with 4001)
 muho server token ls
 muho server token revoke <token_id>
+
+# Forward a remote Server (Layer 2) or downstream Execution Machine (Layer 3) loopback port
+muho --server <id> port listening [--machine <name>]
+muho --server <id> port forward <remote_port> [--local <local_port>] [--machine <name>]
 \`\`\`
 
 ## Guardrails

@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-02, FR-03, FR-04, FR-06]
-related_adrs: [0001, 0005, 0006, 0009, 0010, 0011]
+related_adrs: [0001, 0005, 0006, 0009, 0010, 0011, 0014]
 ---
 
 # 07 · 统一 `muho` CLI 语法与协议规范（v1.0）
@@ -56,6 +56,8 @@ muho server ls | use <id> | rm <id>              # 查看 / 切换 / 移除 Serv
 muho server add <id> (--ssh-host <host> [--remote-port 3721] | --pair <muho-pair://...> | --url <url> --token <tok>) [--name <n>] [--use]
 muho server info | pair [--public-url <url>] [--tls-sha256 <hex>] | install-service [--write]
 muho server token ls | create --name <name> [--client-machine-id <m>] | revoke <token_id>
+muho port listening|ls [--machine <m>] [--json]  # 扫描目标 Server 或下游执行机的回环监听端口（ADR-0014）
+muho port forward <remote_port> [--local <p>] [--machine <m>] [--json] # 前台将远端 Server（Layer 2）或下游执行机（Layer 3）回环端口转发至本机 http://localhost:<p>
 muho daemon status | restart                     # 查看 Daemon 状态 / 无感重启（不中断 hc 终端）
 muho update [--check] [--force] [--restart]      # 检测或从 AjaxZhan/muho GitHub Releases 校验安装更新
 muho version                                     # 查看 CLI / Daemon / hc-core 版本信息

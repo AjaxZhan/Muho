@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { HcClient } from '@muho/hc-client';
 import type { ServerWebSocket, Socket } from 'bun';
 
 export const PORT_TUNNEL_CLOSE_TOKEN_REVOKED = 4001;
@@ -28,14 +33,27 @@ export interface ListeningPortsResult {
 }
 
 export type PortTunnelParamValidation =
-  | { ok: true; machine: 'local'; port: number }
+  | { ok: true; machine: string; port: number }
   | { ok: false; status: number; code: string; message: string };
 
+const SAFE_MACHINE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function isValidMachineName(name: string): boolean {
+  return SAFE_MACHINE_NAME_RE.test(name);
+}
+
+export function validateSshTarget(raw: string): string | null {
+  const target = raw.trim();
+  if (!target || target.startsWith('-')) return null;
+  if (/[\s\0-\x1f\x7f]/.test(target)) return null;
+  return target;
+}
+
 /**
- * Validates `WS /ws/ports/tunnel` query params with strict Anti-SSRF boundaries (ADR-0014 D4):
- * - Phase 1 only allows `machine=local` (Server host loopback)
+ * Validates `WS /ws/ports/tunnel` query params with strict Anti-SSRF boundaries (ADR-0014 D4 & Phase 2):
+ * - Allows `machine=local` (Server host loopback) or a valid Execution Machine name (Layer 3)
  * - Rejects arbitrary `host` parameter to guarantee zero unintended LAN/metadata proxying
- * - Rejects Muho Server's own listening control port to prevent self-loop amplification
+ * - Rejects Muho Server's own listening control port when `machine=local` to prevent self-loop amplification
  */
 export function validatePortTunnelParams(
   searchParams: URLSearchParams,
@@ -52,12 +70,12 @@ export function validatePortTunnelParams(
   }
 
   const machine = (searchParams.get('machine') ?? 'local').trim() || 'local';
-  if (machine !== 'local') {
+  if (machine !== 'local' && !isValidMachineName(machine)) {
     return {
       ok: false,
       status: 400,
-      code: 'unsupported_machine',
-      message: `Phase 1 port forwarding only supports machine="local" (got "${machine}")`,
+      code: 'invalid_machine',
+      message: `Invalid execution machine name "${machine}"`,
     };
   }
 
@@ -80,7 +98,7 @@ export function validatePortTunnelParams(
     };
   }
 
-  if (daemonPort !== null && port === daemonPort) {
+  if (machine === 'local' && daemonPort !== null && port === daemonPort) {
     return {
       ok: false,
       status: 403,
@@ -89,7 +107,15 @@ export function validatePortTunnelParams(
     };
   }
 
-  return { ok: true, machine: 'local', port };
+  return { ok: true, machine, port };
+}
+
+export interface PortTunnelController {
+  start(): Promise<void>;
+  handleWsMessage(message: string | Buffer | Uint8Array): void;
+  handleWsDrain(): void;
+  handleWsClose(): void;
+  forceClose(code: number, reason: string): void;
 }
 
 export interface PortTunnelSessionOptions {
@@ -110,7 +136,7 @@ type TunnelTcpSocket = Socket<PortTunnelSession>;
  * - Automatically falls back from `127.0.0.1` to `::1` on `ECONNREFUSED` (macOS Vite/Node 18+)
  * - Enforces bounded write queues and WS backpressure caps to prevent OOM
  */
-export class PortTunnelSession {
+export class PortTunnelSession implements PortTunnelController {
   private readonly ws: ServerWebSocket<unknown>;
   private readonly port: number;
   private readonly dialTimeoutMs: number;
@@ -756,7 +782,7 @@ export async function listLocalListeningPorts(
 
   if (platform === 'linux') {
     for (const ssBin of ['ss', '/usr/sbin/ss', '/sbin/ss', '/bin/ss']) {
-      const ssRes = await runBoundedCommand([ssBin, '-tlnpH'], timeoutMs);
+      const ssRes = await runBoundedCommand([ssBin, '-tlnp'], timeoutMs);
       if (ssRes.ok) {
         return {
           ok: true,
@@ -783,4 +809,639 @@ export async function listLocalListeningPorts(
   }
 
   return { ok: true, machine: 'local', supported: false, ports: [] };
+}
+
+export interface SshStdioChild {
+  stdin: {
+    write(chunk: Uint8Array): number | Promise<number>;
+    flush?(): unknown;
+    end(): unknown;
+  };
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  kill(signal?: number | NodeJS.Signals): void;
+}
+
+export type SpawnSshStdioFn = (argv: string[]) => SshStdioChild;
+
+export interface SshStdioPortTunnelOptions {
+  machine: string;
+  sshTarget: string;
+  port: number;
+  probeGraceMs?: number;
+  maxPendingWriteBytes?: number;
+  maxWsBackpressureBytes?: number;
+  spawnSsh?: SpawnSshStdioFn;
+  onDispose?: () => void;
+}
+
+/**
+ * Ensures a private `0700` directory owned by the current UID for SSH ControlMaster sockets.
+ * Uses `/tmp/muho-pf-<uid>` whenever `os.tmpdir()` would risk exceeding macOS's 104-byte
+ * `sun_path` limit (accounting for OpenSSH's 17-byte atomic `.XXXXXXXXXXXXXXXX` suffix, ADR-0014 P0-2).
+ */
+export function ensurePrivateControlDir(preferredTmpDir?: string): string | null {
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    const uidLabel = uid !== null ? String(uid) : 'user';
+    const rawTmp = preferredTmpDir ?? tmpdir();
+    // Reserve room for `/<12-hex>.s` (15B) + OpenSSH 17B mux suffix + NUL (< 103B macOS sun_path limit)
+    const baseDir = Buffer.byteLength(rawTmp, 'utf8') <= 48 ? rawTmp : '/tmp';
+    const dir = join(baseDir, `muho-pf-${uidLabel}`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    if (uid !== null && st.uid !== uid) return null;
+    chmodSync(dir, 0o700);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSshControlSocketPath(controlDir: string, sshTarget: string): string {
+  const hash12 = createHash('sha256').update(sshTarget).digest('hex').slice(0, 12);
+  return join(controlDir, `${hash12}.s`);
+}
+
+export function buildSshStdioForwardArgs(
+  sshTarget: string,
+  host: '127.0.0.1' | '::1',
+  port: number,
+  controlDir: string | null,
+): string[] {
+  const forwardSpec = host === '::1' ? `[::1]:${port}` : `127.0.0.1:${port}`;
+  const args = [
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'ConnectTimeout=8',
+    '-o',
+    'ServerAliveInterval=15',
+    '-o',
+    'ServerAliveCountMax=3',
+    '-o',
+    'StrictHostKeyChecking=accept-new',
+    '-o',
+    'ClearAllForwardings=yes',
+    '-o',
+    'PermitLocalCommand=no',
+    '-o',
+    'RequestTTY=no',
+    '-o',
+    'EscapeChar=none',
+  ];
+  if (controlDir) {
+    const controlPath = buildSshControlSocketPath(controlDir, sshTarget);
+    // Double-check sun_path safety margin (103B macOS limit minus 17B OpenSSH mux suffix = 86B)
+    if (Buffer.byteLength(controlPath, 'utf8') + 17 < 103) {
+      args.push(
+        '-o',
+        'ControlMaster=auto',
+        '-o',
+        'ControlPersist=60s',
+        '-o',
+        `ControlPath=${controlPath}`,
+      );
+    }
+  }
+  args.push('-W', forwardSpec, '--', sshTarget);
+  return args;
+}
+
+/**
+ * Layer 3 downstream Execution Machine port tunnel using `ssh -W <loopback>:<port>` over stdio
+ * (ADR-0014 Phase 2):
+ * - Zero listening ports allocated on the Muho Server host
+ * - Reuses compact `0700` SSH ControlMaster multiplexing (`<hash12>.s`) safe under macOS 104B sun_path
+ * - Automatically falls back from `127.0.0.1` to `[::1]` on connection refused (even when stdout EOF
+ *   races ahead of `child.exited` on real OS pipes!)
+ * - Preserves TCP half-close via `stdin.end()` and enforces 2 MiB bounded write/backpressure limits
+ */
+export class SshStdioPortTunnelSession implements PortTunnelController {
+  private readonly ws: ServerWebSocket<unknown>;
+  private readonly machine: string;
+  private readonly sshTarget: string;
+  private readonly port: number;
+  private readonly probeGraceMs: number;
+  private readonly maxPendingWriteBytes: number;
+  private readonly maxWsBackpressureBytes: number;
+  private readonly spawnSsh: SpawnSshStdioFn;
+  private readonly onDispose?: () => void;
+
+  private proc: SshStdioChild | null = null;
+  private childExited = false;
+  private pendingWrites: Uint8Array[] = [];
+  private pendingWriteBytes = 0;
+  private flushing = false;
+  private ready = false;
+  private receivedAnyRemoteBytes = false;
+  private clientEofReceived = false;
+  private clientEofFlushed = false;
+  private remoteEofSent = false;
+  private closed = false;
+  private disposed = false;
+
+  constructor(ws: ServerWebSocket<unknown>, options: SshStdioPortTunnelOptions) {
+    this.ws = ws;
+    this.machine = options.machine;
+    this.sshTarget = options.sshTarget;
+    this.port = options.port;
+    this.probeGraceMs = options.probeGraceMs ?? 250;
+    this.maxPendingWriteBytes = options.maxPendingWriteBytes ?? MAX_TCP_PENDING_WRITE_BYTES;
+    this.maxWsBackpressureBytes = options.maxWsBackpressureBytes ?? MAX_WS_SOFT_BACKPRESSURE_BYTES;
+    this.onDispose = options.onDispose;
+    this.spawnSsh =
+      options.spawnSsh ??
+      ((args) => {
+        const child = Bun.spawn(['ssh', ...args], {
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        return {
+          stdin: child.stdin as SshStdioChild['stdin'],
+          stdout: child.stdout as ReadableStream<Uint8Array>,
+          stderr: child.stderr as ReadableStream<Uint8Array>,
+          exited: child.exited,
+          kill: (sig) => child.kill(sig),
+        };
+      });
+  }
+
+  async start(): Promise<void> {
+    const controlDir = ensurePrivateControlDir();
+    const hosts: Array<'127.0.0.1' | '::1'> = ['127.0.0.1', '::1'];
+    let lastErrMsg = 'Connection refused';
+
+    for (const host of hosts) {
+      if (this.closed) return;
+      const args = buildSshStdioForwardArgs(this.sshTarget, host, this.port, controlDir);
+      let child: SshStdioChild;
+      try {
+        child = this.spawnSsh(args);
+      } catch (err) {
+        lastErrMsg = err instanceof Error ? err.message : String(err);
+        break;
+      }
+
+      // Track child immediately so early handleWsClose/forceClose kills in-flight probes (ADR-0014 P1-3)
+      this.proc = child;
+      this.childExited = false;
+      const exitPromise = child.exited.then((code) => {
+        if (this.proc === child) {
+          this.childExited = true;
+        }
+        return code;
+      });
+
+      // Continuously drain stderr into bounded tail so ssh never pipe-deadlocks
+      let stderrTail = '';
+      const stderrDone = (async () => {
+        const reader = child.stderr.getReader();
+        const dec = new TextDecoder();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            stderrTail += dec.decode(value, { stream: true });
+            if (stderrTail.length > 2048) {
+              stderrTail = stderrTail.slice(-2048);
+            }
+          }
+        } catch {
+          // Ignore
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore
+          }
+        }
+      })();
+
+      const stdoutReader = child.stdout.getReader();
+      const firstReadPromise = stdoutReader
+        .read()
+        .catch(() => ({ done: true, value: undefined as Uint8Array | undefined }));
+      const gracePromise = new Promise<'grace'>((resolve) => {
+        const t = setTimeout(() => resolve('grace'), this.probeGraceMs);
+        if (typeof t.unref === 'function') t.unref();
+      });
+
+      const race = await Promise.race([
+        exitPromise.then((code) => ({ kind: 'exited' as const, code })),
+        firstReadPromise.then((res) => ({ kind: 'read' as const, res })),
+        gracePromise.then(() => ({ kind: 'grace' as const })),
+      ]);
+
+      if (this.closed) {
+        try {
+          await stdoutReader.cancel();
+        } catch {
+          // Ignore
+        }
+        this.terminateChild(child, exitPromise);
+        return;
+      }
+
+      // Check immediate exit OR stdout EOF racing ahead of child.exited on real OS pipes (ADR-0014 P0-1!)
+      let earlyExitCode: number | null = null;
+      if (race.kind === 'exited') {
+        earlyExitCode = race.code;
+      } else if (
+        race.kind === 'read' &&
+        race.res.done &&
+        (!race.res.value || race.res.value.byteLength === 0)
+      ) {
+        const settled = await Promise.race([
+          exitPromise,
+          new Promise<null>((r) => {
+            const t = setTimeout(() => r(null), 500);
+            if (typeof t.unref === 'function') t.unref();
+          }),
+        ]);
+        earlyExitCode = settled;
+      }
+
+      if (earlyExitCode !== null && earlyExitCode !== 0) {
+        try {
+          await stdoutReader.cancel();
+        } catch {
+          // Ignore
+        }
+        await Promise.race([stderrDone, new Promise((r) => setTimeout(r, 150))]);
+        lastErrMsg = stderrTail.trim() || `ssh exited with code ${earlyExitCode}`;
+        this.proc = null;
+        if (host === '127.0.0.1') {
+          continue;
+        }
+        break;
+      }
+
+      // Channel is open (either data arrived, clean empty EOF, or ssh stayed alive past grace window)
+      this.ready = true;
+      this.sendControl({ type: 'ready', resolvedHost: host });
+      void this.flushPendingWrites();
+
+      const getStderrTail = async () => {
+        await Promise.race([stderrDone, new Promise((r) => setTimeout(r, 120))]);
+        return stderrTail.trim();
+      };
+
+      if (race.kind === 'read') {
+        if (race.res.value && race.res.value.byteLength > 0) {
+          this.receivedAnyRemoteBytes = true;
+          this.forwardStdoutChunk(race.res.value);
+        }
+        if (race.res.done) {
+          void this.handleStdoutDone(exitPromise, getStderrTail);
+          return;
+        }
+        void this.pumpStdout(stdoutReader, null, exitPromise, getStderrTail);
+      } else {
+        void this.pumpStdout(stdoutReader, firstReadPromise, exitPromise, getStderrTail);
+      }
+
+      void exitPromise.then(async (code) => {
+        if (this.closed) return;
+        const msg = (await getStderrTail()) || `Remote machine ${this.machine}:${this.port} closed`;
+        if (this.closed) return;
+        if (code !== 0 && !this.receivedAnyRemoteBytes) {
+          this.sendControl({ type: 'error', code: 'connection_refused', message: msg });
+          this.closeWith(PORT_TUNNEL_CLOSE_REMOTE_REFUSED, 'connection_refused');
+        } else if (!this.remoteEofSent) {
+          this.remoteEofSent = true;
+          this.sendControl({ type: 'eof' });
+          if (this.clientEofFlushed && !this.flushing) {
+            this.closeWith(1000, 'eof');
+          }
+        } else if (!this.flushing && this.pendingWrites.length === 0) {
+          // Ensure clean remote exit does not leak open WS slots when client has not sent EOF
+          this.closeWith(1000, 'remote_closed');
+        }
+      });
+      return;
+    }
+
+    if (this.closed) return;
+    this.sendControl({
+      type: 'error',
+      code: 'connection_refused',
+      message: `Execution machine "${this.machine}" port ${this.port} refused connection (${lastErrMsg})`,
+    });
+    this.closeWith(PORT_TUNNEL_CLOSE_REMOTE_REFUSED, 'connection_refused');
+  }
+
+  private async handleStdoutDone(
+    exitPromise: Promise<number>,
+    getStderrTail: () => Promise<string>,
+  ): Promise<void> {
+    if (this.closed) return;
+    // Wait briefly for child.exited before treating empty stdout EOF as clean EOF (ADR-0014 P0-1)
+    if (!this.receivedAnyRemoteBytes) {
+      const code = await Promise.race([
+        exitPromise,
+        new Promise<null>((r) => {
+          const t = setTimeout(() => r(null), 200);
+          if (typeof t.unref === 'function') t.unref();
+        }),
+      ]);
+      if (this.closed) return;
+      if (code !== null && code !== 0) {
+        const msg =
+          (await getStderrTail()) ||
+          `Execution machine "${this.machine}" port ${this.port} refused connection`;
+        this.sendControl({ type: 'error', code: 'connection_refused', message: msg });
+        this.closeWith(PORT_TUNNEL_CLOSE_REMOTE_REFUSED, 'connection_refused');
+        return;
+      }
+    }
+    this.handleRemoteEnd();
+  }
+
+  private async pumpStdout(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    pendingFirst: Promise<{ done: boolean; value?: Uint8Array }> | null,
+    exitPromise: Promise<number>,
+    getStderrTail: () => Promise<string>,
+  ): Promise<void> {
+    try {
+      if (pendingFirst) {
+        const first = await pendingFirst;
+        if (this.closed) return;
+        if (first.value && first.value.byteLength > 0) {
+          this.receivedAnyRemoteBytes = true;
+          this.forwardStdoutChunk(first.value);
+        }
+        if (first.done) {
+          await this.handleStdoutDone(exitPromise, getStderrTail);
+          return;
+        }
+      }
+      while (!this.closed) {
+        const { done, value } = await reader.read();
+        if (this.closed) break;
+        if (value && value.byteLength > 0) {
+          this.receivedAnyRemoteBytes = true;
+          this.forwardStdoutChunk(value);
+        }
+        if (done) {
+          await this.handleStdoutDone(exitPromise, getStderrTail);
+          break;
+        }
+      }
+    } catch {
+      if (!this.closed) {
+        await this.handleStdoutDone(exitPromise, getStderrTail);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private forwardStdoutChunk(chunk: Uint8Array): void {
+    if (this.closed || chunk.byteLength === 0) return;
+    if (this.ws.getBufferedAmount() > this.maxWsBackpressureBytes) {
+      this.sendControl({
+        type: 'error',
+        code: 'backpressure_exceeded',
+        message: 'WebSocket send buffer exceeded safety limit',
+      });
+      this.closeWith(PORT_TUNNEL_CLOSE_BACKPRESSURE, 'backpressure_exceeded');
+      return;
+    }
+    try {
+      const status = this.ws.sendBinary(chunk);
+      if (status === 0) {
+        this.sendControl({
+          type: 'error',
+          code: 'backpressure_exceeded',
+          message: 'WebSocket dropped binary frame due to backpressure',
+        });
+        this.closeWith(PORT_TUNNEL_CLOSE_BACKPRESSURE, 'backpressure_exceeded');
+      }
+    } catch {
+      this.handleWsClose();
+    }
+  }
+
+  private handleRemoteEnd(): void {
+    if (this.closed) return;
+    if (!this.remoteEofSent) {
+      this.remoteEofSent = true;
+      this.sendControl({ type: 'eof' });
+    }
+    if (this.clientEofFlushed && !this.flushing && this.pendingWrites.length === 0) {
+      this.closeWith(1000, 'eof');
+    }
+  }
+
+  handleWsMessage(message: string | Buffer | Uint8Array): void {
+    if (this.closed) return;
+    if (typeof message === 'string') {
+      try {
+        const parsed = JSON.parse(message) as { type?: unknown };
+        if (parsed.type === 'eof') {
+          this.clientEofReceived = true;
+          if (this.ready) {
+            void this.flushPendingWrites();
+          }
+        }
+      } catch {
+        // Ignore malformed control frame
+      }
+      return;
+    }
+
+    if (this.clientEofReceived) return;
+    const copy = new Uint8Array(message.byteLength);
+    copy.set(message);
+    if (copy.byteLength === 0) return;
+
+    if (this.pendingWriteBytes + copy.byteLength > this.maxPendingWriteBytes) {
+      this.sendControl({
+        type: 'error',
+        code: 'backpressure_exceeded',
+        message: 'Outbound SSH write queue exceeded safety limit',
+      });
+      this.closeWith(PORT_TUNNEL_CLOSE_BACKPRESSURE, 'backpressure_exceeded');
+      return;
+    }
+
+    this.pendingWrites.push(copy);
+    this.pendingWriteBytes += copy.byteLength;
+    if (this.ready) {
+      void this.flushPendingWrites();
+    }
+  }
+
+  handleWsDrain(): void {
+    // No-op
+  }
+
+  handleWsClose(): void {
+    this.closed = true;
+    this.cleanupChild();
+    this.notifyDisposed();
+  }
+
+  forceClose(code: number, reason: string): void {
+    this.closeWith(code, reason);
+  }
+
+  private async flushPendingWrites(): Promise<void> {
+    if (this.closed || !this.proc || this.flushing) return;
+    this.flushing = true;
+    try {
+      while (!this.closed && this.proc && this.pendingWrites.length > 0) {
+        const head = this.pendingWrites[0];
+        if (!head) break;
+        try {
+          await this.proc.stdin.write(head);
+          if (typeof this.proc.stdin.flush === 'function') {
+            await this.proc.stdin.flush();
+          }
+        } catch {
+          this.closeWith(PORT_TUNNEL_CLOSE_REMOTE_REFUSED, 'ssh_write_error');
+          return;
+        }
+        this.pendingWrites.shift();
+        this.pendingWriteBytes = Math.max(0, this.pendingWriteBytes - head.byteLength);
+      }
+      if (!this.closed && this.clientEofReceived && this.pendingWrites.length === 0) {
+        if (this.proc && !this.clientEofFlushed) {
+          try {
+            await this.proc.stdin.end();
+          } catch {
+            // Ignore
+          }
+          this.clientEofFlushed = true;
+        }
+        if (this.remoteEofSent) {
+          this.closeWith(1000, 'eof');
+        }
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private sendControl(payload: Record<string, unknown>): void {
+    if (this.closed) return;
+    try {
+      this.ws.sendText(JSON.stringify(payload));
+    } catch {
+      // Ignore
+    }
+  }
+
+  private closeWith(code: number, reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.cleanupChild();
+    try {
+      this.ws.close(code, reason);
+    } catch {
+      // Ignore
+    }
+    this.notifyDisposed();
+  }
+
+  private cleanupChild(): void {
+    this.pendingWrites = [];
+    this.pendingWriteBytes = 0;
+    const child = this.proc;
+    this.proc = null;
+    if (child && !this.childExited) {
+      this.terminateChild(child, child.exited);
+    }
+  }
+
+  private terminateChild(child: SshStdioChild, exitPromise: Promise<number>): void {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignore
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }, 300);
+    if (typeof timer.unref === 'function') timer.unref();
+    void exitPromise.finally(() => clearTimeout(timer));
+  }
+
+  private notifyDisposed(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.onDispose?.();
+  }
+}
+
+const REMOTE_LISTENING_PORTS_SCRIPT = [
+  'SS_BIN="$(command -v ss || ([ -x /usr/sbin/ss ] && echo /usr/sbin/ss) || ([ -x /sbin/ss ] && echo /sbin/ss) || true)"',
+  'if [ -n "$SS_BIN" ]; then',
+  '  printf "FMT=SS\\n"',
+  '  "$SS_BIN" -tlnp 2>/dev/null || true',
+  '  exit 0',
+  'fi',
+  'LSOF_BIN="$(command -v lsof || ([ -x /usr/sbin/lsof ] && echo /usr/sbin/lsof) || ([ -x /usr/bin/lsof ] && echo /usr/bin/lsof) || true)"',
+  'if [ -n "$LSOF_BIN" ]; then',
+  '  printf "FMT=LSOF\\n"',
+  '  "$LSOF_BIN" -nP -iTCP -sTCP:LISTEN -F pcn 2>/dev/null || true',
+  '  exit 0',
+  'fi',
+  'printf "FMT=NONE\\n"',
+].join('\n');
+
+/**
+ * Discovers listening loopback TCP ports on a downstream Execution Machine via `hc.machineExec`
+ * (ADR-0014 Phase 2).
+ */
+export async function listRemoteListeningPorts(
+  hc: HcClient,
+  machineName: string,
+  timeoutSec = 5,
+): Promise<ListeningPortsResult> {
+  try {
+    const res = await hc.machineExec({
+      on: machineName,
+      argv: ['/bin/sh', '-c', REMOTE_LISTENING_PORTS_SCRIPT],
+      timeout: timeoutSec,
+    });
+    const out = res.stdout ?? '';
+    const nl = out.indexOf('\n');
+    const header = (nl === -1 ? out : out.slice(0, nl)).trim();
+    const body = nl === -1 ? '' : out.slice(nl + 1);
+    const emptyExclude = new Set<number>();
+    if (header === 'FMT=SS') {
+      return {
+        ok: true,
+        machine: machineName,
+        supported: true,
+        ports: parseSsListeningOutput(body, emptyExclude, machineName),
+      };
+    }
+    if (header === 'FMT=LSOF') {
+      return {
+        ok: true,
+        machine: machineName,
+        supported: true,
+        ports: parseLsofListeningOutput(body, emptyExclude, machineName),
+      };
+    }
+    return { ok: true, machine: machineName, supported: false, ports: [] };
+  } catch {
+    return { ok: true, machine: machineName, supported: false, ports: [] };
+  }
 }
