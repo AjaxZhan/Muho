@@ -13,6 +13,7 @@ commands.allow = [
   "add_server_pair",
   "remove_server",
   "write_local_clipboard",
+  "read_local_clipboard_image",
   "open_local_url",
   "open_local_path",
   "report_frontend_error",

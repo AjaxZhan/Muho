@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import {
   accessSync,
+  chmodSync,
   closeSync,
   constants as fsConstants,
   existsSync,
@@ -9,9 +11,12 @@ import {
   readdirSync,
   readSync,
   realpathSync,
+  renameSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type HcClient, HcRpcError } from '@muho/hc-client';
 
 export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
@@ -103,6 +108,8 @@ export interface MissionFileReadResponse {
   path: string;
   /** Canonical absolute path on the target machine (for manual inspection/copy). */
   absPath: string;
+  /** True when opened via explicit single-file external path (e.g. /tmp/plan.md from terminal Cmd+Click). */
+  isExternal?: boolean;
   name: string;
   size: number;
   mtimeMs: number;
@@ -119,6 +126,13 @@ export interface MissionFileRawImageResult {
   mime: string;
   size: number;
   absPath: string;
+}
+
+export interface PastedImageSaveResult {
+  path: string;
+  machine: string;
+  mime: string;
+  bytes: number;
 }
 
 export interface ResolvedScopeRoot {
@@ -278,6 +292,24 @@ export function looksLikeBinaryBytes(bytes: Uint8Array): boolean {
   }
 
   return false;
+}
+
+export function normalizeExternalFilePath(raw: string): string {
+  if (raw.includes('\0')) {
+    throw new MissionFilesError('invalid_path', 'Path must not contain NUL bytes', { path: raw });
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new MissionFilesError('invalid_path', 'Missing external_path parameter', { path: raw });
+  }
+  if (!trimmed.startsWith('/') && trimmed !== '~' && !trimmed.startsWith('~/')) {
+    throw new MissionFilesError(
+      'invalid_path',
+      `External file path "${raw}" must be an absolute path or start with "~/"`,
+      { path: raw },
+    );
+  }
+  return trimmed;
 }
 
 export function normalizeRelativeSubpath(raw: string): string {
@@ -820,6 +852,182 @@ const REMOTE_READ_SH_FALLBACK = [
   'base64 < "$ABS" | tr -d "\\r\\n"',
 ].join('\n');
 
+const REMOTE_READ_EXTERNAL_PYTHON = String.raw`
+import base64, json, os, stat as stat_mod, sys
+
+raw_path, max_text_s, max_image_s, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+max_text = int(max_text_s)
+max_image = int(max_image_s)
+
+def fail(kind, msg, path=""):
+    print(json.dumps({"ok": False, "kind": kind, "message": msg, "path": path}))
+    sys.exit(0)
+
+expanded = os.path.expanduser(raw_path)
+if not os.path.isabs(expanded):
+    fail("invalid_path", f"External path must be absolute: {raw_path}", raw_path)
+
+try:
+    os.lstat(expanded)
+except FileNotFoundError:
+    fail("not_found", f"File not found: {raw_path}", raw_path)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {raw_path}", raw_path)
+except OSError as e:
+    fail("io", str(e), raw_path)
+
+if os.path.islink(expanded) and not os.path.exists(expanded):
+    fail("broken_symlink", f"Broken symlink: {raw_path}", raw_path)
+
+real_target = os.path.realpath(expanded)
+if os.path.isdir(real_target):
+    fail("is_a_directory", f"Target path is a directory: {raw_path}", raw_path)
+
+try:
+    st = os.stat(real_target)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {raw_path}", raw_path)
+except OSError as e:
+    fail("io", str(e), raw_path)
+
+if not stat_mod.S_ISREG(st.st_mode):
+    fail("unsupported_media_type", f"Target is not a regular file: {raw_path}", raw_path)
+
+size = int(st.st_size)
+mtime_ms = int(st.st_mtime * 1000)
+
+def detect_image_mime(b):
+    if len(b) < 12:
+        return None
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:4] == b"GIF8":
+        return "image/gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+if mode == "image":
+    if size > max_image:
+        fail("payload_too_large", "Image exceeds size limit", raw_path)
+    try:
+        with open(real_target, "rb") as f:
+            head = f.read(16)
+            mime = detect_image_mime(head)
+            if not mime:
+                fail("unsupported_media_type", "File is not a supported image format", raw_path)
+            rest = f.read(max_image - len(head) + 1)
+            data = head + rest
+            if len(data) > max_image:
+                fail("payload_too_large", "Image exceeds size limit", raw_path)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading image: {raw_path}", raw_path)
+    except OSError as e:
+        fail("io", str(e), raw_path)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "mime": mime,
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
+try:
+    with open(real_target, "rb") as f:
+        head = f.read(16)
+except PermissionError:
+    fail("permission_denied", f"Permission denied reading file: {raw_path}", raw_path)
+except OSError as e:
+    fail("io", str(e), raw_path)
+
+mime = detect_image_mime(head)
+if mime:
+    print(json.dumps({
+        "ok": True,
+        "status": "image" if size <= max_image else "too_large",
+        "absPath": real_target,
+        "size": size,
+        "mtimeMs": mtime_ms,
+        "maxPreviewBytes": max_image,
+    }))
+    sys.exit(0)
+
+if size > max_text:
+    print(json.dumps({
+        "ok": True,
+        "status": "too_large",
+        "absPath": real_target,
+        "size": size,
+        "mtimeMs": mtime_ms,
+        "maxPreviewBytes": max_text,
+    }))
+    sys.exit(0)
+
+try:
+    with open(real_target, "rb") as f:
+        data = f.read(max_text + 1)
+except PermissionError:
+    fail("permission_denied", f"Permission denied reading file: {raw_path}", raw_path)
+except OSError as e:
+    fail("io", str(e), raw_path)
+
+if len(data) > max_text:
+    print(json.dumps({
+        "ok": True,
+        "status": "too_large",
+        "absPath": real_target,
+        "size": len(data),
+        "mtimeMs": mtime_ms,
+        "maxPreviewBytes": max_text,
+    }))
+    sys.exit(0)
+
+print(json.dumps({
+    "ok": True,
+    "status": "bytes",
+    "absPath": real_target,
+    "size": len(data),
+    "mtimeMs": mtime_ms,
+    "maxPreviewBytes": max_text,
+    "dataBase64": base64.b64encode(data).decode("ascii"),
+}))
+`.trim();
+
+const REMOTE_READ_EXTERNAL_SH_FALLBACK = [
+  REMOTE_SH_HELPERS,
+  'RAW_PATH="$1"; MAX_TEXT="$2"; MAX_IMG="$3"; MODE="$4"',
+  'case "$RAW_PATH" in "~") TARGET="$HOME";; "~/"*) TARGET="$HOME/$(printf %s "$RAW_PATH" | cut -c3-)";; /*) TARGET="$RAW_PATH";; *) echo "---ERR---"; echo "invalid_path"; echo "External path must be absolute"; exit 0;; esac',
+  'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
+  'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "File not found"; exit 0; fi',
+  'if [ -d "$TARGET" ]; then echo "---ERR---"; echo "is_a_directory"; echo "Target is a directory"; exit 0; fi',
+  'ABS=$(resolve_canonical "$TARGET" 2>/dev/null || printf "%s" "$TARGET")',
+  'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
+  'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
+  'SZ=$(file_size_bytes "$ABS")',
+  'if [ "$MODE" = "image" ]; then',
+  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "Image exceeds limit"; exit 0; fi',
+  '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  echo "---B64---"',
+  '  base64 < "$ABS" | tr -d "\\r\\n"',
+  '  exit 0',
+  'fi',
+  'if [ "$SZ" -gt "$MAX_TEXT" ]; then',
+  '  if [ "$SZ" -le "$MAX_IMG" ]; then',
+  '    HEAD_B64=$(dd if="$ABS" bs=16 count=1 2>/dev/null | base64 | tr -d "\\r\\n")',
+  '    printf "HEAD\\t%s\\t%s\\t%s\\n" "$ABS" "$SZ" "$HEAD_B64"',
+  '  else',
+  '    printf "LARGE\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  fi',
+  '  exit 0',
+  'fi',
+  'printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  'echo "---B64---"',
+  'base64 < "$ABS" | tr -d "\\r\\n"',
+].join('\n');
+
 function wrapRemoteScript(pythonBody: string, shFallback: string): string {
   return [
     'if command -v python3 >/dev/null 2>&1; then',
@@ -923,6 +1131,510 @@ export class MissionFilesService {
     }
 
     return this.readRawImageRemote({ machine, rootPath, relPath: normRel });
+  }
+
+  /**
+   * Single-file read-only preview for an explicit external absolute / `~/` path referenced by an
+   * Agent in terminal output (e.g. `/tmp/report.md`, `~/.gemini/.../plan.md`).
+   * Strictly single-file read only — directory listing remains locked to the Mission sandbox.
+   */
+  async readExternalFile(options: {
+    scope: MissionFileScope;
+    machine: string;
+    externalPath: string;
+  }): Promise<MissionFileReadResponse> {
+    const normExt = normalizeExternalFilePath(options.externalPath);
+    if (options.machine === 'local') {
+      return this.readExternalLocal({ scope: options.scope, externalPath: normExt });
+    }
+    return this.readExternalRemote({
+      scope: options.scope,
+      machine: options.machine,
+      externalPath: normExt,
+    });
+  }
+
+  async readExternalRawImage(options: {
+    machine: string;
+    externalPath: string;
+  }): Promise<MissionFileRawImageResult> {
+    const normExt = normalizeExternalFilePath(options.externalPath);
+    if (options.machine === 'local') {
+      return this.readExternalRawImageLocal(normExt);
+    }
+    return this.readExternalRawImageRemote(options.machine, normExt);
+  }
+
+  /**
+   * Saves a client-pasted clipboard image onto the target Execution Machine's temp directory
+   * (`$TMPDIR/muho-paste/` locally, `/tmp/muho-paste/` remotely via `hc file.write`) so any
+   * coding harness (AGY, Claude Code, Codex, etc.) can attach it across machines.
+   */
+  async savePastedImage(options: {
+    machine: string;
+    bytes: Uint8Array;
+  }): Promise<PastedImageSaveResult> {
+    const { machine, bytes } = options;
+    if (bytes.length === 0) {
+      throw new MissionFilesError('invalid_path', '粘贴的图片内容为空');
+    }
+    if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '粘贴的图片超过 16 MiB 限制');
+    }
+    const mime = detectImageMimeBytes(bytes);
+    if (!mime) {
+      throw new MissionFilesError(
+        'unsupported_media_type',
+        '仅支持粘贴 PNG / JPEG / GIF / WEBP 图片',
+      );
+    }
+    const ext =
+      mime === 'image/png'
+        ? 'png'
+        : mime === 'image/jpeg'
+          ? 'jpg'
+          : mime === 'image/gif'
+            ? 'gif'
+            : 'webp';
+    const fileName = `muho-paste-${Date.now()}-${randomBytes(4).toString('hex')}.${ext}`;
+
+    if (machine === 'local') {
+      const pasteDir = join(tmpdir(), 'muho-paste');
+      mkdirSync(pasteDir, { recursive: true, mode: 0o700 });
+      const realPasteDir = realpathSync(pasteDir);
+      const finalPath = join(realPasteDir, fileName);
+      const tmpPath = join(realPasteDir, `.tmp.${fileName}.${randomBytes(4).toString('hex')}`);
+      try {
+        writeFileSync(tmpPath, bytes, { mode: 0o600 });
+        chmodSync(tmpPath, 0o600);
+        renameSync(tmpPath, finalPath);
+      } catch (err) {
+        throw this.mapFsError(err, finalPath);
+      }
+      return {
+        path: finalPath,
+        machine: 'local',
+        mime,
+        bytes: bytes.length,
+      };
+    }
+
+    const remoteDir = '/tmp/muho-paste';
+    const remotePath = `${remoteDir}/${fileName}`;
+    try {
+      const mkdirRes = await this.hc.machineExec({
+        on: machine,
+        argv: ['sh', '-c', 'mkdir -p -m 700 /tmp/muho-paste'],
+        timeout: 10,
+      });
+      if (mkdirRes.timed_out) {
+        throw new MissionFilesError('timeout', `远端设备 "${machine}" 创建临时目录超时`);
+      }
+      if (mkdirRes.code !== 0) {
+        const stderr = mkdirRes.stderr
+          ? Buffer.from(mkdirRes.stderr, 'base64').toString('utf8').trim()
+          : '';
+        throw new MissionFilesError(
+          'io',
+          stderr || `无法在远端设备 "${machine}" 创建临时目录`,
+        );
+      }
+      await this.hc.fileWrite({
+        on: machine,
+        path: remotePath,
+        data: bytes,
+        encoding: 'base64',
+      });
+      return {
+        path: remotePath,
+        machine,
+        mime,
+        bytes: bytes.length,
+      };
+    } catch (err) {
+      if (err instanceof MissionFilesError) throw err;
+      if (
+        err instanceof HcRpcError &&
+        (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+      ) {
+        throw new MissionFilesError('machine_offline', err.message);
+      }
+      throw new MissionFilesError(
+        'io',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  private resolveLocalExternalTarget(externalPath: string): { expanded: string; realTarget: string } {
+    const expanded =
+      externalPath === '~'
+        ? homedir()
+        : externalPath.startsWith('~/')
+          ? join(homedir(), externalPath.slice(2))
+          : externalPath;
+    if (!isAbsolute(expanded)) {
+      throw new MissionFilesError('invalid_path', `外部路径必须是绝对路径：${externalPath}`, {
+        path: externalPath,
+      });
+    }
+    let lst;
+    try {
+      lst = lstatSync(expanded);
+    } catch (err) {
+      throw this.mapFsError(err, externalPath);
+    }
+    if (lst.isSymbolicLink() && !existsSync(expanded)) {
+      throw new MissionFilesError('broken_symlink', `软链已失效：${externalPath}`, {
+        path: externalPath,
+      });
+    }
+    let realTarget: string;
+    try {
+      realTarget = realpathSync(expanded);
+    } catch (err) {
+      throw this.mapFsError(err, externalPath);
+    }
+    return { expanded, realTarget };
+  }
+
+  private readExternalLocal(options: {
+    scope: MissionFileScope;
+    externalPath: string;
+  }): MissionFileReadResponse {
+    const { expanded, realTarget } = this.resolveLocalExternalTarget(options.externalPath);
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.externalPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标外部路径是目录，暂不支持浏览外部目录：${options.externalPath}`, {
+        path: options.externalPath,
+      });
+    }
+    if (!st.isFile()) {
+      throw new MissionFilesError(
+        'unsupported_media_type',
+        `目标路径不是普通文件（如管道/套接字/设备），不支持预览：${options.externalPath}`,
+        { path: options.externalPath },
+      );
+    }
+
+    const name = basename(expanded) || basename(realTarget);
+    const size = st.size;
+    const mtimeMs = Math.round(st.mtimeMs);
+
+    let head: Uint8Array;
+    try {
+      head = readBoundedBytesLocal(realTarget, 16);
+    } catch (err) {
+      throw this.mapFsError(err, options.externalPath);
+    }
+
+    const imageMime = detectImageMimeBytes(head);
+    if (imageMime) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: realTarget,
+        absPath: realTarget,
+        isExternal: true,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+        status: size <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
+      };
+    }
+
+    if (size > MAX_PREVIEW_TEXT_BYTES) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: realTarget,
+        absPath: realTarget,
+        isExternal: true,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
+
+    let bytes: Uint8Array;
+    try {
+      bytes = readBoundedBytesLocal(realTarget, MAX_PREVIEW_TEXT_BYTES + 1);
+    } catch (err) {
+      throw this.mapFsError(err, options.externalPath);
+    }
+    if (bytes.length > MAX_PREVIEW_TEXT_BYTES) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: realTarget,
+        absPath: realTarget,
+        isExternal: true,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
+    if (looksLikeBinaryBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: 'local',
+        path: realTarget,
+        absPath: realTarget,
+        isExternal: true,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'binary',
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      scope: options.scope,
+      machine: 'local',
+      path: realTarget,
+      absPath: realTarget,
+      isExternal: true,
+      name,
+      size: bytes.length,
+      mtimeMs,
+      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+      status: 'ok',
+      isMarkdown: isMarkdownFilename(name),
+      language: inferLanguageFromFilename(name),
+      lineCount: countLines(content),
+      content,
+    };
+  }
+
+  private readExternalRawImageLocal(externalPath: string): MissionFileRawImageResult {
+    const { realTarget } = this.resolveLocalExternalTarget(externalPath);
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, externalPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录：${externalPath}`, {
+        path: externalPath,
+      });
+    }
+    if (!st.isFile()) {
+      throw new MissionFilesError('unsupported_media_type', `目标路径不是普通文件：${externalPath}`, {
+        path: externalPath,
+      });
+    }
+    if (st.size > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '图片超过 16 MiB 限制', {
+        path: externalPath,
+      });
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = readBoundedBytesLocal(realTarget, MAX_PREVIEW_IMAGE_BYTES + 1);
+    } catch (err) {
+      throw this.mapFsError(err, externalPath);
+    }
+    if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '图片超过 16 MiB 限制', {
+        path: externalPath,
+      });
+    }
+    const mime = detectImageMimeBytes(bytes);
+    if (!mime) {
+      throw new MissionFilesError('unsupported_media_type', '文件不是受支持的图片格式', {
+        path: externalPath,
+      });
+    }
+    return { bytes, mime, size: bytes.length, absPath: realTarget };
+  }
+
+  private async readExternalRemote(options: {
+    scope: MissionFileScope;
+    machine: string;
+    externalPath: string;
+  }): Promise<MissionFileReadResponse> {
+    const script = wrapRemoteScript(REMOTE_READ_EXTERNAL_PYTHON, REMOTE_READ_EXTERNAL_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(options.machine, script, [
+      options.externalPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_IMAGE_BYTES),
+      'read',
+    ]);
+    const name = options.externalPath.split('/').pop() ?? options.externalPath;
+
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      const res = this.parseShFallbackRead(
+        stdout,
+        {
+          scope: options.scope,
+          machine: options.machine,
+          rootPath: '',
+          relPath: options.externalPath,
+        },
+        name,
+      );
+      return { ...res, path: res.absPath, isExternal: true };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端外部文件响应：${stdout.slice(0, 160)}`);
+    }
+
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端外部文件';
+      throw new MissionFilesError(kind, message, { path: options.externalPath });
+    }
+
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath ? parsed.absPath : options.externalPath;
+    const size = typeof parsed.size === 'number' ? parsed.size : 0;
+    const mtimeMs = typeof parsed.mtimeMs === 'number' ? parsed.mtimeMs : 0;
+    const maxPreviewBytes =
+      typeof parsed.maxPreviewBytes === 'number'
+        ? parsed.maxPreviewBytes
+        : MAX_PREVIEW_TEXT_BYTES;
+    const rawStatus = typeof parsed.status === 'string' ? parsed.status : '';
+
+    if (rawStatus === 'image' || rawStatus === 'too_large') {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: absPath,
+        absPath,
+        isExternal: true,
+        name,
+        size,
+        mtimeMs,
+        maxPreviewBytes,
+        status: rawStatus,
+      };
+    }
+
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (looksLikeBinaryBytes(bytes)) {
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: absPath,
+        absPath,
+        isExternal: true,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'binary',
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      path: absPath,
+      absPath,
+      isExternal: true,
+      name,
+      size: bytes.length,
+      mtimeMs,
+      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+      status: 'ok',
+      isMarkdown: isMarkdownFilename(name),
+      language: inferLanguageFromFilename(name),
+      lineCount: countLines(content),
+      content,
+    };
+  }
+
+  private async readExternalRawImageRemote(
+    machine: string,
+    externalPath: string,
+  ): Promise<MissionFileRawImageResult> {
+    const script = wrapRemoteScript(REMOTE_READ_EXTERNAL_PYTHON, REMOTE_READ_EXTERNAL_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(machine, script, [
+      externalPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_IMAGE_BYTES),
+      'image',
+    ]);
+
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      const lines = stdout.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '无法读取远端外部图片';
+        throw new MissionFilesError(kind, msg, { path: externalPath });
+      }
+      const header = (lines[0] ?? '').split('\t');
+      const absPath = header[1] || externalPath;
+      const b64Idx = lines.indexOf('---B64---');
+      const b64 = b64Idx !== -1 ? lines.slice(b64Idx + 1).join('').trim() : '';
+      const bytes = Buffer.from(b64, 'base64');
+      if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+        throw new MissionFilesError('payload_too_large', '远端图片超过 16 MiB 限制', {
+          path: externalPath,
+        });
+      }
+      const mime = detectImageMimeBytes(bytes);
+      if (!mime) {
+        throw new MissionFilesError('unsupported_media_type', '远端文件不是受支持的图片格式', {
+          path: externalPath,
+        });
+      }
+      return { bytes, mime, size: bytes.length, absPath };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端外部图片响应：${stdout.slice(0, 160)}`);
+    }
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端外部图片';
+      throw new MissionFilesError(kind, message, { path: externalPath });
+    }
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '远端图片超过 16 MiB 限制', {
+        path: externalPath,
+      });
+    }
+    const mime = detectImageMimeBytes(bytes);
+    if (!mime) {
+      throw new MissionFilesError('unsupported_media_type', '远端文件不是受支持的图片格式', {
+        path: externalPath,
+      });
+    }
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath ? parsed.absPath : externalPath;
+    return { bytes, mime, size: bytes.length, absPath };
   }
 
   private resolveLocalSafeTarget(

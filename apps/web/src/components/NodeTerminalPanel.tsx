@@ -785,6 +785,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
           <XtermCanvas
             ref={xtermRef}
+            missionId={missionId}
             node={node}
             theme={theme}
             visible={visible}

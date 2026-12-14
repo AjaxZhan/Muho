@@ -2028,6 +2028,14 @@ async fn write_local_clipboard(text: String) -> Result<usize, String> {
 }
 
 #[tauri::command]
+async fn read_local_clipboard_image() -> Result<Option<local_ops::LocalClipboardImagePayload>, String>
+{
+    tauri::async_runtime::spawn_blocking(local_ops::read_local_clipboard_image)
+        .await
+        .map_err(|e| format!("读取本机剪贴板图片任务异常: {e}"))?
+}
+
+#[tauri::command]
 fn open_local_url(url: String) -> Result<String, String> {
     local_ops::open_local_url(&url)
 }
@@ -2236,6 +2244,7 @@ pub fn run() {
             add_server_pair,
             remove_server,
             write_local_clipboard,
+            read_local_clipboard_image,
             open_local_url,
             open_local_path,
             report_frontend_error,
@@ -2595,6 +2604,7 @@ mod tests {
             "add_server_pair",
             "remove_server",
             "write_local_clipboard",
+            "read_local_clipboard_image",
             "open_local_url",
             "open_local_path",
             "report_frontend_error",

@@ -49,6 +49,7 @@ export interface MissionFileReadResponse {
   machine: string;
   path: string;
   absPath: string;
+  isExternal?: boolean;
   name: string;
   size: number;
   mtimeMs: number;
@@ -65,6 +66,8 @@ export interface MissionFileJumpTarget {
   scope: MissionFileScope;
   /** Relative POSIX path inside the scope root; omit or empty to just open the root tree. */
   path?: string;
+  /** Optional explicit external absolute/`~/` path referenced in terminal output (single-file read-only). */
+  externalPath?: string;
   /** Optional 1-based line number to scroll into view and highlight. */
   line?: number;
   /** Optional Markdown heading anchor fragment (without leading `#`). */

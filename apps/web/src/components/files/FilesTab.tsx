@@ -208,10 +208,11 @@ const SandboxedStandaloneImage: React.FC<{
   missionId: string;
   scope: MissionFileScope;
   relPath: string;
+  externalPath?: string;
   name: string;
   size: number;
   liveMode: boolean;
-}> = ({ missionId, scope, relPath, name, size, liveMode }) => {
+}> = ({ missionId, scope, relPath, externalPath, name, size, liveMode }) => {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -228,7 +229,7 @@ const SandboxedStandaloneImage: React.FC<{
     setFailed(false);
 
     daemonApi
-      .fetchMissionFileImageBlob(missionId, scope, relPath, controller.signal)
+      .fetchMissionFileImageBlob(missionId, scope, relPath, controller.signal, externalPath)
       .then((blob) => {
         if (controller.signal.aborted) return;
         if (!blob) {
@@ -251,7 +252,7 @@ const SandboxedStandaloneImage: React.FC<{
       controller.abort();
       if (activeUrl) URL.revokeObjectURL(activeUrl);
     };
-  }, [missionId, scope, relPath, liveMode]);
+  }, [missionId, scope, relPath, externalPath, liveMode]);
 
   if (loading) {
     return (
@@ -305,6 +306,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [dirCache, setDirCache] = useState<Record<string, DirCacheRecord>>({});
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [selectedFileIsExternal, setSelectedFileIsExternal] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<{ kind: string; message: string } | null>(null);
   const [fileData, setFileData] = useState<MissionFileReadResponse | null>(null);
@@ -379,6 +381,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setScope(nextScope);
       setExpandedDirs(new Set(['']));
       setSelectedFilePath(null);
+      setSelectedFileIsExternal(false);
       setFileData(null);
       setFileError(null);
       setFileLoading(false);
@@ -400,6 +403,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     setTreeFilter('');
     setExpandedDirs(new Set(['']));
     setSelectedFilePath(null);
+    setSelectedFileIsExternal(false);
     setFileData(null);
     setFileError(null);
     setFileLoading(false);
@@ -486,14 +490,17 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     async (
       targetScope: MissionFileScope,
       relPath: string,
-      options?: { line?: number; anchor?: string; forceSource?: boolean },
+      options?: { line?: number; anchor?: string; forceSource?: boolean; externalPath?: string },
     ) => {
       fileControllerRef.current?.abort();
       const ctrl = new AbortController();
       fileControllerRef.current = ctrl;
       const reqSeq = ++fileReqSeqRef.current;
 
-      setSelectedFilePath(relPath);
+      const isExt = Boolean(options?.externalPath);
+      const displayTarget = options?.externalPath ?? relPath;
+      setSelectedFilePath(displayTarget);
+      setSelectedFileIsExternal(isExt);
       setFileError(null);
       setFileLoading(true);
       setRevealedSensitivePath(null);
@@ -511,17 +518,27 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       }
 
       if (!liveMode) {
-        const demo = buildDemoFileRead(missionRef.current, targetScope, relPath);
-        setFileData(demo);
+        const demo = buildDemoFileRead(missionRef.current, targetScope, displayTarget);
+        setFileData(
+          isExt
+            ? { ...demo, path: displayTarget, absPath: displayTarget, isExternal: true }
+            : demo,
+        );
         setFileLoading(false);
         setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
         return;
       }
 
       try {
-        const res = await daemonApi.readMissionFile(mission.id, targetScope, relPath, {
-          signal: ctrl.signal,
-        });
+        const res = await daemonApi.readMissionFile(
+          mission.id,
+          targetScope,
+          isExt ? '' : relPath,
+          {
+            signal: ctrl.signal,
+            externalPath: options?.externalPath,
+          },
+        );
         if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
         setFileData(res);
         setFileLoading(false);
@@ -531,8 +548,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       } catch (err) {
         if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
         const kind = extractErrorKind(err);
-        // P2-3: If terminal Cmd+Click targeted a directory inside sandbox, expand it in the tree cleanly
-        if (kind === 'is_a_directory') {
+        // P2-3: If terminal Cmd+Click targeted a sandbox directory, expand it in the tree cleanly
+        if (kind === 'is_a_directory' && !isExt) {
           const ancestors = getAncestorDirPaths(relPath);
           const dirsToOpen = [...ancestors, relPath];
           setExpandedDirs((prev) => {
@@ -544,6 +561,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             void fetchDirectory(targetScope, d, showHiddenRef.current, false);
           }
           setSelectedFilePath(null);
+          setSelectedFileIsExternal(false);
           setFileData(null);
           setFileError(null);
           setFileLoading(false);
@@ -586,11 +604,23 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       cancelAllInFlight();
       setScope(targetScope);
       setSelectedFilePath(null);
+      setSelectedFileIsExternal(false);
       setFileData(null);
       setFileError(null);
     }
 
-    if (jumpTarget.path) {
+    if (jumpTarget.externalPath) {
+      if (scopeChanged) {
+        setExpandedDirs(new Set(['']));
+        void fetchDirectory(targetScope, '', showHidden, false);
+      }
+      void openFile(targetScope, '', {
+        externalPath: jumpTarget.externalPath,
+        line: jumpTarget.line,
+        anchor: jumpTarget.anchor,
+        forceSource: Boolean(jumpTarget.line),
+      });
+    } else if (jumpTarget.path) {
       const ancestors = getAncestorDirPaths(jumpTarget.path);
       const needsHidden = jumpTarget.path
         .split('/')
@@ -658,7 +688,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       void fetchDirectory(scope, d, showHidden, true);
     }
     if (selectedFilePath) {
-      void openFile(scope, selectedFilePath, {
+      void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
+        externalPath: selectedFileIsExternal ? selectedFilePath : undefined,
         line: highlightLine ?? undefined,
         anchor: targetAnchor ?? undefined,
         forceSource: mdViewMode === 'source',
@@ -695,6 +726,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       void openFile(scope, relPath, { anchor });
     },
     [fetchDirectory, openFile, scope, showHidden],
+  );
+
+  const handleNavigateExternalFile = useCallback(
+    (absPath: string, anchor?: string) => {
+      void openFile(scope, '', { externalPath: absPath, anchor });
+    },
+    [openFile, scope],
   );
 
   // Drag handle to resize tree width
@@ -814,6 +852,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 onClick={() => {
                   if (isBlockedSymlink) {
                     setSelectedFilePath(entry.path);
+                    setSelectedFileIsExternal(false);
                     setFileData(null);
                     setFileLoading(false);
                     setFileError({
@@ -1144,30 +1183,54 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             </button>
 
             <div className="flex items-center gap-1 min-w-0 overflow-hidden font-mono-code text-[12px]">
-              <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
-                {scope === 'shared'
-                  ? 'shared'
-                  : activeScopeNode
-                    ? nodeDisplayName(activeScopeNode)
-                    : scope}
-              </span>
-              {breadcrumbs.length > 0 ? (
-                breadcrumbs.map((seg, idx) => (
-                  <React.Fragment key={`${seg}-${idx}`}>
-                    <span className="text-muted shrink-0">/</span>
-                    <span
-                      className={
-                        idx === breadcrumbs.length - 1
-                          ? 'truncate font-semibold text-primary'
-                          : 'truncate text-muted'
-                      }
-                    >
-                      {seg}
+              {selectedFileIsExternal ? (
+                <>
+                  <span
+                    title="通过终端链接打开的外部单文件（左侧目录树仍锁定在当前根目录）"
+                    className="shrink-0 rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
+                  >
+                    外部文件
+                  </span>
+                  {activeMachine !== 'local' && (
+                    <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                      {shortHost(activeMachine)}
                     </span>
-                  </React.Fragment>
-                ))
+                  )}
+                  <span
+                    title={fileData?.absPath ?? selectedFilePath ?? ''}
+                    className="truncate font-semibold text-primary ml-0.5"
+                  >
+                    {fileData?.absPath ?? selectedFilePath}
+                  </span>
+                </>
               ) : (
-                <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
+                <>
+                  <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                    {scope === 'shared'
+                      ? 'shared'
+                      : activeScopeNode
+                        ? nodeDisplayName(activeScopeNode)
+                        : scope}
+                  </span>
+                  {breadcrumbs.length > 0 ? (
+                    breadcrumbs.map((seg, idx) => (
+                      <React.Fragment key={`${seg}-${idx}`}>
+                        <span className="text-muted shrink-0">/</span>
+                        <span
+                          className={
+                            idx === breadcrumbs.length - 1
+                              ? 'truncate font-semibold text-primary'
+                              : 'truncate text-muted'
+                          }
+                        >
+                          {seg}
+                        </span>
+                      </React.Fragment>
+                    ))
+                  ) : (
+                    <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
+                  )}
+                </>
               )}
             </div>
 
@@ -1340,7 +1403,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     ? '软链超出当前根目录范围'
                     : fileError.kind === 'broken_symlink'
                       ? '软链已失效'
-                      : fileError.kind === 'permission_denied'
+                      : fileError.kind === 'is_a_directory'
+                        ? '外部路径是目录，暂不浏览'
+                        : fileError.kind === 'permission_denied'
                         ? '无权限读取该文件'
                         : fileError.kind === 'machine_offline'
                           ? '远端执行机当前离线'
@@ -1350,10 +1415,15 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   {fileError.message}
                 </p>
                 {fileError.kind !== 'symlink_outside_root' &&
-                  fileError.kind !== 'broken_symlink' && (
+                  fileError.kind !== 'broken_symlink' &&
+                  fileError.kind !== 'is_a_directory' && (
                     <button
                       type="button"
-                      onClick={() => void openFile(scope, selectedFilePath)}
+                      onClick={() =>
+                        void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
+                          externalPath: selectedFileIsExternal ? selectedFilePath : undefined,
+                        })
+                      }
                       className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -1466,7 +1536,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             <SandboxedStandaloneImage
               missionId={mission.id}
               scope={scope}
-              relPath={fileData.path}
+              relPath={fileData.isExternal ? '' : fileData.path}
+              externalPath={fileData.isExternal ? fileData.absPath : undefined}
               name={fileData.name}
               size={fileData.size}
               liveMode={liveMode}
@@ -1499,11 +1570,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               content={fileData.content ?? ''}
               missionId={mission.id}
               scope={scope}
-              currentRelPath={fileData.path}
+              currentRelPath={fileData.isExternal ? fileData.absPath : fileData.path}
+              isExternal={Boolean(fileData.isExternal)}
               liveMode={liveMode}
               anchor={targetAnchor}
               anchorNonce={anchorNonce}
               onNavigateRelativeFile={handleNavigateRelativeFile}
+              onNavigateExternalFile={handleNavigateExternalFile}
             />
           ) : (
             <CodeTextViewer

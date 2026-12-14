@@ -6,6 +6,7 @@ import {
   getAncestorDirPaths,
   isSafeExternalHref,
   isSensitiveFilename,
+  resolveRelativeExternalPath,
   resolveRelativeSandboxPath,
   resolveTerminalPathToMissionFile,
   splitPathAndLine,
@@ -63,6 +64,7 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
         node,
       }),
     ).toEqual({
+      kind: 'sandbox',
       scope: 'node:developer',
       relPath: 'apps/web/src/App.tsx',
       line: 128,
@@ -76,6 +78,7 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
         node,
       }),
     ).toEqual({
+      kind: 'sandbox',
       scope: 'node:developer',
       relPath: 'docs/README.md',
       line: 10,
@@ -89,6 +92,7 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
         node,
       }),
     ).toEqual({
+      kind: 'sandbox',
       scope: 'shared',
       relPath: 'reports/final.md',
       line: 5,
@@ -102,19 +106,47 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
         node,
       }),
     ).toEqual({
+      kind: 'sandbox',
       scope: 'shared',
       relPath: 'kanban/KB-01.yaml',
       line: 3,
     });
 
-    // Outside paths must return null so caller falls back
+    // Explicit external paths (/tmp/..., ~/...) resolve as single-file external previews
     expect(
       resolveTerminalPathToMissionFile({
-        rawTarget: '/etc/hosts',
+        rawTarget: '/tmp/agent-report.md:22',
         missionId: 'Muho-Dev',
         node,
       }),
-    ).toBeNull();
+    ).toEqual({
+      kind: 'external',
+      scope: 'node:developer',
+      externalPath: '/tmp/agent-report.md',
+      line: 22,
+    });
+    expect(
+      resolveTerminalPathToMissionFile({
+        rawTarget: '~/.gemini/antigravity-cli/brain/123/plan.md',
+        missionId: 'Muho-Dev',
+        node,
+      }),
+    ).toEqual({
+      kind: 'external',
+      scope: 'node:developer',
+      externalPath: '~/.gemini/antigravity-cli/brain/123/plan.md',
+      line: undefined,
+    });
+
+    // Relative external links resolve against external file directory
+    expect(resolveRelativeExternalPath('/tmp/notes/report.md', './chart.png')).toBe(
+      '/tmp/notes/chart.png',
+    );
+    expect(resolveRelativeExternalPath('/tmp/notes/report.md', '../other.md#s1')).toBe(
+      '/tmp/other.md',
+    );
+
+    // Relative escapes & HTTP URLs still return null
     expect(
       resolveTerminalPathToMissionFile({
         rawTarget: '../../outside.txt',

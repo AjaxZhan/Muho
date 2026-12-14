@@ -1568,7 +1568,9 @@ export const App: React.FC<AppProps> = ({
       setFilesJumpTarget({
         missionId: missionObj.id,
         scope: matched.scope,
-        path: matched.relPath,
+        ...(matched.kind === 'external'
+          ? { externalPath: matched.externalPath }
+          : { path: matched.relPath }),
         line: matched.line,
         nonce: filesJumpNonceRef.current,
       });

@@ -1,7 +1,37 @@
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalClipboardImagePayload {
+    pub mime: String,
+    pub data_base64: String,
+    pub bytes: usize,
+}
+
+pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +107,127 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
         }
     }
     Err(last_err)
+}
+
+/// Reads an image (PNG / TIFF converted to PNG / JPEG / GIF / WEBP) from the current
+/// Desktop machine's native OS clipboard without touching any remote Server clipboard.
+/// Returns `Ok(None)` cleanly when the clipboard holds no image (e.g. plain text or empty).
+pub fn read_local_clipboard_image() -> Result<Option<LocalClipboardImagePayload>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // JXA via macOS system `/usr/bin/osascript`: handles PNG, TIFF screenshots (auto-converted
+        // to PNG via NSBitmapImageRep), JPEG, and Finder-copied image file URLs with zero extra crates.
+        const JXA_SCRIPT: &str = r#"
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+function run() {
+  var MAX = 16 * 1024 * 1024;
+  var pb = $.NSPasteboard.generalPasteboard;
+  if (!pb || pb.isNil()) return '';
+
+  var png = pb.dataForType($.NSPasteboardTypePNG);
+  if (png && !png.isNil() && png.length > 0 && png.length <= MAX) {
+    return ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+  }
+
+  var tiff = pb.dataForType($.NSPasteboardTypeTIFF);
+  if (tiff && !tiff.isNil() && tiff.length > 0 && tiff.length <= MAX * 2) {
+    var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+    if (rep && !rep.isNil()) {
+      var conv = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+      if (conv && !conv.isNil() && conv.length > 0 && conv.length <= MAX) {
+        return ObjC.unwrap(conv.base64EncodedStringWithOptions(0));
+      }
+    }
+  }
+
+  var jpg = pb.dataForType($('public.jpeg'));
+  if (jpg && !jpg.isNil() && jpg.length > 0 && jpg.length <= MAX) {
+    return ObjC.unwrap(jpg.base64EncodedStringWithOptions(0));
+  }
+
+  var fileUrlStr = pb.stringForType($.NSPasteboardTypeFileURL);
+  if (fileUrlStr && !fileUrlStr.isNil()) {
+    var url = $.NSURL.URLWithString(fileUrlStr);
+    if (url && !url.isNil() && url.isFileURL) {
+      var filePath = ObjC.unwrap(url.path);
+      if (/\.(png|jpe?g|gif|webp)$/i.test(filePath)) {
+        var data = $.NSData.dataWithContentsOfFile(filePath);
+        if (data && !data.isNil() && data.length > 0 && data.length <= MAX) {
+          return ObjC.unwrap(data.base64EncodedStringWithOptions(0));
+        }
+      }
+    }
+  }
+  return '';
+}
+"#;
+        let output = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| format!("读取本机剪贴板图片失败: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let raw_b64 = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if raw_b64.is_empty() {
+            return Ok(None);
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&raw_b64)
+            .map_err(|e| format!("解码剪贴板图片失败: {e}"))?;
+        if decoded.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            return Err("剪贴板图片超过 16 MiB 限制".to_string());
+        }
+        let Some(mime) = detect_image_mime(&decoded) else {
+            return Ok(None);
+        };
+        return Ok(Some(LocalClipboardImagePayload {
+            mime: mime.to_string(),
+            data_base64: raw_b64,
+            bytes: decoded.len(),
+        }));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates: &[&[&str]] = &[
+            &["wl-paste", "--no-newline", "--type", "image/png"],
+            &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"],
+        ];
+        for cmd_args in candidates {
+            let Ok(output) = Command::new(cmd_args[0])
+                .args(&cmd_args[1..])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            else {
+                continue;
+            };
+            if !output.status.success() || output.stdout.is_empty() {
+                continue;
+            }
+            if output.stdout.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+                return Err("剪贴板图片超过 16 MiB 限制".to_string());
+            }
+            if let Some(mime) = detect_image_mime(&output.stdout) {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&output.stdout);
+                return Ok(Some(LocalClipboardImagePayload {
+                    mime: mime.to_string(),
+                    data_base64: b64,
+                    bytes: output.stdout.len(),
+                }));
+            }
+        }
+        return Ok(None);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        return Ok(None);
+    }
 }
 
 /// Opens an http(s):// URL in the current Desktop machine's default browser.
@@ -321,5 +472,21 @@ mod tests {
             .collect();
         assert!(envs.contains(&("LANG".to_string(), Some("en_US.UTF-8".to_string()))));
         assert!(envs.contains(&("LC_CTYPE".to_string(), Some("UTF-8".to_string()))));
+    }
+
+    #[test]
+    fn detect_image_mime_handles_supported_and_invalid_bytes() {
+        let png = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        ];
+        assert_eq!(detect_image_mime(&png), Some("image/png"));
+        let jpg = [0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(detect_image_mime(&jpg), Some("image/jpeg"));
+        let gif = b"GIF89a000000";
+        assert_eq!(detect_image_mime(gif), Some("image/gif"));
+        let webp = b"RIFF0000WEBP";
+        assert_eq!(detect_image_mime(webp), Some("image/webp"));
+        assert_eq!(detect_image_mime(b"hello world!"), None);
+        assert_eq!(detect_image_mime(b"short"), None);
     }
 }

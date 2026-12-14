@@ -1294,14 +1294,19 @@ export const daemonApi = {
     missionId: string,
     scope: MissionFileScope,
     path: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; externalPath?: string },
   ): Promise<MissionFileReadResponse> {
-    const qs = new URLSearchParams({ scope, path });
+    const qs = new URLSearchParams({ scope });
+    if (options?.externalPath) {
+      qs.set('external_path', options.externalPath);
+    } else {
+      qs.set('path', path);
+    }
     const raw = await daemonFetch<unknown>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/read?${qs.toString()}`,
       { signal: options?.signal },
     );
-    return normalizeMissionFileRead(raw, scope, path);
+    return normalizeMissionFileRead(raw, scope, options?.externalPath ?? path);
   },
 
   async fetchMissionFileImageBlob(
@@ -1309,8 +1314,14 @@ export const daemonApi = {
     scope: MissionFileScope,
     path: string,
     signal?: AbortSignal,
+    externalPath?: string,
   ): Promise<Blob | null> {
-    const qs = new URLSearchParams({ scope, path });
+    const qs = new URLSearchParams({ scope });
+    if (externalPath) {
+      qs.set('external_path', externalPath);
+    } else {
+      qs.set('path', path);
+    }
     const res = await fetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-image?${qs.toString()}`,
       {
@@ -1320,6 +1331,56 @@ export const daemonApi = {
     );
     if (!res.ok) return null;
     return res.blob();
+  },
+
+  async uploadNodePasteImage(
+    missionId: string,
+    nodeId: string,
+    payload: Blob | { dataBase64: string },
+  ): Promise<{ ok: boolean; path: string; machine: string; mime: string; bytes: number }> {
+    const url = `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/paste-image`;
+    if (payload instanceof Blob) {
+      const res = await fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': payload.type || 'application/octet-stream',
+        },
+        body: payload,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        path?: string;
+        machine?: string;
+        mime?: string;
+        bytes?: number;
+        error?: { kind?: string; message?: string };
+      };
+      if (!res.ok || !data.path) {
+        const err = new Error(data.error?.message ?? `HTTP ${res.status}`) as Error & {
+          kind?: string;
+          status?: number;
+        };
+        err.kind = data.error?.kind;
+        err.status = res.status;
+        throw err;
+      }
+      return {
+        ok: Boolean(data.ok),
+        path: data.path,
+        machine: data.machine ?? 'local',
+        mime: data.mime ?? 'image/png',
+        bytes: data.bytes ?? payload.size,
+      };
+    }
+
+    return daemonFetch<{ ok: boolean; path: string; machine: string; mime: string; bytes: number }>(
+      url,
+      {
+        method: 'POST',
+        body: JSON.stringify({ dataBase64: payload.dataBase64 }),
+      },
+    );
   },
 
   async listMissions(existing: Mission[] = []): Promise<Mission[]> {
@@ -2774,6 +2835,7 @@ export function normalizeMissionFileRead(
     machine: typeof obj.machine === 'string' && obj.machine ? obj.machine : 'local',
     path: relPath,
     absPath: typeof obj.absPath === 'string' ? obj.absPath : relPath,
+    isExternal: Boolean(obj.isExternal),
     name: typeof obj.name === 'string' && obj.name ? obj.name : fallbackName,
     size: typeof obj.size === 'number' && Number.isFinite(obj.size) ? obj.size : 0,
     mtimeMs: typeof obj.mtimeMs === 'number' && Number.isFinite(obj.mtimeMs) ? obj.mtimeMs : 0,

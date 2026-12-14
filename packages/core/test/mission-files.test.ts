@@ -625,4 +625,187 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       await env.cleanup();
     }
   });
+
+  test('supports explicit single-file external_path read & raw-image without relaxing directory listing sandbox', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      const extMdPath = join(env.outsideDir, 'agent-plan.md');
+      const extPngPath = join(env.outsideDir, 'chart.png');
+      const extLargePath = join(env.outsideDir, 'huge.log');
+      writeFileSync(extMdPath, '# External Plan\n\n![chart](./chart.png)\n');
+      writeFileSync(extPngPath, VALID_PNG_BYTES);
+      writeFileSync(extLargePath, 'z'.repeat(MAX_PREVIEW_TEXT_BYTES + 64));
+
+      // 1) Reading external Markdown file succeeds and marks isExternal: true
+      const extReadRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=${encodeURIComponent(extMdPath)}`,
+        { headers: env.headers },
+      );
+      expect(extReadRes.status).toBe(200);
+      const extRead = (await extReadRes.json()) as {
+        status: string;
+        isExternal: boolean;
+        isMarkdown: boolean;
+        content: string;
+      };
+      expect(extRead.status).toBe('ok');
+      expect(extRead.isExternal).toBe(true);
+      expect(extRead.isMarkdown).toBe(true);
+      expect(extRead.content).toContain('# External Plan');
+
+      // 2) External relative image resolves via external_path on raw-image
+      const extImgRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-image?scope=node:dev&external_path=${encodeURIComponent(extPngPath)}`,
+        { headers: env.headers },
+      );
+      expect(extImgRes.status).toBe(200);
+      expect(extImgRes.headers.get('content-type')).toBe('image/png');
+      expect(extImgRes.headers.get('x-content-type-options')).toBe('nosniff');
+
+      // 3) External directory is strictly rejected (400 is_a_directory) — no directory browsing
+      const extDirRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=${encodeURIComponent(env.outsideDir)}`,
+        { headers: env.headers },
+      );
+      expect(extDirRes.status).toBe(400);
+      expect(((await extDirRes.json()) as { error: { kind: string } }).error.kind).toBe(
+        'is_a_directory',
+      );
+
+      // 4) Relative path passed as external_path is rejected (400 invalid_path)
+      const extRelRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=relative.md`,
+        { headers: env.headers },
+      );
+      expect(extRelRes.status).toBe(400);
+
+      // 5) Large external file still short-circuits (>512 KiB)
+      const extHugeRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=${encodeURIComponent(extLargePath)}`,
+        { headers: env.headers },
+      );
+      expect(extHugeRes.status).toBe(200);
+      expect(((await extHugeRes.json()) as { status: string }).status).toBe('too_large');
+
+      // 6) Remote external_path via real python3 script execution works cleanly
+      env.hc.execHandler = async (params) => {
+        const proc = Bun.spawn(params.argv ?? [], { stdout: 'pipe', stderr: 'pipe' });
+        const [outBuf, errBuf, code] = await Promise.all([
+          new Response(proc.stdout).arrayBuffer(),
+          new Response(proc.stderr).arrayBuffer(),
+          proc.exited,
+        ]);
+        return {
+          code,
+          signal: null,
+          stdout: Buffer.from(outBuf).toString('base64'),
+          stderr: Buffer.from(errBuf).toString('base64'),
+          truncated: false,
+          timed_out: false,
+          ms: 10,
+        };
+      };
+      const remoteExtRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&external_path=${encodeURIComponent(extMdPath)}`,
+        { headers: env.headers },
+      );
+      expect(remoteExtRes.status).toBe(200);
+      const remoteExtJson = (await remoteExtRes.json()) as {
+        status: string;
+        isExternal: boolean;
+        content: string;
+      };
+      expect(remoteExtJson.status).toBe('ok');
+      expect(remoteExtJson.isExternal).toBe(true);
+      expect(remoteExtJson.content).toContain('# External Plan');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('POST /api/ui/missions/:id/nodes/:nid/paste-image saves PNG locally and via hc.fileWrite remotely with strict validation', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      const { existsSync, readFileSync } = await import('node:fs');
+
+      // 1) Local node binary upload succeeds and writes atomic 0600 file
+      const localRes = await fetch(`${base}/api/ui/missions/files-demo/nodes/dev/paste-image`, {
+        method: 'POST',
+        headers: {
+          Cookie: env.headers.Cookie,
+          Origin: env.headers.Origin,
+          'Content-Type': 'image/png',
+        },
+        body: VALID_PNG_BYTES,
+      });
+      expect(localRes.status).toBe(200);
+      const localJson = (await localRes.json()) as {
+        ok: boolean;
+        path: string;
+        machine: string;
+        mime: string;
+        bytes: number;
+      };
+      expect(localJson.ok).toBe(true);
+      expect(localJson.machine).toBe('local');
+      expect(localJson.mime).toBe('image/png');
+      expect(localJson.bytes).toBe(VALID_PNG_BYTES.length);
+      expect(existsSync(localJson.path)).toBe(true);
+      expect(new Uint8Array(readFileSync(localJson.path))).toEqual(VALID_PNG_BYTES);
+      rmSync(localJson.path, { force: true });
+
+      // 2) Rejects non-image payload with 415
+      const badRes = await fetch(`${base}/api/ui/missions/files-demo/nodes/dev/paste-image`, {
+        method: 'POST',
+        headers: env.headers,
+        body: JSON.stringify({ dataBase64: Buffer.from('plain text').toString('base64') }),
+      });
+      expect(badRes.status).toBe(415);
+
+      // 3) Managed Node token cannot call paste-image (403)
+      const nodeToken = env.daemon.auth.issueNodeToken('files-demo', 'dev');
+      const nodeRes = await fetch(`${base}/api/ui/missions/files-demo/nodes/dev/paste-image`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${nodeToken}`, 'Content-Type': 'image/png' },
+        body: VALID_PNG_BYTES,
+      });
+      expect(nodeRes.status).toBe(403);
+
+      // 4) Remote node JSON base64 upload creates /tmp/muho-paste and writes via hc.fileWrite
+      env.hc.execHandler = async (params) => {
+        expect(params.on).toBe('gpu-box');
+        return {
+          code: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          truncated: false,
+          timed_out: false,
+          ms: 3,
+        };
+      };
+      const remoteRes = await fetch(`${base}/api/ui/missions/files-demo/nodes/gpu/paste-image`, {
+        method: 'POST',
+        headers: env.headers,
+        body: JSON.stringify({ dataBase64: Buffer.from(VALID_PNG_BYTES).toString('base64') }),
+      });
+      expect(remoteRes.status).toBe(200);
+      const remoteJson = (await remoteRes.json()) as {
+        ok: boolean;
+        path: string;
+        machine: string;
+        mime: string;
+        bytes: number;
+      };
+      expect(remoteJson.ok).toBe(true);
+      expect(remoteJson.machine).toBe('gpu-box');
+      expect(remoteJson.path.startsWith('/tmp/muho-paste/muho-paste-')).toBe(true);
+      expect(remoteJson.path.endsWith('.png')).toBe(true);
+      expect(remoteJson.bytes).toBe(VALID_PNG_BYTES.length);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

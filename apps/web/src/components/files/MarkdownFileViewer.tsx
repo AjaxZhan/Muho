@@ -8,6 +8,7 @@ import { invokeLocalOpenUrl, isTauriDesktop } from '../../utils/desktopBridge';
 import {
   extractHrefAnchor,
   isSafeExternalHref,
+  resolveRelativeExternalPath,
   resolveRelativeSandboxPath,
 } from '../../utils/fileSandbox';
 import { highlightCodeToSafeHtml } from './highlightEngine';
@@ -17,10 +18,12 @@ interface MarkdownFileViewerProps {
   missionId: string;
   scope: MissionFileScope;
   currentRelPath: string;
+  isExternal?: boolean;
   liveMode: boolean;
   anchor?: string | null;
   anchorNonce?: number;
   onNavigateRelativeFile: (relPath: string, anchor?: string) => void;
+  onNavigateExternalFile?: (absPath: string, anchor?: string) => void;
 }
 
 const SandboxedMarkdownImage: React.FC<{
@@ -29,17 +32,22 @@ const SandboxedMarkdownImage: React.FC<{
   missionId: string;
   scope: MissionFileScope;
   currentRelPath: string;
+  isExternalFile?: boolean;
   liveMode: boolean;
-}> = ({ src, alt, missionId, scope, currentRelPath, liveMode }) => {
-  const isExternal = /^https?:\/\//i.test(src.trim());
-  const relImgPath = isExternal ? null : resolveRelativeSandboxPath(currentRelPath, src);
+}> = ({ src, alt, missionId, scope, currentRelPath, isExternalFile = false, liveMode }) => {
+  const isExternalUrl = /^https?:\/\//i.test(src.trim());
+  const resolvedPath = isExternalUrl
+    ? null
+    : isExternalFile
+      ? resolveRelativeExternalPath(currentRelPath, src)
+      : resolveRelativeSandboxPath(currentRelPath, src);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (isExternal || !liveMode || !relImgPath) {
+    if (isExternalUrl || !liveMode || !resolvedPath) {
       setBlobUrl(null);
-      setFailed(!isExternal && !relImgPath);
+      setFailed(!isExternalUrl && !resolvedPath);
       return;
     }
 
@@ -48,7 +56,13 @@ const SandboxedMarkdownImage: React.FC<{
     setFailed(false);
 
     daemonApi
-      .fetchMissionFileImageBlob(missionId, scope, relImgPath, controller.signal)
+      .fetchMissionFileImageBlob(
+        missionId,
+        scope,
+        isExternalFile ? '' : resolvedPath,
+        controller.signal,
+        isExternalFile ? resolvedPath : undefined,
+      )
       .then((blob) => {
         if (controller.signal.aborted) return;
         if (!blob) {
@@ -68,9 +82,9 @@ const SandboxedMarkdownImage: React.FC<{
         URL.revokeObjectURL(activeUrl);
       }
     };
-  }, [isExternal, liveMode, missionId, scope, relImgPath]);
+  }, [isExternalUrl, isExternalFile, liveMode, missionId, scope, resolvedPath]);
 
-  if (isExternal) {
+  if (isExternalUrl) {
     return (
       <img
         src={src}
@@ -82,7 +96,7 @@ const SandboxedMarkdownImage: React.FC<{
     );
   }
 
-  if (!relImgPath || failed) {
+  if (!resolvedPath || failed) {
     return (
       <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5 text-[12px] text-muted">
         <ImageOff className="h-3.5 w-3.5 shrink-0" />
@@ -94,7 +108,7 @@ const SandboxedMarkdownImage: React.FC<{
   if (!blobUrl) {
     return (
       <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated/60 px-2.5 py-1.5 text-[12px] text-muted">
-        正在加载图片 {alt || relImgPath}…
+        正在加载图片 {alt || resolvedPath}…
       </span>
     );
   }
@@ -174,10 +188,12 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
   missionId,
   scope,
   currentRelPath,
+  isExternal = false,
   liveMode,
   anchor = null,
   anchorNonce = 0,
   onNavigateRelativeFile,
+  onNavigateExternalFile,
 }) => {
   useEffect(() => {
     if (!anchor) return;
@@ -274,22 +290,41 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
                   </a>
                 );
               }
-              const relTarget = resolveRelativeSandboxPath(currentRelPath, rawHref);
-              if (relTarget) {
-                const targetAnchor = extractHrefAnchor(rawHref);
-                return (
-                  <a
-                    href={`#${encodeURIComponent(relTarget)}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onNavigateRelativeFile(relTarget, targetAnchor);
-                    }}
-                    title={`在文件查看器中打开 ${relTarget}`}
-                    className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"
-                  >
-                    {children}
-                  </a>
-                );
+              const targetAnchor = extractHrefAnchor(rawHref);
+              if (isExternal) {
+                const extTarget = resolveRelativeExternalPath(currentRelPath, rawHref);
+                if (extTarget && onNavigateExternalFile) {
+                  return (
+                    <a
+                      href={`#${encodeURIComponent(extTarget)}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigateExternalFile(extTarget, targetAnchor);
+                      }}
+                      title={`在文件查看器中打开外部文件 ${extTarget}`}
+                      className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"
+                    >
+                      {children}
+                    </a>
+                  );
+                }
+              } else {
+                const relTarget = resolveRelativeSandboxPath(currentRelPath, rawHref);
+                if (relTarget) {
+                  return (
+                    <a
+                      href={`#${encodeURIComponent(relTarget)}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigateRelativeFile(relTarget, targetAnchor);
+                      }}
+                      title={`在文件查看器中打开 ${relTarget}`}
+                      className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"
+                    >
+                      {children}
+                    </a>
+                  );
+                }
               }
               // Block unsafe schemes (javascript:, data:, vbscript:) or out-of-sandbox paths
               return <span className="text-secondary">{children}</span>;
@@ -304,6 +339,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
                   missionId={missionId}
                   scope={scope}
                   currentRelPath={currentRelPath}
+                  isExternalFile={isExternal}
                   liveMode={liveMode}
                 />
               );

@@ -7505,12 +7505,19 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const rawScope = (c.req.query('scope') ?? '').trim();
         const relPath = c.req.query('path') ?? '';
+        const externalPath = (c.req.query('external_path') ?? '').trim();
         try {
           const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
-          const result = await this.missionFiles.readFile({
-            resolvedRoot,
-            relPath,
-          });
+          const result = externalPath
+            ? await this.missionFiles.readExternalFile({
+                scope: resolvedRoot.scope,
+                machine: resolvedRoot.machine,
+                externalPath,
+              })
+            : await this.missionFiles.readFile({
+                resolvedRoot,
+                relPath,
+              });
           return c.json(result);
         } catch (err) {
           if (err instanceof MissionFilesError) {
@@ -7541,12 +7548,18 @@ export class MuhoDaemon {
         const id = c.req.param('id');
         const rawScope = (c.req.query('scope') ?? '').trim();
         const relPath = c.req.query('path') ?? '';
+        const externalPath = (c.req.query('external_path') ?? '').trim();
         try {
           const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
-          const result = await this.missionFiles.readRawImage({
-            resolvedRoot,
-            relPath,
-          });
+          const result = externalPath
+            ? await this.missionFiles.readExternalRawImage({
+                machine: resolvedRoot.machine,
+                externalPath,
+              })
+            : await this.missionFiles.readRawImage({
+                resolvedRoot,
+                relPath,
+              });
           return new Response(Buffer.from(result.bytes), {
             status: 200,
             headers: {
@@ -7565,6 +7578,81 @@ export class MuhoDaemon {
                   ...(err.path !== undefined ? { path: err.path } : {}),
                 },
               },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/paste-image`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const nodeRow = this.store.getNodeRow(id, nid);
+        if (!nodeRow) {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+
+        const contentLengthHeader = c.req.header('content-length');
+        if (contentLengthHeader) {
+          const declaredLen = Number.parseInt(contentLengthHeader, 10);
+          // Allow ~35% overhead for JSON base64 payloads over the 16 MiB binary ceiling
+          if (Number.isFinite(declaredLen) && declaredLen > Math.ceil(MAX_FS_IMAGE_BYTES * 1.4)) {
+            return c.json(
+              { error: { kind: 'payload_too_large', message: 'Image exceeds 16 MiB limit' } },
+              413,
+            );
+          }
+        }
+
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let bytes: Uint8Array;
+        try {
+          if (contentType.includes('application/json')) {
+            const body = (await c.req.json().catch(() => null)) as {
+              dataBase64?: unknown;
+            } | null;
+            if (!body || typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
+              return c.json(
+                { error: { kind: 'invalid_argument', message: 'Missing dataBase64 image payload' } },
+                400,
+              );
+            }
+            bytes = Buffer.from(body.dataBase64.trim(), 'base64');
+          } else {
+            const buf = await c.req.arrayBuffer();
+            bytes = new Uint8Array(buf);
+          }
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: err instanceof Error ? err.message : 'Invalid image upload body',
+              },
+            },
+            400,
+          );
+        }
+
+        try {
+          const saved = await this.missionFiles.savePastedImage({
+            machine: nodeRow.hcMachine,
+            bytes,
+          });
+          return c.json({ ok: true, ...saved });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
               err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
             );
           }

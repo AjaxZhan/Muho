@@ -1,10 +1,18 @@
 import { MissionFileScope, MuhoNode } from '../types/muho';
 
-export interface ParsedTerminalPathMatch {
-  scope: MissionFileScope;
-  relPath: string;
-  line?: number;
-}
+export type ParsedTerminalPathMatch =
+  | {
+      kind: 'sandbox';
+      scope: MissionFileScope;
+      relPath: string;
+      line?: number;
+    }
+  | {
+      kind: 'external';
+      scope: MissionFileScope;
+      externalPath: string;
+      line?: number;
+    };
 
 /**
  * Strips `:line` or `:line:col` suffix from a terminal file path token.
@@ -103,8 +111,39 @@ function normalizePosixAbsolute(abs: string): string {
 }
 
 /**
+ * Resolves a relative link/image href against an external absolute file path
+ * (e.g. `/tmp/report.md` + `./chart.png` -> `/tmp/chart.png`).
+ */
+export function resolveRelativeExternalPath(baseAbsFilePath: string, href: string): string | null {
+  const cleanHref = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
+  if (!cleanHref) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref) || cleanHref.startsWith('//')) {
+    return null;
+  }
+  let decoded = cleanHref;
+  try {
+    decoded = decodeURIComponent(cleanHref);
+  } catch {
+    decoded = cleanHref;
+  }
+  if (decoded.includes('\0')) return null;
+  if (decoded.startsWith('/')) {
+    return normalizePosixAbsolute(decoded);
+  }
+  if (decoded.startsWith('~/')) {
+    return decoded;
+  }
+  const baseNorm = baseAbsFilePath.replace(/\\/g, '/');
+  if (!baseNorm.startsWith('/')) return null;
+  const lastSlash = baseNorm.lastIndexOf('/');
+  const parentDir = lastSlash > 0 ? baseNorm.slice(0, lastSlash) : '/';
+  return normalizePosixAbsolute(`${parentDir}/${decoded.replace(/\\/g, '/')}`);
+}
+
+/**
  * Matches a clicked terminal path token against a Node's workspace root or the Mission's `shared/` root.
- * Returns null if the target lies outside both sandboxes (allowing caller to fall back cleanly).
+ * If it lies outside both sandboxes yet is an explicit absolute (`/...`, `file://...`) or `~/...` path
+ * referenced by an Agent (e.g. `/tmp/plan.md`), returns `kind: 'external'` for single-file read-only preview.
  */
 export function resolveTerminalPathToMissionFile(options: {
   rawTarget: string;
@@ -133,6 +172,7 @@ export function resolveTerminalPathToMissionFile(options: {
   // 1) Absolute path check
   if (rawPath.startsWith('/')) {
     const absNorm = normalizePosixAbsolute(rawPath);
+    if (absNorm === '/') return null;
 
     // Check Mission shared/ directory pattern (`.../missions/<missionId>/shared/...`)
     const sharedMarker = `/missions/${missionId}/shared/`;
@@ -140,7 +180,7 @@ export function resolveTerminalPathToMissionFile(options: {
     if (sharedIdx !== -1) {
       const rel = absNorm.slice(sharedIdx + sharedMarker.length).replace(/^\/+/, '');
       if (rel) {
-        return { scope: 'shared', relPath: rel, line };
+        return { kind: 'sandbox', scope: 'shared', relPath: rel, line };
       }
     }
 
@@ -150,14 +190,21 @@ export function resolveTerminalPathToMissionFile(options: {
       if (absNorm.startsWith(`${rootAbs}/`)) {
         const rel = absNorm.slice(rootAbs.length + 1);
         if (rel) {
-          return { scope: `node:${node.id}`, relPath: rel, line };
+          return { kind: 'sandbox', scope: `node:${node.id}`, relPath: rel, line };
         }
       }
     }
-    return null;
+
+    // Outside workspace & shared/: open as single-file read-only external preview
+    return {
+      kind: 'external',
+      scope: `node:${node.id}`,
+      externalPath: absNorm,
+      line,
+    };
   }
 
-  // 2) Home-relative `~/...` matches `~/.muho/missions/<id>/shared/...` or a `~/...` node workspace
+  // 2) Home-relative `~/...` matches `~/.muho/missions/<id>/shared/...`, a `~/...` node workspace, or external single-file preview
   if (rawPath.startsWith('~/')) {
     const sharedHomeMarker = `/missions/${missionId}/shared/`;
     const homeRest = rawPath.slice(1); // keeps leading `/` for uniform marker match
@@ -165,7 +212,7 @@ export function resolveTerminalPathToMissionFile(options: {
     if (sharedIdx !== -1) {
       const rel = homeRest.slice(sharedIdx + sharedHomeMarker.length).replace(/^\/+/, '');
       const safe = resolveRelativeSandboxPath('', rel);
-      if (safe) return { scope: 'shared', relPath: safe, line };
+      if (safe) return { kind: 'sandbox', scope: 'shared', relPath: safe, line };
     }
     if (nodeRootNorm.startsWith('~/')) {
       const targetRest = rawPath.slice(2).replace(/^\/+/, '');
@@ -173,8 +220,17 @@ export function resolveTerminalPathToMissionFile(options: {
       if (rootRest && targetRest.startsWith(`${rootRest}/`)) {
         const rel = targetRest.slice(rootRest.length + 1);
         const safe = resolveRelativeSandboxPath('', rel);
-        if (safe) return { scope: `node:${node.id}`, relPath: safe, line };
+        if (safe) return { kind: 'sandbox', scope: `node:${node.id}`, relPath: safe, line };
       }
+    }
+    const homeSub = rawPath.slice(2).replace(/^\/+/, '');
+    if (homeSub) {
+      return {
+        kind: 'external',
+        scope: `node:${node.id}`,
+        externalPath: `~/${homeSub}`,
+        line,
+      };
     }
     return null;
   }
@@ -182,7 +238,7 @@ export function resolveTerminalPathToMissionFile(options: {
   // 3) Relative path inside node workspace (must not escape via `..`)
   const safeRel = resolveRelativeSandboxPath('', rawPath);
   if (!safeRel) return null;
-  return { scope: `node:${node.id}`, relPath: safeRel, line };
+  return { kind: 'sandbox', scope: `node:${node.id}`, relPath: safeRel, line };
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   getCachedDesktopBridge,
   getRuntimeServerDisplayName,
   getStableWindowId,
+  invokeLocalClipboardReadImage,
   invokeLocalClipboardWrite,
   invokeLocalOpenPath,
   invokeLocalOpenUrl,
@@ -136,6 +137,7 @@ export interface XtermCanvasHandle {
 }
 
 interface XtermCanvasProps {
+  missionId?: string;
   node: MuhoNode;
   theme: ThemeId;
   visible?: boolean;
@@ -578,6 +580,7 @@ function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boole
 }
 
 export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
+  missionId,
   node,
   theme,
   visible = true,
@@ -641,6 +644,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     readOnly,
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
+    missionId: missionId ?? null,
     nodeId: node.id,
     machine: node.hc.machine || 'local',
     workspacePath: node.workspace.effectivePath ?? node.workspace.path,
@@ -662,6 +666,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     readOnly,
     isTerminal: node.agent === null,
     agentClient: node.agent?.client ?? null,
+    missionId: missionId ?? null,
     nodeId: node.id,
     machine: node.hc.machine || 'local',
     workspacePath: node.workspace.effectivePath ?? node.workspace.path,
@@ -678,6 +683,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onInterrupt,
   };
 
+  const pastingImageRef = useRef(false);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success') => {
     setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
@@ -1330,6 +1336,22 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         clearHelperTextarea();
       }
 
+      if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'v') {
+        const {
+          liveMode: isLive,
+          missionId: mId,
+          machine: targetMachine,
+          disabled: isDis,
+          readOnly: isRo,
+        } = latestRef.current;
+        const needsCrossMachineImagePaste = isRemoteServerContext() || targetMachine !== 'local';
+        if (isLive && mId && !isDis && !isRo && needsCrossMachineImagePaste) {
+          ev.preventDefault();
+          void handleCrossMachineCtrlV();
+          return false;
+        }
+      }
+
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const key = ev.key.toLowerCase();
         if (key === 'e' && term.hasSelection() && latestRef.current.glossaryEnabled && latestRef.current.onCaptureGlossaryTerm) {
@@ -1632,6 +1654,130 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     window.addEventListener('keyup', onModifierKeyChange);
     window.addEventListener('blur', onWindowBlur);
 
+    const injectPastedImagePathToPty = (targetPath: string) => {
+      if (term.modes.bracketedPasteMode) {
+        sendLiveBytes(`\x1b[200~${targetPath}\x1b[201~`);
+      } else {
+        const quoted = /\s/.test(targetPath)
+          ? `'${targetPath.replace(/'/g, `'"'"'`)}'`
+          : targetPath;
+        sendLiveBytes(`${quoted} `);
+      }
+    };
+
+    const uploadAndInjectPastedImage = async (
+      payload: Blob | { dataBase64: string },
+    ): Promise<boolean> => {
+      const { liveMode: isLive, missionId: mId, nodeId: nId, machine: targetMachine } =
+        latestRef.current;
+      if (!isLive || !mId || !nId) return false;
+      if (pastingImageRef.current) return true;
+      pastingImageRef.current = true;
+      const hostLabel =
+        targetMachine !== 'local'
+          ? targetMachine
+          : getCachedDesktopBridge()?.activeServerName ||
+            getRuntimeServerDisplayName() ||
+            '目标机';
+      flashCapturedToast(`正在上传截图至 ${hostLabel}…`);
+      try {
+        const saved = await daemonApi.uploadNodePasteImage(mId, nId, payload);
+        injectPastedImagePathToPty(saved.path);
+        const fileName = saved.path.split('/').pop() || saved.path;
+        flashCapturedToast(`已粘贴截图至 ${hostLabel}：${fileName}`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        flashCapturedToast(`截图粘贴失败：${msg}`, 'error');
+        return true;
+      } finally {
+        pastingImageRef.current = false;
+      }
+    };
+
+    const readBrowserClipboardImage = async (): Promise<Blob | null> => {
+      if (typeof navigator === 'undefined' || typeof navigator.clipboard?.read !== 'function') {
+        return null;
+      }
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            return await item.getType(imgType);
+          }
+        }
+      } catch {
+        // Permission denied or unsupported in current context
+      }
+      return null;
+    };
+
+    const handleCrossMachineCtrlV = async () => {
+      // 1) Try native Desktop clipboard image first (macOS NSPasteboard / Linux wl-paste/xclip)
+      if (isTauriDesktop()) {
+        const nativeImg = await invokeLocalClipboardReadImage();
+        if (nativeImg) {
+          await uploadAndInjectPastedImage({ dataBase64: nativeImg.dataBase64 });
+          return;
+        }
+      }
+      // 2) Try browser Async Clipboard API image read
+      const webImg = await readBrowserClipboardImage();
+      if (webImg) {
+        await uploadAndInjectPastedImage(webImg);
+        return;
+      }
+      // 3) No image in local clipboard: forward raw Ctrl+V (0x16) transparently (e.g. vim visual block)
+      sendLiveBytes('\x16');
+    };
+
+    // Intercept DOM paste (Cmd+V / Edit -> Paste) when clipboard contains an image screenshot
+    const onContainerPaste = (ev: ClipboardEvent) => {
+      const { liveMode: isLive, missionId: mId, disabled: isDis, readOnly: isRo } =
+        latestRef.current;
+      if (!isLive || !mId || isDis || isRo || !ev.clipboardData) return;
+      let imageFile: File | null = null;
+      const items = ev.clipboardData.items;
+      if (items) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (item && item.kind === 'file' && item.type.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f && f.size > 0) {
+              imageFile = f;
+              break;
+            }
+          }
+        }
+      }
+      if (!imageFile && ev.clipboardData.files && ev.clipboardData.files.length > 0) {
+        for (let i = 0; i < ev.clipboardData.files.length; i += 1) {
+          const f = ev.clipboardData.files[i];
+          if (f && f.type.startsWith('image/') && f.size > 0) {
+            imageFile = f;
+            break;
+          }
+        }
+      }
+      if (!imageFile) {
+        const plainText = ev.clipboardData.getData('text/plain');
+        if (!plainText && isTauriDesktop()) {
+          // macOS WKWebView may omit TIFF screenshots from DOM clipboardData; fall back to native NSPasteboard read
+          void invokeLocalClipboardReadImage().then((nativeImg) => {
+            if (nativeImg) {
+              void uploadAndInjectPastedImage({ dataBase64: nativeImg.dataBase64 });
+            }
+          });
+        }
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      void uploadAndInjectPastedImage(imageFile);
+    };
+    el.addEventListener('paste', onContainerPaste, true);
+
     // macOS Tauri WKWebView Edit -> Copy menu (Cmd+C) may dispatch a DOM `copy` event directly
     // without firing `keydown`. Handle both xterm selections and TUI-owned selections cleanly here.
     const onContainerCopy = (ev: ClipboardEvent) => {
@@ -1755,6 +1901,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       window.removeEventListener('keydown', onModifierKeyChange);
       window.removeEventListener('keyup', onModifierKeyChange);
       window.removeEventListener('blur', onWindowBlur);
+      el.removeEventListener('paste', onContainerPaste, true);
       el.removeEventListener('copy', onContainerCopy, true);
       terminalLinkProviderDisposable.dispose();
       scrollDisposable.dispose();

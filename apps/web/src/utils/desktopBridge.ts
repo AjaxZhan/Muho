@@ -199,6 +199,25 @@ export async function invokeLocalClipboardWrite(text: string): Promise<boolean> 
   }
 }
 
+export interface LocalClipboardImagePayload {
+  mime: string;
+  dataBase64: string;
+  bytes: number;
+}
+
+export async function invokeLocalClipboardReadImage(): Promise<LocalClipboardImagePayload | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<LocalClipboardImagePayload | null>('read_local_clipboard_image');
+    if (!res || typeof res.dataBase64 !== 'string' || !res.dataBase64) return null;
+    return res;
+  } catch (err) {
+    console.warn('[muho] read_local_clipboard_image IPC failed:', err);
+    return null;
+  }
+}
+
 export async function invokeLocalOpenUrl(url: string): Promise<string> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('Desktop IPC unavailable');
