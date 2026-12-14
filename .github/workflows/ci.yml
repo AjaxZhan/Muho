@@ -76,3 +76,44 @@ jobs:
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  verify-mobile:
+    name: Mobile Rust Core & Flutter Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Mobile Rust host test artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/muho-client-core
+            apps/mobile/rust
+          key: ci-mobile-linux-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test & Clippy (muho-client-core + muho_mobile_ffi)
+        run: |
+          cargo test --manifest-path crates/muho-client-core/Cargo.toml
+          cargo clippy --manifest-path crates/muho-client-core/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/mobile/rust/Cargo.toml
+          cargo clippy --manifest-path apps/mobile/rust/Cargo.toml --all-targets -- -D warnings
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Analyze & Test Flutter Mobile App
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

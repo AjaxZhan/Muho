@@ -7,6 +7,9 @@ on:
     paths:
       - 'apps/desktop/src-tauri/Cargo.toml'
       - 'apps/desktop/src-tauri/Cargo.lock'
+      - 'apps/mobile/rust/Cargo.toml'
+      - 'apps/mobile/rust/Cargo.lock'
+      - 'crates/muho-client-core/Cargo.toml'
       - '.github/workflows/warm-desktop-cache.yml'
       - '.github/workflows/release.yml'
   schedule:
@@ -92,3 +95,46 @@ jobs:
             export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
           fi
           bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --no-bundle
+
+  warm-mobile-android-cache:
+    name: Warm Mobile Android Rust Cache
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure pinned Android NDK is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="27.2.12479018"
+          if [ ! -d "${ANDROID_HOME}/ndk/${NDK_VERSION}" ]; then
+            set +o pipefail
+            yes | sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
+            set -o pipefail
+          fi
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust toolchain (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cache Mobile Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust
+          shared-key: mobile-android-rust
+          save-if: "true"
+
+      - name: Precompile Android Rust release libraries
+        shell: bash
+        run: ./apps/mobile/scripts/build_android_rust.sh release

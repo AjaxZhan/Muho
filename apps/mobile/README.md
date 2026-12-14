@@ -22,6 +22,24 @@ chmod +x scripts/build_android_rust.sh
 flutter test
 flutter analyze
 
-# 4. 构建 Android Debug APK
+# 4. 构建 Android Debug / Release APK
 flutter build apk --debug
+# 或 release：
+./scripts/build_android_rust.sh release
+flutter build apk --release
 ```
+
+## Release 自动编译 APK（GitHub Actions）
+每次推送 `v*.*.*` tag 或手动触发 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 时，`build-mobile-android` 任务会自动：
+1. 用 `cargo-ndk` 以 `release` 模式编译 `arm64-v8a` 与 `x86_64` 架构的 `libmuho_mobile_ffi.so`；
+2. 构建并校验 `muho-mobile-<version>-android.apk`（严格校验仅包含 `arm64-v8a` 与 `x86_64` 且内嵌 Rust 库）；
+3. 连同 `SHA256SUMS.txt` 一起发布到对应的 GitHub Release 资产中。
+
+### 可选：配置持久化 Release 签名 Keystore
+未配置签名 Secrets 时，CI 会自动回退为 Debug Key 签名（可正常安装；但跨构建覆盖安装需要固定签名）。建议在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置以下 4 个 Secrets（全部配置后自动启用 Release 签名）：
+- `ANDROID_KEYSTORE_BASE64`：`base64 -i release-keystore.jks | tr -d '\n'` 的结果
+- `ANDROID_KEYSTORE_PASSWORD`：Keystore 密码
+- `ANDROID_KEY_ALIAS`：Key Alias
+- `ANDROID_KEY_PASSWORD`：Key 密码
+
+本地发布签名也可在 `apps/mobile/android/key.properties`（已被 `.gitignore` 忽略）中填写 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`。

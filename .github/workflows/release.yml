@@ -236,9 +236,165 @@ jobs:
           name: desktop-${{ matrix.target }}
           path: dist-release/*
 
+  build-mobile-android:
+    name: Build Mobile Android APK
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure pinned Android NDK is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="27.2.12479018"
+          if [ ! -d "${ANDROID_HOME}/ndk/${NDK_VERSION}" ]; then
+            set +o pipefail
+            yes | sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
+            set -o pipefail
+          fi
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Setup Rust toolchain (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cache Mobile Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rust
+          shared-key: mobile-android-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mobile-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/pubspec.lock') }}
+          restore-keys: |
+            mobile-gradle-${{ runner.os }}-
+
+      - name: Decode optional Android release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && \
+             [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && \
+             [ -n "${ANDROID_KEY_ALIAS}" ] && \
+             [ -n "${ANDROID_KEY_PASSWORD}" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/muho-android-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 0600 "${KEYSTORE_PATH}"
+            echo "MUHO_ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+            echo "Configured release keystore signing."
+          else
+            echo "No Android release keystore secrets set; building APK with debug signing fallback."
+          fi
+
+      - name: Build Android Rust native libraries and release APK
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          MUHO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MUHO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MUHO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          fi
+          VERSION="${TAG#v}"
+
+          # Compute strictly monotonic Android versionCode from semver (e.g. 1.2.3 -> 1020399, 1.2.3-rc.1 -> 1020301)
+          BUILD_NUMBER="$(python3 - "${VERSION}" "${GITHUB_RUN_NUMBER}" <<'PY'
+          import re, sys
+          ver, run_no = sys.argv[1], int(sys.argv[2])
+          m = re.match(r'^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$', ver)
+          if not m:
+              print(max(1, run_no))
+              sys.exit(0)
+          major, minor, patch, pre = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+          if pre:
+              nums = re.findall(r'\d+', pre)
+              offset = min(98, int(nums[-1])) if nums else 1
+          else:
+              offset = 99
+          code = major * 1000000 + minor * 10000 + patch * 100 + offset
+          print(max(1, code))
+          PY
+          )"
+
+          ./apps/mobile/scripts/build_android_rust.sh release
+
+          pushd apps/mobile >/dev/null
+          flutter pub get
+          flutter build apk --release \
+            --build-name="${VERSION}" \
+            --build-number="${BUILD_NUMBER}"
+          popd >/dev/null
+
+          APK_SRC="apps/mobile/build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "${APK_SRC}" ]; then
+            echo "ERROR: Expected release APK at ${APK_SRC}, found none" >&2
+            exit 1
+          fi
+
+          # Verify bundled ABIs strictly match arm64-v8a & x86_64 with Rust native library included
+          SO_LIST="$(unzip -l "${APK_SRC}" | grep '\.so$' || true)"
+          echo "${SO_LIST}"
+          echo "${SO_LIST}" | grep -q 'lib/arm64-v8a/libmuho_mobile_ffi\.so'
+          echo "${SO_LIST}" | grep -q 'lib/x86_64/libmuho_mobile_ffi\.so'
+          if echo "${SO_LIST}" | grep -q 'lib/armeabi-v7a/'; then
+            echo "ERROR: Unexpected armeabi-v7a native library without matching Rust binary" >&2
+            exit 1
+          fi
+
+          mkdir -p dist-release
+          cp "${APK_SRC}" "dist-release/muho-mobile-${VERSION}-android.apk"
+
+      - name: Cleanup decoded keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/muho-android-release.jks"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: dist-release/*.apk
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-standalone, build-desktop]
+    needs: [build-standalone, build-desktop, build-mobile-android]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
