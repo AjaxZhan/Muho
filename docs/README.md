@@ -44,3 +44,4 @@
 | [0010](./adr/0010-client-server-multi-server.md) | 纯 Client / Server 分层与多 Muho Server 切换架构（关联图表：`09` / `10` / `11`） | `accepted` |
 | [0011](./adr/0011-global-superagent-router-and-quiet-comm.md) | 全局常驻 SuperAgent 总控架构、静默优先通信与活体待办（Live Attention） | `accepted` |
 | [0012](./adr/0012-mission-read-only-files-viewer.md) | Mission 只读文件浏览器（Files Viewer）与跨机文本 / Markdown 预览 | `accepted` |
+| [0013](./adr/0013-mobile-app-flutter-rust-core.md) | Muho Mobile 移动端客户端架构（Flutter + 共享 Rust Core） | `proposed` |
