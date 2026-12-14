@@ -15,6 +15,7 @@ import { shortHost } from './StatusBadge';
 import { DaemonHealthResult } from '../api/daemonClient';
 import { DaemonConnectionState } from '../utils/daemonConnection';
 import { computeMissionReconcileIssues } from '../utils/missionYaml';
+import { PortsPopover } from './PortsPopover';
 
 interface StatusBarProps {
   mission?: Mission;
@@ -281,6 +282,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             </div>
           )}
         </div>
+
+        <PortsPopover liveMode={liveMode} />
 
         {mission && (
           <button

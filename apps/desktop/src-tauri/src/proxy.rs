@@ -667,6 +667,14 @@ async fn handle_proxy_request(
     }
 
     if is_ws {
+        // Defense-in-depth (ADR-0014 P0-1): `/ws/ports/tunnel` is strictly for native Rust
+        // `PortForwardManager` dialing the upstream directly, never exposed via WebView LoopbackProxy.
+        if req.uri().path() == "/ws/ports/tunnel" {
+            return Ok(text_response(
+                StatusCode::FORBIDDEN,
+                "Forbidden: port tunnel endpoint is not accessible from WebView proxy",
+            ));
+        }
         return Ok(handle_websocket_proxy(req, state, upstream).await);
     }
 

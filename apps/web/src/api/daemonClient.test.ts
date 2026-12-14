@@ -3,6 +3,7 @@ import {
   DaemonTurnDiffResponse,
   mapDaemonSnapshotToMission,
   normalizeGlobalAttentionItem,
+  normalizeListeningPortsResponse,
   normalizeMissionFileList,
   normalizeMissionFileRead,
   normalizeSuperAgentConfig,
@@ -12,6 +13,7 @@ import {
   RawDaemonSnapshot,
 } from './daemonClient';
 import { extractMentionsFromText } from '../components/superagent/MentionComposer';
+import { buildLocalhostForwardUrl, parseLoopbackHttpUrl } from '../utils/desktopBridge';
 import { Mission } from '../types/muho';
 
 describe('daemonClient defensive mapping & malformed payload resilience', () => {
@@ -286,5 +288,55 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     );
     expect(unknownStatusRead.status).toBe('binary');
     expect(unknownStatusRead.size).toBe(9999999);
+  });
+
+  test('normalizeListeningPortsResponse and loopback URL rewrite helpers handle malformed input and isolate cookies via localhost (ADR-0014)', () => {
+    expect(normalizeListeningPortsResponse(null)).toEqual({
+      ok: true,
+      machine: 'local',
+      supported: false,
+      ports: [],
+    });
+
+    const parsed = normalizeListeningPortsResponse({
+      ok: true,
+      machine: 'local',
+      supported: true,
+      ports: [
+        null,
+        { port: 0, processName: 'bad' },
+        { port: 70000, processName: 'bad' },
+        { port: 'not-a-port' },
+        { port: 5173, processName: 'node', pid: 42, addresses: ['127.0.0.1', '::1', ''] },
+      ],
+    });
+    expect(parsed.supported).toBe(true);
+    expect(parsed.ports).toEqual([
+      { port: 5173, processName: 'node', pid: 42, addresses: ['127.0.0.1', '::1'], machine: 'local' },
+    ]);
+
+    expect(parseLoopbackHttpUrl('http://localhost:5173/app?tab=1#top')).toEqual({
+      protocol: 'http:',
+      port: 5173,
+      pathSuffix: '/app?tab=1#top',
+    });
+    expect(parseLoopbackHttpUrl('http://127.0.0.1:8000')).toEqual({
+      protocol: 'http:',
+      port: 8000,
+      pathSuffix: '/',
+    });
+    expect(parseLoopbackHttpUrl('https://[::1]:8443/docs')).toEqual({
+      protocol: 'https:',
+      port: 8443,
+      pathSuffix: '/docs',
+    });
+    expect(parseLoopbackHttpUrl('https://example.com:5173/')).toBeNull();
+    expect(parseLoopbackHttpUrl('javascript:alert(1)')).toBeNull();
+
+    // Always formats using localhost (never 127.0.0.1) to keep 127.0.0.1 cookies isolated
+    expect(buildLocalhostForwardUrl(15173, 'http:', '/app?tab=1#top')).toBe(
+      'http://localhost:15173/app?tab=1#top',
+    );
+    expect(buildLocalhostForwardUrl(5173)).toBe('http://localhost:5173');
   });
 });

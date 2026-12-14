@@ -14,6 +14,7 @@ struct TunnelRecord {
     ssh_host: String,
     remote_port: u16,
     local_port: u16,
+    generation: u64,
     started_at: u64,
     next_retry_at: Instant,
     consecutive_failures: u32,
@@ -21,11 +22,15 @@ struct TunnelRecord {
     stderr_tail: Arc<Mutex<String>>,
 }
 
+fn reap_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for TunnelRecord {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.child.take() {
+            reap_child(child);
         }
     }
 }
@@ -35,6 +40,8 @@ impl Drop for TunnelRecord {
 pub struct SshTunnelSupervisor {
     muho_home: PathBuf,
     tunnels: Arc<Mutex<HashMap<String, TunnelRecord>>>,
+    ensure_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    generation_seq: Arc<std::sync::atomic::AtomicU64>,
     monitor_started: Arc<std::sync::atomic::AtomicBool>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -181,9 +188,22 @@ impl SshTunnelSupervisor {
         Self {
             muho_home,
             tunnels: Arc::new(Mutex::new(HashMap::new())),
+            ensure_locks: Arc::new(Mutex::new(HashMap::new())),
+            generation_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             monitor_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn server_ensure_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self
+            .ensure_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(server_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn ensure_monitor_running(&self) {
@@ -237,6 +257,7 @@ impl SshTunnelSupervisor {
                     ssh_host: String,
                     local_port: u16,
                     remote_port: u16,
+                    generation: u64,
                     stderr_tail: Arc<Mutex<String>>,
                     old_child: Option<Child>,
                 }
@@ -266,6 +287,7 @@ impl SshTunnelSupervisor {
                                 ssh_host: rec.ssh_host.clone(),
                                 local_port: rec.local_port,
                                 remote_port: rec.remote_port,
+                                generation: rec.generation,
                                 stderr_tail: rec.stderr_tail.clone(),
                                 old_child,
                             });
@@ -274,11 +296,10 @@ impl SshTunnelSupervisor {
                 }
 
                 // Step 2: Reap old children & spawn replacements OUTSIDE mutex
-                let mut respawned: Vec<(String, Result<Child, String>)> = Vec::new();
+                let mut respawned: Vec<(String, u64, Result<Child, String>)> = Vec::new();
                 for mut task in tasks {
-                    if let Some(mut old) = task.old_child.take() {
-                        let _ = old.kill();
-                        let _ = old.wait();
+                    if let Some(old) = task.old_child.take() {
+                        reap_child(old);
                     }
                     if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                         return;
@@ -292,31 +313,42 @@ impl SshTunnelSupervisor {
                         task.remote_port,
                         task.stderr_tail,
                     );
-                    respawned.push((task.server_id, res));
+                    respawned.push((task.server_id, task.generation, res));
                 }
 
-                // Step 3: Commit results & update tunnels.json outside mutex
+                // Step 3: Commit results ONLY if record generation still matches; reap any stale/replaced children OUTSIDE mutex
                 let mut snapshot_to_write: Option<Vec<ActiveTunnelEntry>> = None;
+                let mut stale_children_to_reap: Vec<Child> = Vec::new();
                 if let Ok(mut guard) = tunnels.lock() {
-                    for (sid, res) in respawned {
+                    for (sid, gen, res) in respawned {
                         match res {
-                            Ok(mut child) => {
+                            Ok(child) => {
                                 if let Some(rec) = guard.get_mut(&sid) {
-                                    rec.child = Some(child);
-                                    rec.started_at = unix_now_ms();
-                                    rec.consecutive_failures = 0;
-                                    rec.next_retry_at = Instant::now();
-                                    snapshot_dirty = true;
+                                    if rec.generation == gen {
+                                        if let Some(prev) = rec.child.replace(child) {
+                                            stale_children_to_reap.push(prev);
+                                        }
+                                        rec.started_at = unix_now_ms();
+                                        rec.consecutive_failures = 0;
+                                        rec.next_retry_at = Instant::now();
+                                        snapshot_dirty = true;
+                                    } else {
+                                        stale_children_to_reap.push(child);
+                                    }
                                 } else {
-                                    let _ = child.kill();
-                                    let _ = child.wait();
+                                    stale_children_to_reap.push(child);
                                 }
                             }
                             Err(_) => {
                                 if let Some(rec) = guard.get_mut(&sid) {
-                                    rec.consecutive_failures = rec.consecutive_failures.saturating_add(1);
-                                    let backoff_secs = (2u64 << rec.consecutive_failures.min(4)).min(30);
-                                    rec.next_retry_at = Instant::now() + Duration::from_secs(backoff_secs);
+                                    if rec.generation == gen {
+                                        rec.consecutive_failures =
+                                            rec.consecutive_failures.saturating_add(1);
+                                        let backoff_secs =
+                                            (2u64 << rec.consecutive_failures.min(4)).min(30);
+                                        rec.next_retry_at =
+                                            Instant::now() + Duration::from_secs(backoff_secs);
+                                    }
                                 }
                             }
                         }
@@ -324,6 +356,9 @@ impl SshTunnelSupervisor {
                     if snapshot_dirty {
                         snapshot_to_write = Some(snapshot_entries(&guard));
                     }
+                }
+                for stale in stale_children_to_reap {
+                    reap_child(stale);
                 }
                 if let Some(snapshot) = snapshot_to_write {
                     let _ = write_tunnels_file(&muho_home, &snapshot);
@@ -333,6 +368,8 @@ impl SshTunnelSupervisor {
     }
 
     /// Ensures an active `ssh -N -L` tunnel for `server_id` and returns its loopback `local_port`.
+    /// Serialized per `server_id` (ADR-0014 P0-2) so concurrent TCP port-forward dials after wake
+    /// never trigger a parallel SSH spawn storm or orphan child processes.
     pub fn ensure_tunnel(
         &self,
         server_id: &str,
@@ -342,9 +379,16 @@ impl SshTunnelSupervisor {
         let safe_host = validate_ssh_host(ssh_host)?;
         self.ensure_monitor_running();
 
-        // Check existing healthy tunnel (end-to-end responsive)
-        let existing_port = {
-            let mut guard = self.tunnels.lock().map_err(|_| "Tunnel lock poisoned".to_string())?;
+        // Singleflight per server_id: prevents parallel reconnect storms
+        let singleflight = self.server_ensure_lock(server_id);
+        let _sf_guard = singleflight.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Check existing healthy tunnel (end-to-end responsive) & capture preferred local_port for reuse
+        let (existing_alive_port, preferred_reuse_port): (Option<u16>, Option<u16>) = {
+            let mut guard = self
+                .tunnels
+                .lock()
+                .map_err(|_| "Tunnel lock poisoned".to_string())?;
             if let Some(rec) = guard.get_mut(server_id) {
                 let alive = rec
                     .child
@@ -352,22 +396,39 @@ impl SshTunnelSupervisor {
                     .and_then(|c| c.try_wait().ok())
                     .flatten()
                     .is_none();
-                if alive && rec.ssh_host == safe_host && rec.remote_port == remote_port {
-                    Some(rec.local_port)
+                if rec.ssh_host == safe_host && rec.remote_port == remote_port {
+                    if alive {
+                        (Some(rec.local_port), Some(rec.local_port))
+                    } else {
+                        (None, Some(rec.local_port))
+                    }
                 } else {
-                    None
+                    (None, None)
                 }
             } else {
-                None
+                (None, None)
             }
         };
-        if let Some(port) = existing_port {
+        if let Some(port) = existing_alive_port {
             if is_tunnel_http_responsive(port) {
                 return Ok(port);
             }
         }
 
-        let local_port = pick_ephemeral_port()?;
+        // If replacing a dead/stale tunnel for this server_id, detach and reap old child OUTSIDE mutex first
+        // so its `preferred_reuse_port` is immediately freed for reuse (keeping LoopbackProxy synced!).
+        let old_record = self
+            .tunnels
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(server_id));
+        drop(old_record);
+
+        let local_port = preferred_reuse_port
+            .filter(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok())
+            .map(Ok)
+            .unwrap_or_else(pick_ephemeral_port)?;
+
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let mut child = spawn_ssh_forward(&safe_host, local_port, remote_port, stderr_tail.clone())?;
 
@@ -401,23 +462,25 @@ impl SshTunnelSupervisor {
         }
 
         if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
+            reap_child(child);
             return Err(format!(
                 "SSH 隧道连接 {safe_host} 超时（8s）。如使用加密私钥或 2FA，请先在终端执行 `ssh-add` 或使用 ControlMaster。"
             ));
         }
 
-        let snapshot_to_write = match self.tunnels.lock() {
+        let next_gen = self
+            .generation_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (replaced, snapshot_to_write) = match self.tunnels.lock() {
             Ok(mut guard) => {
-                // Replacing old entry drops it cleanly, killing any superseded ssh child
-                guard.insert(
+                let prev = guard.insert(
                     server_id.to_string(),
                     TunnelRecord {
                         server_id: server_id.to_string(),
                         ssh_host: safe_host,
                         remote_port,
                         local_port,
+                        generation: next_gen,
                         started_at: unix_now_ms(),
                         next_retry_at: Instant::now(),
                         consecutive_failures: 0,
@@ -425,14 +488,15 @@ impl SshTunnelSupervisor {
                         stderr_tail,
                     },
                 );
-                Some(snapshot_entries(&guard))
+                (prev, Some(snapshot_entries(&guard)))
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                reap_child(child);
                 return Err("Tunnel lock poisoned".to_string());
             }
         };
+        // Drop any replaced record OUTSIDE mutex so child kill/wait never blocks other servers
+        drop(replaced);
         if let Some(snapshot) = snapshot_to_write {
             let _ = write_tunnels_file(&self.muho_home, &snapshot);
         }
@@ -440,11 +504,42 @@ impl SshTunnelSupervisor {
         Ok(local_port)
     }
 
+    pub fn active_local_port(&self, server_id: &str) -> Option<u16> {
+        let mut guard = self.tunnels.lock().ok()?;
+        let rec = guard.get_mut(server_id)?;
+        let alive = rec
+            .child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok())
+            .flatten()
+            .is_none();
+        if alive {
+            Some(rec.local_port)
+        } else {
+            None
+        }
+    }
+
+    pub fn active_local_ports(&self) -> std::collections::HashSet<u16> {
+        self.tunnels
+            .lock()
+            .ok()
+            .map(|guard| guard.values().map(|r| r.local_port).collect())
+            .unwrap_or_default()
+    }
+
     pub fn stop_tunnel(&self, server_id: &str) {
-        let snapshot = self.tunnels.lock().ok().map(|mut guard| {
-            guard.remove(server_id);
-            snapshot_entries(&guard)
-        });
+        let (removed, snapshot) = self
+            .tunnels
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                let rec = guard.remove(server_id);
+                (rec, Some(snapshot_entries(&guard)))
+            })
+            .unwrap_or((None, None));
+        // Reap child OUTSIDE mutex (LESSONS_LEARNED.md §4)
+        drop(removed);
         if let Some(snap) = snapshot {
             let _ = write_tunnels_file(&self.muho_home, &snap);
         }
@@ -453,9 +548,13 @@ impl SshTunnelSupervisor {
     pub fn stop_all(&self) {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut guard) = self.tunnels.lock() {
-            guard.clear();
-        }
+        let removed: Vec<TunnelRecord> = self
+            .tunnels
+            .lock()
+            .ok()
+            .map(|mut guard| guard.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        drop(removed);
         let _ = write_tunnels_file(&self.muho_home, &[]);
     }
 }

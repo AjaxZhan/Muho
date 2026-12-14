@@ -81,6 +81,15 @@ import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
 import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
 import {
+  listLocalListeningPorts,
+  MAX_GLOBAL_PORT_TUNNELS,
+  MAX_WS_BACKPRESSURE_BYTES,
+  PORT_TUNNEL_CLOSE_LIMIT_EXCEEDED,
+  PORT_TUNNEL_CLOSE_TOKEN_REVOKED,
+  PortTunnelSession,
+  validatePortTunnelParams,
+} from '../ports/port-tunnel.ts';
+import {
   buildManagedLabels,
   isAgentTerminalFallenBackToShell,
   reconcileMission,
@@ -213,6 +222,13 @@ type WsData =
       windowId?: string | null;
       lastPongAt?: number;
       closed?: boolean;
+    }
+  | {
+      kind: 'port_tunnel';
+      machine: 'local';
+      port: number;
+      clientTokenId?: string | null;
+      portTunnel?: PortTunnelSession;
     };
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -583,6 +599,7 @@ export class MuhoDaemon {
   private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
   private readonly superagentStreamSockets = new Set<ServerWebSocket<WsData>>();
   private readonly desktopNotifySockets = new Set<ServerWebSocket<WsData>>();
+  private readonly portTunnelSockets = new Set<ServerWebSocket<WsData>>();
   private readonly socketsByTokenId = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly requestPeerIps = new WeakMap<Request, string>();
   private readonly terminalControllers = new Map<string, ServerWebSocket<WsData>>();
@@ -3271,6 +3288,28 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/system/info`, (c) => c.json(this.getSystemInfo()));
+
+      // ADR-0014 D5: Read-only loopback listening port discovery on Muho Server host
+      app.get(`${prefix}/ports/listening`, async (c) => {
+        const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
+        if (machine !== 'local') {
+          return c.json(
+            {
+              error: {
+                kind: 'unsupported_machine',
+                message: `Phase 1 listening port discovery only supports machine="local" (got "${machine}")`,
+              },
+            },
+            400,
+          );
+        }
+        const excludePorts = new Set<number>();
+        if (this.runtimeInfo?.port) {
+          excludePorts.add(this.runtimeInfo.port);
+        }
+        const result = await listLocalListeningPorts(excludePorts);
+        return c.json(result);
+      });
 
       // ADR-0010 D1/D2: Server identity, revocable client tokens, and pairing session management
       app.get(`${prefix}/server/identity`, (c) =>
@@ -10473,6 +10512,12 @@ export class MuhoDaemon {
     if (sockets) {
       for (const ws of [...sockets]) {
         try {
+          if (ws.data.kind === 'port_tunnel') {
+            this.portTunnelSockets.delete(ws);
+            ws.data.portTunnel?.forceClose(PORT_TUNNEL_CLOSE_TOKEN_REVOKED, 'token_revoked');
+            ws.data.portTunnel = undefined;
+            continue;
+          }
           if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
             const key =
               ws.data.kind === 'operator_terminal'
@@ -10572,9 +10617,15 @@ export class MuhoDaemon {
           if (origin && !this.auth.isOriginAllowed(origin, true)) {
             return new Response('Forbidden Origin', { status: 403 });
           }
+          const authHeader = req.headers.get('authorization');
+          if (authHeader && this.auth.verifyNodeToken(authHeader)) {
+            return new Response('Forbidden: Agent node tokens cannot access Operator WebSockets', {
+              status: 403,
+            });
+          }
           const authDetail = this.auth.verifyOperatorOrUiAuthDetail({
             cookieHeader: req.headers.get('cookie'),
-            authHeader: req.headers.get('authorization'),
+            authHeader,
           });
           if (!authDetail) {
             return new Response('Unauthorized', { status: 401 });
@@ -10589,6 +10640,56 @@ export class MuhoDaemon {
             const desktopNotify = desktopNotifyParam === '1' || desktopNotifyParam === 'true';
             const upgraded = server.upgrade(req, {
               data: { kind: 'system_events', desktopNotify, clientTokenId },
+            });
+            return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+          }
+
+          // ADR-0014 D3/D4: Server-relayed Raw TCP-over-WebSocket port forwarding.
+          // Strictly Bearer-only and non-browser (reject Cookie auth & any Origin header) to
+          // prevent cross-port CSWSH from browser pages (ADR-0014 P0-1).
+          if (url.pathname === '/ws/ports/tunnel') {
+            if (origin || authDetail.mode !== 'bearer') {
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    kind: 'forbidden',
+                    message:
+                      'Port forwarding WebSocket requires native Bearer authentication without browser Origin',
+                  },
+                }),
+                { status: 403, headers: { 'content-type': 'application/json' } },
+              );
+            }
+            if (this.portTunnelSockets.size >= MAX_GLOBAL_PORT_TUNNELS) {
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    kind: 'limit_exceeded',
+                    message: `Active port tunnel limit reached (${MAX_GLOBAL_PORT_TUNNELS})`,
+                  },
+                }),
+                { status: 503, headers: { 'content-type': 'application/json' } },
+              );
+            }
+            const validated = validatePortTunnelParams(
+              url.searchParams,
+              this.runtimeInfo?.port ?? null,
+            );
+            if (!validated.ok) {
+              return new Response(
+                JSON.stringify({
+                  error: { kind: validated.code, message: validated.message },
+                }),
+                { status: validated.status, headers: { 'content-type': 'application/json' } },
+              );
+            }
+            const upgraded = server.upgrade(req, {
+              data: {
+                kind: 'port_tunnel',
+                machine: validated.machine,
+                port: validated.port,
+                clientTokenId,
+              },
             });
             return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
           }
@@ -10749,8 +10850,36 @@ export class MuhoDaemon {
         return this.app.fetch(req);
       },
       websocket: {
+        backpressureLimit: MAX_WS_BACKPRESSURE_BYTES,
         open: (ws) => {
           this.registerTokenSocket(ws);
+          if (ws.data.kind === 'port_tunnel') {
+            if (this.portTunnelSockets.size >= MAX_GLOBAL_PORT_TUNNELS) {
+              try {
+                ws.sendText(
+                  JSON.stringify({
+                    type: 'error',
+                    code: 'limit_exceeded',
+                    message: `Active port tunnel limit reached (${MAX_GLOBAL_PORT_TUNNELS})`,
+                  }),
+                );
+                ws.close(PORT_TUNNEL_CLOSE_LIMIT_EXCEEDED, 'limit_exceeded');
+              } catch {
+                // Ignore
+              }
+              return;
+            }
+            this.portTunnelSockets.add(ws);
+            const session = new PortTunnelSession(ws, {
+              port: ws.data.port,
+              onDispose: () => {
+                this.portTunnelSockets.delete(ws);
+              },
+            });
+            ws.data.portTunnel = session;
+            void session.start();
+            return;
+          }
           if (ws.data.kind === 'system_events') {
             this.systemEventSockets.add(ws);
             if (ws.data.desktopNotify) {
@@ -10793,6 +10922,10 @@ export class MuhoDaemon {
           }
         },
         message: (ws, message) => {
+          if (ws.data.kind === 'port_tunnel') {
+            ws.data.portTunnel?.handleWsMessage(message);
+            return;
+          }
           if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
           ws.data.lastPongAt = Date.now();
           const prev = ws.data.msgQueue ?? Promise.resolve();
@@ -10800,8 +10933,19 @@ export class MuhoDaemon {
             .then(() => this.handleTerminalWsMessage(ws, message))
             .catch(() => {});
         },
+        drain: (ws) => {
+          if (ws.data.kind === 'port_tunnel') {
+            ws.data.portTunnel?.handleWsDrain();
+          }
+        },
         close: (ws) => {
           this.unregisterTokenSocket(ws);
+          if (ws.data.kind === 'port_tunnel') {
+            this.portTunnelSockets.delete(ws);
+            ws.data.portTunnel?.handleWsClose();
+            ws.data.portTunnel = undefined;
+            return;
+          }
           if (ws.data.kind === 'system_events') {
             this.systemEventSockets.delete(ws);
             this.desktopNotifySockets.delete(ws);
@@ -11324,6 +11468,13 @@ export class MuhoDaemon {
     }
     this.terminalSocketsByNode.clear();
     this.terminalControllers.clear();
+    for (const ws of [...this.portTunnelSockets]) {
+      if (ws.data.kind === 'port_tunnel') {
+        ws.data.portTunnel?.forceClose(1001, 'server_stopping');
+        ws.data.portTunnel = undefined;
+      }
+    }
+    this.portTunnelSockets.clear();
     this.missionEventSockets.clear();
     this.systemEventSockets.clear();
     this.superagentStreamSockets.clear();

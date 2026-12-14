@@ -1,10 +1,12 @@
 mod diag_log;
 mod local_ops;
 mod notifications;
+mod port_forward;
 mod proxy;
 mod servers;
 mod tunnel;
 
+use crate::port_forward::{ForwardUpstream, PortForwardItem, PortForwardManager};
 use crate::proxy::{start_loopback_proxy, LoopbackProxyHandle, ProxyUpstream};
 use crate::servers::{
     delete_credential, is_valid_server_id, load_credentials, load_or_create_identity,
@@ -1089,8 +1091,10 @@ struct WindowBinding {
 }
 
 pub struct DesktopServerHub {
+    muho_home: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
     tunnels: Arc<SshTunnelSupervisor>,
+    port_forwards: Arc<PortForwardManager>,
     proxies: Arc<Mutex<HashMap<String, LoopbackProxyHandle>>>,
     notify_cancels: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     windows: Arc<Mutex<HashMap<String, WindowBinding>>>,
@@ -1108,9 +1112,12 @@ impl DesktopServerHub {
                 .expect("failed to build Muho desktop tokio runtime"),
         );
         let client_identity = load_or_create_identity(&muho_home);
+        let port_forwards = Arc::new(PortForwardManager::new(runtime.clone()));
         Self {
+            muho_home: muho_home.clone(),
             runtime,
             tunnels: Arc::new(SshTunnelSupervisor::new(muho_home)),
+            port_forwards,
             proxies: Arc::new(Mutex::new(HashMap::new())),
             notify_cancels: Arc::new(Mutex::new(HashMap::new())),
             windows: Arc::new(Mutex::new(HashMap::new())),
@@ -1151,6 +1158,7 @@ impl DesktopServerHub {
                 "local_clipboard".to_string(),
                 "local_open".to_string(),
                 "native_notifications_owned".to_string(),
+                "port_forwarding".to_string(),
             ],
         }
     }
@@ -1205,7 +1213,7 @@ impl DesktopServerHub {
         Ok((proxy_port, boot_url))
     }
 
-    fn stop_server_resources(&self, server_id: &str) {
+    fn stop_server_ui_resources(&self, server_id: &str) {
         if let Ok(mut cancels) = self.notify_cancels.lock() {
             if let Some(tx) = cancels.remove(server_id) {
                 let _ = tx.send(true);
@@ -1216,6 +1224,11 @@ impl DesktopServerHub {
                 handle.shutdown();
             }
         }
+    }
+
+    fn stop_server_resources(&self, server_id: &str) {
+        self.port_forwards.stop_server(server_id);
+        self.stop_server_ui_resources(server_id);
         self.tunnels.stop_tunnel(server_id);
     }
 
@@ -1223,7 +1236,7 @@ impl DesktopServerHub {
         if server_id == "local" {
             return;
         }
-        let still_in_use = self
+        let has_open_window = self
             .windows
             .lock()
             .ok()
@@ -1233,8 +1246,76 @@ impl DesktopServerHub {
                 })
             })
             .unwrap_or(false);
-        if !still_in_use {
-            self.stop_server_resources(server_id);
+        if !has_open_window {
+            // UI proxy & notification watcher are only needed while a window is open (ADR-0014 D2)
+            self.stop_server_ui_resources(server_id);
+            // Keep underlying SSH control tunnel alive as long as background port forwards exist!
+            if self.port_forwards.count_for_server(server_id) == 0 {
+                self.tunnels.stop_tunnel(server_id);
+            }
+        }
+    }
+
+    fn resolve_live_forward_upstream(&self, server_id: &str) -> Result<ForwardUpstream, String> {
+        let cfg = load_servers_config(&self.muho_home);
+        let profile = cfg
+            .servers
+            .into_iter()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| format!("未找到远端 Server \"{server_id}\" 配置"))?;
+        let creds = load_credentials(&self.muho_home);
+        let token = profile
+            .credential_ref
+            .as_deref()
+            .and_then(|k| creds.get(k))
+            .cloned()
+            .unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("Server \"{}\" 缺少客户端令牌", profile.name));
+        }
+        match profile.transport {
+            Some(ServerTransport::SshTunnel {
+                ssh_host,
+                remote_port,
+            }) => {
+                let (local_port, rotated) = if let Some(port) = self.tunnels.active_local_port(&profile.id) {
+                    (port, false)
+                } else {
+                    (
+                        self.tunnels
+                            .ensure_tunnel(&profile.id, &ssh_host, remote_port)?,
+                        true,
+                    )
+                };
+                let base_url = format!("http://127.0.0.1:{local_port}");
+                // Keep any active LoopbackProxy in sync if ensure_tunnel rotated to a new local port (ADR-0014 P0-2)
+                if rotated {
+                    if let Ok(proxies) = self.proxies.lock() {
+                        if let Some(handle) = proxies.get(&profile.id) {
+                            handle.update_upstream(ProxyUpstream {
+                                server_id: profile.id.clone(),
+                                server_name: profile.name.clone(),
+                                base_url: base_url.clone(),
+                                bearer_token: token.clone(),
+                                tls_sha256: None,
+                            });
+                        }
+                    }
+                }
+                Ok(ForwardUpstream {
+                    server_name: profile.name,
+                    base_url,
+                    bearer_token: token,
+                    tls_sha256: None,
+                })
+            }
+            Some(ServerTransport::Direct { url, tls_sha256 }) => Ok(ForwardUpstream {
+                server_name: profile.name,
+                base_url: url,
+                bearer_token: token,
+                tls_sha256,
+            }),
+            None => Err(format!("Server \"{}\" 传输配置无效", profile.name)),
         }
     }
 
@@ -1274,6 +1355,7 @@ impl DesktopServerHub {
     }
 
     fn shutdown_all(&self) {
+        self.port_forwards.stop_all();
         if let Ok(mut cancels) = self.notify_cancels.lock() {
             for (_, tx) in cancels.drain() {
                 let _ = tx.send(true);
@@ -2021,6 +2103,118 @@ fn remove_server(
 }
 
 #[tauri::command]
+fn list_port_forwards(app: tauri::AppHandle) -> Result<Vec<PortForwardItem>, String> {
+    let hub = app
+        .try_state::<DesktopServerHub>()
+        .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+    Ok(hub.port_forwards.list())
+}
+
+#[tauri::command]
+async fn start_port_forward(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    server_id: Option<String>,
+    target_port: u16,
+    local_port: Option<u16>,
+    label: Option<String>,
+    target_machine: Option<String>,
+) -> Result<PortForwardItem, String> {
+    let win_label = window.label().to_string();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = app_clone
+            .try_state::<DesktopServerHub>()
+            .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        let bridge = hub.bridge_info_for_window(&win_label);
+        let sid = server_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(bridge.active_server_id);
+        let machine = target_machine
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "local".to_string());
+
+        if sid == "local" && machine == "local" {
+            return Err("当前已连接本机 Server，无需对本机端口进行转发".to_string());
+        }
+
+        // Validate server profile & ensure tunnel is warm before binding local port
+        let upstream = hub.resolve_live_forward_upstream(&sid)?;
+        let server_name = upstream.server_name;
+
+        let app_for_resolver = app_clone.clone();
+        let resolver: crate::port_forward::UpstreamResolver = Arc::new(move |resolve_sid| {
+            let hub_ref = app_for_resolver
+                .try_state::<DesktopServerHub>()
+                .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+            hub_ref.resolve_live_forward_upstream(resolve_sid)
+        });
+        let app_for_reserved = app_clone.clone();
+        let reserved_fn: crate::port_forward::ReservedPortsFn = Arc::new(move || {
+            app_for_reserved
+                .try_state::<DesktopServerHub>()
+                .map(|h| h.tunnels.active_local_ports())
+                .unwrap_or_default()
+        });
+
+        let start_res = hub.port_forwards.start_forward(
+            &sid,
+            &server_name,
+            &machine,
+            target_port,
+            local_port,
+            label,
+            resolver,
+            reserved_fn,
+        );
+        if start_res.is_err() {
+            hub.cleanup_unused_server_resources(&app_clone, &sid);
+        }
+        start_res
+    })
+    .await
+    .map_err(|e| format!("启动端口转发异常: {e}"))?
+}
+
+#[tauri::command]
+async fn stop_port_forward(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = app_clone
+            .try_state::<DesktopServerHub>()
+            .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        if let Some(sid) = hub.port_forwards.stop_forward(&id) {
+            hub.cleanup_unused_server_resources(&app_clone, &sid);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("停止端口转发异常: {e}"))?
+}
+
+#[tauri::command]
+async fn stop_server_port_forwards(
+    app: tauri::AppHandle,
+    server_id: String,
+) -> Result<usize, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = app_clone
+            .try_state::<DesktopServerHub>()
+            .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        let stopped = hub.port_forwards.stop_server(&server_id);
+        if stopped > 0 {
+            hub.cleanup_unused_server_resources(&app_clone, &server_id);
+        }
+        Ok(stopped)
+    })
+    .await
+    .map_err(|e| format!("停止 Server 端口转发异常: {e}"))?
+}
+
+#[tauri::command]
 async fn write_local_clipboard(text: String) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || local_ops::write_local_clipboard(&text))
         .await
@@ -2251,6 +2445,10 @@ pub fn run() {
             copy_desktop_diagnostics,
             notifications::desktop_notification_status,
             notifications::send_desktop_notification,
+            list_port_forwards,
+            start_port_forward,
+            stop_port_forward,
+            stop_server_port_forwards,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
@@ -2415,6 +2613,26 @@ pub fn run() {
                 }
             });
             ensure_muho_bin_symlink();
+            if let Some(hub) = handle.try_state::<DesktopServerHub>() {
+                let app_for_pf = handle.clone();
+                hub.port_forwards.set_on_change(Arc::new(move |items| {
+                    if let Ok(json) = serde_json::to_string(&items) {
+                        let script = format!(
+                            "window.dispatchEvent(new CustomEvent('muho:port-forwards-changed', {{ detail: {json} }}));"
+                        );
+                        for (_, win) in app_for_pf.webview_windows() {
+                            // Only dispatch into loaded LoopbackProxy windows (skip splash pages)
+                            let is_proxy_page = win
+                                .url()
+                                .map(|u| u.as_str().starts_with("http://127.0.0.1:"))
+                                .unwrap_or(false);
+                            if is_proxy_page {
+                                let _ = win.eval(&script);
+                            }
+                        }
+                    }
+                }));
+            }
             notifications::setup_notifications(&handle);
             launch_bootstrap_task(handle, false, None);
             Ok(())
@@ -2611,6 +2829,10 @@ mod tests {
             "copy_desktop_diagnostics",
             "desktop_notification_status",
             "send_desktop_notification",
+            "list_port_forwards",
+            "start_port_forward",
+            "stop_port_forward",
+            "stop_server_port_forwards",
         ];
         for cmd in expected_commands {
             let quoted = format!("\"{cmd}\"");

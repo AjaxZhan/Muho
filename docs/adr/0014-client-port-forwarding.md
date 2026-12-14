@@ -1,5 +1,5 @@
 ---
-status: draft
+status: accepted
 date: 2026-12-14
 version: v1.2
 diagrams:

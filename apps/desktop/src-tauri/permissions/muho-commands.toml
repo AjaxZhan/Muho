@@ -20,4 +20,8 @@ commands.allow = [
   "copy_desktop_diagnostics",
   "desktop_notification_status",
   "send_desktop_notification",
+  "list_port_forwards",
+  "start_port_forward",
+  "stop_port_forward",
+  "stop_server_port_forwards",
 ]

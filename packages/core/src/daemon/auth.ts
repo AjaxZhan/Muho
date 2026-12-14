@@ -221,15 +221,19 @@ export class DaemonAuthManager {
     this.allowedOrigins = new Set<string>([
       `http://127.0.0.1:${options.port}`,
       `http://localhost:${options.port}`,
-      // Vite dev server & Tauri v2 desktop webview origins
-      'http://127.0.0.1:5173',
-      'http://localhost:5173',
-      'http://127.0.0.1:4173',
-      'http://localhost:4173',
+      // Tauri v2 desktop webview origins
       'tauri://localhost',
       'http://tauri.localhost',
       'https://tauri.localhost',
     ]);
+    // Gate Vite dev origins behind explicit opt-in so forwarded remote dev servers on
+    // localhost:5173/4173 cannot inherit cross-port CSWSH trust in production (ADR-0014 P0-1).
+    if (process.env.MUHO_ALLOW_DEV_ORIGINS === '1') {
+      this.allowedOrigins.add('http://127.0.0.1:5173');
+      this.allowedOrigins.add('http://localhost:5173');
+      this.allowedOrigins.add('http://127.0.0.1:4173');
+      this.allowedOrigins.add('http://localhost:4173');
+    }
     if (
       options.host &&
       options.host !== '127.0.0.1' &&

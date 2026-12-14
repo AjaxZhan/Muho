@@ -14,6 +14,7 @@ import {
 } from './components/OnboardingTour';
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
 import { StatusBar } from './components/StatusBar';
+import { PortsPopover } from './components/PortsPopover';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
 import { FilesTab } from './components/files/FilesTab';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
@@ -681,5 +682,99 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(codeHtml).toContain('data-line-number="2"');
     expect(codeHtml).not.toContain('<img src=x');
     expect(codeHtml).toContain('&lt;img');
+  });
+
+  test('PortsPopover obeys progressive disclosure and tolerates empty/background/unknown-status forwards (ADR-0014)', () => {
+    // 1. Outside Desktop -> hidden
+    expect(
+      renderToStaticMarkup(
+        React.createElement(PortsPopover, { liveMode: true, initialBridge: null }),
+      ),
+    ).toBe('');
+
+    const localBridge = {
+      apiVersion: 1,
+      clientMachineId: 'm_air',
+      clientDisplayName: 'MacBook Air',
+      activeServerId: 'local',
+      activeServerName: '本机 (Local)',
+      activeServerMode: 'local',
+      isRemoteServer: false,
+      windowLabel: 'main',
+      windowId: 'win-main',
+      capabilities: ['multi_server', 'port_forwarding'],
+    };
+
+    // 2. Local Server with 0 background forwards -> hidden
+    expect(
+      renderToStaticMarkup(
+        React.createElement(PortsPopover, {
+          liveMode: true,
+          initialBridge: localBridge,
+          initialForwards: [],
+        }),
+      ),
+    ).toBe('');
+
+    const macMiniForward = {
+      id: 'pf_1',
+      serverId: 'mac-mini',
+      serverName: '家里 Mac mini',
+      targetMachine: 'local',
+      targetPort: 5173,
+      localPort: 15173,
+      ipv6Bound: true,
+      label: 'vite',
+      status: 'unknown_future_status',
+      lastError: null,
+      reassignedFrom: 5173,
+      conflictOwner: '本机进程',
+      conflictReason: '5173 端口正被本机其他进程占用',
+      activeConnections: 2,
+      createdAt: 1700000000000,
+    };
+
+    // 3. Local Server with background forward from Mac mini -> visible with "+1 后台" badge
+    const localWithBgHtml = renderToStaticMarkup(
+      React.createElement(PortsPopover, {
+        liveMode: true,
+        initialBridge: localBridge,
+        initialForwards: [macMiniForward],
+        initialOpen: true,
+      }),
+    );
+    expect(localWithBgHtml).toContain('+1 后台');
+    expect(localWithBgHtml).toContain('家里 Mac mini');
+    expect(localWithBgHtml).toContain('localhost:15173');
+
+    // 4. Remote Server with 0 forwards and with active forwards
+    const remoteBridge = {
+      ...localBridge,
+      activeServerId: 'mac-mini',
+      activeServerName: '家里 Mac mini',
+      activeServerMode: 'ssh-tunnel',
+      isRemoteServer: true,
+    };
+    const remoteEmptyHtml = renderToStaticMarkup(
+      React.createElement(PortsPopover, {
+        liveMode: true,
+        initialBridge: remoteBridge,
+        initialForwards: [],
+        initialOpen: true,
+      }),
+    );
+    expect(remoteEmptyHtml).toContain('端口转发');
+    expect(remoteEmptyHtml).toContain('当前 Server 暂无活跃转发');
+
+    const remoteActiveHtml = renderToStaticMarkup(
+      React.createElement(PortsPopover, {
+        liveMode: true,
+        initialBridge: remoteBridge,
+        initialForwards: [macMiniForward],
+        initialOpen: true,
+      }),
+    );
+    expect(remoteActiveHtml).toContain(':5173 → localhost:15173');
+    expect(remoteActiveHtml).toContain('5173 端口正被本机其他进程占用');
   });
 });

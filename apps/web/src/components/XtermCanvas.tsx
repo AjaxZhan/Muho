@@ -3,20 +3,25 @@ import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { AlertCircle, BookMarked, Check, ExternalLink, Sparkles } from 'lucide-react';
+import { AlertCircle, BookMarked, Check, ExternalLink, Network, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
 import { DAEMON_RECONNECTED_EVENT } from '../utils/daemonConnection';
 import {
+  buildLocalhostForwardUrl,
   getCachedDesktopBridge,
   getRuntimeServerDisplayName,
   getStableWindowId,
+  hasDesktopCapability,
+  invokeListPortForwards,
   invokeLocalClipboardReadImage,
   invokeLocalClipboardWrite,
   invokeLocalOpenPath,
   invokeLocalOpenUrl,
+  invokeStartPortForward,
   invokeSwitchServer,
   isRemoteServerContext,
   isTauriDesktop,
+  parseLoopbackHttpUrl,
   waitForDesktopBridge,
 } from '../utils/desktopBridge';
 import {
@@ -684,6 +689,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   };
 
   const pastingImageRef = useRef(false);
+  const [pendingForwardPrompt, setPendingForwardPrompt] = useState<{
+    rawUrl: string;
+    targetPort: number;
+    protocol: 'http:' | 'https:';
+    pathSuffix: string;
+    serverId: string;
+    serverName: string;
+    busy: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setPendingForwardPrompt(null);
+  }, [missionId, node.id, node.hc.machine]);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success') => {
     setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
@@ -711,8 +729,69 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const isRemoteSrv = isRemoteServerContext();
     const bridge = getCachedDesktopBridge();
 
-    // ADR-0010 D3 §3: http(s):// URLs ALWAYS open on the current Desktop / Browser machine
+    // ADR-0010 D3 §3 & ADR-0014 D5: http(s):// URLs open locally, with automatic rewrite/forward prompt
+    // when clicking a remote Server loopback URL (e.g. http://localhost:5173) from Desktop.
     if (isHttpUrl) {
+      if (inTauri && isRemoteSrv && hasDesktopCapability('port_forwarding')) {
+        const loopback = parseLoopbackHttpUrl(info.target);
+        if (loopback) {
+          if (machine !== 'local') {
+            const copied = await copyTextToClipboard(info.target);
+            flashCapturedToast(
+              copied
+                ? `执行机 ${machine} 的端口转发将在二期支持，已复制原链接`
+                : `执行机 ${machine} 的端口转发将在二期支持`,
+              'error',
+            );
+            return;
+          }
+          const activeServerId = bridge?.activeServerId ?? 'local';
+          const activeServerName =
+            bridge?.activeServerName || getRuntimeServerDisplayName() || activeServerId;
+          let existingForward: { localPort: number } | undefined;
+          try {
+            const forwards = await invokeListPortForwards();
+            existingForward = forwards.find(
+              (f) =>
+                f.serverId === activeServerId &&
+                f.targetMachine === 'local' &&
+                f.targetPort === loopback.port,
+            );
+          } catch {
+            existingForward = undefined;
+          }
+          if (existingForward) {
+            const rewritten = buildLocalhostForwardUrl(
+              existingForward.localPort,
+              loopback.protocol,
+              loopback.pathSuffix,
+            );
+            try {
+              await invokeLocalOpenUrl(rewritten);
+              flashCapturedToast(`已通过转发端口打开：localhost:${existingForward.localPort}`);
+            } catch {
+              const copied = await copyTextToClipboard(rewritten);
+              flashCapturedToast(
+                copied
+                  ? `已复制转发地址：localhost:${existingForward.localPort}`
+                  : `无法打开转发地址：localhost:${existingForward.localPort}`,
+                copied ? 'success' : 'error',
+              );
+            }
+            return;
+          }
+          setPendingForwardPrompt({
+            rawUrl: info.target,
+            targetPort: loopback.port,
+            protocol: loopback.protocol,
+            pathSuffix: loopback.pathSuffix,
+            serverId: activeServerId,
+            serverName: activeServerName,
+            busy: false,
+          });
+          return;
+        }
+      }
       if (inTauri) {
         try {
           await invokeLocalOpenUrl(info.target);
@@ -2457,6 +2536,78 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             {isMacPlatform() ? '⌘ 点击打开' : 'Ctrl 点击打开'}
           </span>
           <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
+        </div>
+      )}
+      {pendingForwardPrompt && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-3 left-3.5 right-3.5 z-30 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-surface/95 px-3 py-2 text-[11.5px] shadow-xl backdrop-blur-md"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Network className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+            <span className="text-primary">
+              检测到远端回环链接{' '}
+              <code className="font-mono-code text-sky-500">:{pendingForwardPrompt.targetPort}</code>
+              ，是否转发 <span className="font-medium">{pendingForwardPrompt.serverName}</span> 的端口到本机并打开？
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={pendingForwardPrompt.busy}
+              onClick={async () => {
+                const prompt = pendingForwardPrompt;
+                setPendingForwardPrompt((curr) => (curr ? { ...curr, busy: true } : null));
+                try {
+                  const created = await invokeStartPortForward({
+                    serverId: prompt.serverId,
+                    targetPort: prompt.targetPort,
+                  });
+                  const localUrl = buildLocalhostForwardUrl(
+                    created.localPort,
+                    prompt.protocol,
+                    prompt.pathSuffix,
+                  );
+                  await invokeLocalOpenUrl(localUrl);
+                  setPendingForwardPrompt(null);
+                  flashCapturedToast(
+                    created.reassignedFrom
+                      ? `已避让转发至 localhost:${created.localPort} 并打开`
+                      : `已转发 localhost:${created.localPort} 并打开`,
+                  );
+                } catch (err) {
+                  setPendingForwardPrompt(null);
+                  flashCapturedToast(
+                    `转发失败：${err instanceof Error ? err.message : String(err)}`,
+                    'error',
+                  );
+                }
+              }}
+              className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              {pendingForwardPrompt.busy ? '转发中…' : '转发并打开'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const raw = pendingForwardPrompt.rawUrl;
+                setPendingForwardPrompt(null);
+                const copied = await copyTextToClipboard(raw);
+                flashCapturedToast(copied ? '已复制原始链接' : '复制失败', copied ? 'success' : 'error');
+              }}
+              className="rounded-lg border border-hairline bg-rail px-2 py-1 text-[11px] text-secondary hover:text-primary cursor-pointer"
+            >
+              仅复制
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingForwardPrompt(null)}
+              className="rounded-lg px-1.5 py-1 text-[11px] text-muted hover:text-primary cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
         </div>
       )}
       {capturedToast && (

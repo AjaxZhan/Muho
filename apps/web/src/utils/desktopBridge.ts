@@ -47,7 +47,15 @@ let bridgeFetchPromise: Promise<DesktopBridgeInfo | null> | null = null;
 
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
-  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]' || lower === '0.0.0.0';
+  return (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '[::1]' ||
+    lower === '0.0.0.0' ||
+    lower === '::' ||
+    lower === '[::]'
+  );
 }
 
 export function setRuntimeServerDisplayName(name: string | null): void {
@@ -230,6 +238,117 @@ export async function invokeLocalOpenUrl(url: string): Promise<string> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('Desktop IPC unavailable');
   return invoke<string>('open_local_url', { url });
+}
+
+export interface PortForwardItem {
+  id: string;
+  serverId: string;
+  serverName: string;
+  targetMachine: string;
+  targetPort: number;
+  localPort: number;
+  ipv6Bound: boolean;
+  label?: string | null;
+  status: 'active' | 'waiting' | 'auth_error' | 'error' | string;
+  lastError?: string | null;
+  reassignedFrom?: number | null;
+  conflictOwner?: string | null;
+  conflictReason?: string | null;
+  activeConnections: number;
+  createdAt: number;
+}
+
+export interface ParsedLoopbackHttpUrl {
+  protocol: 'http:' | 'https:';
+  port: number;
+  pathSuffix: string;
+}
+
+export function parseLoopbackHttpUrl(rawUrl: string): ParsedLoopbackHttpUrl | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!isLoopbackHostname(parsed.hostname)) return null;
+    const portNum = parsed.port
+      ? Number.parseInt(parsed.port, 10)
+      : parsed.protocol === 'https:'
+        ? 443
+        : 80;
+    if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) return null;
+    const pathSuffix = `${parsed.pathname || '/'}${parsed.search || ''}${parsed.hash || ''}`;
+    return {
+      protocol: parsed.protocol,
+      port: portNum,
+      pathSuffix,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Always formats forwarded URLs using `localhost` (never `127.0.0.1`) so external browsers
+ * keep `127.0.0.1` local Muho session cookies strictly isolated from remote dev servers (ADR-0014 D4).
+ */
+export function buildLocalhostForwardUrl(
+  localPort: number,
+  protocol: 'http:' | 'https:' = 'http:',
+  pathSuffix = '/',
+): string {
+  const normalizedSuffix =
+    !pathSuffix || pathSuffix === '/' ? '' : pathSuffix.startsWith('/') ? pathSuffix : `/${pathSuffix}`;
+  return `${protocol}//localhost:${localPort}${normalizedSuffix}`;
+}
+
+export async function invokeListPortForwards(): Promise<PortForwardItem[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  const res = await invoke<PortForwardItem[]>('list_port_forwards');
+  return Array.isArray(res) ? res : [];
+}
+
+export async function invokeStartPortForward(params: {
+  serverId?: string;
+  targetPort: number;
+  localPort?: number;
+  label?: string;
+  targetMachine?: string;
+}): Promise<PortForwardItem> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('仅 Muho Desktop 支持端口转发');
+  return invoke<PortForwardItem>('start_port_forward', {
+    serverId: params.serverId,
+    targetPort: params.targetPort,
+    localPort: params.localPort,
+    label: params.label,
+    targetMachine: params.targetMachine,
+  });
+}
+
+export async function invokeStopPortForward(id: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('stop_port_forward', { id });
+}
+
+export async function invokeStopServerPortForwards(serverId: string): Promise<number> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return 0;
+  return invoke<number>('stop_server_port_forwards', { serverId });
+}
+
+export function subscribePortForwardsChanged(
+  listener: (items: PortForwardItem[]) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<unknown>).detail;
+    if (Array.isArray(detail)) {
+      listener(detail as PortForwardItem[]);
+    }
+  };
+  window.addEventListener('muho:port-forwards-changed', handler);
+  return () => window.removeEventListener('muho:port-forwards-changed', handler);
 }
 
 export async function invokeLocalOpenPath(params: {

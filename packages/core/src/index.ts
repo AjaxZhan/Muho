@@ -15,6 +15,7 @@ export * from './harnesses/session-mirror.ts';
 export * from './herdr-sync.ts';
 export * from './machines/machine-service.ts';
 export * from './machines/telemetry.ts';
+export * from './ports/port-tunnel.ts';
 export * from './reconciler.ts';
 export * from './scheduler/kanban-scheduler.ts';
 export * from './scheduler/recovery-monitor.ts';

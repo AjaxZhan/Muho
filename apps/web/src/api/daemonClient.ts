@@ -281,6 +281,51 @@ export interface NotificationStatusResult {
   recent: NotificationHistoryEntry[];
 }
 
+export interface ListeningPortInfo {
+  port: number;
+  processName: string;
+  pid: number | null;
+  addresses: string[];
+  machine: string;
+}
+
+export interface ListeningPortsResponse {
+  ok: boolean;
+  machine: string;
+  supported: boolean;
+  ports: ListeningPortInfo[];
+}
+
+export function normalizeListeningPortsResponse(raw: unknown): ListeningPortsResponse {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const machine = typeof obj.machine === 'string' && obj.machine.trim() ? obj.machine.trim() : 'local';
+  const supported = Boolean(obj.supported);
+  const rawPorts = Array.isArray(obj.ports) ? obj.ports : [];
+  const ports: ListeningPortInfo[] = [];
+  for (const item of rawPorts) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const port = Number(rec.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const processName =
+      typeof rec.processName === 'string' && rec.processName.trim() ? rec.processName.trim() : 'unknown';
+    const pidVal = Number(rec.pid);
+    const pid = Number.isInteger(pidVal) && pidVal > 0 ? pidVal : null;
+    const addresses = Array.isArray(rec.addresses)
+      ? rec.addresses.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+      : [];
+    const entryMachine =
+      typeof rec.machine === 'string' && rec.machine.trim() ? rec.machine.trim() : machine;
+    ports.push({ port, processName, pid, addresses, machine: entryMachine });
+  }
+  return {
+    ok: obj.ok !== false,
+    machine,
+    supported,
+    ports,
+  };
+}
+
 export interface DaemonHealthResult {
   ok: boolean;
   daemon?: {
@@ -1699,6 +1744,13 @@ export const daemonApi = {
       `/api/ui/missions/${encodeURIComponent(missionId)}?${qs.toString()}`,
       { method: 'DELETE' },
     );
+  },
+
+  async listListeningPorts(machine = 'local'): Promise<ListeningPortsResponse> {
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/ports/listening?machine=${encodeURIComponent(machine)}`,
+    );
+    return normalizeListeningPortsResponse(raw);
   },
 
   listModels(): Promise<{
