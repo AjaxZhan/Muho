@@ -61,11 +61,14 @@ export interface MissionFileReadResponse {
 }
 
 export interface MissionFileJumpTarget {
+  missionId: string;
   scope: MissionFileScope;
   /** Relative POSIX path inside the scope root; omit or empty to just open the root tree. */
   path?: string;
   /** Optional 1-based line number to scroll into view and highlight. */
   line?: number;
+  /** Optional Markdown heading anchor fragment (without leading `#`). */
+  anchor?: string;
   /** Monotonic nonce so repeated jumps to the same file/line still re-trigger focus. */
   nonce: number;
 }

@@ -504,6 +504,123 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       expect(((await realRemoteEscape.json()) as { error: { kind: string } }).error.kind).toBe(
         'symlink_outside_root',
       );
+
+      // 5) Real POSIX sh fallback execution with python3 & realpath stripped from PATH (P0-1 & P2-1 regression)
+      const restrictedBin = mkdtempSync(join(tmpdir(), 'muho-posix-bin-'));
+      try {
+        const neededTools = [
+          'sh',
+          'dirname',
+          'basename',
+          'cut',
+          'tr',
+          'base64',
+          'dd',
+          'ls',
+          'awk',
+          'stat',
+          'readlink',
+        ];
+        for (const tool of neededTools) {
+          const found = Bun.which(tool);
+          if (found) symlinkSync(found, join(restrictedBin, tool));
+        }
+
+        // Create a 600 KiB valid PNG (>512 KiB text limit) to verify sh fallback classifies it as 'image'
+        const bigPng = new Uint8Array(600 * 1024);
+        bigPng.set(VALID_PNG_BYTES, 0);
+        writeFileSync(join(env.workspaceDir, 'big-diagram.png'), bigPng);
+        writeFileSync(
+          join(env.workspaceDir, 'big-log.txt'),
+          'x'.repeat(MAX_PREVIEW_TEXT_BYTES + 256),
+        );
+
+        env.hc.execHandler = async (params) => {
+          const argv = params.argv ?? [];
+          const rewrittenArgv = argv.map((a) => (a === '/data/exp-repo' ? env.workspaceDir : a));
+          const proc = Bun.spawn(rewrittenArgv, {
+            stdout: 'pipe',
+            stderr: 'pipe',
+            env: { PATH: restrictedBin, HOME: env.workspaceDir },
+          });
+          const [outBuf, errBuf, code] = await Promise.all([
+            new Response(proc.stdout).arrayBuffer(),
+            new Response(proc.stderr).arrayBuffer(),
+            proc.exited,
+          ]);
+          return {
+            code,
+            signal: null,
+            stdout: Buffer.from(outBuf).toString('base64'),
+            stderr: Buffer.from(errBuf).toString('base64'),
+            truncated: false,
+            timed_out: false,
+            ms: 10,
+          };
+        };
+
+        const shRealListRes = await fetch(
+          `${base}/api/ui/missions/files-demo/files/list?scope=node:gpu`,
+          { headers: env.headers },
+        );
+        expect(shRealListRes.status).toBe(200);
+        const shRealListJson = (await shRealListRes.json()) as {
+          entries: Array<{ name: string; symlinkTargetKind?: string; readable: boolean }>;
+        };
+        const shEscapeEntry = shRealListJson.entries.find((e) => e.name === 'remote-escape.txt');
+        expect(shEscapeEntry?.symlinkTargetKind).toBe('outside_root');
+        expect(shEscapeEntry?.readable).toBe(false);
+
+        const shEscapeReadRes = await fetch(
+          `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
+          { headers: env.headers },
+        );
+        expect(shEscapeReadRes.status).toBe(403);
+        expect(((await shEscapeReadRes.json()) as { error: { kind: string } }).error.kind).toBe(
+          'symlink_outside_root',
+        );
+
+        const shBigPngRes = await fetch(
+          `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=big-diagram.png`,
+          { headers: env.headers },
+        );
+        expect(shBigPngRes.status).toBe(200);
+        expect(((await shBigPngRes.json()) as { status: string }).status).toBe('image');
+
+        const shBigTxtRes = await fetch(
+          `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=big-log.txt`,
+          { headers: env.headers },
+        );
+        expect(shBigTxtRes.status).toBe(200);
+        expect(((await shBigTxtRes.json()) as { status: string }).status).toBe('too_large');
+
+        // Fail-closed test: remove readlink as well -> symlink read MUST still be rejected with 403
+        rmSync(join(restrictedBin, 'readlink'), { force: true });
+        const shFailClosedRes = await fetch(
+          `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
+          { headers: env.headers },
+        );
+        expect(shFailClosedRes.status).toBe(403);
+        expect(((await shFailClosedRes.json()) as { error: { kind: string } }).error.kind).toBe(
+          'symlink_outside_root',
+        );
+      } finally {
+        rmSync(restrictedBin, { recursive: true, force: true });
+      }
+
+      // 6) Local non-regular file (FIFO named pipe) is rejected without blocking event loop (P1-4)
+      const mkfifoBin = Bun.which('mkfifo');
+      if (mkfifoBin) {
+        const fifoPath = join(env.workspaceDir, 'test.fifo');
+        const mkProc = Bun.spawnSync([mkfifoBin, fifoPath]);
+        if (mkProc.exitCode === 0) {
+          const fifoRes = await fetch(
+            `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=test.fifo`,
+            { headers: env.headers },
+          );
+          expect(fifoRes.status).toBe(415);
+        }
+      }
     } finally {
       await env.cleanup();
     }

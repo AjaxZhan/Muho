@@ -5,7 +5,11 @@ import { Check, Copy, ExternalLink, ImageOff } from 'lucide-react';
 import { daemonApi } from '../../api/daemonClient';
 import { MissionFileScope } from '../../types/muho';
 import { invokeLocalOpenUrl, isTauriDesktop } from '../../utils/desktopBridge';
-import { isSafeExternalHref, resolveRelativeSandboxPath } from '../../utils/fileSandbox';
+import {
+  extractHrefAnchor,
+  isSafeExternalHref,
+  resolveRelativeSandboxPath,
+} from '../../utils/fileSandbox';
 import { highlightCodeToSafeHtml } from './highlightEngine';
 
 interface MarkdownFileViewerProps {
@@ -14,7 +18,9 @@ interface MarkdownFileViewerProps {
   scope: MissionFileScope;
   currentRelPath: string;
   liveMode: boolean;
-  onNavigateRelativeFile: (relPath: string) => void;
+  anchor?: string | null;
+  anchorNonce?: number;
+  onNavigateRelativeFile: (relPath: string, anchor?: string) => void;
 }
 
 const SandboxedMarkdownImage: React.FC<{
@@ -169,8 +175,20 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
   scope,
   currentRelPath,
   liveMode,
+  anchor = null,
+  anchorNonce = 0,
   onNavigateRelativeFile,
 }) => {
+  useEffect(() => {
+    if (!anchor) return;
+    const targetId = anchor.trim().toLowerCase();
+    if (!targetId) return;
+    const el = document.getElementById(targetId);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [anchor, anchorNonce, content]);
+
   const handleExternalClick = async (href: string) => {
     if (!isSafeExternalHref(href)) return;
     if (isTauriDesktop() && /^https?:\/\//i.test(href)) {
@@ -224,7 +242,8 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
                 return <span>{children}</span>;
               }
               if (rawHref.startsWith('#')) {
-                const targetId = rawHref.slice(1).toLowerCase();
+                const decodedAnchor = extractHrefAnchor(rawHref) ?? rawHref.slice(1);
+                const targetId = decodedAnchor.trim().toLowerCase();
                 return (
                   <a
                     href={rawHref}
@@ -257,12 +276,13 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
               }
               const relTarget = resolveRelativeSandboxPath(currentRelPath, rawHref);
               if (relTarget) {
+                const targetAnchor = extractHrefAnchor(rawHref);
                 return (
                   <a
                     href={`#${encodeURIComponent(relTarget)}`}
                     onClick={(e) => {
                       e.preventDefault();
-                      onNavigateRelativeFile(relTarget);
+                      onNavigateRelativeFile(relTarget, targetAnchor);
                     }}
                     title={`在文件查看器中打开 ${relTarget}`}
                     className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"

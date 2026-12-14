@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   buildRemoteInspectCommand,
+  extractHrefAnchor,
   formatByteSize,
   getAncestorDirPaths,
   isSafeExternalHref,
@@ -93,6 +94,19 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
       line: 5,
     });
 
+    // Home-relative ~/.muho/missions/<id>/shared/... path
+    expect(
+      resolveTerminalPathToMissionFile({
+        rawTarget: '~/.muho/missions/Muho-Dev/shared/kanban/KB-01.yaml:3',
+        missionId: 'Muho-Dev',
+        node,
+      }),
+    ).toEqual({
+      scope: 'shared',
+      relPath: 'kanban/KB-01.yaml',
+      line: 3,
+    });
+
     // Outside paths must return null so caller falls back
     expect(
       resolveTerminalPathToMissionFile({
@@ -132,10 +146,19 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
     expect(formatByteSize(512 * 1024)).toBe('512 KiB');
     expect(formatByteSize(2.5 * 1024 * 1024)).toBe('2.5 MiB');
 
-    expect(buildRemoteInspectCommand('local', '/tmp/a.log')).toBe("less '/tmp/a.log'");
+    expect(buildRemoteInspectCommand('local', '/tmp/a.log')).toBe("less -- '/tmp/a.log'");
     expect(buildRemoteInspectCommand('gpu-box', '/data/run.log')).toBe(
-      'ssh gpu-box "less /data/run.log"',
+      `ssh gpu-box 'less -- '"'"'/data/run.log'"'"''`,
     );
+    // Paths with spaces & shell metacharacters are strictly single-quoted for remote shell safety (P1-5)
+    const trickyCmd = buildRemoteInspectCommand('gpu-box', '/data/my dir; rm -rf /$(id).log');
+    expect(trickyCmd).not.toContain('"less ');
+    expect(trickyCmd).toContain('ssh gpu-box ');
+
+    // URL-encoded CJK heading anchors decode cleanly (P2-2)
+    expect(extractHrefAnchor('#1-%E8%83%8C%E6%99%AF')).toBe('1-背景');
+    expect(extractHrefAnchor('./06-web-api.md#3-%E5%AE%89%E5%85%A8')).toBe('3-安全');
+    expect(extractHrefAnchor('./plain.md')).toBeUndefined();
   });
 
   test('highlightEngine escapes raw HTML/XSS payloads and preserves balanced multi-line spans', () => {

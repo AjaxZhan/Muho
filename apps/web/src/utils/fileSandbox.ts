@@ -21,6 +21,18 @@ export function splitPathAndLine(raw: string): { path: string; line?: number } {
   return { path: trimmed };
 }
 
+export function extractHrefAnchor(href: string): string | undefined {
+  const hashIdx = href.indexOf('#');
+  if (hashIdx === -1) return undefined;
+  const rawFrag = href.slice(hashIdx + 1).trim();
+  if (!rawFrag) return undefined;
+  try {
+    return decodeURIComponent(rawFrag);
+  } catch {
+    return rawFrag;
+  }
+}
+
 /**
  * Normalizes a POSIX relative path within a sandbox root; returns null if it escapes root.
  */
@@ -145,8 +157,16 @@ export function resolveTerminalPathToMissionFile(options: {
     return null;
   }
 
-  // 2) Home-relative `~/...` matches only if node workspace root also uses `~/...`
+  // 2) Home-relative `~/...` matches `~/.muho/missions/<id>/shared/...` or a `~/...` node workspace
   if (rawPath.startsWith('~/')) {
+    const sharedHomeMarker = `/missions/${missionId}/shared/`;
+    const homeRest = rawPath.slice(1); // keeps leading `/` for uniform marker match
+    const sharedIdx = homeRest.indexOf(sharedHomeMarker);
+    if (sharedIdx !== -1) {
+      const rel = homeRest.slice(sharedIdx + sharedHomeMarker.length).replace(/^\/+/, '');
+      const safe = resolveRelativeSandboxPath('', rel);
+      if (safe) return { scope: 'shared', relPath: safe, line };
+    }
     if (nodeRootNorm.startsWith('~/')) {
       const targetRest = rawPath.slice(2).replace(/^\/+/, '');
       const rootRest = nodeRootNorm.slice(2).replace(/^\/+/, '').replace(/\/+$/, '');
@@ -229,11 +249,15 @@ export function formatMtimeShort(mtimeMs: number): string {
   }
 }
 
+function shellSingleQuote(text: string): string {
+  return `'${text.replace(/'/g, `'"'"'`)}'`;
+}
+
 export function buildRemoteInspectCommand(machine: string, absPath: string): string {
-  const quotedPath = `'${absPath.replace(/'/g, `'"'"'`)}'`;
+  const remoteLess = `less -- ${shellSingleQuote(absPath)}`;
   if (!machine || machine === 'local') {
-    return `less ${quotedPath}`;
+    return remoteLess;
   }
   const safeHost = machine.replace(/[^A-Za-z0-9._:@-]/g, '');
-  return `ssh ${safeHost || machine} "less ${absPath.replace(/(["\\$`])/g, '\\$1')}"`;
+  return `ssh ${safeHost || machine} ${shellSingleQuote(remoteLess)}`;
 }

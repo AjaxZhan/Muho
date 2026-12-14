@@ -1528,16 +1528,18 @@ export const App: React.FC<AppProps> = ({
 
   const handleJumpToFiles = useCallback(
     (nodeId: string) => {
+      if (!activeMission) return;
       closeAllOverlays();
       setActiveView('console');
       filesJumpNonceRef.current += 1;
       setFilesJumpTarget({
+        missionId: activeMission.id,
         scope: `node:${nodeId}`,
         nonce: filesJumpNonceRef.current,
       });
       setActiveTab('files');
     },
-    [closeAllOverlays]
+    [activeMission, closeAllOverlays]
   );
 
   const handleOpenPathInFiles = useCallback(
@@ -1564,6 +1566,7 @@ export const App: React.FC<AppProps> = ({
       setActiveView('console');
       filesJumpNonceRef.current += 1;
       setFilesJumpTarget({
+        missionId: missionObj.id,
         scope: matched.scope,
         path: matched.relPath,
         line: matched.line,
@@ -1574,6 +1577,14 @@ export const App: React.FC<AppProps> = ({
     },
     [activeMission, closeAllOverlays]
   );
+
+  const handleConsumeFilesJumpTarget = useCallback((nonce: number) => {
+    setFilesJumpTarget((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
+
+  useEffect(() => {
+    setFilesJumpTarget((prev) => (prev && prev.missionId !== activeMissionId ? null : prev));
+  }, [activeMissionId]);
 
   // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
   const executeReconcileForMission = useCallback(
@@ -4901,6 +4912,7 @@ export const App: React.FC<AppProps> = ({
                     selectedNodeId={displaySelectedNodeId}
                     liveMode={displayLiveMode}
                     jumpTarget={isTourActive ? null : filesJumpTarget}
+                    onConsumeJumpTarget={handleConsumeFilesJumpTarget}
                     onJumpToNode={handleJumpToNode}
                   />
                 </React.Suspense>

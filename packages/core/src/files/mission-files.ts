@@ -7,7 +7,6 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   realpathSync,
   statSync,
@@ -339,12 +338,17 @@ function sortEntries(entries: MissionFileEntry[]): MissionFileEntry[] {
   });
 }
 
-function readHeadBytesLocal(absPath: string, maxBytes: number): Uint8Array {
+function readBoundedBytesLocal(absPath: string, maxBytes: number): Uint8Array {
   const fd = openSync(absPath, 'r');
   try {
     const buf = Buffer.allocUnsafe(maxBytes);
-    const bytesRead = readSync(fd, buf, 0, maxBytes, 0);
-    return buf.subarray(0, bytesRead);
+    let offset = 0;
+    while (offset < maxBytes) {
+      const n = readSync(fd, buf, offset, maxBytes - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset);
   } finally {
     closeSync(fd);
   }
@@ -511,7 +515,7 @@ print(json.dumps({
 `.trim();
 
 const REMOTE_READ_PYTHON = String.raw`
-import base64, json, os, sys
+import base64, json, os, stat as stat_mod, sys
 
 raw_root, rel, max_text_s, max_image_s, mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 max_text = int(max_text_s)
@@ -558,6 +562,9 @@ except PermissionError:
     fail("permission_denied", f"Permission denied: {rel}", rel)
 except OSError as e:
     fail("io", str(e), rel)
+
+if not stat_mod.S_ISREG(st.st_mode):
+    fail("unsupported_media_type", f"Target is not a regular file: {rel}", rel)
 
 size = int(st.st_size)
 mtime_ms = int(st.st_mtime * 1000)
@@ -673,63 +680,125 @@ print(json.dumps({
 }))
 `.trim();
 
-/** POSIX sh fallback for remote hosts without python3. */
+const REMOTE_SH_HELPERS = [
+  'resolve_canonical() {',
+  '  _p="$1"',
+  '  if command -v realpath >/dev/null 2>&1; then',
+  '    _rp=$(realpath -- "$_p" 2>/dev/null || realpath "$_p" 2>/dev/null) && [ -n "$_rp" ] && { printf "%s\\n" "$_rp"; return 0; }',
+  '  fi',
+  '  if command -v readlink >/dev/null 2>&1; then',
+  '    _rl=$(readlink -f -- "$_p" 2>/dev/null || readlink -f "$_p" 2>/dev/null) && [ -n "$_rl" ] && { printf "%s\\n" "$_rl"; return 0; }',
+  '    _cur="$_p"',
+  '    _hops=0',
+  '    while [ -L "$_cur" ] && [ "$_hops" -lt 20 ]; do',
+  '      _link=$(readlink "$_cur" 2>/dev/null) || return 1',
+  '      case "$_link" in',
+  '        /*) _cur="$_link" ;;',
+  '        *) _cur="$(dirname -- "$_cur")/$_link" ;;',
+  '      esac',
+  '      _hops=$((_hops + 1))',
+  '    done',
+  '    [ -L "$_cur" ] && return 1',
+  '    if [ -d "$_cur" ]; then',
+  '      (cd -- "$_cur" 2>/dev/null && pwd -P) && return 0',
+  '    elif [ -e "$_cur" ]; then',
+  '      _d=$(cd -- "$(dirname -- "$_cur")" 2>/dev/null && pwd -P) || return 1',
+  '      printf "%s/%s\\n" "$_d" "$(basename -- "$_cur")"',
+  '      return 0',
+  '    fi',
+  '    return 1',
+  '  fi',
+  '  if [ -L "$_p" ]; then return 1; fi',
+  '  if [ -d "$_p" ]; then',
+  '    (cd -- "$_p" 2>/dev/null && pwd -P) && return 0',
+  '  elif [ -e "$_p" ]; then',
+  '    _d=$(cd -- "$(dirname -- "$_p")" 2>/dev/null && pwd -P) || return 1',
+  '    printf "%s/%s\\n" "$_d" "$(basename -- "$_p")"',
+  '    return 0',
+  '  fi',
+  '  return 1',
+  '}',
+  'file_size_bytes() {',
+  '  _f="$1"',
+  '  _s=$(stat -c %s -- "$_f" 2>/dev/null || stat -f %z -- "$_f" 2>/dev/null || true)',
+  '  if [ -z "$_s" ]; then',
+  '    _s=$(ls -dn -- "$_f" 2>/dev/null | awk \'{print $5}\' 2>/dev/null || echo 0)',
+  '  fi',
+  '  case "$_s" in ""|*[!0-9]*) echo 0 ;; *) printf "%s\\n" "$_s" ;; esac',
+  '}',
+].join('\n');
+
+/** POSIX sh fallback for remote hosts without python3 (fail-closed symlink sandbox). */
 const REMOTE_LIST_SH_FALLBACK = [
+  REMOTE_SH_HELPERS,
   'RAW_ROOT="$1"; REL="$2"; HIDDEN="$3"; MAX="$4"',
   'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
   'if [ ! -e "$RAW_ROOT" ]; then echo "---ERR---"; echo "not_found"; echo "Root directory not found"; exit 0; fi',
   'if [ ! -d "$RAW_ROOT" ]; then echo "---ERR---"; echo "not_a_directory"; echo "Root path is not a directory"; exit 0; fi',
-  'REAL_ROOT=$(cd "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Cannot enter root directory"; exit 0; }',
+  'REAL_ROOT=$(cd -- "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Cannot enter root directory"; exit 0; }',
   'TARGET="$REAL_ROOT"',
   'if [ -n "$REL" ]; then TARGET="$REAL_ROOT/$REL"; fi',
   'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
   'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "Directory not found"; exit 0; fi',
   'if [ ! -d "$TARGET" ]; then echo "---ERR---"; echo "not_a_directory"; echo "Target is not a directory"; exit 0; fi',
-  'REAL_TARGET=$(cd "$TARGET" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; }',
+  'REAL_TARGET=$(cd -- "$TARGET" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; }',
   'case "$REAL_TARGET" in "$REAL_ROOT"|"$REAL_ROOT"/*) ;; *) echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
   'if [ ! -r "$REAL_TARGET" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
   'printf "ROOT\\t%s\\n" "$REAL_ROOT"',
-  'cd "$REAL_TARGET" || exit 1',
+  'cd -- "$REAL_TARGET" || exit 1',
   'for entry in * .*; do',
   '  [ "$entry" = "." ] || [ "$entry" = ".." ] && continue',
   '  [ ! -e "$entry" ] && [ ! -L "$entry" ] && continue',
   '  [ "$HIDDEN" != "1" ] && case "$entry" in .*) continue;; esac',
   '  case "$entry" in .tmp.*) continue;; esac',
-  '  if [ -L "$entry" ]; then',
-  '    if [ ! -e "$entry" ]; then printf "L\\tbroken\\t0\\t0\\t%s\\n" "$entry"; continue; fi',
-  '    if [ -d "$entry" ]; then',
-  '      RT=$(cd "$entry" 2>/dev/null && pwd -P || true)',
-  '      case "$RT" in "$REAL_ROOT"|"$REAL_ROOT"/*) acc=0; [ -r "$entry" ] && [ -x "$entry" ] && acc=1; printf "L\\tdir\\t0\\t%s\\t%s\\n" "$acc" "$entry";; *) printf "L\\toutside_root\\t0\\t0\\t%s\\n" "$entry";; esac',
-  '    else',
-  '      DIR_P=$(dirname "$entry")',
-  '      RT=$(cd "$DIR_P" 2>/dev/null && pwd -P || true)',
-  '      case "$RT" in "$REAL_ROOT"|"$REAL_ROOT"/*) acc=0; [ -r "$entry" ] && acc=1; sz=$(wc -c < "$entry" 2>/dev/null | tr -d " " || echo 0); printf "L\\tfile\\t%s\\t%s\\t%s\\n" "$sz" "$acc" "$entry";; *) printf "L\\toutside_root\\t0\\t0\\t%s\\n" "$entry";; esac',
-  '    fi',
-  '  elif [ -d "$entry" ]; then',
-  '    acc=0; [ -r "$entry" ] && [ -x "$entry" ] && acc=1',
+  '  FULL="$REAL_TARGET/$entry"',
+  '  if [ -L "$FULL" ]; then',
+  '    if [ ! -e "$FULL" ]; then printf "L\\tbroken\\t0\\t0\\t%s\\n" "$entry"; continue; fi',
+  '    RT=$(resolve_canonical "$FULL" 2>/dev/null || true)',
+  '    case "$RT" in',
+  '      "$REAL_ROOT"|"$REAL_ROOT"/*)',
+  '        if [ -d "$RT" ]; then',
+  '          acc=0; [ -r "$RT" ] && [ -x "$RT" ] && acc=1',
+  '          printf "L\\tdir\\t0\\t%s\\t%s\\n" "$acc" "$entry"',
+  '        elif [ -f "$RT" ]; then',
+  '          acc=0; [ -r "$RT" ] && acc=1',
+  '          sz=$(file_size_bytes "$RT")',
+  '          printf "L\\tfile\\t%s\\t%s\\t%s\\n" "$sz" "$acc" "$entry"',
+  '        else',
+  '          printf "L\\tfile\\t0\\t0\\t%s\\n" "$entry"',
+  '        fi',
+  '        ;;',
+  '      *)',
+  '        printf "L\\toutside_root\\t0\\t0\\t%s\\n" "$entry"',
+  '        ;;',
+  '    esac',
+  '  elif [ -d "$FULL" ]; then',
+  '    acc=0; [ -r "$FULL" ] && [ -x "$FULL" ] && acc=1',
   '    printf "D\\t-\\t0\\t%s\\t%s\\n" "$acc" "$entry"',
-  '  else',
-  '    acc=0; [ -r "$entry" ] && acc=1',
-  '    sz=$(wc -c < "$entry" 2>/dev/null | tr -d " " || echo 0)',
+  '  elif [ -f "$FULL" ]; then',
+  '    acc=0; [ -r "$FULL" ] && acc=1',
+  '    sz=$(file_size_bytes "$FULL")',
   '    printf "F\\t-\\t%s\\t%s\\t%s\\n" "$sz" "$acc" "$entry"',
+  '  else',
+  '    printf "F\\t-\\t0\\t0\\t%s\\n" "$entry"',
   '  fi',
   'done',
 ].join('\n');
 
 const REMOTE_READ_SH_FALLBACK = [
+  REMOTE_SH_HELPERS,
   'RAW_ROOT="$1"; REL="$2"; MAX_TEXT="$3"; MAX_IMG="$4"; MODE="$5"',
   'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
-  'REAL_ROOT=$(cd "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "not_found"; echo "Root not found"; exit 0; }',
+  'REAL_ROOT=$(cd -- "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "not_found"; echo "Root not found"; exit 0; }',
   'TARGET="$REAL_ROOT/$REL"',
   'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
   'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "File not found"; exit 0; fi',
   'if [ -d "$TARGET" ]; then echo "---ERR---"; echo "is_a_directory"; echo "Target is a directory"; exit 0; fi',
-  'if [ ! -r "$TARGET" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
-  'PARENT_REAL=$(cd "$(dirname "$TARGET")" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; }',
-  'ABS="$PARENT_REAL/$(basename "$TARGET")"',
-  'if command -v realpath >/dev/null 2>&1; then ABS=$(realpath "$TARGET" 2>/dev/null || printf %s "$ABS"); fi',
+  'ABS=$(resolve_canonical "$TARGET" 2>/dev/null || true)',
   'case "$ABS" in "$REAL_ROOT"/*) ;; *) echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
-  'SZ=$(wc -c < "$ABS" 2>/dev/null | tr -d " " || echo 0)',
+  'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
+  'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
+  'SZ=$(file_size_bytes "$ABS")',
   'if [ "$MODE" = "image" ]; then',
   '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "Image exceeds limit"; exit 0; fi',
   '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
@@ -738,7 +807,12 @@ const REMOTE_READ_SH_FALLBACK = [
   '  exit 0',
   'fi',
   'if [ "$SZ" -gt "$MAX_TEXT" ]; then',
-  '  printf "LARGE\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  if [ "$SZ" -le "$MAX_IMG" ]; then',
+  '    HEAD_B64=$(dd if="$ABS" bs=16 count=1 2>/dev/null | base64 | tr -d "\\r\\n")',
+  '    printf "HEAD\\t%s\\t%s\\t%s\\n" "$ABS" "$SZ" "$HEAD_B64"',
+  '  else',
+  '    printf "LARGE\\t%s\\t%s\\n" "$ABS" "$SZ"',
+  '  fi',
   '  exit 0',
   'fi',
   'printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
@@ -1087,14 +1161,21 @@ export class MissionFilesService {
         path: options.relPath,
       });
     }
+    if (!st.isFile()) {
+      throw new MissionFilesError(
+        'unsupported_media_type',
+        `目标路径不是普通文件（如管道/套接字/设备），不支持预览：${options.relPath}`,
+        { path: options.relPath },
+      );
+    }
 
-    const name = basename(realTarget);
+    const name = options.relPath.split('/').pop() ?? basename(realTarget);
     const size = st.size;
     const mtimeMs = Math.round(st.mtimeMs);
 
     let head: Uint8Array;
     try {
-      head = readHeadBytesLocal(realTarget, 16);
+      head = readBoundedBytesLocal(realTarget, 16);
     } catch (err) {
       throw this.mapFsError(err, options.relPath);
     }
@@ -1143,7 +1224,7 @@ export class MissionFilesService {
 
     let bytes: Uint8Array;
     try {
-      bytes = readFileSync(realTarget);
+      bytes = readBoundedBytesLocal(realTarget, MAX_PREVIEW_TEXT_BYTES + 1);
     } catch (err) {
       throw this.mapFsError(err, options.relPath);
     }
@@ -1216,6 +1297,11 @@ export class MissionFilesService {
         path: options.relPath,
       });
     }
+    if (!st.isFile()) {
+      throw new MissionFilesError('unsupported_media_type', `目标路径不是普通文件：${options.relPath}`, {
+        path: options.relPath,
+      });
+    }
     if (st.size > MAX_PREVIEW_IMAGE_BYTES) {
       throw new MissionFilesError('payload_too_large', '图片超过 16 MiB 限制', {
         path: options.relPath,
@@ -1224,9 +1310,14 @@ export class MissionFilesService {
 
     let bytes: Uint8Array;
     try {
-      bytes = readFileSync(realTarget);
+      bytes = readBoundedBytesLocal(realTarget, MAX_PREVIEW_IMAGE_BYTES + 1);
     } catch (err) {
       throw this.mapFsError(err, options.relPath);
+    }
+    if (bytes.length > MAX_PREVIEW_IMAGE_BYTES) {
+      throw new MissionFilesError('payload_too_large', '图片超过 16 MiB 限制', {
+        path: options.relPath,
+      });
     }
     const mime = detectImageMimeBytes(bytes);
     if (!mime) {
@@ -1534,6 +1625,35 @@ export class MissionFilesService {
     const tag = header[0];
     const absPath = header[1] || `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
     const size = Number.parseInt(header[2] ?? '0', 10) || 0;
+
+    if (tag === 'HEAD') {
+      const headB64 = header[3] ?? '';
+      const headBytes = Buffer.from(headB64, 'base64');
+      if (detectImageMimeBytes(headBytes)) {
+        return {
+          scope: options.scope,
+          machine: options.machine,
+          path: options.relPath,
+          absPath,
+          name,
+          size,
+          mtimeMs: 0,
+          maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+          status: 'image',
+        };
+      }
+      return {
+        scope: options.scope,
+        machine: options.machine,
+        path: options.relPath,
+        absPath,
+        name,
+        size,
+        mtimeMs: 0,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'too_large',
+      };
+    }
 
     if (tag === 'LARGE') {
       return {
