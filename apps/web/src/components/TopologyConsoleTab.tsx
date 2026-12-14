@@ -343,6 +343,8 @@ export interface TopologyConsoleTabProps {
   restartingNodeIds?: Set<string>;
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
+  onJumpToFiles?: (nodeId: string) => void;
+  onOpenPathInFiles?: (nodeId: string, target: string, fallbackTarget?: string) => boolean;
   glossaryEnabled?: boolean;
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
@@ -651,6 +653,8 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   restartingNodeIds,
   onOpenSessionMirror,
   onJumpToDiff,
+  onJumpToFiles,
+  onOpenPathInFiles,
   glossaryEnabled = true,
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
@@ -1037,6 +1041,13 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onDeleteNode={() => onDeleteNode(tabNode.id)}
                 onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
                 onJumpToDiff={() => onJumpToDiff(tabNode.id)}
+                onJumpToFiles={onJumpToFiles ? () => onJumpToFiles(tabNode.id) : undefined}
+                onOpenPathInFiles={
+                  onOpenPathInFiles
+                    ? (target, fallbackTarget) =>
+                        onOpenPathInFiles(tabNode.id, target, fallbackTarget)
+                    : undefined
+                }
                 glossaryEnabled={glossaryEnabled}
                 glossaryTrigger={glossaryTrigger}
                 glossaryContextLines={glossaryContextLines}

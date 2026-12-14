@@ -13,6 +13,7 @@ import {
   KanbanCard,
   KanbanField,
   Mission,
+  MissionFileJumpTarget,
   MuhoNode,
   NodeStatus,
   QueuedMessage,
@@ -29,6 +30,7 @@ import { isDarkTheme } from './components/ThemePicker';
 import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
+import { resolveTerminalPathToMissionFile } from './utils/fileSandbox';
 import { LeftRail } from './components/LeftRail';
 import {
   DesktopBridgeInfo,
@@ -46,6 +48,8 @@ import { TopologyConsoleTab } from './components/TopologyConsoleTab';
 import { KanbanTab } from './components/KanbanTab';
 import { DiffReviewTab } from './components/DiffReviewTab';
 import { AuditTab } from './components/AuditTab';
+
+const LazyFilesTab = React.lazy(() => import('./components/files/FilesTab'));
 import { MissionTreeDrawer } from './components/MissionTreeDrawer';
 import { PriorityInboxDrawer } from './components/PriorityInboxDrawer';
 import { SpawnNodeModal } from './components/SpawnNodeModal';
@@ -154,6 +158,8 @@ export const App: React.FC<AppProps> = ({
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [diffNodeId, setDiffNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
+  const [filesJumpTarget, setFilesJumpTarget] = useState<MissionFileJumpTarget | null>(null);
+  const filesJumpNonceRef = useRef(0);
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
@@ -444,6 +450,7 @@ export const App: React.FC<AppProps> = ({
           setActiveMissionId('');
           setSelectedNodeId('');
           setDiffNodeId('');
+          setFilesJumpTarget(null);
           setOpenNodeTabs([]);
           setActivePane('topology');
           setActiveView('overview');
@@ -1270,7 +1277,8 @@ export const App: React.FC<AppProps> = ({
       if (e.key === '1') setActiveTab('topology');
       else if (e.key === '2') setActiveTab('kanban');
       else if (e.key === '3') setActiveTab('diff');
-      else if (e.key === '4') setActiveTab('audit');
+      else if (e.key === '4') setActiveTab('files');
+      else if (e.key === '5') setActiveTab('audit');
       else if (e.key.toLowerCase() === 'i') setShowInbox(true);
       else if (e.key.toLowerCase() === 'm') setShowMissionTree(true);
     };
@@ -1516,6 +1524,55 @@ export const App: React.FC<AppProps> = ({
       setActiveTab('diff');
     },
     [closeAllOverlays]
+  );
+
+  const handleJumpToFiles = useCallback(
+    (nodeId: string) => {
+      closeAllOverlays();
+      setActiveView('console');
+      filesJumpNonceRef.current += 1;
+      setFilesJumpTarget({
+        scope: `node:${nodeId}`,
+        nonce: filesJumpNonceRef.current,
+      });
+      setActiveTab('files');
+    },
+    [closeAllOverlays]
+  );
+
+  const handleOpenPathInFiles = useCallback(
+    (nodeId: string, target: string, fallbackTarget?: string): boolean => {
+      const missionObj = activeMission;
+      if (!missionObj) return false;
+      const nodeObj = missionObj.nodes.find((n) => n.id === nodeId);
+      if (!nodeObj) return false;
+      const matched =
+        resolveTerminalPathToMissionFile({
+          rawTarget: target,
+          missionId: missionObj.id,
+          node: nodeObj,
+        }) ??
+        (fallbackTarget
+          ? resolveTerminalPathToMissionFile({
+              rawTarget: fallbackTarget,
+              missionId: missionObj.id,
+              node: nodeObj,
+            })
+          : null);
+      if (!matched) return false;
+      closeAllOverlays();
+      setActiveView('console');
+      filesJumpNonceRef.current += 1;
+      setFilesJumpTarget({
+        scope: matched.scope,
+        path: matched.relPath,
+        line: matched.line,
+        nonce: filesJumpNonceRef.current,
+      });
+      setActiveTab('files');
+      return true;
+    },
+    [activeMission, closeAllOverlays]
   );
 
   // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
@@ -4794,6 +4851,8 @@ export const App: React.FC<AppProps> = ({
                   restartingNodeIds={restartingNodeIds}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
+                  onJumpToFiles={handleJumpToFiles}
+                  onOpenPathInFiles={handleOpenPathInFiles}
                   glossaryEnabled={glossaryDefaults.enabled}
                   glossaryTrigger={glossaryDefaults.trigger_modifier}
                   glossaryContextLines={glossaryDefaults.context_lines}
@@ -4827,6 +4886,24 @@ export const App: React.FC<AppProps> = ({
                   onAddDiffComment={handleAddDiffComment}
                   onJumpToNode={handleJumpToNode}
                 />
+              )}
+
+              {displayActiveTab === 'files' && (
+                <React.Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center bg-canvas text-[13px] text-muted">
+                      正在加载文件浏览器…
+                    </div>
+                  }
+                >
+                  <LazyFilesTab
+                    mission={displayActiveMission}
+                    selectedNodeId={displaySelectedNodeId}
+                    liveMode={displayLiveMode}
+                    jumpTarget={isTourActive ? null : filesJumpTarget}
+                    onJumpToNode={handleJumpToNode}
+                  />
+                </React.Suspense>
               )}
 
               {displayActiveTab === 'audit' && (

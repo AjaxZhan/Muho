@@ -4,6 +4,7 @@ import {
   PowerOff,
   RotateCcw,
   FileJson,
+  FolderTree,
   GitBranch,
   Check,
   Copy,
@@ -58,6 +59,8 @@ interface NodeTerminalPanelProps {
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
   onJumpToDiff: () => void;
+  onJumpToFiles?: () => void;
+  onOpenPathInFiles?: (target: string, fallbackTarget?: string) => boolean;
   glossaryEnabled?: boolean;
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
@@ -120,6 +123,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onDeleteNode,
   onOpenSessionMirror,
   onJumpToDiff,
+  onJumpToFiles,
+  onOpenPathInFiles,
   glossaryEnabled = true,
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
@@ -498,6 +503,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
+            {onJumpToFiles && (
+              <button
+                type="button"
+                onClick={onJumpToFiles}
+                title="在只读文件浏览器中查看该节点目录"
+                className="hidden @[420px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <FolderTree className="h-3.5 w-3.5" />
+                <span className="hidden @[600px]/term-bar:inline">文件</span>
+              </button>
+            )}
+
             {node.agent && (
               <button
                 onClick={onOpenSessionMirror}
@@ -784,6 +801,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             glossaryTrigger={glossaryTrigger}
             glossaryContextLines={glossaryContextLines}
             onCaptureGlossaryTerm={onCaptureGlossaryTerm}
+            onOpenPathInFiles={onOpenPathInFiles}
           />
 
           {/* Offline / Disconnected minimal alert banner */}

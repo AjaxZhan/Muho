@@ -15,6 +15,9 @@ import {
 import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
 import { StatusBar } from './components/StatusBar';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
+import { FilesTab } from './components/files/FilesTab';
+import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
+import { CodeTextViewer } from './components/files/CodeTextViewer';
 import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
 import { ONBOARDING_MISSION } from './data/onboardingMission';
 import {
@@ -592,5 +595,91 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(termHtml).toContain('nvidia-smi');
+  });
+
+  test('FilesTab, ConsoleHeader, MarkdownFileViewer, and CodeTextViewer render safely across 0-node Mission and XSS payloads (ADR-0012)', () => {
+    const noop = () => {};
+
+    // 1. ConsoleHeader exposes the Files tab alongside Diff & Audit
+    const emptyMission = makeEmptyMission('m-empty', []);
+    const headerHtml = renderToStaticMarkup(
+      React.createElement(ConsoleHeader, {
+        mission: emptyMission,
+        activeTab: 'files',
+        onChangeTab: noop,
+        onSimulateDrift: noop,
+        onOpenReconcileModal: noop,
+      }),
+    );
+    expect(headerHtml).toContain('文件');
+
+    // 2. FilesTab with 0 nodes gracefully falls back to shared/ without throwing
+    const zeroNodeFilesHtml = renderToStaticMarkup(
+      React.createElement(FilesTab, {
+        mission: emptyMission,
+        selectedNodeId: '',
+        liveMode: false,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(zeroNodeFilesHtml).toContain('shared/');
+    expect(zeroNodeFilesHtml).toContain('只读文件浏览器');
+
+    // 3. FilesTab with local + remote nodes renders node switcher & sandbox lock hint
+    const remoteNode: MuhoNode = {
+      ...makeMinimalNode('gpu-trainer', null),
+      hc: { machine: 'gpu-box.lab.internal', space: 's', tag: 't', paneId: null },
+      workspace: { path: '/data/exp', effectivePath: '/data/exp', description: 'GPU workspace' },
+    };
+    const multiMission = makeEmptyMission('m-multi', [makeMinimalNode('dev', null), remoteNode]);
+    const multiFilesHtml = renderToStaticMarkup(
+      React.createElement(FilesTab, {
+        mission: multiMission,
+        selectedNodeId: 'gpu-trainer',
+        liveMode: true,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(multiFilesHtml).toContain('gpu-trainer');
+    expect(multiFilesHtml).toContain('只读 · 锁定在当前根目录');
+
+    // 4. MarkdownFileViewer renders GFM tables/code and blocks raw HTML/script XSS & javascript: links
+    const mdHtml = renderToStaticMarkup(
+      React.createElement(MarkdownFileViewer, {
+        content: [
+          '# Heading',
+          '',
+          '| Col A | Col B |',
+          '| --- | --- |',
+          '| 1 | 2 |',
+          '',
+          '<script>alert("xss")</script>',
+          '',
+          '[evil](javascript:alert(1)) [local](./other.md)',
+        ].join('\n'),
+        missionId: 'm-multi',
+        scope: 'node:dev',
+        currentRelPath: 'docs/readme.md',
+        liveMode: false,
+        onNavigateRelativeFile: noop,
+      }),
+    );
+    expect(mdHtml).toContain('<table');
+    expect(mdHtml).not.toContain('<script>');
+    expect(mdHtml).not.toContain('javascript:alert');
+    expect(mdHtml).toContain('other.md');
+
+    // 5. CodeTextViewer renders line numbers, highlights target line, and escapes raw HTML
+    const codeHtml = renderToStaticMarkup(
+      React.createElement(CodeTextViewer, {
+        content: 'const a = 1;\nconst html = "<img src=x onerror=alert(1)>";',
+        language: 'typescript',
+        softWrap: true,
+        highlightLine: 2,
+      }),
+    );
+    expect(codeHtml).toContain('data-line-number="2"');
+    expect(codeHtml).not.toContain('<img src=x');
+    expect(codeHtml).toContain('&lt;img');
   });
 });

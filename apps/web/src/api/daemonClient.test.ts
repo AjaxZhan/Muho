@@ -3,6 +3,8 @@ import {
   DaemonTurnDiffResponse,
   mapDaemonSnapshotToMission,
   normalizeGlobalAttentionItem,
+  normalizeMissionFileList,
+  normalizeMissionFileRead,
   normalizeSuperAgentConfig,
   normalizeSuperAgentEntry,
   normalizeSuperAgentState,
@@ -238,5 +240,51 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
       { raw: '@alpha/worker', mission_id: 'alpha', node_id: 'worker' },
       { raw: '@reviewer', mission_id: 'beta', node_id: 'reviewer' },
     ]);
+  });
+
+  test('normalizeMissionFileList and normalizeMissionFileRead tolerate null, malformed entries, and unknown statuses (ADR-0012)', () => {
+    const emptyList = normalizeMissionFileList(null, 'shared', 'docs');
+    expect(emptyList.scope).toBe('shared');
+    expect(emptyList.path).toBe('docs');
+    expect(emptyList.entries).toEqual([]);
+    expect(emptyList.truncated).toBe(false);
+
+    const partialList = normalizeMissionFileList(
+      {
+        scope: 'node:dev',
+        machine: 'gpu-box',
+        entries: [
+          null,
+          { name: '' },
+          { name: 'notes.md', path: 'notes.md', type: 'unknown-type', size: 'bad' },
+          { name: 'escape', path: 'escape', type: 'symlink', symlinkTargetKind: 'outside_root', readable: false },
+        ],
+        truncated: true,
+        totalCount: 1500,
+      },
+      'shared',
+      '',
+    );
+    expect(partialList.scope).toBe('node:dev');
+    expect(partialList.machine).toBe('gpu-box');
+    expect(partialList.entries.length).toBe(2);
+    expect(partialList.entries[0]?.type).toBe('file');
+    expect(partialList.entries[0]?.size).toBe(0);
+    expect(partialList.entries[1]?.symlinkTargetKind).toBe('outside_root');
+    expect(partialList.truncated).toBe(true);
+    expect(partialList.totalCount).toBe(1500);
+
+    const malformedRead = normalizeMissionFileRead(null, 'node:dev', 'a/b.txt');
+    expect(malformedRead.status).toBe('binary');
+    expect(malformedRead.name).toBe('b.txt');
+    expect(malformedRead.maxPreviewBytes).toBe(512 * 1024);
+
+    const unknownStatusRead = normalizeMissionFileRead(
+      { status: 'unexpected_future_enum', path: 'huge.bin', size: 9999999 },
+      'node:dev',
+      'huge.bin',
+    );
+    expect(unknownStatusRead.status).toBe('binary');
+    expect(unknownStatusRead.size).toBe(9999999);
   });
 });

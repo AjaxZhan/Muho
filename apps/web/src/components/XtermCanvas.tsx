@@ -154,6 +154,8 @@ interface XtermCanvasProps {
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+  /** ADR-0012: Intercepts clicked file paths inside the node/shared sandbox to open in the built-in Files viewer. */
+  onOpenPathInFiles?: (target: string, fallbackTarget?: string) => boolean;
 }
 
 function matchesGlossaryModifier(ev: MouseEvent, trigger: GlossaryTriggerModifier): boolean {
@@ -592,6 +594,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
   onCaptureGlossaryTerm,
+  onOpenPathInFiles,
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -646,6 +649,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     glossaryTrigger,
     glossaryContextLines,
     onCaptureGlossaryTerm,
+    onOpenPathInFiles,
     onModeSync,
     onWsStatusChange,
     onBlockedInput,
@@ -666,6 +670,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     glossaryTrigger,
     glossaryContextLines,
     onCaptureGlossaryTerm,
+    onOpenPathInFiles,
     onModeSync,
     onWsStatusChange,
     onBlockedInput,
@@ -725,6 +730,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             : `无法在本机直接打开链接：${shortLabel}`,
           copied ? 'success' : 'error',
         );
+        return;
+      }
+    }
+
+    // ADR-0012: Prefer opening sandbox-contained file paths directly in the built-in read-only Files viewer
+    if (info.kind === 'path' && !isHttpUrl && latestRef.current.onOpenPathInFiles) {
+      const openedInViewer = latestRef.current.onOpenPathInFiles(
+        info.target,
+        info.fallbackTarget,
+      );
+      if (openedInViewer) {
+        flashCapturedToast(`已在文件查看器中打开：${shortLabel}`);
         return;
       }
     }
