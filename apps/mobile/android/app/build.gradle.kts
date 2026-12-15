@@ -26,6 +26,16 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     rootProject.file(releaseStoreFilePath).exists()
+val requestedAndroidAbis = (
+    project.findProperty("muhoAndroidAbis")?.toString()
+        ?: System.getenv("MUHO_ANDROID_ABIS")
+        ?: "arm64-v8a,x86_64"
+)
+    .split(",")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+val excludedAndroidAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    .filter { it !in requestedAndroidAbis }
 
 android {
     namespace = "dev.muho.muho_mobile"
@@ -52,14 +62,14 @@ android {
         versionName = flutter.versionName
         ndk {
             abiFilters.clear()
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += requestedAndroidAbis
         }
     }
 
     packaging {
         jniLibs {
             // Only ship ABIs that have matching Rust `libmuho_mobile_ffi.so` binaries.
-            excludes += setOf("**/armeabi-v7a/**", "**/x86/**")
+            excludes += excludedAndroidAbis.map { "**/$it/**" }.toSet()
         }
     }
 

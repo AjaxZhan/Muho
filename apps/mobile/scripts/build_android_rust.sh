@@ -13,15 +13,34 @@ else
   CARGO_FLAG=""
 fi
 
+ABIS_CSV="${MUHO_ANDROID_ABIS:-arm64-v8a,x86_64}"
+IFS=',' read -r -a RAW_ABIS <<< "$ABIS_CSV"
+ABIS=()
+TARGET_ARGS=()
+for abi in "${RAW_ABIS[@]}"; do
+  abi_trimmed="$(echo "$abi" | tr -d '[:space:]')"
+  if [[ -n "$abi_trimmed" ]]; then
+    ABIS+=("$abi_trimmed")
+    TARGET_ARGS+=(-t "$abi_trimmed")
+  fi
+done
+
+if [[ "${#ABIS[@]}" -eq 0 ]]; then
+  echo "[muho-mobile] ERROR: MUHO_ANDROID_ABIS must specify at least one ABI (e.g. arm64-v8a)" >&2
+  exit 1
+fi
+
+rm -rf "$JNI_DIR"
 mkdir -p "$JNI_DIR"
 cd "$RUST_DIR"
 
-echo "[muho-mobile] Building libmuho_mobile_ffi.so ($PROFILE) for arm64-v8a and x86_64..."
+echo "[muho-mobile] Building libmuho_mobile_ffi.so ($PROFILE) for ${ABIS[*]}..."
 cargo ndk \
-  -t arm64-v8a \
-  -t x86_64 \
+  "${TARGET_ARGS[@]}" \
   -o "$JNI_DIR" \
   build $CARGO_FLAG
 
 echo "[muho-mobile] Done. Generated native libraries:"
-ls -lh "$JNI_DIR"/arm64-v8a/libmuho_mobile_ffi.so "$JNI_DIR"/x86_64/libmuho_mobile_ffi.so
+for abi in "${ABIS[@]}"; do
+  ls -lh "$JNI_DIR/$abi/libmuho_mobile_ffi.so"
+done

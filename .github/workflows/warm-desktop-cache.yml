@@ -145,4 +145,6 @@ jobs:
 
       - name: Precompile Android Rust release libraries
         shell: bash
+        env:
+          MUHO_ANDROID_ABIS: arm64-v8a
         run: ./apps/mobile/scripts/build_android_rust.sh release

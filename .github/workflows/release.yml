@@ -7,9 +7,32 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.1)'
+        description: 'Release tag (e.g. v1.1.4)'
         required: true
         type: string
+      build_standalone:
+        description: 'Build Standalone CLI/Daemon binaries'
+        required: false
+        type: boolean
+        default: true
+      build_desktop:
+        description: 'Build Desktop apps (macOS / Linux)'
+        required: false
+        type: boolean
+        default: true
+      build_mobile:
+        description: 'Build Mobile Android APK (opt-in)'
+        required: false
+        type: boolean
+        default: false
+      mobile_abis:
+        description: 'Android ABIs to bundle when building Mobile APK'
+        required: false
+        type: choice
+        default: 'arm64-v8a'
+        options:
+          - 'arm64-v8a'
+          - 'arm64-v8a,x86_64'
 
 permissions:
   contents: write
@@ -17,6 +40,9 @@ permissions:
 jobs:
   build-standalone:
     name: Build Standalone (${{ matrix.target }})
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.build_standalone)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -87,6 +113,9 @@ jobs:
 
   build-desktop:
     name: Build Desktop (${{ matrix.target }})
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.build_desktop)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -238,6 +267,9 @@ jobs:
 
   build-mobile-android:
     name: Build Mobile Android APK
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.build_mobile) ||
+      (github.event_name == 'push' && (contains(github.ref_name, '-mobile') || vars.ENABLE_MOBILE_RELEASE == 'true'))
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -312,6 +344,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
+            ~/.pub-cache
           key: mobile-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/pubspec.lock') }}
           restore-keys: |
             mobile-gradle-${{ runner.os }}-
@@ -342,6 +375,7 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_MOBILE_ABIS: ${{ inputs.mobile_abis }}
           MUHO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MUHO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MUHO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -352,6 +386,7 @@ jobs:
             TAG="${INPUT_TAG}"
           fi
           VERSION="${TAG#v}"
+          export MUHO_ANDROID_ABIS="${INPUT_MOBILE_ABIS:-arm64-v8a}"
 
           # Compute strictly monotonic Android versionCode from semver (e.g. 1.2.3 -> 1020399, 1.2.3-rc.1 -> 1020301)
           BUILD_NUMBER="$(python3 - "${VERSION}" "${GITHUB_RUN_NUMBER}" <<'PY'
@@ -371,6 +406,17 @@ jobs:
           print(max(1, code))
           PY
           )"
+
+          FLUTTER_PLATFORMS=()
+          IFS=',' read -r -a REQUESTED_ABIS <<< "${MUHO_ANDROID_ABIS}"
+          for abi in "${REQUESTED_ABIS[@]}"; do
+            case "${abi}" in
+              arm64-v8a) FLUTTER_PLATFORMS+=(android-arm64) ;;
+              x86_64) FLUTTER_PLATFORMS+=(android-x64) ;;
+              *) echo "ERROR: Unsupported Android ABI '${abi}'" >&2; exit 1 ;;
+            esac
+          done
+          FLUTTER_TARGET_PLATFORMS="$(IFS=','; echo "${FLUTTER_PLATFORMS[*]}")"
 
           ./apps/mobile/scripts/build_android_rust.sh release
 
@@ -393,7 +439,7 @@ jobs:
           pushd apps/mobile >/dev/null
           flutter pub get
           flutter build apk --release \
-            --target-platform android-arm64,android-x64 \
+            --target-platform "${FLUTTER_TARGET_PLATFORMS}" \
             --build-name="${VERSION}" \
             --build-number="${BUILD_NUMBER}"
           popd >/dev/null
@@ -404,15 +450,20 @@ jobs:
             exit 1
           fi
 
-          # Verify bundled ABIs strictly match arm64-v8a & x86_64 with Rust native library included
+          # Verify bundled ABIs strictly match requested ABIs with Rust native library included
           SO_LIST="$(unzip -l "${APK_SRC}" | grep '\.so$' || true)"
           echo "${SO_LIST}"
-          echo "${SO_LIST}" | grep -q 'lib/arm64-v8a/libmuho_mobile_ffi\.so'
-          echo "${SO_LIST}" | grep -q 'lib/x86_64/libmuho_mobile_ffi\.so'
-          if echo "${SO_LIST}" | grep -q 'lib/armeabi-v7a/'; then
-            echo "ERROR: Unexpected armeabi-v7a native library without matching Rust binary" >&2
-            exit 1
-          fi
+          for abi in "${REQUESTED_ABIS[@]}"; do
+            echo "${SO_LIST}" | grep -q "lib/${abi}/libmuho_mobile_ffi\\.so"
+          done
+          for disallowed in armeabi-v7a arm64-v8a x86 x86_64; do
+            if [[ ",${MUHO_ANDROID_ABIS}," != *",${disallowed},"* ]]; then
+              if echo "${SO_LIST}" | grep -q "lib/${disallowed}/"; then
+                echo "ERROR: Unexpected ${disallowed} native library outside MUHO_ANDROID_ABIS=${MUHO_ANDROID_ABIS}" >&2
+                exit 1
+              fi
+            fi
+          done
 
           mkdir -p dist-release
           cp "${APK_SRC}" "dist-release/muho-mobile-${VERSION}-android.apk"
@@ -431,6 +482,11 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-standalone, build-desktop, build-mobile-android]
+    if: >-
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      contains(needs.*.result, 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -444,10 +500,36 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          fi
           cd release-artifacts
-          sha256sum muho-* > SHA256SUMS.txt
+          sha256sum muho-* > SHA256SUMS.new.txt
+          if gh release download "${TAG}" -p SHA256SUMS.txt -O SHA256SUMS.existing.txt 2>/dev/null; then
+            python3 - <<'PY'
+          from pathlib import Path
+          entries = {}
+          for name in ("SHA256SUMS.existing.txt", "SHA256SUMS.new.txt"):
+              for line in Path(name).read_text(encoding="utf-8").splitlines():
+                  line = line.strip()
+                  if not line:
+                      continue
+                  parts = line.split(None, 1)
+                  if len(parts) == 2:
+                      entries[parts[1].lstrip("*")] = parts[0]
+          out = "\n".join(f"{entries[k]}  {k}" for k in sorted(entries)) + "\n"
+          Path("SHA256SUMS.txt").write_text(out, encoding="utf-8")
+          PY
+            rm -f SHA256SUMS.existing.txt SHA256SUMS.new.txt
+          else
+            mv SHA256SUMS.new.txt SHA256SUMS.txt
+          fi
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
