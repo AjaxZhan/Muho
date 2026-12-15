@@ -22,6 +22,7 @@ import { type HcClient, HcRpcError } from '@muho/hc-client';
 
 export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_PREVIEW_HTML_BYTES = 16 * 1024 * 1024;
 export const MAX_DIR_ENTRIES = 1000;
 const BINARY_SNIFF_BYTES = 8192;
 
@@ -127,6 +128,18 @@ export interface MissionFileRawImageResult {
   mime: string;
   size: number;
   absPath: string;
+}
+
+export interface MissionFileRawHtmlResult {
+  html: string;
+  name: string;
+  size: number;
+  absPath: string;
+  machine: string;
+}
+
+export function isHtmlFilename(name: string): boolean {
+  return /\.html?$/i.test(name.trim());
 }
 
 export interface PastedImageSaveResult {
@@ -641,6 +654,28 @@ if mode == "image":
     }))
     sys.exit(0)
 
+if mode == "html":
+    if size > max_image:
+        fail("payload_too_large", "HTML file exceeds size limit", rel)
+    try:
+        with open(real_target, "rb") as f:
+            data = f.read(max_image + 1)
+            if len(data) > max_image:
+                fail("payload_too_large", "HTML file exceeds size limit", rel)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading HTML: {rel}", rel)
+    except OSError as e:
+        fail("io", str(e), rel)
+    if b"\\x00" in data[:8192]:
+        fail("unsupported_media_type", "File appears to be binary, not HTML", rel)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
 head = b""
 try:
     with open(real_target, "rb") as f:
@@ -832,8 +867,8 @@ const REMOTE_READ_SH_FALLBACK = [
   'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
   'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
   'SZ=$(file_size_bytes "$ABS")',
-  'if [ "$MODE" = "image" ]; then',
-  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "Image exceeds limit"; exit 0; fi',
+  'if [ "$MODE" = "image" ] || [ "$MODE" = "html" ]; then',
+  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "File exceeds limit"; exit 0; fi',
   '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
   '  echo "---B64---"',
   '  base64 < "$ABS" | tr -d "\\r\\n"',
@@ -936,6 +971,28 @@ if mode == "image":
     }))
     sys.exit(0)
 
+if mode == "html":
+    if size > max_image:
+        fail("payload_too_large", "HTML file exceeds size limit", raw_path)
+    try:
+        with open(real_target, "rb") as f:
+            data = f.read(max_image + 1)
+            if len(data) > max_image:
+                fail("payload_too_large", "HTML file exceeds size limit", raw_path)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading HTML: {raw_path}", raw_path)
+    except OSError as e:
+        fail("io", str(e), raw_path)
+    if b"\\x00" in data[:8192]:
+        fail("unsupported_media_type", "File appears to be binary, not HTML", raw_path)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
 try:
     with open(real_target, "rb") as f:
         head = f.read(16)
@@ -1008,8 +1065,8 @@ const REMOTE_READ_EXTERNAL_SH_FALLBACK = [
   'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
   'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
   'SZ=$(file_size_bytes "$ABS")',
-  'if [ "$MODE" = "image" ]; then',
-  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "Image exceeds limit"; exit 0; fi',
+  'if [ "$MODE" = "image" ] || [ "$MODE" = "html" ]; then',
+  '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "File exceeds limit"; exit 0; fi',
   '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
   '  echo "---B64---"',
   '  base64 < "$ABS" | tr -d "\\r\\n"',
@@ -1164,6 +1221,44 @@ export class MissionFilesService {
       return this.readExternalRawImageLocal(normExt);
     }
     return this.readExternalRawImageRemote(options.machine, normExt);
+  }
+
+  async readRawHtml(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+  }): Promise<MissionFileRawHtmlResult> {
+    const normRel = normalizeRelativeSubpath(options.relPath);
+    if (!normRel) {
+      throw new MissionFilesError('is_a_directory', 'Cannot read root directory as HTML', {
+        path: '',
+      });
+    }
+    if (!isHtmlFilename(basename(normRel))) {
+      throw new MissionFilesError('unsupported_media_type', '仅支持预览 .html / .htm 文件', {
+        path: normRel,
+      });
+    }
+    const { machine, rootPath, ensureExists } = options.resolvedRoot;
+    if (machine === 'local') {
+      return this.readRawHtmlLocal({ rootPath, relPath: normRel, ensureExists });
+    }
+    return this.readRawHtmlRemote({ machine, rootPath, relPath: normRel });
+  }
+
+  async readExternalRawHtml(options: {
+    machine: string;
+    externalPath: string;
+  }): Promise<MissionFileRawHtmlResult> {
+    const normExt = normalizeExternalFilePath(options.externalPath);
+    if (!isHtmlFilename(basename(normExt))) {
+      throw new MissionFilesError('unsupported_media_type', '仅支持预览 .html / .htm 文件', {
+        path: normExt,
+      });
+    }
+    if (options.machine === 'local') {
+      return this.readExternalRawHtmlLocal(normExt);
+    }
+    return this.readExternalRawHtmlRemote(options.machine, normExt);
   }
 
   /**
@@ -2527,6 +2622,182 @@ export class MissionFilesService {
         ? parsed.absPath
         : `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
     return { bytes, mime, size: bytes.length, absPath };
+  }
+
+  private readRawHtmlLocal(options: {
+    rootPath: string;
+    relPath: string;
+    ensureExists?: boolean;
+  }): MissionFileRawHtmlResult {
+    const { realTarget } = this.resolveLocalSafeTarget(
+      options.rootPath,
+      options.relPath,
+      options.ensureExists,
+    );
+    return this.decodeLocalHtmlFile(realTarget, options.relPath);
+  }
+
+  private readExternalRawHtmlLocal(externalPath: string): MissionFileRawHtmlResult {
+    const { realTarget } = this.resolveLocalExternalTarget(externalPath);
+    return this.decodeLocalHtmlFile(realTarget, externalPath);
+  }
+
+  private decodeLocalHtmlFile(realTarget: string, displayPath: string): MissionFileRawHtmlResult {
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, displayPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录：${displayPath}`, {
+        path: displayPath,
+      });
+    }
+    if (!st.isFile()) {
+      throw new MissionFilesError('unsupported_media_type', `目标路径不是普通文件：${displayPath}`, {
+        path: displayPath,
+      });
+    }
+    if (st.size > MAX_PREVIEW_HTML_BYTES) {
+      throw new MissionFilesError('payload_too_large', 'HTML 文件超过 16 MiB 预览限制', {
+        path: displayPath,
+      });
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = readBoundedBytesLocal(realTarget, MAX_PREVIEW_HTML_BYTES + 1);
+    } catch (err) {
+      throw this.mapFsError(err, displayPath);
+    }
+    if (bytes.length > MAX_PREVIEW_HTML_BYTES) {
+      throw new MissionFilesError('payload_too_large', 'HTML 文件超过 16 MiB 预览限制', {
+        path: displayPath,
+      });
+    }
+    if (looksLikeBinaryBytes(bytes)) {
+      throw new MissionFilesError('unsupported_media_type', '文件包含二进制内容，不是有效的 HTML 文本', {
+        path: displayPath,
+      });
+    }
+    const html = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      html,
+      name: basename(realTarget),
+      size: bytes.length,
+      absPath: realTarget,
+      machine: 'local',
+    };
+  }
+
+  private async readRawHtmlRemote(options: {
+    machine: string;
+    rootPath: string;
+    relPath: string;
+  }): Promise<MissionFileRawHtmlResult> {
+    const script = wrapRemoteScript(REMOTE_READ_PYTHON, REMOTE_READ_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(options.machine, script, [
+      options.rootPath,
+      options.relPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_HTML_BYTES),
+      'html',
+    ]);
+    return this.parseRemoteHtmlOutput(
+      stdout,
+      options.machine,
+      options.relPath,
+      `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`,
+    );
+  }
+
+  private async readExternalRawHtmlRemote(
+    machine: string,
+    externalPath: string,
+  ): Promise<MissionFileRawHtmlResult> {
+    const script = wrapRemoteScript(REMOTE_READ_EXTERNAL_PYTHON, REMOTE_READ_EXTERNAL_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(machine, script, [
+      externalPath,
+      String(MAX_PREVIEW_TEXT_BYTES),
+      String(MAX_PREVIEW_HTML_BYTES),
+      'html',
+    ]);
+    return this.parseRemoteHtmlOutput(stdout, machine, externalPath, externalPath);
+  }
+
+  private parseRemoteHtmlOutput(
+    stdout: string,
+    machine: string,
+    displayPath: string,
+    fallbackAbsPath: string,
+  ): MissionFileRawHtmlResult {
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      const lines = stdout.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '无法读取远端 HTML';
+        throw new MissionFilesError(kind, msg, { path: displayPath });
+      }
+      const header = (lines[0] ?? '').split('\t');
+      const absPath = header[1] || fallbackAbsPath;
+      const b64Idx = lines.indexOf('---B64---');
+      const b64 = b64Idx !== -1 ? lines.slice(b64Idx + 1).join('').trim() : '';
+      const bytes = Buffer.from(b64, 'base64');
+      if (bytes.length > MAX_PREVIEW_HTML_BYTES) {
+        throw new MissionFilesError('payload_too_large', '远端 HTML 超过 16 MiB 限制', {
+          path: displayPath,
+        });
+      }
+      if (looksLikeBinaryBytes(bytes)) {
+        throw new MissionFilesError('unsupported_media_type', '远端文件不是有效的 HTML 文本', {
+          path: displayPath,
+        });
+      }
+      return {
+        html: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
+        name: basename(absPath),
+        size: bytes.length,
+        absPath,
+        machine,
+      };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端 HTML 响应：${stdout.slice(0, 160)}`);
+    }
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法读取远端 HTML';
+      throw new MissionFilesError(kind, message, { path: displayPath });
+    }
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length > MAX_PREVIEW_HTML_BYTES) {
+      throw new MissionFilesError('payload_too_large', '远端 HTML 超过 16 MiB 限制', {
+        path: displayPath,
+      });
+    }
+    if (looksLikeBinaryBytes(bytes)) {
+      throw new MissionFilesError('unsupported_media_type', '远端文件不是有效的 HTML 文本', {
+        path: displayPath,
+      });
+    }
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath ? parsed.absPath : fallbackAbsPath;
+    return {
+      html: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
+      name: basename(absPath),
+      size: bytes.length,
+      absPath,
+      machine,
+    };
   }
 
   private mapFsError(err: unknown, path: string): MissionFilesError {

@@ -409,6 +409,158 @@ pub fn open_local_path(
     })
 }
 
+const MAX_TEMP_HTML_BYTES: usize = 16 * 1024 * 1024;
+const TEMP_HTML_DIR_NAME: &str = "muho-html-preview";
+const TEMP_HTML_TTL_SECS: u64 = 24 * 60 * 60;
+const TEMP_HTML_MAX_FILES: usize = 30;
+
+fn sanitize_html_filename(raw_name: &str) -> String {
+    let base = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("preview.html")
+        .trim();
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cleaned = cleaned.trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        cleaned = "preview.html".to_string();
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if !lower.ends_with(".html") && !lower.ends_with(".htm") {
+        cleaned.push_str(".html");
+    }
+    if cleaned.len() > 80 {
+        let ext = if cleaned.to_ascii_lowercase().ends_with(".htm") {
+            ".htm"
+        } else {
+            ".html"
+        };
+        let stem_max = 80 - ext.len();
+        cleaned = format!("{}{}", &cleaned[..stem_max], ext);
+    }
+    cleaned
+}
+
+fn short_stable_hex(input: &str) -> String {
+    // FNV-1a 64-bit hash — deterministic, zero extra deps, avoids filename collisions across paths
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn cleanup_temp_html_dir(dir: &Path, now: std::time::SystemTime, max_age_secs: u64, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(max_age_secs);
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let expired = now
+            .duration_since(modified)
+            .map(|age| age > max_age)
+            .unwrap_or(false);
+        if expired {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            kept.push((modified, path));
+        }
+    }
+    if kept.len() > max_files {
+        // Sort newest-first and remove the oldest excess files
+        kept.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, old_path) in kept.into_iter().skip(max_files) {
+            let _ = std::fs::remove_file(old_path);
+        }
+    }
+}
+
+fn write_temp_html_in_dir(
+    dir: &Path,
+    name: &str,
+    html: &str,
+    source_key: Option<&str>,
+) -> Result<PathBuf, String> {
+    let bytes = html.as_bytes();
+    if bytes.len() > MAX_TEMP_HTML_BYTES {
+        return Err("HTML 文件超过 16 MiB 限制".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建临时预览目录: {e}"))?;
+    cleanup_temp_html_dir(
+        dir,
+        std::time::SystemTime::now(),
+        TEMP_HTML_TTL_SECS,
+        TEMP_HTML_MAX_FILES.saturating_sub(1),
+    );
+
+    let safe_name = sanitize_html_filename(name);
+    let hash = short_stable_hex(source_key.unwrap_or(&safe_name));
+    let target = dir.join(format!("{}-{safe_name}", &hash[..10]));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(".muho-tmp-{}-{nonce}.html", std::process::id()));
+
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp)
+            .map_err(|e| format!("无法创建临时 HTML 文件: {e}"))?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("写入临时 HTML 文件失败: {e}")
+            })?;
+    }
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("落盘临时 HTML 文件失败: {err}"));
+    }
+    Ok(target)
+}
+
+/// Writes a fetched HTML file into the OS temp preview directory (auto-pruned by 24h TTL + max 30 files)
+/// and opens it in the local machine's default web browser.
+pub fn open_temp_html_in_browser(
+    name: &str,
+    html: &str,
+    source_key: Option<&str>,
+) -> Result<String, String> {
+    let dir = std::env::temp_dir().join(TEMP_HTML_DIR_NAME);
+    let target = write_temp_html_in_dir(&dir, name, html, source_key)?;
+    let display = target.display().to_string();
+    spawn_os_open(&display)?;
+    Ok(display)
+}
+
 fn spawn_os_open(arg: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -475,6 +627,31 @@ mod tests {
         assert_eq!(res.path, tmp);
         assert_eq!(res.line, Some(12));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn sanitizes_and_writes_temp_html_with_cleanup() {
+        let dir = std::env::temp_dir().join(format!("muho-html-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p1 = write_temp_html_in_dir(&dir, "../../evil/report 1", "<h1>ok</h1>", Some("/a/b.html"))
+            .expect("should write sanitized html");
+        let fname = p1.file_name().unwrap().to_string_lossy();
+        assert!(fname.ends_with(".html"));
+        assert!(!fname.contains(".."));
+        assert_eq!(std::fs::read_to_string(&p1).unwrap(), "<h1>ok</h1>");
+
+        // Create 4 files and enforce max_files = 2
+        for idx in 0..4 {
+            let f = dir.join(format!("extra-{idx}.html"));
+            std::fs::write(&f, "<html></html>").unwrap();
+        }
+        cleanup_temp_html_dir(&dir, std::time::SystemTime::now(), TEMP_HTML_TTL_SECS, 2);
+        let remaining = std::fs::read_dir(&dir).unwrap().count();
+        assert!(remaining <= 2, "expected <= 2 files after cleanup, got {remaining}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "macos")]

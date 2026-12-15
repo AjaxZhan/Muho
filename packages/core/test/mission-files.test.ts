@@ -833,4 +833,70 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       await env.cleanup();
     }
   });
+
+  test('raw-html endpoint serves >512KiB HTML up to 16MiB as JSON (never text/html), blocks non-HTML & traversal', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      // Write a ~700 KiB HTML diagram (exceeds 512 KiB code preview cap, well under 16 MiB HTML preview cap)
+      const bigHtml = `<!doctype html><html><head><title>Diagram</title></head><body><div>${'x'.repeat(700 * 1024)}</div></body></html>`;
+      writeFileSync(join(env.workspaceDir, 'diagram.html'), bigHtml);
+      const extHtmlPath = join(env.outsideDir, 'external-report.html');
+      writeFileSync(extHtmlPath, '<!doctype html><html><body><h1>External Report</h1></body></html>');
+
+      // 1) Normal /files/read flags >512KiB HTML as too_large
+      const readRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=diagram.html`,
+        { headers: env.headers },
+      );
+      expect(readRes.status).toBe(200);
+      const readJson = (await readRes.json()) as { status: string; size: number };
+      expect(readJson.status).toBe('too_large');
+      expect(readJson.size).toBeGreaterThan(512 * 1024);
+
+      // 2) /files/raw-html returns the full HTML safely wrapped in application/json + nosniff
+      const htmlRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-html?scope=node:dev&path=diagram.html`,
+        { headers: env.headers },
+      );
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get('content-type')).toContain('application/json');
+      expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff');
+      const htmlJson = (await htmlRes.json()) as {
+        html: string;
+        name: string;
+        size: number;
+        machine: string;
+      };
+      expect(htmlJson.name).toBe('diagram.html');
+      expect(htmlJson.machine).toBe('local');
+      expect(htmlJson.html.length).toBe(bigHtml.length);
+
+      // 3) External single-file HTML works via external_path
+      const extRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-html?scope=node:dev&external_path=${encodeURIComponent(extHtmlPath)}`,
+        { headers: env.headers },
+      );
+      expect(extRes.status).toBe(200);
+      const extJson = (await extRes.json()) as { html: string; name: string };
+      expect(extJson.name).toBe('external-report.html');
+      expect(extJson.html).toContain('External Report');
+
+      // 4) Non-HTML extension is rejected with 415
+      const nonHtmlRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-html?scope=node:dev&path=README.md`,
+        { headers: env.headers },
+      );
+      expect(nonHtmlRes.status).toBe(415);
+
+      // 5) Path traversal is rejected with 400
+      const traversalRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/raw-html?scope=node:dev&path=../outside/external-report.html`,
+        { headers: env.headers },
+      );
+      expect(traversalRes.status).toBe(400);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

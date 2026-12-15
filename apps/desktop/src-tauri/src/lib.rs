@@ -1158,6 +1158,7 @@ impl DesktopServerHub {
                 "local_clipboard".to_string(),
                 "local_clipboard_image".to_string(),
                 "local_open".to_string(),
+                "local_open_temp_html".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
             ],
@@ -1724,6 +1725,172 @@ fn connect_window_to_server_async(
     });
 }
 
+fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: String) {
+    let active_server_id = app_handle
+        .try_state::<DesktopServerHub>()
+        .map(|hub| hub.bridge_info_for_window(&target_label).active_server_id)
+        .unwrap_or_else(|| "local".to_string());
+
+    if active_server_id == "local" {
+        connect_window_to_server_async(app_handle, target_label, "local".to_string(), true, None);
+        return;
+    }
+
+    thread::spawn(move || {
+        let Some(hub) = app_handle.try_state::<DesktopServerHub>() else {
+            return;
+        };
+        let upstream = hub
+            .proxies
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&active_server_id).and_then(|p| p.upstream_snapshot()));
+
+        let Some(upstream) = upstream else {
+            // Proxy not active yet — reconnect this remote server profile directly
+            let _ = connect_window_to_server_blocking(
+                &app_handle,
+                &target_label,
+                &active_server_id,
+                false,
+                None,
+                true,
+            );
+            return;
+        };
+
+        diag_log::log_line(
+            "server",
+            &format!(
+                "Restarting remote server id={} name={}",
+                upstream.server_id, upstream.server_name
+            ),
+        );
+
+        let restart_res = hub.runtime.block_on(crate::proxy::send_upstream_authed_json(
+            http::Method::POST,
+            &upstream.base_url,
+            "/api/ui/system/daemon/restart",
+            &upstream.bearer_token,
+            Some(r#"{"reason":"desktop_menu_requested"}"#),
+            upstream.tls_sha256.as_deref(),
+        ));
+
+        let (old_pid, old_started_at) = match restart_res {
+            Ok((status, body)) if (200..300).contains(&status) => (
+                body.get("oldPid").and_then(|v| v.as_u64()),
+                body.get("oldStartedAt").and_then(|v| v.as_u64()),
+            ),
+            Ok((status, body)) => {
+                let err_msg = body
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("远端 Server 拒绝了重启请求");
+                diag_log::log_line(
+                    "server",
+                    &format!(
+                        "Remote server restart rejected id={} status={} err={}",
+                        upstream.server_id, status, err_msg
+                    ),
+                );
+                let _ = notifications::send_desktop_notification(
+                    notifications::DesktopNotificationPayload {
+                        id: None,
+                        event_type: Some("server_restart".to_string()),
+                        title: format!("重启远端 Server 失败（{}）", upstream.server_name),
+                        subtitle: None,
+                        body: format!("HTTP {status}: {err_msg}"),
+                        sound: None,
+                        mission_id: None,
+                        node_id: None,
+                        server_id: Some(upstream.server_id.clone()),
+                    },
+                );
+                return;
+            }
+            Err(err) => {
+                diag_log::log_line(
+                    "server",
+                    &format!(
+                        "Remote server restart request failed id={} err={}",
+                        upstream.server_id, err
+                    ),
+                );
+                // Reconnect tunnel/direct in case connection had gone stale
+                let _ = connect_window_to_server_blocking(
+                    &app_handle,
+                    &target_label,
+                    &active_server_id,
+                    false,
+                    None,
+                    true,
+                );
+                return;
+            }
+        };
+
+        // Poll remote health until the new daemon PID/startedAt comes online (up to 20s)
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut reconnected = false;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(450));
+            if let Ok((200, health)) = hub.runtime.block_on(crate::proxy::send_upstream_authed_json(
+                http::Method::GET,
+                &upstream.base_url,
+                "/api/ui/health",
+                &upstream.bearer_token,
+                None,
+                upstream.tls_sha256.as_deref(),
+            )) {
+                let cur_pid = health.pointer("/daemon/pid").and_then(|v| v.as_u64());
+                let cur_started = health.pointer("/daemon/startedAt").and_then(|v| v.as_u64());
+                let changed = match (old_pid, cur_pid, old_started_at, cur_started) {
+                    (Some(op), Some(cp), _, _) if op != cp => true,
+                    (_, _, Some(os), Some(cs)) if os != cs => true,
+                    (None, _, None, _) => true,
+                    _ => false,
+                };
+                if changed {
+                    reconnected = true;
+                    break;
+                }
+            }
+        }
+
+        let _ = connect_window_to_server_blocking(
+            &app_handle,
+            &target_label,
+            &active_server_id,
+            false,
+            None,
+            true,
+        );
+
+        let _ = notifications::send_desktop_notification(
+            notifications::DesktopNotificationPayload {
+                id: None,
+                event_type: Some("server_restart".to_string()),
+                title: if reconnected {
+                    format!("远端 Server 已重启（{}）", upstream.server_name)
+                } else {
+                    format!("已触发远端 Server 重启（{}）", upstream.server_name)
+                },
+                subtitle: None,
+                body: if reconnected {
+                    "已自动重新连接并加载最新界面，运行中的终端未中断。".to_string()
+                } else {
+                    "正在等待远端服务恢复并重连。".to_string()
+                },
+                sound: None,
+                mission_id: None,
+                node_id: None,
+                server_id: Some(upstream.server_id.clone()),
+            },
+        );
+    });
+}
+
 #[tauri::command]
 fn get_window_bridge_info(
     app: tauri::AppHandle,
@@ -2261,6 +2428,19 @@ fn open_local_path(
     local_ops::open_local_path(&target, fallback_target.as_deref(), cwd.as_deref())
 }
 
+#[tauri::command]
+async fn open_temp_html_in_browser(
+    name: String,
+    html: String,
+    source_key: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        local_ops::open_temp_html_in_browser(&name, &html, source_key.as_deref())
+    })
+    .await
+    .map_err(|e| format!("打开临时 HTML 失败: {e}"))?
+}
+
 fn build_diagnostic_report(app: &tauri::AppHandle, extra: Option<&str>) -> String {
     let muho_home = muho_home_dir();
     let cfg = load_servers_config(&muho_home);
@@ -2459,6 +2639,7 @@ pub fn run() {
             read_local_clipboard_image,
             open_local_url,
             open_local_path,
+            open_temp_html_in_browser,
             report_frontend_error,
             copy_desktop_diagnostics,
             notifications::desktop_notification_status,
@@ -2499,7 +2680,12 @@ pub fn run() {
             let handle = app.handle().clone();
             // Native Menu Bar escape hatch & diagnostics (always usable even if WebView is blank)
             if let Ok(menu) = tauri::menu::Menu::default(app.handle()) {
-                if let (Ok(switch_local_item), Ok(restart_local_item)) = (
+                if let (Ok(restart_active_item), Ok(switch_local_item), Ok(restart_local_item)) = (
+                    tauri::menu::MenuItemBuilder::with_id(
+                        "muho_restart_active_server",
+                        "重启当前 Server",
+                    )
+                    .build(app),
                     tauri::menu::MenuItemBuilder::with_id(
                         "muho_switch_local",
                         "切回本机 Server (Local)",
@@ -2513,6 +2699,8 @@ pub fn run() {
                     .build(app),
                 ) {
                     if let Ok(server_submenu) = tauri::menu::SubmenuBuilder::new(app, "Server")
+                        .item(&restart_active_item)
+                        .separator()
                         .item(&switch_local_item)
                         .item(&restart_local_item)
                         .build()
@@ -2559,6 +2747,9 @@ pub fn run() {
                     .map(|(lbl, _)| lbl)
                     .unwrap_or_else(|| "main".to_string());
                 match event.id().as_ref() {
+                    "muho_restart_active_server" => {
+                        restart_active_server_for_window(app_handle.clone(), target_label);
+                    }
                     "muho_switch_local" => {
                         let muho_home = muho_home_dir();
                         let cfg = load_servers_config(&muho_home);
@@ -2843,6 +3034,7 @@ mod tests {
             "read_local_clipboard_image",
             "open_local_url",
             "open_local_path",
+            "open_temp_html_in_browser",
             "report_frontend_error",
             "copy_desktop_diagnostics",
             "desktop_notification_status",

@@ -538,6 +538,7 @@ export const App: React.FC<AppProps> = ({
       description: '运行中的 hc 终端与 Agent 会话不会中断，重启完成后将自动重连',
     });
     try {
+      const prevInfo = await daemonApi.getSystemInfo().catch(() => null);
       const res = await daemonApi.restartDaemon('ui_requested');
       const deadline = Date.now() + 20_000;
       let reconnected = false;
@@ -559,6 +560,18 @@ export const App: React.FC<AppProps> = ({
         }
       }
       if (reconnected) {
+        const nextInfo = await daemonApi.getSystemInfo().catch(() => null);
+        const versionChanged = Boolean(
+          prevInfo &&
+            nextInfo &&
+            (prevInfo.version !== nextInfo.version ||
+              prevInfo.commitSha !== nextInfo.commitSha ||
+              prevInfo.buildTime !== nextInfo.buildTime),
+        );
+        if (versionChanged && typeof window !== 'undefined') {
+          window.location.reload();
+          return;
+        }
         await connectToDaemon(true);
         pushToast({
           tone: 'success',
@@ -4713,6 +4726,8 @@ export const App: React.FC<AppProps> = ({
           onOpenCommandPalette={() => setShowCommandPalette(true)}
           desktopBridge={desktopBridge}
           serverDisplayName={daemonHealth?.serverIdentity?.display_name ?? null}
+          restartingServer={restartingDaemon}
+          onRestartServer={daemonConnected ? handleRestartDaemon : undefined}
           onNotify={(title, description, tone) =>
             pushToast({
               title,

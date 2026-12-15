@@ -1500,6 +1500,24 @@ export const daemonApi = {
     return res.blob();
   },
 
+  async readMissionFileRawHtml(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    options?: { signal?: AbortSignal; externalPath?: string },
+  ): Promise<{ html: string; name: string; size: number; absPath: string; machine: string }> {
+    const qs = new URLSearchParams({ scope });
+    if (options?.externalPath) {
+      qs.set('external_path', options.externalPath);
+    } else {
+      qs.set('path', path);
+    }
+    return daemonFetch<{ html: string; name: string; size: number; absPath: string; machine: string }>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-html?${qs.toString()}`,
+      { signal: options?.signal },
+    );
+  },
+
   async uploadNodePasteImage(
     missionId: string,
     nodeId: string,

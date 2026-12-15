@@ -15,6 +15,7 @@ import {
   Folder,
   FolderOpen,
   FolderKanban as FolderIconAlt,
+  Globe,
   HardDrive,
   Link2,
   Lock,
@@ -46,7 +47,14 @@ import {
 } from '../../utils/fileSandbox';
 import { shortHost, StatusDot } from '../StatusBadge';
 import { CodeTextViewer } from './CodeTextViewer';
+import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer } from './MarkdownFileViewer';
+import {
+  invokeLocalOpenPath,
+  invokeOpenTempHtmlInBrowser,
+  isRemoteServerContext,
+  isTauriDesktop,
+} from '../../utils/desktopBridge';
 
 interface FilesTabProps {
   mission: Mission;
@@ -65,6 +73,8 @@ interface DirCacheRecord {
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
 const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
+const HTML_EXT_RE = /\.html?$/i;
+const MAX_HTML_PREVIEW_BYTES = 16 * 1024 * 1024;
 
 function defaultScopeForMission(mission: Mission, selectedNodeId: string): MissionFileScope {
   if (selectedNodeId && mission.nodes.some((n) => n.id === selectedNodeId)) {
@@ -329,9 +339,21 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   showHiddenRef.current = showHidden;
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
   const fileControllerRef = useRef<AbortController | null>(null);
+  const htmlControllerRef = useRef<AbortController | null>(null);
   const fileReqSeqRef = useRef(0);
   const lastJumpNonceRef = useRef<number>(0);
   const copiedTimerRef = useRef<number | null>(null);
+  const browserNoticeTimerRef = useRef<number | null>(null);
+
+  const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
+  const [rawHtmlState, setRawHtmlState] = useState<{
+    key: string;
+    loading: boolean;
+    html: string | null;
+    error: string | null;
+  } | null>(null);
+  const [openingInBrowser, setOpeningInBrowser] = useState(false);
+  const [browserNotice, setBrowserNotice] = useState<string | null>(null);
 
   const updateDirCacheEntry = useCallback((key: string, record: DirCacheRecord) => {
     dirCacheRef.current = { ...dirCacheRef.current, [key]: record };
@@ -361,9 +383,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       for (const ctrl of dirControllersRef.current.values()) ctrl.abort();
       dirControllersRef.current.clear();
       fileControllerRef.current?.abort();
+      htmlControllerRef.current?.abort();
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
+      }
+      if (browserNoticeTimerRef.current !== null) {
+        window.clearTimeout(browserNoticeTimerRef.current);
+        browserNoticeTimerRef.current = null;
       }
     };
   }, []);
@@ -373,6 +400,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     dirControllersRef.current.clear();
     fileControllerRef.current?.abort();
     fileControllerRef.current = null;
+    htmlControllerRef.current?.abort();
+    htmlControllerRef.current = null;
   }, []);
 
   const resetScopeSelection = useCallback(
@@ -977,6 +1006,165 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     ) &&
     revealedSensitivePath !== selectedFilePath;
 
+  const isHtmlFile = Boolean(fileData && HTML_EXT_RE.test(fileData.name));
+  const htmlFileKey = fileData
+    ? `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`
+    : '';
+  const activeRawHtml = rawHtmlState?.key === htmlFileKey ? rawHtmlState : null;
+  const effectiveHtmlContent =
+    isHtmlFile && fileData?.status === 'ok'
+      ? (fileData.content ?? null)
+      : isHtmlFile && fileData?.status === 'too_large'
+        ? (activeRawHtml?.html ?? null)
+        : null;
+
+  const flashBrowserNotice = useCallback((msg: string) => {
+    setBrowserNotice(msg);
+    if (browserNoticeTimerRef.current !== null) {
+      window.clearTimeout(browserNoticeTimerRef.current);
+    }
+    browserNoticeTimerRef.current = window.setTimeout(() => {
+      browserNoticeTimerRef.current = null;
+      setBrowserNotice(null);
+    }, 3200);
+  }, []);
+
+  // Automatically fetch full HTML (up to 16 MiB) when a `too_large` (> 512 KiB) HTML file is selected
+  useEffect(() => {
+    htmlControllerRef.current?.abort();
+    htmlControllerRef.current = null;
+    if (
+      !liveMode ||
+      !fileData ||
+      !HTML_EXT_RE.test(fileData.name) ||
+      fileData.status !== 'too_large' ||
+      fileData.size > MAX_HTML_PREVIEW_BYTES
+    ) {
+      return;
+    }
+    setHtmlViewMode('preview');
+    const ctrl = new AbortController();
+    htmlControllerRef.current = ctrl;
+    const key = `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`;
+    setRawHtmlState({ key, loading: true, html: null, error: null });
+    void daemonApi
+      .readMissionFileRawHtml(
+        mission.id,
+        scope,
+        fileData.isExternal ? '' : fileData.path,
+        {
+          signal: ctrl.signal,
+          externalPath: fileData.isExternal ? fileData.absPath : undefined,
+        },
+      )
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        setRawHtmlState({ key, loading: false, html: res.html, error: null });
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setRawHtmlState({
+          key,
+          loading: false,
+          html: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    liveMode,
+    mission.id,
+    scope,
+    fileData?.name,
+    fileData?.status,
+    fileData?.size,
+    fileData?.path,
+    fileData?.absPath,
+    fileData?.isExternal,
+  ]);
+
+  // Reset HTML mode to preview whenever switching to another HTML file
+  useEffect(() => {
+    if (fileData && HTML_EXT_RE.test(fileData.name)) {
+      setHtmlViewMode('preview');
+    }
+  }, [htmlFileKey]);
+
+  const handleOpenHtmlInBrowser = useCallback(async () => {
+    if (!fileData || !HTML_EXT_RE.test(fileData.name) || openingInBrowser) return;
+    setOpeningInBrowser(true);
+    try {
+      // 1) Local Server + local file on Desktop: open original file directly in default browser (zero temp copy)
+      if (isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') {
+        try {
+          await invokeLocalOpenPath({ target: fileData.absPath });
+          flashBrowserNotice(`已在默认浏览器打开：${fileData.name}`);
+          return;
+        } catch {
+          // Fall through to temp HTML opener
+        }
+      }
+
+      // 2) Ensure full HTML text is fetched (works across Mac Mini remote Server & Layer-3 SSH machines up to 16 MiB)
+      let html = effectiveHtmlContent;
+      if (html === null && liveMode) {
+        const fetched = await daemonApi.readMissionFileRawHtml(
+          mission.id,
+          scope,
+          fileData.isExternal ? '' : fileData.path,
+          { externalPath: fileData.isExternal ? fileData.absPath : undefined },
+        );
+        html = fetched.html;
+        setRawHtmlState({ key: htmlFileKey, loading: false, html: fetched.html, error: null });
+      }
+      if (html === null) {
+        flashBrowserNotice('无法读取 HTML 内容（文件可能超过 16 MiB 或处于离线模式）');
+        return;
+      }
+
+      // 3) In Muho Desktop (including MacBook Air -> Mac Mini): write to auto-cleaned OS temp dir & open in system browser
+      if (isTauriDesktop()) {
+        const res = await invokeOpenTempHtmlInBrowser({
+          name: fileData.name,
+          html,
+          sourceKey: `${fileData.machine}:${fileData.absPath}`,
+        });
+        if (res.kind === 'opened') {
+          flashBrowserNotice(`已写入临时目录并在浏览器打开：${fileData.name}`);
+          return;
+        }
+        if (res.kind === 'error') {
+          flashBrowserNotice(`打开浏览器失败：${res.message}`);
+          return;
+        }
+        // res.kind === 'unsupported' (older Desktop binary): fall through to Blob URL in new tab
+      }
+
+      // 4) Pure browser / older Desktop fallback: open via Blob URL (revoked after 60s)
+      const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      flashBrowserNotice(`已在新标签页打开：${fileData.name}`);
+    } catch (err) {
+      flashBrowserNotice(
+        `打开 HTML 失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setOpeningInBrowser(false);
+    }
+  }, [
+    effectiveHtmlContent,
+    fileData,
+    flashBrowserNotice,
+    htmlFileKey,
+    liveMode,
+    mission.id,
+    openingInBrowser,
+    scope,
+  ]);
+
   const breadcrumbs = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];
 
   return (
@@ -1252,6 +1440,50 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* HTML Preview vs Source toggle + Open in System Browser */}
+            {isHtmlFile && !isSensitiveLocked && (
+              <>
+                <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setHtmlViewMode('preview')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                      htmlViewMode === 'preview'
+                        ? 'bg-surface text-primary shadow-2xs'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    <Globe className="h-3 w-3" />
+                    网页预览
+                  </button>
+                  {fileData?.status === 'ok' && (
+                    <button
+                      type="button"
+                      onClick={() => setHtmlViewMode('source')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                        htmlViewMode === 'source'
+                          ? 'bg-surface text-primary shadow-2xs'
+                          : 'text-secondary hover:text-primary'
+                      }`}
+                    >
+                      <Code2 className="h-3 w-3" />
+                      源码
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={openingInBrowser || (fileData ? fileData.size > MAX_HTML_PREVIEW_BYTES && !(isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') : false)}
+                  onClick={() => void handleOpenHtmlInBrowser()}
+                  title="在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>{openingInBrowser ? '打开中…' : '浏览器打开'}</span>
+                </button>
+              </>
+            )}
+
             {/* Markdown Preview vs Source toggle */}
             {fileData?.status === 'ok' && fileData.isMarkdown && !isSensitiveLocked && (
               <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
@@ -1285,6 +1517,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             {/* Soft wrap toggle for text/code view */}
             {fileData?.status === 'ok' &&
               (!fileData.isMarkdown || mdViewMode === 'source') &&
+              (!isHtmlFile || htmlViewMode === 'source') &&
               !isSensitiveLocked && (
                 <button
                   type="button"
@@ -1355,6 +1588,20 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             )}
           </div>
         </div>
+
+        {/* Subtle browser-open feedback bar */}
+        {browserNotice && (
+          <div className="shrink-0 flex items-center justify-between gap-2 border-b border-hairline bg-elevated/70 px-3.5 py-1.5 text-[11.5px] text-secondary">
+            <span className="truncate">{browserNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBrowserNotice(null)}
+              className="text-muted hover:text-primary cursor-pointer shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Main Content Area */}
         <div className="flex-1 min-h-0 overflow-hidden bg-canvas">
@@ -1436,7 +1683,18 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   )}
               </div>
             </div>
-          ) : !fileData ? null : fileData.status === 'too_large' ? (
+          ) : !fileData ? null : isHtmlFile &&
+            fileData.status === 'too_large' &&
+            activeRawHtml?.loading ? (
+            <div className="flex h-full items-center justify-center text-[13px] text-muted">
+              正在加载 HTML 网页预览（{formatByteSize(fileData.size)}）…
+            </div>
+          ) : isHtmlFile &&
+            fileData.status === 'too_large' &&
+            effectiveHtmlContent !== null &&
+            htmlViewMode === 'preview' ? (
+            <HtmlPreviewViewer html={effectiveHtmlContent} title={fileData.name} />
+          ) : fileData.status === 'too_large' ? (
             <div className="flex h-full items-center justify-center p-8">
               <div className="w-full max-w-lg rounded-2xl border border-hairline bg-surface p-6 shadow-2xs">
                 <div className="flex items-start gap-3">
@@ -1452,8 +1710,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       <span className="font-mono-code font-semibold text-primary">
                         {formatByteSize(fileData.size)}
                       </span>
-                      ，超过在线只读预览上限（{formatByteSize(fileData.maxPreviewBytes)}
-                      ）。请自行前往对应机器打开查看。
+                      ，超过在线只读预览上限（
+                      {formatByteSize(isHtmlFile ? MAX_HTML_PREVIEW_BYTES : fileData.maxPreviewBytes)}
+                      ）。{activeRawHtml?.error ? `（${activeRawHtml.error}）` : '请自行前往对应机器打开查看。'}
                     </p>
                   </div>
                 </div>
@@ -1474,6 +1733,19 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {isHtmlFile &&
+                    (fileData.size <= MAX_HTML_PREVIEW_BYTES ||
+                      (isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local')) && (
+                      <button
+                        type="button"
+                        disabled={openingInBrowser}
+                        onClick={() => void handleOpenHtmlInBrowser()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        {openingInBrowser ? '打开中…' : '在浏览器中打开 HTML'}
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={() => handleCopyText('path', fileData.absPath)}
@@ -1569,6 +1841,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </button>
               </div>
             </div>
+          ) : isHtmlFile && htmlViewMode === 'preview' ? (
+            <HtmlPreviewViewer html={fileData.content ?? ''} title={fileData.name} />
           ) : fileData.isMarkdown && mdViewMode === 'preview' ? (
             <MarkdownFileViewer
               content={fileData.content ?? ''}

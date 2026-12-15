@@ -89,6 +89,10 @@ impl LoopbackProxyHandle {
         }
     }
 
+    pub fn upstream_snapshot(&self) -> Option<ProxyUpstream> {
+        self.state.upstream.lock().ok().map(|g| g.clone())
+    }
+
     pub fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
@@ -280,6 +284,64 @@ pub async fn send_upstream_json_post(
         .collect()
         .await
         .map_err(|e| format!("读取配对响应失败: {e}"))?
+        .to_bytes();
+    let val = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    Ok((status, val))
+}
+
+/// Authenticated HTTP/HTTPS JSON request helper for Desktop native actions (e.g. restarting a remote Server).
+pub async fn send_upstream_authed_json(
+    method: Method,
+    base_url: &str,
+    path: &str,
+    bearer_token: &str,
+    body_json: Option<&str>,
+    tls_sha256: Option<&str>,
+) -> Result<(u16, serde_json::Value), String> {
+    let parsed = url::Url::parse(base_url).map_err(|e| format!("URL 无效: {e}"))?;
+    let connector = if parsed.scheme() == "https" {
+        Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
+    } else {
+        None
+    };
+    let stream = connect_upstream_stream_with_connector(&parsed, connector).await?;
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("HTTP 握手失败: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let upstream_host = match parsed.port() {
+        Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("127.0.0.1")),
+        None => parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+    };
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .version(Version::HTTP_11)
+        .header(HOST, upstream_host)
+        .header(AUTHORIZATION, format!("Bearer {bearer_token}"));
+    let body_bytes = if let Some(raw) = body_json {
+        builder = builder.header(CONTENT_TYPE, "application/json");
+        Bytes::from(raw.to_string())
+    } else {
+        Bytes::new()
+    };
+    let req = builder
+        .body(Full::new(body_bytes))
+        .map_err(|e| format!("构造请求失败: {e}"))?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
+        .await
+        .map_err(|_| "远端请求超时".to_string())?
+        .map_err(|e| format!("发送远端请求失败: {e}"))?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| format!("读取远端响应失败: {e}"))?
         .to_bytes();
     let val = serde_json::from_slice::<serde_json::Value>(&bytes)
         .unwrap_or_else(|_| serde_json::json!({}));

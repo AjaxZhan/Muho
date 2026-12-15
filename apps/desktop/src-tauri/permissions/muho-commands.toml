@@ -16,6 +16,7 @@ commands.allow = [
   "read_local_clipboard_image",
   "open_local_url",
   "open_local_path",
+  "open_temp_html_in_browser",
   "report_frontend_error",
   "copy_desktop_diagnostics",
   "desktop_notification_status",

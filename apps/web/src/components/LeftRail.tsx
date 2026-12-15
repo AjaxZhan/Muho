@@ -65,6 +65,8 @@ interface LeftRailProps {
   onOpenCommandPalette: () => void;
   desktopBridge?: DesktopBridgeInfo | null;
   serverDisplayName?: string | null;
+  restartingServer?: boolean;
+  onRestartServer?: () => Promise<void> | void;
   onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -158,6 +160,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onOpenCommandPalette,
   desktopBridge = null,
   serverDisplayName = null,
+  restartingServer = false,
+  onRestartServer,
   onNotify,
 }) => {
   const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() => {
@@ -332,6 +336,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       <ServerSwitcher
         bridge={desktopBridge}
         serverDisplayName={serverDisplayName}
+        restartingServer={restartingServer}
+        onRestartServer={onRestartServer}
         onNotify={onNotify}
       />
 

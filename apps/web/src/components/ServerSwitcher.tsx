@@ -6,6 +6,7 @@ import {
   Laptop,
   Link2,
   Plus,
+  RotateCcw,
   Server,
   Terminal,
   Trash2,
@@ -26,12 +27,16 @@ import {
 interface ServerSwitcherProps {
   bridge: DesktopBridgeInfo | null;
   serverDisplayName?: string | null;
+  restartingServer?: boolean;
+  onRestartServer?: () => Promise<void> | void;
   onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
   bridge,
   serverDisplayName,
+  restartingServer = false,
+  onRestartServer,
   onNotify,
 }) => {
   const [open, setOpen] = useState(false);
@@ -253,7 +258,23 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
               );
             })}
           </div>
-          <div className="mt-1 border-t border-hairline pt-1">
+          <div className="mt-1 space-y-0.5 border-t border-hairline pt-1">
+            {onRestartServer && (
+              <button
+                type="button"
+                disabled={restartingServer}
+                onClick={() => {
+                  setOpen(false);
+                  void onRestartServer();
+                }}
+                className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${restartingServer ? 'animate-spin' : ''}`} />
+                <span className="truncate">
+                  {restartingServer ? '正在重启 Server…' : `重启当前 Server（${activeLabel}）`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

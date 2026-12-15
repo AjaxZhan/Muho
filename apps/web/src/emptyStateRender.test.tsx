@@ -19,6 +19,7 @@ import { NodeTerminalPanel } from './components/NodeTerminalPanel';
 import { SystemSettingsPanel } from './components/SystemSettingsPanel';
 import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
 import { FilesTab } from './components/files/FilesTab';
+import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
 import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
@@ -938,5 +939,19 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(isUnsupportedDesktopIpcError('Command read_local_clipboard_image not found')).toBe(true);
     expect(isUnsupportedDesktopIpcError('Command read_local_clipboard_image not allowed by ACL')).toBe(true);
     expect(isUnsupportedDesktopIpcError('剪贴板图片超过 16 MiB 限制')).toBe(false);
+
+    // 6. HtmlPreviewViewer renders strictly isolated sandbox iframe (NO allow-same-origin) with storage compat shim
+    const prepared = prepareSandboxedHtml('<!doctype html><html><head><title>T</title></head><body>Hi</body></html>');
+    expect(prepared).toContain('localStorage');
+    expect(prepared).toContain('replaceState');
+    const htmlIframe = renderToStaticMarkup(
+      React.createElement(HtmlPreviewViewer, {
+        html: '<!doctype html><html><head></head><body><h1>Hello</h1></body></html>',
+        title: 'demo.html',
+      }),
+    );
+    expect(htmlIframe).toContain('<iframe');
+    expect(htmlIframe).toContain('allow-scripts');
+    expect(htmlIframe).not.toContain('allow-same-origin');
   });
 });

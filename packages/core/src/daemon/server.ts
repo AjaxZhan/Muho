@@ -8093,6 +8093,51 @@ export class MuhoDaemon {
         }
       });
 
+      app.get(`${prefix}/missions/:id/files/raw-html`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const relPath = c.req.query('path') ?? '';
+        const externalPath = (c.req.query('external_path') ?? '').trim();
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = externalPath
+            ? await this.missionFiles.readExternalRawHtml({
+                machine: resolvedRoot.machine,
+                externalPath,
+              })
+            : await this.missionFiles.readRawHtml({
+                resolvedRoot,
+                relPath,
+              });
+          return c.json(result, 200, {
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
       app.post(`${prefix}/missions/:id/nodes/:nid/paste-image`, async (c) => {
         const id = c.req.param('id');
         const nid = c.req.param('nid');

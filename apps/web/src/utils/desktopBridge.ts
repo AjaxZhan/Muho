@@ -374,3 +374,33 @@ export async function invokeLocalOpenPath(params: {
   if (!invoke) throw new Error('Desktop IPC unavailable');
   return invoke('open_local_path', params);
 }
+
+export type OpenTempHtmlResult =
+  | { kind: 'opened'; path: string }
+  | { kind: 'unsupported'; message: string }
+  | { kind: 'error'; message: string };
+
+export async function invokeOpenTempHtmlInBrowser(params: {
+  name: string;
+  html: string;
+  sourceKey?: string;
+}): Promise<OpenTempHtmlResult> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { kind: 'unsupported', message: 'Desktop IPC unavailable' };
+  }
+  try {
+    const path = await invoke<string>('open_temp_html_in_browser', {
+      name: params.name,
+      html: params.html,
+      sourceKey: params.sourceKey,
+    });
+    return { kind: 'opened', path };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isUnsupportedDesktopIpcError(message)) {
+      return { kind: 'unsupported', message };
+    }
+    return { kind: 'error', message };
+  }
+}
