@@ -841,14 +841,12 @@ export interface SshStdioPortTunnelOptions {
  * Uses `/tmp/muho-pf-<uid>` whenever `os.tmpdir()` would risk exceeding macOS's 104-byte
  * `sun_path` limit (accounting for OpenSSH's 17-byte atomic `.XXXXXXXXXXXXXXXX` suffix, ADR-0014 P0-2).
  */
-export function ensurePrivateControlDir(preferredTmpDir?: string): string | null {
+const MAX_CONTROL_SOCKET_SUN_PATH_BYTES = 103;
+const OPENSSH_MUX_SUFFIX_BYTES = 17; // OpenSSH appends `.XXXXXXXXXXXXXXXX` (17B) during bind/rename
+const CONTROL_SOCKET_FILENAME_BYTES = 15; // `/<12-hex>.s`
+
+function tryEnsureOwnedPrivateDir(dir: string, uid: number | null): string | null {
   try {
-    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-    const uidLabel = uid !== null ? String(uid) : 'user';
-    const rawTmp = preferredTmpDir ?? tmpdir();
-    // Reserve room for `/<12-hex>.s` (15B) + OpenSSH 17B mux suffix + NUL (< 103B macOS sun_path limit)
-    const baseDir = Buffer.byteLength(rawTmp, 'utf8') <= 48 ? rawTmp : '/tmp';
-    const dir = join(baseDir, `muho-pf-${uidLabel}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const st = lstatSync(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) return null;
@@ -858,6 +856,37 @@ export function ensurePrivateControlDir(preferredTmpDir?: string): string | null
   } catch {
     return null;
   }
+}
+
+export function ensurePrivateControlDir(preferredTmpDir?: string): string | null {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const uidLabel = uid !== null ? String(uid) : 'user';
+  const rawTmp = preferredTmpDir ?? tmpdir();
+
+  const candidates: string[] = [];
+  const preferredDir = join(rawTmp, `muho-pf-${uidLabel}`);
+  // Reserve room for `/<12-hex>.s` (15B) + OpenSSH 17B mux suffix + NUL (< 103B macOS sun_path limit).
+  // macOS `$TMPDIR` values like `/var/folders/xx/<30-char>/T` are 48-49B, so fall back to `/tmp` at >= 48B.
+  const preferredSocketLen =
+    Buffer.byteLength(preferredDir, 'utf8') +
+    CONTROL_SOCKET_FILENAME_BYTES +
+    OPENSSH_MUX_SUFFIX_BYTES;
+  if (
+    Buffer.byteLength(rawTmp, 'utf8') < 48 &&
+    preferredSocketLen < MAX_CONTROL_SOCKET_SUN_PATH_BYTES
+  ) {
+    candidates.push(preferredDir);
+  }
+  const fallbackDir = join('/tmp', `muho-pf-${uidLabel}`);
+  if (!candidates.includes(fallbackDir)) {
+    candidates.push(fallbackDir);
+  }
+
+  for (const dir of candidates) {
+    const ok = tryEnsureOwnedPrivateDir(dir, uid);
+    if (ok) return ok;
+  }
+  return null;
 }
 
 export function buildSshControlSocketPath(controlDir: string, sshTarget: string): string {

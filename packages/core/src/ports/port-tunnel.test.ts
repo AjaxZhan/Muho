@@ -499,6 +499,7 @@ describe('MuhoDaemon WS /ws/ports/tunnel & GET /api/ui/ports/listening', () => {
     const longTmp = '/var/folders/q3/jph0hr454nv92551_6bq897h0000gn/T';
     const safeDir = ensurePrivateControlDir(longTmp);
     expect(safeDir).not.toBeNull();
+    expect(safeDir?.startsWith('/tmp/')).toBe(true);
     const ctrlPath = buildSshControlSocketPath(safeDir as string, 'very-long-user@gpu-box.cluster.internal');
     expect(Buffer.byteLength(ctrlPath, 'utf8') + 17).toBeLessThan(103);
     const args = buildSshStdioForwardArgs('gpu-box', '127.0.0.1', 6006, safeDir);
