@@ -243,6 +243,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free unused runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h
+          free -h
+
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
@@ -258,13 +266,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          NDK_VERSION="27.2.12479018"
+          NDK_VERSION="28.2.13676358"
           if [ ! -d "${ANDROID_HOME}/ndk/${NDK_VERSION}" ]; then
             set +o pipefail
             yes | sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
             set -o pipefail
           fi
+          # Remove other preinstalled NDKs to conserve runner disk space
+          if [ -d "${ANDROID_HOME}/ndk" ]; then
+            for dir in "${ANDROID_HOME}/ndk"/*; do
+              if [ -d "${dir}" ] && [ "$(basename "${dir}")" != "${NDK_VERSION}" ]; then
+                sudo rm -rf "${dir}" || true
+              fi
+            done
+          fi
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          df -h
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -357,9 +374,26 @@ jobs:
 
           ./apps/mobile/scripts/build_android_rust.sh release
 
+          # Reclaim Rust target/ disk space on tag builds (rust-cache save-if is false on tags)
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            rm -rf apps/mobile/rust/target
+          fi
+
+          # Keep Gradle & Kotlin daemons within standard 7 GiB GitHub-hosted runner RAM
+          mkdir -p "${HOME}/.gradle"
+          cat > "${HOME}/.gradle/gradle.properties" <<'EOF'
+          org.gradle.daemon=false
+          org.gradle.workers.max=2
+          org.gradle.parallel=false
+          kotlin.daemon.jvmargs=-Xmx1G
+          EOF
+          df -h
+          free -h
+
           pushd apps/mobile >/dev/null
           flutter pub get
           flutter build apk --release \
+            --target-platform android-arm64,android-x64 \
             --build-name="${VERSION}" \
             --build-number="${BUILD_NUMBER}"
           popd >/dev/null

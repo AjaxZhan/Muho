@@ -30,7 +30,7 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 android {
     namespace = "dev.muho.muho_mobile"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.2.12479018"
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
