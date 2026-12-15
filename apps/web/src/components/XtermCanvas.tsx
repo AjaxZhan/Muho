@@ -1801,6 +1801,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
 
     const handleCrossMachineCtrlV = async () => {
+      let nativeUnsupported = false;
       // 1) Try native Desktop clipboard image first (macOS NSPasteboard / Linux wl-paste/xclip)
       if (isTauriDesktop()) {
         const nativeRes = await invokeLocalClipboardReadImage();
@@ -1812,14 +1813,35 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
           return;
         }
+        if (nativeRes.kind === 'unsupported') {
+          nativeUnsupported = true;
+        }
       }
-      // 2) Try browser Async Clipboard API image read
+      // 2) Try browser Async Clipboard API image read (also serves as fallback when client Desktop is older)
       const webImg = await readBrowserClipboardImage();
       if (webImg) {
         await uploadAndInjectPastedImage(webImg);
         return;
       }
-      // 3) No image in local clipboard: forward raw Ctrl+V (0x16) transparently (e.g. vim visual block)
+      // 3) If client Desktop lacks `read_local_clipboard_image` IPC, warn cleanly when clipboard does not hold plain text
+      if (nativeUnsupported) {
+        let hasPlainText = false;
+        if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function') {
+          try {
+            hasPlainText = (await navigator.clipboard.readText()).length > 0;
+          } catch {
+            // Clipboard text read unavailable; fall back to hint
+          }
+        }
+        if (!hasPlainText) {
+          flashCapturedToast(
+            '本机 Muho 桌面端版本较旧，暂不支持读取系统截图（请更新本机桌面端，或使用 Cmd+V 粘贴）',
+            'error',
+          );
+          return;
+        }
+      }
+      // 4) No image in local clipboard: forward raw Ctrl+V (0x16) transparently (e.g. vim visual block)
       sendLiveBytes('\x16');
     };
 
@@ -1852,15 +1874,36 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       if (!imageFile) {
         const plainText = ev.clipboardData.getData('text/plain');
-        if (!plainText && isTauriDesktop()) {
-          // macOS WKWebView may omit TIFF screenshots from DOM clipboardData; fall back to native NSPasteboard read
-          void invokeLocalClipboardReadImage().then((nativeRes) => {
-            if (nativeRes.kind === 'image') {
-              void uploadAndInjectPastedImage({ dataBase64: nativeRes.payload.dataBase64 });
-            } else if (nativeRes.kind === 'error') {
-              flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
+        if (!plainText) {
+          // macOS WKWebView may omit TIFF screenshots from DOM clipboardData; fall back to native NSPasteboard or Async Clipboard API
+          void (async () => {
+            let nativeUnsupported = false;
+            if (isTauriDesktop()) {
+              const nativeRes = await invokeLocalClipboardReadImage();
+              if (nativeRes.kind === 'image') {
+                await uploadAndInjectPastedImage({ dataBase64: nativeRes.payload.dataBase64 });
+                return;
+              }
+              if (nativeRes.kind === 'error') {
+                flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
+                return;
+              }
+              if (nativeRes.kind === 'unsupported') {
+                nativeUnsupported = true;
+              }
             }
-          });
+            const webImg = await readBrowserClipboardImage();
+            if (webImg) {
+              await uploadAndInjectPastedImage(webImg);
+              return;
+            }
+            if (nativeUnsupported) {
+              flashCapturedToast(
+                '本机 Muho 桌面端版本较旧，无法读取系统剪贴板截图，请更新本机桌面端后重试',
+                'error',
+              );
+            }
+          })();
         }
         return;
       }

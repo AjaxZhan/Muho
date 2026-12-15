@@ -1156,6 +1156,7 @@ impl DesktopServerHub {
                 "multi_server".to_string(),
                 "multi_window".to_string(),
                 "local_clipboard".to_string(),
+                "local_clipboard_image".to_string(),
                 "local_open".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),

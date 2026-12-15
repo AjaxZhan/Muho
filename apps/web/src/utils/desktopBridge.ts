@@ -216,7 +216,18 @@ export interface LocalClipboardImagePayload {
 export type LocalClipboardImageReadResult =
   | { kind: 'image'; payload: LocalClipboardImagePayload }
   | { kind: 'empty' }
+  | { kind: 'unsupported'; message: string }
   | { kind: 'error'; message: string };
+
+export function isUnsupportedDesktopIpcError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('not found') ||
+    lower.includes('unknown command') ||
+    lower.includes('not allowed') ||
+    lower.includes('acl')
+  );
+}
 
 export async function invokeLocalClipboardReadImage(): Promise<LocalClipboardImageReadResult> {
   const invoke = getTauriInvoke();
@@ -230,6 +241,9 @@ export async function invokeLocalClipboardReadImage(): Promise<LocalClipboardIma
   } catch (err) {
     console.warn('[muho] read_local_clipboard_image IPC failed:', err);
     const message = err instanceof Error ? err.message : String(err);
+    if (isUnsupportedDesktopIpcError(message)) {
+      return { kind: 'unsupported', message };
+    }
     return { kind: 'error', message };
   }
 }
