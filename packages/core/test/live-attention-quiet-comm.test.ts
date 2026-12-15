@@ -393,4 +393,136 @@ describe('ADR-0011 M1: Quiet communication, debounced Live Attention auto-heal, 
     );
     expect(conflictRes.status).toBe(409);
   });
+
+  test('root node entering finished NEVER creates a Priority Inbox item, while child finished still alerts parent and returning live heals stale Pure Terminal alerts', async () => {
+    const home = makeTmpDir('muho-fin-inbox-');
+    const ws = makeTmpDir('muho-fin-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const authHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const tRootTerm = await hc.terminalRun({ cwd: ws });
+    const tRootAgent = await hc.terminalRun({ cwd: ws });
+    const tChildTerm = await hc.terminalRun({ cwd: ws });
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-fin', name: 'Finished Quiet Mission', background: '' },
+        nodes: [
+          {
+            id: 'Dev-env',
+            description: 'Top-level Pure Terminal',
+            parent: null,
+            hc: { machine: 'local', space: 'm-fin', tag: 'Dev-env', address: tRootTerm.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: null,
+          },
+          {
+            id: 'Dev',
+            description: 'Top-level Agent',
+            parent: null,
+            hc: { machine: 'local', space: 'm-fin', tag: 'Dev', address: tRootAgent.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dev' },
+          },
+          {
+            id: 'Child-term',
+            description: 'Child Pure Terminal under Dev',
+            parent: 'Dev',
+            hc: { machine: 'local', space: 'm-fin', tag: 'Child-term', address: tChildTerm.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: null,
+          },
+        ],
+      }),
+    );
+
+    // 1. Root Pure Terminal `Dev-env` finishes -> MUST NOT create a Priority Inbox ("待拍板") item
+    const resRootTerm = await daemon.subs.handleNodeTransition({
+      missionId: 'm-fin',
+      nodeId: 'Dev-env',
+      state: 'finished',
+      status: null,
+      previousState: 'live',
+      previousStatus: null,
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    expect(resRootTerm.createdInboxIds).toEqual([]);
+    expect(daemon.subs.listInbox('m-fin')).toHaveLength(0);
+
+    // 2. Root Agent `Dev` finishes -> ALSO MUST NOT create a Priority Inbox ("待拍板") item
+    const resRootAgent = await daemon.subs.handleNodeTransition({
+      missionId: 'm-fin',
+      nodeId: 'Dev',
+      state: 'finished',
+      status: null,
+      previousState: 'live',
+      previousStatus: 'idle',
+      previousTurn: 1,
+      currentTurn: 1,
+    });
+    expect(resRootAgent.createdInboxIds).toEqual([]);
+    expect(daemon.subs.listInbox('m-fin')).toHaveLength(0);
+
+    // 3. Child Pure Terminal `Child-term` finishes -> STILL notifies its Agent parent `Dev`
+    const resChild = await daemon.subs.handleNodeTransition({
+      missionId: 'm-fin',
+      nodeId: 'Child-term',
+      state: 'finished',
+      status: null,
+      previousState: 'live',
+      previousStatus: null,
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    expect(resChild.notifiedParents).toEqual(['Dev']);
+    expect(resChild.createdInboxIds).toEqual([]);
+
+    // 4. Stale open `error` item on Pure Terminal heals automatically when returning `finished -> live` (status=null) or via restart
+    const legacyAlert = daemon.subs.createInboxItem({
+      missionId: 'm-fin',
+      nodeId: 'Dev-env',
+      kind: 'error',
+      title: 'Node "Dev-env" finished',
+      question: 'Please inspect the terminal or provide guidance to unblock this node.',
+    });
+    expect(daemon.subs.listInbox('m-fin').map((i) => i.id)).toContain(legacyAlert.id);
+
+    const healLive = await daemon.subs.handleNodeTransition({
+      missionId: 'm-fin',
+      nodeId: 'Dev-env',
+      state: 'live',
+      status: null,
+      previousState: 'finished',
+      previousStatus: null,
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    expect(healLive.autoResolvedIds).toContain(legacyAlert.id);
+    expect(daemon.subs.listInbox('m-fin')).toHaveLength(0);
+
+    // 5. Restarting via /resume also auto-resolves any open state-bound error item
+    daemon.subs.createInboxItem({
+      missionId: 'm-fin',
+      nodeId: 'Dev-env',
+      kind: 'error',
+      title: 'Node "Dev-env" error',
+      question: 'Inspect terminal',
+    });
+    expect(daemon.subs.listInbox('m-fin')).toHaveLength(1);
+    const restartRes = await fetch(`${info.url}/api/ui/missions/m-fin/nodes/Dev-env/resume`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fresh: true }),
+    });
+    expect(restartRes.status).toBe(200);
+    expect(daemon.subs.listInbox('m-fin')).toHaveLength(0);
+  });
 });

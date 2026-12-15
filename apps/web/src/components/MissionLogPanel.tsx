@@ -227,7 +227,7 @@ function extractEventMessageIds(ev: AuditEvent): string[] {
 
 function cleanMessageSummary(raw: string): string {
   return raw
-    .replace(/^待拍板[：:]\s*/, '')
+    .replace(/^(?:待拍板|等待确认|机器离线|异常告警|状态漂移|终端已结束)[：:]\s*/, '')
     .replace(/^已拍板[：:]\s*/, '')
     .replace(/^状态感知暂存队列[：:]\s*/, '')
     .replace(/^横向通知暂存队列[：:]\s*/, '')
@@ -725,21 +725,46 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       const sortTime = normalizeTime(ev.timestamp);
       const time = formatEventTime(ev.timestamp, ev.ts);
 
-      // --- Level 1 Focus: Human Decision (inbox.created) ---
+      // --- Level 1 Focus: Human Decision / Node Alert (inbox.created) ---
       if (action === 'inbox.created') {
         const inboxId = typeof ev.payload?.inboxId === 'string' ? ev.payload.inboxId : '';
         const liveInbox = inboxId ? inboxMap.get(inboxId) : undefined;
         const isOpen = liveInbox ? !liveInbox.resolved : false;
+        const inboxKind =
+          liveInbox?.kind ??
+          (typeof ev.payload?.inboxKind === 'string' ? ev.payload.inboxKind : 'need_human');
         const title = cleanMessageSummary(
           (typeof ev.payload?.title === 'string' && ev.payload.title) || ev.summary,
         );
-        const detailBody =
+        const rawDetailBody =
           liveInbox?.detail ||
           (liveInbox?.summary && liveInbox.summary !== title ? liveInbox.summary : undefined);
+        const detailBody =
+          rawDetailBody &&
+          rawDetailBody.trim() !==
+            'Please inspect the terminal or provide guidance to unblock this node.'
+            ? rawDetailBody
+            : undefined;
         const details: DetailRow[] = [];
         if (liveInbox?.resolvedNote) {
-          details.push({ label: '拍板结论', value: liveInbox.resolvedNote });
+          details.push({
+            label: inboxKind === 'need_human' ? '拍板结论' : '处理记录',
+            value: liveInbox.resolvedNote,
+          });
         }
+
+        const openBadge =
+          inboxKind === 'machine_offline'
+            ? { label: '机器离线', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
+            : inboxKind === 'blocked_dialog'
+              ? { label: '等待确认', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
+              : inboxKind === 'drift'
+                ? { label: '状态漂移', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
+                : inboxKind === 'error'
+                  ? /\bfinished\b/i.test(title)
+                    ? { label: '已结束', cls: 'text-muted bg-elevated' }
+                    : { label: '异常告警', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
+                  : { label: '待拍板', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' };
 
         list.push({
           tier: 'focus',
@@ -754,9 +779,13 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           actorIsMono: actorInfo.kind === 'node',
           actorStatus: fromNode?.status,
           badge: isOpen
-            ? { label: '待拍板', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
+            ? openBadge
             : {
-                label: liveInbox?.resolved ? '已拍板' : '已清理',
+                label: liveInbox?.resolved
+                  ? inboxKind === 'need_human'
+                    ? '已拍板'
+                    : '已处理'
+                  : '已清理',
                 cls: 'text-muted bg-elevated',
               },
           headline: title || '需要人工确认',

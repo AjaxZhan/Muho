@@ -81,8 +81,8 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
   - Router 处理进度询问时优先静默调用 `muho status`、`muho session read`、`muho terminal read` 与 `muho kanban ls` 链式读取事实，非下达新指令不调 `muho send` 打扰节点；
   - **档位 1（过程与瞬态噪声）** 由 Server 0-Token 确定性消化；**档位 2（`superagent_tracks` 登记的受托任务到达完工/持续异常终态）** 由 Server 批次合并后以 `<muho_event>` 信封唤醒 Router 静默核验——若需向用户汇总交付或请示则输出简明卡片，若无需打扰则仅回复 `[SILENT_ACK]` 由系统静默折叠。
 - **防抖 + 状态绑定自动消解（Live Attention）**：
-  - 节点进入 `blocked` 或瞬态 `error` 时先经过 **`2500ms` 入站防抖确认**，仅当持续处于异常态才落盘创建关注项并发出订阅通知，彻底过滤 TUI 瞬态闪烁；
-  - 一旦目标节点恢复为 `working | idle | done`（或离线设备重连、漂移对齐），Server **立即将该节点名下 `open` 的状态绑定型条目（`blocked_dialog | error | machine_offline | drift`）自动置为 `resolved`（`auto_resolved = 1`）**，并同步 `cancel` 队列中尚未送达的 `system:watchdog` 告警，终结“幽灵审批残留”；唯独显式 `muho ask-human`（`need_human`）保持打开直至人工或 SuperAgent 授权答复。
+  - 节点进入 `blocked` 或瞬态 `error` 时先经过 **`2500ms` 入站防抖确认**，仅当持续处于异常态才落盘创建关注项并发出订阅通知，彻底过滤 TUI 瞬态闪烁；根节点/无父节点的纯进程退出（`finished`）仅通过节点列表 `stopped` 状态与 SuperAgent 档位 2 呈现，**绝不**升级为 Priority Inbox「待拍板」条目（有父 Agent 的子节点退出仍通过 `[Child Watchdog]` 通知父节点）；
+  - 一旦目标节点恢复为 `working | idle | done`，或纯终端/节点由 `finished` 恢复/重启为 `live`（以及离线设备重连、漂移对齐），Server **立即将该节点名下 `open` 的状态绑定型条目（`blocked_dialog | error | machine_offline | drift`）自动置为 `resolved`（`auto_resolved = 1`）**，并同步 `cancel` 队列中尚未送达的 `system:watchdog` 告警，终结“幽灵审批残留”；唯独显式 `muho ask-human`（`need_human`）保持打开直至人工或 SuperAgent 授权答复。
 - **安全首条投递**：新建 Agent 时通过启动 Prompt 或等待 `SessionStart` / 首个 `idle|done` 事件再投递首条任务，防止启动期丢消息；强制校验 `max_nodes_per_mission`（默认 16）与 `max_tree_depth`（默认 4）。
   - 支持 OSC 7501 的 Harness（`codex` / `claude` / `agy`）在终端 `status === null` 的冷启动窗口内，`DeliveryEngine` 与 `SuperAgentService` 必须延后投递（含 `--urgent`），直至收到首个 OSC 7501 状态后再注入；无 OSC 7501 的 Harness（`pi` / `opencode` / `kimi`）在启动后等待短暂稳定窗口（默认 3s）再投递。
   - 节点被归档或删除时，同步取消该节点名下所有未投递的 `pending`/`queued`/`delivering` 入站消息，避免同名恢复/重建后误投递历史遗留消息。

@@ -813,8 +813,17 @@ function formatAuditSummary(
           : '已重新拉起 Agent';
       return `检测到${reasonText}，${actionText}`;
     }
-    case 'inbox.created':
+    case 'inbox.created': {
+      const inboxKind = typeof payload.inboxKind === 'string' ? payload.inboxKind : 'need_human';
+      if (inboxKind === 'machine_offline') return title ? `机器离线：${title}` : '机器离线告警';
+      if (inboxKind === 'blocked_dialog') return title ? `等待确认：${title}` : '节点等待确认';
+      if (inboxKind === 'drift') return title ? `状态漂移：${title}` : '节点状态漂移';
+      if (inboxKind === 'error') {
+        if (/\bfinished\b/i.test(title)) return title ? `终端已结束：${title}` : '终端已结束';
+        return title ? `异常告警：${title}` : '节点异常告警';
+      }
       return title ? `待拍板：${title}` : '新增待确认事项';
+    }
     case 'inbox.resolved':
       if (payload.silent) {
         return '已将 Inbox 事项标为已读';

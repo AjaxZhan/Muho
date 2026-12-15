@@ -684,7 +684,9 @@ export class SubscriptionAndInboxService {
           status: input.status,
         });
       }
-    } else {
+    } else if (input.triggerKind !== 'finished') {
+      // Terminal exit (`finished`) is already surfaced in the node list (`stopped`) and SuperAgent Tier-2 tracks;
+      // never escalate a finished root/unparented terminal into a Priority Inbox ("待拍板") decision card.
       const inboxKind = input.triggerKind === 'blocked' ? 'blocked_dialog' : 'error';
       const hadOpen = Boolean(
         this.store.db
@@ -750,16 +752,20 @@ export class SubscriptionAndInboxService {
       this.cancelBlockedTimer(input.missionId, input.nodeId);
     }
 
-    if (
+    const returnedHealthyStatus =
       input.state === 'live' &&
       (input.status?.state === 'working' ||
         input.status?.state === 'idle' ||
-        input.status?.state === 'done')
-    ) {
+        input.status?.state === 'done');
+    const returnedLiveFromFinished = input.state === 'live' && input.previousState === 'finished';
+
+    if (returnedHealthyStatus || returnedLiveFromFinished) {
       const healed = this.autoResolveNodeStateItems({
         missionId: input.missionId,
         nodeId: input.nodeId,
-        reason: `Auto-resolved: node returned to ${input.status.state}`,
+        reason: returnedHealthyStatus
+          ? `Auto-resolved: node returned to ${input.status?.state}`
+          : 'Auto-resolved: terminal returned live',
         kinds: ['blocked_dialog', 'error'],
       });
       autoResolvedIds = healed.resolvedIds;

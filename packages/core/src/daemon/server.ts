@@ -2394,12 +2394,20 @@ export class MuhoDaemon {
       interruptedAt: null,
       autoResumeAttempts: 0,
       ...(launchedHarnessVersion ? { harnessVersion: launchedHarnessVersion } : {}),
-      ...(options?.forceFresh ? { sessionId: null, rolloutPath: null, lastTurn: 0 } : {}),
+      ...(options?.forceFresh
+        ? { ...(nodeCfg.agent ? { sessionId: null, rolloutPath: null } : {}), lastTurn: 0 }
+        : {}),
       ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
     });
     this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
     this.recentNodeLaunchAt.set(`${missionId}:${nodeId}`, Date.now());
+    this.subs.autoResolveNodeStateItems({
+      missionId,
+      nodeId,
+      reason: `Auto-resolved: node ${action === 'resume' ? 'resumed' : 'restarted'}`,
+      kinds: ['blocked_dialog', 'error'],
+    });
     if (options?.resetCircuit !== false) {
       this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
     }
