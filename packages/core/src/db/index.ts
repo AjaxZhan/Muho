@@ -279,6 +279,8 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'kanban_cards', column: 'rework_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'nodes', column: 'name', definition: 'TEXT' },
   { table: 'inbox_items', column: 'auto_resolved', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'nodes', column: 'harness_version', definition: 'TEXT' },
+  { table: 'operator_sessions', column: 'harness_version', definition: 'TEXT' },
 ];
 
 function applyColumnMigrations(sqlite: Database): void {

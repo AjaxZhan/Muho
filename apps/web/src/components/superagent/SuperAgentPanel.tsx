@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   BookMarked,
   Bot,
   Cpu,
@@ -221,6 +222,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   const [rotating, setRotating] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
   const [prefillRequest, setPrefillRequest] = useState<{
     text: string;
     nonce: number;
@@ -470,6 +472,60 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Stale Harness Version Banner for SuperAgent */}
+      {liveMode &&
+        !backendMissing &&
+        state.harness_version_stale &&
+        state.harness_version &&
+        state.installed_harness_version &&
+        dismissedStaleKey !==
+          `${state.client}:${state.harness_version}:${state.installed_harness_version}` && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-900 dark:text-amber-200">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="leading-snug">
+                SuperAgent 当前运行旧版 <strong>{harnessMeta.label}</strong>（
+                <code className="font-mono-code text-[10.5px]">v{state.harness_version}</code>
+                ），本机已安装{' '}
+                <code className="font-mono-code text-[10.5px]">
+                  v{state.installed_harness_version}
+                </code>
+                。
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={restarting}
+                onClick={async () => {
+                  setRestarting(true);
+                  try {
+                    await onRestart({ fresh: false });
+                  } finally {
+                    setRestarting(false);
+                  }
+                }}
+                className="inline-flex h-6.5 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+              >
+                <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
+                <span>{restarting ? '刷新中…' : '刷新会话'}</span>
+              </button>
+              <button
+                type="button"
+                title="暂不提示"
+                onClick={() =>
+                  setDismissedStaleKey(
+                    `${state.client}:${state.harness_version}:${state.installed_harness_version}`,
+                  )
+                }
+                className="flex h-6.5 w-6.5 items-center justify-center rounded-md text-amber-700/80 dark:text-amber-300/80 hover:bg-amber-500/15 transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Actionable Banner when Frontend is updated ahead of an un-restarted Muho Server (HTTP 404) */}
       {liveMode && backendMissing && (

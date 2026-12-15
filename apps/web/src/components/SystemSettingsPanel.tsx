@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   ExternalLink,
   KeyRound,
   Laptop,
+  Package,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -21,11 +23,17 @@ import {
 } from 'lucide-react';
 import {
   daemonApi,
+  HarnessInstallMethod,
+  HarnessUpdateCheckResult,
+  HarnessUpdateEntry,
   HcUpdateCheckResult,
   MuhoUpdateStatus,
   ServerClientTokenItem,
+  StaleHarnessNodeRef,
   SystemInfoResult,
 } from '../api/daemonClient';
+import type { HarnessClient } from '../types/muho';
+import { NodeAppIcon } from './NodeAppIcon';
 import {
   invokeLocalClipboardWrite,
   isRemoteServerContext,
@@ -60,6 +68,25 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatInstallMethodLabel(method: HarnessInstallMethod): string {
+  switch (method) {
+    case 'npm':
+      return 'npm';
+    case 'pnpm':
+      return 'pnpm';
+    case 'bun':
+      return 'Bun';
+    case 'homebrew':
+      return 'Homebrew';
+    case 'uv':
+      return 'uv';
+    case 'native':
+      return '原生安装';
+    default:
+      return 'CLI';
+  }
 }
 
 function formatRuntimeModeLabel(mode: SystemInfoResult['runtimeMode']): string {
@@ -148,6 +175,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   const [deferredRestart, setDeferredRestart] = useState(false);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
 
+  // Local Agent Harness CLI update state
+  const [harnessCheck, setHarnessCheck] = useState<HarnessUpdateCheckResult | null>(null);
+  const [checkingHarnesses, setCheckingHarnesses] = useState(false);
+  const [updatingHarnesses, setUpdatingHarnesses] = useState<Record<string, boolean>>({});
+  const [refreshingHarnessTarget, setRefreshingHarnessTarget] = useState<string | null>(null);
+  const [expandedHarnessOutput, setExpandedHarnessOutput] = useState<Record<string, boolean>>({});
+  const [showUninstalledHarnesses, setShowUninstalledHarnesses] = useState(false);
+
   // Remote pairing & revocable client tokens state
   const [serverTokens, setServerTokens] = useState<ServerClientTokenItem[]>([]);
   const [pairingUri, setPairingUri] = useState<string | null>(null);
@@ -210,6 +245,25 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     }
   };
 
+  const loadHarnessUpdateCheck = async (force = false) => {
+    if (!daemonConnected) return;
+    setCheckingHarnesses(true);
+    try {
+      const res = await daemonApi.checkHarnessUpdates(force);
+      setHarnessCheck(res);
+    } catch (err) {
+      if (force) {
+        onNotify?.(
+          '检测本地 Harness 失败',
+          err instanceof Error ? err.message : String(err),
+          'warning',
+        );
+      }
+    } finally {
+      setCheckingHarnesses(false);
+    }
+  };
+
   const handleRefreshAll = async () => {
     if (!daemonConnected) return;
     await Promise.all([
@@ -217,6 +271,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       loadServerTokens(),
       loadHcUpdateCheck(false),
       loadMuhoUpdateStatus(),
+      loadHarnessUpdateCheck(false),
     ]);
   };
 
@@ -226,6 +281,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     void loadServerTokens();
     void loadHcUpdateCheck(false);
     void loadMuhoUpdateStatus();
+    void loadHarnessUpdateCheck(false);
   }, [daemonConnected]);
 
   // Poll Muho update progress while active
@@ -243,11 +299,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   }, [daemonConnected, muhoUpdate?.phase]);
 
   const handleCheckAllUpdates = async () => {
-    if (!daemonConnected || checkingMuhoUpdate || checkingHc) return;
+    if (!daemonConnected || checkingMuhoUpdate || checkingHc || checkingHarnesses) return;
     setCheckingMuhoUpdate(true);
     setCheckingHc(true);
+    setCheckingHarnesses(true);
     try {
-      const [muhoRes, hcRes] = await Promise.all([
+      const [muhoRes, hcRes, harnessRes] = await Promise.all([
         daemonApi.checkMuhoUpdate(true).catch((err) => {
           onNotify?.(
             '检查 Muho 更新失败',
@@ -264,9 +321,18 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           );
           return null;
         }),
+        daemonApi.checkHarnessUpdates(true).catch((err) => {
+          onNotify?.(
+            '检查本地 Harness 更新失败',
+            err instanceof Error ? err.message : String(err),
+            'warning',
+          );
+          return null;
+        }),
       ]);
       if (muhoRes) setMuhoUpdate(muhoRes);
       if (hcRes) setHcCheck(hcRes);
+      if (harnessRes) setHarnessCheck(harnessRes);
 
       if (muhoRes?.error) {
         onNotify?.('检查 Muho 更新失败', muhoRes.error, 'warning');
@@ -278,9 +344,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         if (hcRes?.updateAvailable && hcRes.latestVersion) {
           updates.push(`hc-core ${hcRes.latestVersion}`);
         }
+        for (const h of harnessRes?.harnesses ?? []) {
+          if (h.updateAvailable && h.latestVersion) {
+            updates.push(`${h.displayName} v${h.latestVersion}`);
+          }
+        }
         if (updates.length > 0) {
           onNotify?.('发现可用更新', updates.join(' · '), 'info');
-        } else if (muhoRes || hcRes) {
+        } else if (muhoRes || hcRes || harnessRes) {
           onNotify?.(
             '当前已是最新版本',
             muhoRes ? `Muho v${muhoRes.currentVersion}` : undefined,
@@ -291,6 +362,101 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     } finally {
       setCheckingMuhoUpdate(false);
       setCheckingHc(false);
+      setCheckingHarnesses(false);
+    }
+  };
+
+  const handleUpdateHarness = async (entry: HarnessUpdateEntry) => {
+    if (!daemonConnected || updatingHarnesses[entry.client]) return;
+    setUpdatingHarnesses((prev) => ({ ...prev, [entry.client]: true }));
+    try {
+      const res = await daemonApi.updateLocalHarness(entry.client);
+      await loadHarnessUpdateCheck(false);
+      if (res.updated) {
+        const staleCount = res.entry?.staleNodes?.length ?? 0;
+        onNotify?.(
+          `${entry.displayName} 已更新`,
+          `${res.previousVersion ? `v${res.previousVersion}` : '旧版'} → ${
+            res.currentVersion ? `v${res.currentVersion}` : '最新版'
+          }${staleCount > 0 ? ` · ${staleCount} 个运行中节点可刷新会话` : ''}`,
+          'success',
+        );
+      } else if (res.ok) {
+        onNotify?.(
+          `${entry.displayName} 已是最新`,
+          res.currentVersion ? `当前版本 v${res.currentVersion}` : undefined,
+          'success',
+        );
+      }
+    } catch (err) {
+      setExpandedHarnessOutput((prev) => ({ ...prev, [entry.client]: true }));
+      await loadHarnessUpdateCheck(false);
+      onNotify?.(
+        `更新 ${entry.displayName} 失败`,
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setUpdatingHarnesses((prev) => ({ ...prev, [entry.client]: false }));
+    }
+  };
+
+  const handleRefreshStaleNodes = async (
+    client: HarnessClient,
+    displayName: string,
+    targetNode?: StaleHarnessNodeRef,
+  ) => {
+    if (!daemonConnected || refreshingHarnessTarget) return;
+    const key = targetNode
+      ? `${client}:${targetNode.kind}:${targetNode.missionId ?? ''}:${targetNode.nodeId}`
+      : `${client}:all`;
+    setRefreshingHarnessTarget(key);
+    try {
+      const res = await daemonApi.refreshStaleHarnessNodes(
+        client,
+        targetNode
+          ? {
+              includeWorking: true,
+              nodes: [
+                {
+                  kind: targetNode.kind,
+                  missionId: targetNode.missionId,
+                  nodeId: targetNode.nodeId,
+                },
+              ],
+            }
+          : { includeWorking: false },
+      );
+      await loadHarnessUpdateCheck(false);
+      if (res.failed > 0) {
+        onNotify?.(
+          `${displayName} 部分节点刷新失败`,
+          `成功 ${res.refreshed} 个，失败 ${res.failed} 个`,
+          'warning',
+        );
+      } else if (res.refreshed > 0) {
+        onNotify?.(
+          `已刷新 ${res.refreshed} 个 ${displayName} 会话`,
+          res.skippedWorkingCount > 0
+            ? `已自动跳过 ${res.skippedWorkingCount} 个正在执行中的节点`
+            : '终端已重启并恢复原会话上下文',
+          'success',
+        );
+      } else if (res.skippedWorkingCount > 0) {
+        onNotify?.(
+          '当前旧版节点均在执行中',
+          `已跳过 ${res.skippedWorkingCount} 个工作中节点，可待其空闲后刷新或单独点击刷新`,
+          'info',
+        );
+      }
+    } catch (err) {
+      onNotify?.(
+        `刷新 ${displayName} 节点会话失败`,
+        err instanceof Error ? err.message : String(err),
+        'warning',
+      );
+    } finally {
+      setRefreshingHarnessTarget(null);
     }
   };
 
@@ -461,15 +627,28 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   const outdatedRemoteMachines = (hcCheck?.remoteMachines ?? []).filter(
     (m) => m.state === 'connected' && m.outdated,
   );
+  const harnessList = harnessCheck?.harnesses ?? [];
+  const installedHarnesses = [...harnessList.filter((h) => h.installed)].sort((a, b) => {
+    if (a.updateAvailable !== b.updateAvailable) return a.updateAvailable ? -1 : 1;
+    const aStale = (a.staleNodes ?? []).length;
+    const bStale = (b.staleNodes ?? []).length;
+    if (aStale !== bStale) return bStale - aStale;
+    if (a.runningNodeCount !== b.runningNodeCount) return b.runningNodeCount - a.runningNodeCount;
+    return 0;
+  });
+  const uninstalledHarnesses = harnessList.filter((h) => !h.installed);
+  const harnessUpdateCount = harnessCheck?.updateAvailableCount ?? 0;
+  const totalStaleHarnessNodes = harnessCheck?.staleNodeCount ?? 0;
   const pendingUpdateCount =
     (muhoUpdate?.updateAvailable || isMuhoReadyToRestart ? 1 : 0) +
     (hcCheck?.updateAvailable ? 1 : 0) +
-    (outdatedRemoteMachines.length > 0 ? 1 : 0);
+    (outdatedRemoteMachines.length > 0 ? 1 : 0) +
+    harnessUpdateCount;
 
   const activeTokens = serverTokens.filter((t) => t.active);
   const revokedTokens = serverTokens.filter((t) => !t.active);
 
-  const checkingAny = checkingMuhoUpdate || checkingHc;
+  const checkingAny = checkingMuhoUpdate || checkingHc || checkingHarnesses;
   const displayVersion = systemInfo?.version ?? muhoUpdate?.currentVersion ?? null;
   const sshQuickCmd = `muho server add ${systemInfo?.serverDisplayName || 'my-server'} --ssh-host <ssh-host>`;
 
@@ -483,7 +662,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     if (isMuhoBusy) {
       return muhoUpdate?.message ?? '正在后台准备 Muho 新版本…';
     }
-    if (pendingUpdateCount > 0) {
+    if (pendingUpdateCount > 0 || totalStaleHarnessNodes > 0) {
       const items: string[] = [];
       if (muhoUpdate?.updateAvailable && muhoUpdate.latestVersion) {
         items.push(`Muho v${muhoUpdate.latestVersion}`);
@@ -491,10 +670,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       if (hcCheck?.updateAvailable && hcCheck.latestVersion) {
         items.push(`hc-core ${hcCheck.latestVersion}`);
       }
+      if (harnessUpdateCount > 0) {
+        items.push(`${harnessUpdateCount} 个本地 Harness 可更新`);
+      }
+      if (totalStaleHarnessNodes > 0) {
+        items.push(`${totalStaleHarnessNodes} 个旧版节点待刷新`);
+      }
       if (outdatedRemoteMachines.length > 0) {
         items.push(`${outdatedRemoteMachines.length} 台远端引擎待同步`);
       }
-      return `有可用更新：${items.join(' · ')}`;
+      return `有可用更新或待刷新项：${items.join(' · ')}`;
     }
     if (!systemInfo) {
       return '正在获取本机服务与版本状态…';
@@ -991,6 +1176,344 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Local Agent Harness CLI Updates Card */}
+              <div className="rounded-xl border border-hairline bg-surface overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline px-4 py-3.5 sm:px-5">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-secondary">
+                      <Package className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[14px] font-semibold text-primary">
+                          本地 Agent Harness
+                        </span>
+                        {harnessUpdateCount > 0 && (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            {harnessUpdateCount} 个可更新
+                          </span>
+                        )}
+                        {totalStaleHarnessNodes > 0 && (
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            {totalStaleHarnessNodes} 个旧版节点待刷新
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12px] text-muted">
+                        检测并就地升级本机 Coding CLI；升级后可无损重启并恢复仍运行旧版的节点会话。
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingHarnesses}
+                    onClick={() => void loadHarnessUpdateCheck(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${checkingHarnesses ? 'animate-spin' : ''}`} />
+                    <span>{checkingHarnesses ? '检测中…' : '检测更新'}</span>
+                  </button>
+                </div>
+
+                {!harnessCheck ? (
+                  <div className="px-5 py-4 text-[12.5px] text-muted">
+                    {checkingHarnesses
+                      ? '正在探测本机已安装的 Harness CLI 版本…'
+                      : '点击右上角「检测更新」扫描本机 Harness CLI。'}
+                  </div>
+                ) : installedHarnesses.length === 0 ? (
+                  <div className="px-5 py-4 text-[12.5px] text-muted">
+                    当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY /
+                    Kimi / Pi / OpenCode）。
+                  </div>
+                ) : (
+                  <div className="divide-y divide-hairline">
+                    {installedHarnesses.map((h) => {
+                      const isUpdating = Boolean(updatingHarnesses[h.client] || h.updating);
+                      const staleNodes = h.staleNodes ?? [];
+                      const batchRefreshKey = `${h.client}:all`;
+                      const idleStaleCount = staleNodes.filter((s) => s.status !== 'working').length;
+                      const copyKey = `harness-cmd-${h.client}`;
+                      const showOutput = Boolean(expandedHarnessOutput[h.client]);
+
+                      return (
+                        <div key={h.client} className="p-4 sm:px-5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-canvas/60">
+                                <NodeAppIcon
+                                  node={{ agent: { client: h.client, sessionId: '', role: '' }, runningApp: h.client }}
+                                  className="h-4 w-4"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[13.5px] font-semibold text-primary">
+                                    {h.displayName}
+                                  </span>
+                                  <span className="font-mono-code text-[12px] text-secondary">
+                                    {h.currentVersion ? `v${h.currentVersion}` : '版本未知'}
+                                  </span>
+                                  {h.updateAvailable && h.latestVersion ? (
+                                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                      可更新至 v{h.latestVersion}
+                                    </span>
+                                  ) : h.versionCheckSource === 'self_managed' ? (
+                                    <span className="rounded-md bg-elevated px-1.5 py-0.5 text-[10.5px] text-muted">
+                                      内置更新器
+                                    </span>
+                                  ) : h.latestVersion ? (
+                                    <span className="text-[11.5px] text-muted">已是最新</span>
+                                  ) : null}
+                                  <span className="rounded-md border border-hairline bg-canvas/60 px-1.5 py-0.5 text-[10.5px] text-muted">
+                                    {formatInstallMethodLabel(h.installMethod)}
+                                  </span>
+                                  {staleNodes.length > 0 ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                      <AlertTriangle className="h-3 w-3" />
+                                      <span>{staleNodes.length} 个旧版节点</span>
+                                    </span>
+                                  ) : h.runningNodeCount > 0 ? (
+                                    <span className="text-[11px] text-muted">
+                                      {h.runningNodeCount} 个运行中节点
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted">
+                                  {h.binaryPath && (
+                                    <span
+                                      title={h.resolvedPath ?? h.binaryPath}
+                                      className="font-mono-code truncate max-w-[340px]"
+                                    >
+                                      {h.binaryPath}
+                                    </span>
+                                  )}
+                                  <span className="text-muted/60">·</span>
+                                  <code className="font-mono-code text-[11px] text-secondary">
+                                    {h.updateCommand}
+                                  </code>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                title={`复制更新命令：${h.updateCommand}`}
+                                onClick={() =>
+                                  void handleCopy(copyKey, h.updateCommand, '请手动复制更新命令')
+                                }
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-canvas/50 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                              >
+                                {copiedKey === copyKey ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              {h.lastUpdateOutput && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedHarnessOutput((prev) => ({
+                                      ...prev,
+                                      [h.client]: !prev[h.client],
+                                    }))
+                                  }
+                                  className="h-8 rounded-lg px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                >
+                                  {showOutput ? '隐藏日志' : '日志'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() => void handleUpdateHarness(h)}
+                                className={
+                                  h.updateAvailable
+                                    ? 'inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer'
+                                    : 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer'
+                                }
+                              >
+                                <Download
+                                  className={`h-3.5 w-3.5 ${isUpdating ? 'animate-bounce' : ''}`}
+                                />
+                                <span>
+                                  {isUpdating
+                                    ? '更新中…'
+                                    : h.updateAvailable && h.latestVersion
+                                      ? `更新至 v${h.latestVersion}`
+                                      : h.versionCheckSource === 'self_managed'
+                                        ? '检查并更新'
+                                        : '重新更新'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {h.error && (
+                            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">
+                              检测告警：{h.error}
+                            </div>
+                          )}
+
+                          {showOutput && h.lastUpdateOutput && (
+                            <pre className="rounded-lg border border-hairline bg-canvas/70 p-2.5 font-mono-code text-[11px] text-secondary whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                              {h.lastUpdateOutput}
+                            </pre>
+                          )}
+
+                          {/* Stale running nodes still using an older binary version */}
+                          {staleNodes.length > 0 && (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] overflow-hidden">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 px-3.5 py-2">
+                                <span className="text-[12px] font-medium text-amber-800 dark:text-amber-200">
+                                  以下运行中节点仍在使用旧版 {h.displayName}（刷新将无损恢复原会话）
+                                </span>
+                                {idleStaleCount > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={refreshingHarnessTarget !== null}
+                                    onClick={() =>
+                                      void handleRefreshStaleNodes(h.client, h.displayName)
+                                    }
+                                    className="inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:underline disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RotateCcw
+                                      className={`h-3 w-3 ${
+                                        refreshingHarnessTarget === batchRefreshKey
+                                          ? 'animate-spin'
+                                          : ''
+                                      }`}
+                                    />
+                                    <span>
+                                      {refreshingHarnessTarget === batchRefreshKey
+                                        ? '正在刷新…'
+                                        : `一键刷新 ${idleStaleCount} 个空闲节点`}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                              <div className="divide-y divide-amber-500/15">
+                                {staleNodes.map((sn) => {
+                                  const nodeKey = `${h.client}:${sn.kind}:${sn.missionId ?? ''}:${sn.nodeId}`;
+                                  const isRefreshing = refreshingHarnessTarget === nodeKey;
+                                  return (
+                                    <div
+                                      key={nodeKey}
+                                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[12px]"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="font-medium text-primary truncate">
+                                          {sn.kind === 'superagent'
+                                            ? 'SuperAgent 总控'
+                                            : `${sn.missionName || sn.missionId} / ${sn.nodeName}`}
+                                        </span>
+                                        {sn.status === 'working' && (
+                                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                                            工作中
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2.5 shrink-0">
+                                        <span className="font-mono-code text-[11.5px] text-secondary">
+                                          v{sn.runningVersion} → v{sn.installedVersion}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={refreshingHarnessTarget !== null}
+                                          onClick={() =>
+                                            void handleRefreshStaleNodes(
+                                              h.client,
+                                              h.displayName,
+                                              sn,
+                                            )
+                                          }
+                                          className="inline-flex h-6.5 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50 transition-colors cursor-pointer"
+                                        >
+                                          <RotateCcw
+                                            className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`}
+                                          />
+                                          <span>{isRefreshing ? '刷新中…' : '刷新会话'}</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Collapsible Uninstalled Harnesses */}
+                {uninstalledHarnesses.length > 0 && (
+                  <div className="border-t border-hairline bg-canvas/35">
+                    <button
+                      type="button"
+                      onClick={() => setShowUninstalledHarnesses((v) => !v)}
+                      className="flex w-full items-center justify-between px-4 py-2.5 sm:px-5 text-[12px] text-muted hover:text-primary transition-colors cursor-pointer"
+                    >
+                      <span>
+                        未安装的 Harness（{uninstalledHarnesses.length}）：
+                        {uninstalledHarnesses.map((u) => u.displayName).join('、')}
+                      </span>
+                      {showUninstalledHarnesses ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                    </button>
+                    {showUninstalledHarnesses && (
+                      <div className="divide-y divide-hairline border-t border-hairline px-4 sm:px-5">
+                        {uninstalledHarnesses.map((u) => {
+                          const installKey = `harness-install-${u.client}`;
+                          return (
+                            <div
+                              key={u.client}
+                              className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[12px]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <NodeAppIcon
+                                  node={{ agent: { client: u.client, sessionId: '', role: '' }, runningApp: u.client }}
+                                  className="h-3.5 w-3.5 opacity-60"
+                                />
+                                <span className="font-medium text-secondary">{u.displayName}</span>
+                                <code className="font-mono-code text-[11px] text-muted truncate">
+                                  {u.installCommand}
+                                </code>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopy(installKey, u.installCommand, '请手动复制安装命令')
+                                }
+                                className="inline-flex h-6.5 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
+                              >
+                                {copiedKey === installKey ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-500" />
+                                    <span>已复制</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>复制安装命令</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Update Preferences */}

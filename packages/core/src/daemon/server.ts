@@ -109,6 +109,12 @@ import { SkillSyncService } from '../skills/skill-sync.ts';
 import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
+import {
+  HARNESS_CLIENTS,
+  HarnessUpdateService,
+  type LocalHarnessProbe,
+  type StaleHarnessNodeRef,
+} from '../system/harness-update-service.ts';
 import { HcUpdateService } from '../system/hc-update-service.ts';
 import {
   type NotificationSenderFn,
@@ -124,6 +130,7 @@ import {
   canSelfUpdateForMode,
   detectRuntimeMode,
   getMuhoBuildInfo,
+  isNewerSemver,
   type MuhoRuntimeMode,
   type SystemInfoResponse,
 } from '../system/runtime-info.ts';
@@ -171,6 +178,19 @@ export interface MuhoDaemonOptions {
   currentVersionOverride?: string;
   /** Optional custom fetch function for update checks (primarily for tests). */
   updateFetchFn?: typeof fetch;
+  /** Optional custom local Harness binary probe (primarily for tests). */
+  harnessProbeFn?: () => Promise<Record<HarnessClient, LocalHarnessProbe>>;
+  /** Optional custom local Harness update command executor (primarily for tests). */
+  harnessUpdateCmdFn?: (
+    command: string,
+    client: HarnessClient,
+  ) => Promise<{
+    ok: boolean;
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+  }>;
   /** Optional custom OS notification sender (primarily for tests). */
   notificationSender?: NotificationSenderFn;
   /** Optional platform override for notification driver (primarily for tests). */
@@ -571,6 +591,7 @@ export class MuhoDaemon {
   readonly skillSync: SkillSyncService;
   readonly machines: MachineService;
   readonly hcUpdater: HcUpdateService;
+  readonly harnessUpdater: HarnessUpdateService;
   readonly updater: MuhoUpdateService;
   readonly notifications: SystemNotificationService;
   readonly glossary: GlossaryService;
@@ -834,6 +855,48 @@ export class MuhoDaemon {
       releasesUrl: options.hcReleasesUrl,
       fetchFn: options.updateFetchFn,
     });
+    this.harnessUpdater = new HarnessUpdateService({
+      muhoHome: this.muhoHome,
+      fetchFn: options.updateFetchFn,
+      probeLocalHarnessesFn: options.harnessProbeFn,
+      runUpdateCommandFn: options.harnessUpdateCmdFn,
+      onLocalVersionsProbed: async (versions) => {
+        await this.backfillMissingHarnessVersions(versions);
+      },
+      onBeforeUpdate: async (client, previousVersion) => {
+        if (previousVersion) {
+          await this.backfillMissingHarnessVersions({ [client]: previousVersion });
+        }
+      },
+      onAfterUpdate: async ({ client, previousVersion, currentVersion, updated }) => {
+        if (!updated) return;
+        this.broadcastGlobalEvent({
+          type: 'system.harnesses_updated',
+          client,
+          previousVersion,
+          currentVersion,
+        });
+        for (const m of this.store.listMissions()) {
+          const hasLocalClientNode = this.store
+            .listNodeRows(m.id)
+            .some((n) => n.hcMachine === 'local' && n.client === client);
+          if (hasLocalClientNode) {
+            this.broadcastMissionEvent(m.id, {
+              type: 'node.harness_updated',
+              client,
+              previousVersion,
+              currentVersion,
+            });
+          }
+        }
+        const saState = await this.superagent
+          .getRuntimeState(this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID))
+          .catch(() => null);
+        if (saState && saState.client === client) {
+          this.broadcastSuperAgentEvent({ type: 'superagent.state', state: saState });
+        }
+      },
+    });
     this.updater = new MuhoUpdateService({
       muhoHome: this.muhoHome,
       runtimeMode: this.runtimeMode,
@@ -887,6 +950,10 @@ export class MuhoDaemon {
       callbackBatchMs: options.superagentCallbackBatchMs ?? (this.enableBackgroundLoops ? 1200 : 0),
       transcriptPollMs: this.enableBackgroundLoops ? 900 : 0,
       onBroadcast: (ev) => this.broadcastSuperAgentEvent(ev),
+      getHarnessVersionInfo: (client) => ({
+        installedVersion: this.harnessUpdater.getCachedInstalledVersion(client),
+        latestVersion: this.harnessUpdater.getCachedLatestVersion(client),
+      }),
     });
     this.superagent.setLaunchDelegate({
       launchSuperAgentTerminal: async (launchOpts) => {
@@ -1155,6 +1222,24 @@ export class MuhoDaemon {
         agentClient: parsedAgent?.client ?? n.client ?? null,
         cmd: yamlNode?.cmd ?? null,
       });
+      const agentClient = (parsedAgent?.client ?? n.client ?? null) as HarnessClient | null;
+      const isLiveAgent = Boolean(isAgentNode && live?.state === 'live' && !shellFallback);
+      const installedHarnessVersion =
+        n.hcMachine === 'local' && agentClient
+          ? this.harnessUpdater.getCachedInstalledVersion(agentClient)
+          : null;
+      const latestHarnessVersion =
+        n.hcMachine === 'local' && agentClient
+          ? this.harnessUpdater.getCachedLatestVersion(agentClient)
+          : null;
+      const nodeHarnessVersion = n.harnessVersion ?? null;
+      const harnessVersionStale = Boolean(
+        n.hcMachine === 'local' &&
+          isLiveAgent &&
+          nodeHarnessVersion &&
+          installedHarnessVersion &&
+          isNewerSemver(installedHarnessVersion, nodeHarnessVersion),
+      );
       return {
         id: n.id,
         name: n.name ?? null,
@@ -1190,6 +1275,10 @@ export class MuhoDaemon {
         hc_live: live?.state === 'live' && !shellFallback,
         last_turn: live?.turn ?? n.lastTurn,
         queued_messages: queuedCountByNode.get(n.id) ?? 0,
+        harness_version: nodeHarnessVersion,
+        installed_harness_version: installedHarnessVersion,
+        latest_harness_version: latestHarnessVersion,
+        harness_version_stale: harnessVersionStale,
       };
     });
 
@@ -1934,6 +2023,12 @@ export class MuhoDaemon {
         herdrSync: this.activeHerdrSync,
         resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
       });
+      const dispatcherHarnessVersion =
+        dispatcherCfg.hc.machine === 'local' && dispatcherCfg.agent
+          ? await this.harnessUpdater
+              .getInstalledVersion(dispatcherCfg.agent.client)
+              .catch(() => null)
+          : null;
       for (const entry of rec.after) {
         if (entry.nodeId !== dispatcherId) continue;
         const updatedNode = rec.updatedNodes.find((n) => n.id === dispatcherId);
@@ -1941,6 +2036,7 @@ export class MuhoDaemon {
           address: updatedNode?.hc.address ?? entry.hcAddress,
           effectiveWorkspacePath: rec.effectiveWorkspaces[dispatcherId],
           reconcileState: entry.state,
+          ...(dispatcherHarnessVersion ? { harnessVersion: dispatcherHarnessVersion } : {}),
         });
       }
       spawned = rec.applied.some(
@@ -1958,6 +2054,148 @@ export class MuhoDaemon {
       });
     }
     return { created, spawned, nodeId: dispatcherId };
+  }
+
+  /**
+   * Backfills `harness_version` once for already-live local Agent Nodes & SuperAgent that predate
+   * version tracking (or were launched before initial local binary probe completed), never
+   * overwriting an already recorded version.
+   */
+  private async backfillMissingHarnessVersions(
+    versions: Partial<Record<HarnessClient, string>>,
+  ): Promise<void> {
+    if (Object.keys(versions).length === 0) return;
+    const allLive = await this.hc.terminalList({ all: true }).catch(() => null);
+    const liveByAddr = new Map<string, HcTerminal>();
+    if (allLive) {
+      for (const t of allLive) {
+        if (t.state === 'live') liveByAddr.set(t.address, t);
+      }
+    }
+
+    for (const mission of this.store.listMissions()) {
+      for (const n of this.store.listNodeRows(mission.id)) {
+        if (n.hcMachine !== 'local' || !n.client || n.harnessVersion) continue;
+        const ver = versions[n.client as HarnessClient];
+        if (!ver) continue;
+        const isLive = allLive
+          ? Boolean(n.hcAddress && liveByAddr.has(n.hcAddress))
+          : Boolean(n.hcAddress && n.reconcileState === 'synced');
+        if (isLive) {
+          this.store.patchNodeRuntime(mission.id, n.id, { harnessVersion: ver });
+        }
+      }
+    }
+
+    const saRow = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
+    if (saRow && saRow.client !== 'terminal' && !saRow.harnessVersion) {
+      const ver = versions[saRow.client as HarnessClient];
+      const isLive = allLive
+        ? Boolean(saRow.hcAddress && liveByAddr.has(saRow.hcAddress))
+        : Boolean(saRow.hcAddress && saRow.hcStatus !== 'stopped');
+      if (ver && isLive) {
+        this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { harnessVersion: ver });
+      }
+    }
+  }
+
+  /**
+   * Aggregates live local Agent Node counts and stale-version nodes (including SuperAgent) per
+   * HarnessClient so Settings UI can surface which running terminals need a seamless resume/refresh.
+   */
+  private async collectLocalHarnessRuntimeInfo(): Promise<
+    Partial<Record<HarnessClient, { runningNodeCount: number; staleNodes: StaleHarnessNodeRef[] }>>
+  > {
+    const out: Record<
+      HarnessClient,
+      { runningNodeCount: number; staleNodes: StaleHarnessNodeRef[] }
+    > = {
+      codex: { runningNodeCount: 0, staleNodes: [] },
+      claude: { runningNodeCount: 0, staleNodes: [] },
+      agy: { runningNodeCount: 0, staleNodes: [] },
+      pi: { runningNodeCount: 0, staleNodes: [] },
+      opencode: { runningNodeCount: 0, staleNodes: [] },
+      kimi: { runningNodeCount: 0, staleNodes: [] },
+    };
+
+    const allTerms = await this.hc.terminalList({ all: true }).catch(() => null);
+    const liveByAddr = new Map<string, HcTerminal>();
+    if (allTerms) {
+      for (const t of allTerms) {
+        if (t.state === 'live') liveByAddr.set(t.address, t);
+      }
+    }
+
+    for (const mission of this.store.listMissions()) {
+      for (const n of this.store.listNodeRows(mission.id)) {
+        if (n.hcMachine !== 'local' || !n.client) continue;
+        const client = n.client as HarnessClient;
+        if (!HARNESS_CLIENTS.includes(client)) continue;
+
+        const live = n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined;
+        const shellFallback =
+          live &&
+          isAgentTerminalFallenBackToShell(live, {
+            recentLaunchAtMs: this.recentNodeLaunchAt.get(`${mission.id}:${n.id}`),
+          });
+        const isLive = allTerms
+          ? Boolean(live && live.state === 'live' && !shellFallback)
+          : Boolean(n.hcAddress && n.reconcileState === 'synced');
+        if (!isLive) continue;
+
+        out[client].runningNodeCount += 1;
+        const installedVersion = this.harnessUpdater.getCachedInstalledVersion(client);
+        const runningVersion = n.harnessVersion ?? null;
+        if (
+          runningVersion &&
+          installedVersion &&
+          isNewerSemver(installedVersion, runningVersion)
+        ) {
+          out[client].staleNodes.push({
+            kind: 'node',
+            missionId: mission.id,
+            missionName: mission.name,
+            nodeId: n.id,
+            nodeName: n.name?.trim() || n.id,
+            client,
+            runningVersion,
+            installedVersion,
+            status: live?.status?.state ?? n.hcStatus ?? 'idle',
+          });
+        }
+      }
+    }
+
+    const saState = await this.superagent
+      .getRuntimeState(this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID))
+      .catch(() => null);
+    if (
+      saState &&
+      saState.hc_status !== 'stopped' &&
+      !saState.agent_lost &&
+      HARNESS_CLIENTS.includes(saState.client)
+    ) {
+      out[saState.client].runningNodeCount += 1;
+      if (
+        saState.harness_version_stale &&
+        saState.harness_version &&
+        saState.installed_harness_version
+      ) {
+        out[saState.client].staleNodes.push({
+          kind: 'superagent',
+          missionId: null,
+          missionName: null,
+          nodeId: SUPERAGENT_OPERATOR_ID,
+          nodeName: 'SuperAgent 总控',
+          client: saState.client,
+          runningVersion: saState.harness_version,
+          installedVersion: saState.installed_harness_version,
+          status: saState.hc_status,
+        });
+      }
+    }
+
+    return out;
   }
 
   /**
@@ -2102,6 +2340,10 @@ export class MuhoDaemon {
         })
         .catch(() => {});
     }
+    const launchedHarnessVersion =
+      nodeCfg.hc.machine === 'local' && nodeCfg.agent
+        ? await this.harnessUpdater.getInstalledVersion(nodeCfg.agent.client).catch(() => null)
+        : null;
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
       reconcileState: 'synced',
@@ -2109,6 +2351,7 @@ export class MuhoDaemon {
       interruptReason: null,
       interruptedAt: null,
       autoResumeAttempts: 0,
+      ...(launchedHarnessVersion ? { harnessVersion: launchedHarnessVersion } : {}),
       ...(options?.forceFresh ? { sessionId: null, rolloutPath: null, lastTurn: 0 } : {}),
       ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
     });
@@ -2872,9 +3115,14 @@ export class MuhoDaemon {
     if (options?.resetCircuit !== false) {
       this.recoveryCircuitState.delete(`op:${session.id}`);
     }
+    const launchedOpHarnessVersion =
+      client !== 'terminal'
+        ? await this.harnessUpdater.getInstalledVersion(client).catch(() => null)
+        : null;
     return this.store.updateOperatorSession(session.id, {
       hcAddress: spawned.address,
       hcStatus: spawned.status?.state ?? 'idle',
+      ...(launchedOpHarnessVersion ? { harnessVersion: launchedOpHarnessVersion } : {}),
       ...(options?.forceFresh
         ? { sessionId: null }
         : effectiveSessionId
@@ -3490,6 +3738,155 @@ export class MuhoDaemon {
           const message = err instanceof Error ? err.message : String(err);
           return c.json({ error: { kind: 'hc_restart_failed', message } }, 500);
         }
+      });
+
+      app.get(`${prefix}/system/harnesses/check`, async (c) => {
+        const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
+        await this.harnessUpdater.probeLocalHarnesses({ force });
+        const runtimeByClient = await this.collectLocalHarnessRuntimeInfo();
+        const result = await this.harnessUpdater.checkForUpdates({
+          force,
+          runtimeByClient,
+        });
+        return c.json(result);
+      });
+
+      app.post(`${prefix}/system/harnesses/:client/update`, async (c) => {
+        const rawClient = c.req.param('client');
+        const parsedClient = HarnessClientSchema.safeParse(rawClient);
+        if (!parsedClient.success) {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: `Unsupported harness "${rawClient}"` } },
+            400,
+          );
+        }
+        const client = parsedClient.data;
+        try {
+          const result = await this.harnessUpdater.updateHarness(client, {
+            resolveRuntimeAfter: async () => {
+              const runtimeByClient = await this.collectLocalHarnessRuntimeInfo();
+              return runtimeByClient[client] ?? { runningNodeCount: 0, staleNodes: [] };
+            },
+          });
+          return c.json(result, result.ok ? 200 : 500);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const status = message.includes('already in progress')
+            ? 409
+            : message.includes('not installed')
+              ? 400
+              : 500;
+          return c.json(
+            {
+              error: {
+                kind:
+                  status === 409
+                    ? 'conflict'
+                    : status === 400
+                      ? 'not_installed'
+                      : 'harness_update_failed',
+                message,
+              },
+            },
+            status,
+          );
+        }
+      });
+
+      app.post(`${prefix}/system/harnesses/:client/refresh-nodes`, async (c) => {
+        const rawClient = c.req.param('client');
+        const parsedClient = HarnessClientSchema.safeParse(rawClient);
+        if (!parsedClient.success) {
+          return c.json(
+            { error: { kind: 'invalid_argument', message: `Unsupported harness "${rawClient}"` } },
+            400,
+          );
+        }
+        const client = parsedClient.data;
+        const body = (await c.req.json().catch(() => ({}))) as {
+          includeWorking?: unknown;
+          nodes?: Array<{
+            kind?: unknown;
+            missionId?: unknown;
+            nodeId?: unknown;
+          }>;
+        };
+        const includeWorking = body.includeWorking === true;
+        const runtimeByClient = await this.collectLocalHarnessRuntimeInfo();
+        const allStale = runtimeByClient[client]?.staleNodes ?? [];
+        const requested = Array.isArray(body.nodes) && body.nodes.length > 0 ? body.nodes : null;
+        const targets = requested
+          ? allStale.filter((s) =>
+              requested.some(
+                (r) =>
+                  r.kind === s.kind &&
+                  (s.kind === 'superagent' ||
+                    (r.missionId === s.missionId && r.nodeId === s.nodeId)),
+              ),
+            )
+          : allStale.filter((s) => includeWorking || s.status !== 'working');
+
+        const results: Array<{
+          kind: 'node' | 'superagent';
+          missionId: string | null;
+          nodeId: string;
+          ok: boolean;
+          error?: string;
+        }> = [];
+        for (const t of targets) {
+          try {
+            if (t.kind === 'superagent') {
+              const row = this.superagent.ensureOperatorRow();
+              await this.launchOperatorTerminal(row, { forceFresh: false, resetCircuit: true });
+              const saState = await this.superagent.getRuntimeState(
+                this.recentOperatorLaunchAt.get(SUPERAGENT_OPERATOR_ID),
+              );
+              this.broadcastSuperAgentEvent({ type: 'superagent.state', state: saState });
+              results.push({ kind: 'superagent', missionId: null, nodeId: t.nodeId, ok: true });
+            } else if (t.missionId) {
+              const res = await this.restartOrResumeNode(t.missionId, t.nodeId, {
+                forceFresh: false,
+              });
+              this.store.appendEvent({
+                missionId: t.missionId,
+                actorNode: 'operator:web',
+                targetNode: t.nodeId,
+                kind: 'node.resumed',
+                payload: {
+                  address: res.address,
+                  sessionId: res.sessionId,
+                  action: res.action,
+                  reason: 'harness_upgrade_refresh',
+                },
+              });
+              this.broadcastMissionEvent(t.missionId, {
+                type: 'node.resumed',
+                nodeId: t.nodeId,
+                address: res.address,
+              });
+              results.push({ kind: 'node', missionId: t.missionId, nodeId: t.nodeId, ok: true });
+            }
+          } catch (err) {
+            results.push({
+              kind: t.kind,
+              missionId: t.missionId,
+              nodeId: t.nodeId,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        const skippedWorkingCount = requested
+          ? 0
+          : allStale.filter((s) => !includeWorking && s.status === 'working').length;
+        return c.json({
+          ok: results.every((r) => r.ok),
+          client,
+          refreshed: results.filter((r) => r.ok).length,
+          failed: results.filter((r) => !r.ok).length,
+          skippedWorkingCount,
+          results,
+        });
       });
 
       app.get(`${prefix}/system/update/status`, (c) => c.json(this.updater.getStatus()));
@@ -6171,10 +6568,17 @@ export class MuhoDaemon {
 
           const spawned = rec.applied.find((a) => a.nodeId === plan.node.id);
           if (spawned) {
+            const restoredHarnessVersion =
+              plan.node.hc.machine === 'local' && plan.node.agent
+                ? await this.harnessUpdater
+                    .getInstalledVersion(plan.node.agent.client)
+                    .catch(() => null)
+                : null;
             this.store.patchNodeRuntime(plan.targetMissionId, plan.node.id, {
               address: spawned.hcAddress,
               effectiveWorkspacePath: spawned.effectiveWorkspacePath,
               reconcileState: 'synced',
+              ...(restoredHarnessVersion ? { harnessVersion: restoredHarnessVersion } : {}),
             });
             this.terminalAddrToNode.set(spawned.hcAddress, {
               missionId: plan.targetMissionId,
@@ -6388,11 +6792,17 @@ export class MuhoDaemon {
             this.recovery.triggerRecovery(id, 'machine.reconnected');
           }
 
-          // Capture base turn-diff snapshots for newly spawned nodes
+          // Capture base turn-diff snapshots & local harness version for newly spawned nodes
           for (const act of result.applied) {
             if (act.action === 'spawn') {
               const node = result.updatedNodes.find((n) => n.id === act.nodeId);
               if (node) {
+                const spawnedHarnessVersion =
+                  node.hc.machine === 'local' && node.agent
+                    ? await this.harnessUpdater
+                        .getInstalledVersion(node.agent.client)
+                        .catch(() => null)
+                    : null;
                 const snap = await this.turnDiff
                   .captureBaseSnapshot({
                     machine: node.hc.machine,
@@ -6401,8 +6811,11 @@ export class MuhoDaemon {
                     nodeId: node.id,
                   })
                   .catch(() => null);
-                if (snap) {
-                  this.store.patchNodeRuntime(id, node.id, { baseTreeRef: snap.ref });
+                if (snap || spawnedHarnessVersion) {
+                  this.store.patchNodeRuntime(id, node.id, {
+                    ...(snap ? { baseTreeRef: snap.ref } : {}),
+                    ...(spawnedHarnessVersion ? { harnessVersion: spawnedHarnessVersion } : {}),
+                  });
                 }
               }
             }
@@ -6884,12 +7297,17 @@ export class MuhoDaemon {
               }),
             );
             this.store.addNodeToMission(id, node);
+            const adoptedHarnessVersion =
+              node.hc.machine === 'local' && node.agent
+                ? await this.harnessUpdater.getInstalledVersion(node.agent.client).catch(() => null)
+                : null;
             this.store.patchNodeRuntime(id, node.id, {
               address: live.address,
               effectiveWorkspacePath: node.workspace.path,
               reconcileState: 'synced',
               hcStatus: live.status?.state ?? 'idle',
               lastTurn: live.turn,
+              ...(adoptedHarnessVersion ? { harnessVersion: adoptedHarnessVersion } : {}),
             });
             this.terminalAddrToNode.set(live.address, { missionId: id, nodeId: node.id });
             if (node.agent) {
@@ -7104,6 +7522,12 @@ export class MuhoDaemon {
               if (act.action === 'spawn') {
                 const spawnedCfg = rec.updatedNodes.find((n) => n.id === act.nodeId);
                 if (spawnedCfg) {
+                  const spawnedHarnessVersion =
+                    spawnedCfg.hc.machine === 'local' && spawnedCfg.agent
+                      ? await this.harnessUpdater
+                          .getInstalledVersion(spawnedCfg.agent.client)
+                          .catch(() => null)
+                      : null;
                   const snap = await this.turnDiff
                     .captureBaseSnapshot({
                       machine: spawnedCfg.hc.machine,
@@ -7112,8 +7536,11 @@ export class MuhoDaemon {
                       nodeId: spawnedCfg.id,
                     })
                     .catch(() => null);
-                  if (snap) {
-                    this.store.patchNodeRuntime(id, spawnedCfg.id, { baseTreeRef: snap.ref });
+                  if (snap || spawnedHarnessVersion) {
+                    this.store.patchNodeRuntime(id, spawnedCfg.id, {
+                      ...(snap ? { baseTreeRef: snap.ref } : {}),
+                      ...(spawnedHarnessVersion ? { harnessVersion: spawnedHarnessVersion } : {}),
+                    });
                   }
                 }
                 if (
@@ -8674,11 +9101,18 @@ export class MuhoDaemon {
             });
             const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
             if (spawnedAction) {
+              const delegatedHarnessVersion =
+                childNode.hc.machine === 'local' && childNode.agent
+                  ? await this.harnessUpdater
+                      .getInstalledVersion(childNode.agent.client)
+                      .catch(() => null)
+                  : null;
               this.store.patchNodeRuntime(missionId, childNode.id, {
                 address: spawnedAction.hcAddress,
                 effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
                 reconcileState: 'synced',
                 hcStatus: requestedRole === 'normal' ? 'working' : 'idle',
+                ...(delegatedHarnessVersion ? { harnessVersion: delegatedHarnessVersion } : {}),
               });
             }
 
@@ -11099,6 +11533,7 @@ export class MuhoDaemon {
         this.ptyHeartbeatTimer.unref();
       }
       this.syncLocalMuhoSkill();
+      void this.harnessUpdater.warmLocalVersions();
       this.delivery.start();
       this.superagent.startBackgroundPolling();
       await this.startHcEventBridge();
@@ -11119,6 +11554,7 @@ export class MuhoDaemon {
         if (this.updater.getStatus().config.autoCheck) {
           void this.updater.checkForUpdates({ force: false }).catch(() => {});
           void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
+          void this.harnessUpdater.checkForUpdates({ force: false }).catch(() => {});
         }
       }, 10_000);
       if (typeof initialCheckTimer.unref === 'function') initialCheckTimer.unref();
@@ -11129,6 +11565,7 @@ export class MuhoDaemon {
           if (this.updater.getStatus().config.autoCheck) {
             void this.updater.checkForUpdates({ force: false }).catch(() => {});
             void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
+            void this.harnessUpdater.checkForUpdates({ force: false }).catch(() => {});
           }
         },
         6 * 60 * 60 * 1000,

@@ -132,7 +132,8 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'system',
     group: '通用',
     label: '系统与更新',
-    keywords: 'system daemon restart update hc-core version github release remote pair token 重启 更新 版本 远程 配对 令牌 运行时 诊断',
+    keywords:
+      'system daemon restart update hc-core harness codex claude agy kimi pi opencode cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
     icon: <Server className="h-4 w-4" />,
   },
 ];

@@ -73,6 +73,8 @@ export const nodes = sqliteTable(
     interruptReason: text('interrupt_reason'),
     interruptedAt: integer('interrupted_at'),
     autoResumeAttempts: integer('auto_resume_attempts').notNull().default(0),
+    /** Local Harness CLI version active when this node's terminal was launched/resumed. */
+    harnessVersion: text('harness_version'),
   },
   (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
 );
@@ -219,6 +221,7 @@ export const operatorSessions = sqliteTable('operator_sessions', {
   hcAddress: text('hc_address'),
   hcStatus: text('hc_status').notNull().default('stopped'),
   sessionId: text('session_id'),
+  harnessVersion: text('harness_version'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });

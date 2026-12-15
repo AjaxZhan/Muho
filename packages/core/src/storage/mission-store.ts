@@ -676,6 +676,7 @@ export class MissionStore {
       interruptReason?: string | null;
       interruptedAt?: number | null;
       autoResumeAttempts?: number;
+      harnessVersion?: string | null;
     },
   ): void {
     const yamlPath = this.missionYamlPath(missionId);
@@ -705,6 +706,7 @@ export class MissionStore {
     if (patch.interruptReason !== undefined) dbSet.interruptReason = patch.interruptReason;
     if (patch.interruptedAt !== undefined) dbSet.interruptedAt = patch.interruptedAt;
     if (patch.autoResumeAttempts !== undefined) dbSet.autoResumeAttempts = patch.autoResumeAttempts;
+    if (patch.harnessVersion !== undefined) dbSet.harnessVersion = patch.harnessVersion;
 
     if (Object.keys(dbSet).length > 0) {
       this.db

@@ -717,5 +717,9 @@ export const SuperAgentRuntimeStateSchema = z.object({
   active_tracks: z.number().int().nonnegative().default(0),
   agent_lost: z.boolean().default(false),
   agent_lost_reason: z.string().nullable().default(null),
+  harness_version: z.string().nullable().optional(),
+  installed_harness_version: z.string().nullable().optional(),
+  latest_harness_version: z.string().nullable().optional(),
+  harness_version_stale: z.boolean().optional(),
 });
 export type SuperAgentRuntimeState = z.infer<typeof SuperAgentRuntimeStateSchema>;

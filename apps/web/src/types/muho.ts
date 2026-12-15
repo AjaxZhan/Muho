@@ -170,6 +170,14 @@ export interface MuhoNode {
   } | null;
   /** Detected active application running inside the node (e.g. `agy`, `codex`, `bun`, `python`); null means plain Terminal. */
   runningApp?: string | null;
+  /** Local Harness CLI version active when this node's terminal was launched/resumed. */
+  harnessVersion?: string | null;
+  /** Currently installed local Harness CLI version on the Muho Server host. */
+  installedHarnessVersion?: string | null;
+  /** Latest upstream Harness CLI version known from cache/check (when available). */
+  latestHarnessVersion?: string | null;
+  /** True when the live local node is still running an older Harness binary than what is installed locally. */
+  harnessVersionStale?: boolean;
   /** True when an Agent Node's CLI process exited or fell back to a bare shell (e.g. after reboot). */
   agentLost?: boolean;
   agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
@@ -741,6 +749,10 @@ export interface SuperAgentRuntimeState {
   active_tracks: number;
   agent_lost: boolean;
   agent_lost_reason: string | null;
+  harness_version?: string | null;
+  installed_harness_version?: string | null;
+  latest_harness_version?: string | null;
+  harness_version_stale?: boolean;
 }
 
 export interface SuperAgentMention {

@@ -16,6 +16,8 @@ import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/Status
 import { StatusBar } from './components/StatusBar';
 import { PortsPopover } from './components/PortsPopover';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
+import { SystemSettingsPanel } from './components/SystemSettingsPanel';
+import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
 import { FilesTab } from './components/files/FilesTab';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
@@ -803,5 +805,138 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(layer3Html).toContain('gpu-box:6006 → localhost:6006');
     expect(layer3Html).toContain('gpu-box 正在监听的回环端口');
+  });
+
+  test('SystemSettingsPanel, NodeTerminalPanel, SuperAgentPanel, and LeftRail render local Harness update & stale-node prompts cleanly', () => {
+    const noop = () => {};
+
+    // 1. SystemSettingsPanel renders cleanly in both offline and connected initial states
+    const sysOfflineHtml = renderToStaticMarkup(
+      React.createElement(SystemSettingsPanel, {
+        daemonConnected: false,
+        systemInfo: null,
+        loadingSystemInfo: false,
+        onRefreshSystemInfo: noop,
+      }),
+    );
+    expect(sysOfflineHtml).toContain('系统与更新');
+
+    const sysOnlineHtml = renderToStaticMarkup(
+      React.createElement(SystemSettingsPanel, {
+        daemonConnected: true,
+        systemInfo: null,
+        loadingSystemInfo: false,
+        onRefreshSystemInfo: noop,
+      }),
+    );
+    expect(sysOnlineHtml).toContain('本地 Agent Harness');
+
+    // 2. NodeTerminalPanel renders stale Harness refresh banner when local binary is newer than running node
+    const staleNode: MuhoNode = {
+      ...makeMinimalNode('dev-codex', null),
+      hc: { machine: 'local', space: 'm1', tag: 'dev-codex', paneId: 'local/1' },
+      agent: { client: 'codex', sessionId: 'sess-123', role: 'developer' },
+      harnessVersion: '0.177.3',
+      installedHarnessVersion: '0.177.4',
+      latestHarnessVersion: '0.177.4',
+      harnessVersionStale: true,
+      status: 'idle',
+      reconcileState: 'synced',
+    };
+    const staleNodeHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm1',
+        node: staleNode,
+        theme: 'porcelain',
+        liveMode: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+        onOpenSystemUpdates: noop,
+      }),
+    );
+    expect(staleNodeHtml).toContain('当前终端运行的是旧版');
+    expect(staleNodeHtml).toContain('v0.177.3');
+    expect(staleNodeHtml).toContain('v0.177.4');
+    expect(staleNodeHtml).toContain('刷新会话并重启终端');
+
+    // 3. LeftRail highlights stale local node with compact 旧版 indicator
+    const railHtml = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [makeEmptyMission('m1', [staleNode])],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'm1',
+        activePane: 'dev-codex',
+        collapsed: false,
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onOpenSettings: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onOpenWizard: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(railHtml).toContain('旧版');
+
+    // 4. SuperAgentPanel renders stale Harness banner when SuperAgent runs an older local binary
+    const staleSuperAgentState: SuperAgentRuntimeState = {
+      client: 'claude',
+      model: 'claude-sonnet-4',
+      effort: 'medium',
+      cwd: '/tmp/sa',
+      hc_space: '_muho-superagent',
+      hc_tag: 'superagent',
+      hc_address: 'local/sa',
+      hc_status: 'idle',
+      session_id: 'sa-1',
+      epoch_turns: 3,
+      auto_rotate_turns: 40,
+      proactive_callbacks: true,
+      active_tracks: 0,
+      agent_lost: false,
+      agent_lost_reason: null,
+      harness_version: '2.1.340',
+      installed_harness_version: '2.1.347',
+      latest_harness_version: '2.1.347',
+      harness_version_stale: true,
+    };
+    const saHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'full',
+        visible: true,
+        liveMode: true,
+        theme: 'porcelain',
+        state: staleSuperAgentState,
+        entries: [],
+        attentionItems: [],
+        missions: [],
+        focusMission: null,
+        focusNode: null,
+        onSendMessage: noop,
+        onUpdateConfig: noop,
+        onRotateMemory: noop,
+        onRestart: noop,
+        onResolveAttentionItem: noop,
+      }),
+    );
+    expect(saHtml).toContain('v2.1.340');
+    expect(saHtml).toContain('v2.1.347');
+    expect(saHtml).toContain('刷新会话');
+
+    // 5. Desktop IPC unsupported-command classifier distinguishes older Desktop clients from real errors
+    expect(isUnsupportedDesktopIpcError('Command read_local_clipboard_image not found')).toBe(true);
+    expect(isUnsupportedDesktopIpcError('Command read_local_clipboard_image not allowed by ACL')).toBe(true);
+    expect(isUnsupportedDesktopIpcError('剪贴板图片超过 16 MiB 限制')).toBe(false);
   });
 });

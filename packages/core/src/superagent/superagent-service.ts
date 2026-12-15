@@ -20,6 +20,7 @@ import { isAgentTerminalFallenBackToShell } from '../reconciler.ts';
 import { type MissionStore, writeAtomicFile } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
+import { isNewerSemver } from '../system/runtime-info.ts';
 
 export const SUPERAGENT_OPERATOR_ID = '_superagent';
 export const SUPERAGENT_HC_SPACE = '_muho-superagent';
@@ -100,6 +101,10 @@ export class SuperAgentService {
   private readonly callbackBatchMs: number;
   private readonly transcriptPollMs: number;
   private readonly onBroadcast?: (event: Record<string, unknown>) => void;
+  private readonly getHarnessVersionInfo?: (client: HarnessClient) => {
+    installedVersion: string | null;
+    latestVersion: string | null;
+  };
   private launchDelegate?: SuperAgentLaunchDelegate;
 
   private readonly promptQueue: QueuedRouterPrompt[] = [];
@@ -126,6 +131,10 @@ export class SuperAgentService {
     callbackBatchMs?: number;
     transcriptPollMs?: number;
     onBroadcast?: (event: Record<string, unknown>) => void;
+    getHarnessVersionInfo?: (client: HarnessClient) => {
+      installedVersion: string | null;
+      latestVersion: string | null;
+    };
   }) {
     this.muhoHome = options.muhoHome;
     this.superagentDir = join(options.muhoHome, 'superagent');
@@ -137,6 +146,7 @@ export class SuperAgentService {
     this.callbackBatchMs = options.callbackBatchMs ?? 1200;
     this.transcriptPollMs = options.transcriptPollMs ?? 900;
     this.onBroadcast = options.onBroadcast;
+    this.getHarnessVersionInfo = options.getHarnessVersionInfo;
     this.ensureWorkspaceFiles();
   }
 
@@ -372,8 +382,22 @@ export class SuperAgentService {
       .where(eq(schema.superagentTracks.status, 'watching'))
       .all().length;
 
+    const effectiveClient = (row.client === 'terminal' ? cfg.client : row.client) as HarnessClient;
+    const versionInfo = this.getHarnessVersionInfo?.(effectiveClient) ?? {
+      installedVersion: null,
+      latestVersion: null,
+    };
+    const runningVersion = row.harnessVersion ?? null;
+    const harnessVersionStale = Boolean(
+      hcStatus !== 'stopped' &&
+        !agentLost &&
+        runningVersion &&
+        versionInfo.installedVersion &&
+        isNewerSemver(versionInfo.installedVersion, runningVersion),
+    );
+
     return {
-      client: (row.client === 'terminal' ? cfg.client : row.client) as HarnessClient,
+      client: effectiveClient,
       model: row.model ?? cfg.model ?? null,
       effort: row.effort ?? cfg.effort ?? null,
       cwd: this.superagentDir,
@@ -388,6 +412,10 @@ export class SuperAgentService {
       active_tracks: activeTracks,
       agent_lost: agentLost,
       agent_lost_reason: agentLostReason,
+      harness_version: runningVersion,
+      installed_harness_version: versionInfo.installedVersion,
+      latest_harness_version: versionInfo.latestVersion,
+      harness_version_stale: harnessVersionStale,
     };
   }
 

@@ -22,6 +22,8 @@ import {
   Sparkles,
   Bot,
   Cpu,
+  ArrowUpCircle,
+  X,
 } from 'lucide-react';
 import {
   GlossaryTriggerModifier,
@@ -65,6 +67,24 @@ interface NodeTerminalPanelProps {
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+  onOpenSystemUpdates?: () => void;
+}
+
+function isNewerVersion(candidate: string, current: string): boolean {
+  const parse = (raw: string) => {
+    const cleaned = raw.trim().replace(/^v/i, '');
+    const [core = '', pre = ''] = cleaned.split('-', 2);
+    const parts = core.split('.').map((p) => Number.parseInt(p, 10) || 0);
+    return { major: parts[0] ?? 0, minor: parts[1] ?? 0, patch: parts[2] ?? 0, pre };
+  };
+  const a = parse(candidate);
+  const b = parse(current);
+  if (a.major !== b.major) return a.major > b.major;
+  if (a.minor !== b.minor) return a.minor > b.minor;
+  if (a.patch !== b.patch) return a.patch > b.patch;
+  if (!a.pre && b.pre) return true;
+  if (a.pre && !b.pre) return false;
+  return a.pre.localeCompare(b.pre) > 0;
 }
 
 const HARNESS_META: Record<
@@ -129,6 +149,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
   onCaptureGlossaryTerm,
+  onOpenSystemUpdates,
 }) => {
   const [input, setInput] = useState('');
   const [copiedCoord, setCopiedCoord] = useState(false);
@@ -139,6 +160,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
   const [autoRecovering, setAutoRecovering] = useState(false);
   const [autoRecoverIssue, setAutoRecoverIssue] = useState<{
     status: string;
@@ -168,8 +190,40 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const fullCoord = `${node.hc.machine} · ${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'none'}`;
   const effectiveCwd = node.workspace.effectivePath ?? node.workspace.path;
   const harness = node.agent ? HARNESS_META[node.agent.client] : null;
+  const isStaleHarnessVersion = Boolean(
+    liveMode &&
+      !isTerminal &&
+      !isDisconnected &&
+      !isOffline &&
+      node.hc.machine === 'local' &&
+      node.harnessVersionStale &&
+      node.harnessVersion &&
+      node.installedHarnessVersion,
+  );
+  const staleVersionKey = isStaleHarnessVersion
+    ? `${node.id}:${node.harnessVersion}:${node.installedHarnessVersion}`
+    : null;
+  const showStaleBanner = Boolean(isStaleHarnessVersion && dismissedStaleKey !== staleVersionKey);
+  const currentKnownHarnessVersion = node.harnessVersion ?? node.installedHarnessVersion ?? null;
+  const hasUpstreamHarnessUpdate = Boolean(
+    liveMode &&
+      !isTerminal &&
+      !isDisconnected &&
+      !isOffline &&
+      node.hc.machine === 'local' &&
+      !isStaleHarnessVersion &&
+      currentKnownHarnessVersion &&
+      node.latestHarnessVersion &&
+      isNewerVersion(node.latestHarnessVersion, currentKnownHarnessVersion),
+  );
   const liveWsUrl =
-    liveMode && !isDisconnected && !isOffline && !autoRecovering && !restarting && node.hc.paneId
+    typeof window !== 'undefined' &&
+    liveMode &&
+    !isDisconnected &&
+    !isOffline &&
+    !autoRecovering &&
+    !restarting &&
+    node.hc.paneId
       ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/nodes/${encodeURIComponent(node.id)}/terminal?mission=${encodeURIComponent(missionId)}`
       : undefined;
 
@@ -416,6 +470,30 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <span className="hidden @[460px]/term-bar:inline-flex shrink-0">
                 <ReconcileStateBadge state={node.reconcileState} />
               </span>
+            )}
+
+            {isStaleHarnessVersion && !showStaleBanner && (
+              <button
+                type="button"
+                onClick={() => setDismissedStaleKey(null)}
+                title={`当前终端运行旧版 ${harness?.label ?? node.agent?.client} (v${node.harnessVersion})，本机已安装 v${node.installedHarnessVersion}，点击展开刷新提示`}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowUpCircle className="h-3 w-3" />
+                <span>旧版待刷新</span>
+              </button>
+            )}
+
+            {hasUpstreamHarnessUpdate && onOpenSystemUpdates && (
+              <button
+                type="button"
+                onClick={onOpenSystemUpdates}
+                title={`发现 ${harness?.label ?? node.agent?.client} 新版本 v${node.latestHarnessVersion}（当前 v${currentKnownHarnessVersion}），前往「系统与更新」升级`}
+                className="hidden @[580px]/term-bar:inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowUpCircle className="h-3 w-3" />
+                <span>新版 v{node.latestHarnessVersion}</span>
+              </button>
             )}
           </div>
 
@@ -756,12 +834,67 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       )}
                     </button>
                   </span>
+                  {(node.harnessVersion || node.installedHarnessVersion) && (
+                    <>
+                      <span className="text-muted">harness 版本</span>
+                      <span className="text-secondary">
+                        {node.harnessVersion ? `v${node.harnessVersion}` : '未知'}
+                        {isStaleHarnessVersion && node.installedHarnessVersion && (
+                          <span className="ml-1.5 text-amber-700 dark:text-amber-300">
+                            （本机已更新至 v{node.installedHarnessVersion}，需刷新终端）
+                          </span>
+                        )}
+                        {!isStaleHarnessVersion && hasUpstreamHarnessUpdate && node.latestHarnessVersion && (
+                          <span className="ml-1.5 text-emerald-700 dark:text-emerald-300">
+                            （上游可更新至 v{node.latestHarnessVersion}）
+                          </span>
+                        )}
+                      </span>
+                    </>
+                  )}
                 </>
               )}
             </div>
             {node.agent?.role && (
               <div className="text-[11px] text-secondary pt-0.5">{node.agent.role}</div>
             )}
+          </div>
+        )}
+
+        {/* Stale Harness Version Banner: prompts user to refresh session & terminal onto newly installed binary */}
+        {showStaleBanner && (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-900 dark:text-amber-200">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <ArrowUpCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="leading-snug">
+                当前终端运行的是旧版 <strong>{harness?.label ?? node.agent?.client}</strong>（
+                <code className="font-mono-code text-[11px]">v{node.harnessVersion}</code>
+                ），本机已安装{' '}
+                <code className="font-mono-code text-[11px]">v{node.installedHarnessVersion}</code>
+                。刷新会话并重启终端即可启用新版本（保留当前上下文）。
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onRestartNode && (
+                <button
+                  type="button"
+                  disabled={restarting}
+                  onClick={() => onRestartNode({ fresh: false })}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                >
+                  <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
+                  <span>{restarting ? '正在刷新…' : '刷新会话并重启终端'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                title="暂不提示"
+                onClick={() => setDismissedStaleKey(staleVersionKey)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-amber-700/80 dark:text-amber-300/80 hover:bg-amber-500/15 hover:text-amber-900 dark:hover:text-amber-100 transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

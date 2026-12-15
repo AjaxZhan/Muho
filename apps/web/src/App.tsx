@@ -681,9 +681,10 @@ export const App: React.FC<AppProps> = ({
     let cancelled = false;
     const probe = async () => {
       try {
-        const [muhoUpd, hcUpd] = await Promise.all([
+        const [muhoUpd, hcUpd, harnessUpd] = await Promise.all([
           daemonApi.getMuhoUpdateStatus().catch(() => null),
           daemonApi.checkHcUpdates(false).catch(() => null),
+          daemonApi.checkHarnessUpdates(false).catch(() => null),
         ]);
         if (cancelled) return;
         const muhoHas = Boolean(
@@ -691,7 +692,10 @@ export const App: React.FC<AppProps> = ({
             (muhoUpd.updateAvailable || muhoUpd.phase === 'ready_to_restart'),
         );
         const hcHas = Boolean(hcUpd && hcUpd.updateAvailable);
-        setHasSystemUpdate(muhoHas || hcHas);
+        const harnessHas = Boolean(
+          harnessUpd && (harnessUpd.updateAvailableCount > 0 || harnessUpd.staleNodeCount > 0),
+        );
+        setHasSystemUpdate(muhoHas || hcHas || harnessHas);
       } catch {
         // Ignore background probe failures
       }
@@ -1072,6 +1076,15 @@ export const App: React.FC<AppProps> = ({
             void daemonApi
               .listGlobalAttention()
               .then((items) => setLiveGlobalAttention(items))
+              .catch(() => {});
+          } else if (parsed.type === 'system.harnesses_updated') {
+            void daemonApi
+              .checkHarnessUpdates(false)
+              .then((res) => {
+                if (res.updateAvailableCount > 0 || res.staleNodeCount > 0) {
+                  setHasSystemUpdate(true);
+                }
+              })
               .catch(() => {});
           }
         } catch {
@@ -4870,6 +4883,7 @@ export const App: React.FC<AppProps> = ({
                   glossaryTrigger={glossaryDefaults.trigger_modifier}
                   glossaryContextLines={glossaryDefaults.context_lines}
                   onCaptureGlossaryTerm={(capture) => void handleCaptureGlossaryTerm(capture)}
+                  onOpenSystemUpdates={() => openSettings('system')}
                   forceLogPanelOpen={Boolean(currentTourStep?.requireLogPanel)}
                 />
               )}

@@ -199,6 +199,86 @@ export interface HcUpdateApplyResult {
   }>;
 }
 
+export type HarnessInstallMethod =
+  | 'npm'
+  | 'pnpm'
+  | 'bun'
+  | 'homebrew'
+  | 'uv'
+  | 'native'
+  | 'unknown';
+
+export type HarnessVersionCheckSource = 'npm' | 'github' | 'self_managed' | 'none';
+
+export interface StaleHarnessNodeRef {
+  kind: 'node' | 'superagent';
+  missionId: string | null;
+  missionName: string | null;
+  nodeId: string;
+  nodeName: string;
+  client: HarnessClient;
+  runningVersion: string;
+  installedVersion: string;
+  status: string;
+}
+
+export interface HarnessUpdateEntry {
+  client: HarnessClient;
+  displayName: string;
+  binary: string;
+  installed: boolean;
+  binaryPath: string | null;
+  resolvedPath: string | null;
+  installMethod: HarnessInstallMethod;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  versionCheckSource: HarnessVersionCheckSource;
+  updateAvailable: boolean;
+  canAutoUpdate: boolean;
+  updateCommand: string;
+  installCommand: string;
+  updating: boolean;
+  runningNodeCount: number;
+  staleNodes: StaleHarnessNodeRef[];
+  lastUpdateOutput: string | null;
+  lastUpdatedAt: number | null;
+  error: string | null;
+}
+
+export interface HarnessUpdateCheckResult {
+  checkedAt: number;
+  harnesses: HarnessUpdateEntry[];
+  updateAvailableCount: number;
+  staleNodeCount: number;
+}
+
+export interface HarnessUpdateApplyResult {
+  ok: boolean;
+  client: HarnessClient;
+  previousVersion: string | null;
+  currentVersion: string | null;
+  updated: boolean;
+  command: string;
+  output: string;
+  error: string | null;
+  entry: HarnessUpdateEntry;
+}
+
+export interface HarnessRefreshNodesResult {
+  ok: boolean;
+  client: HarnessClient;
+  refreshed: number;
+  failed: number;
+  skippedWorkingCount: number;
+  results: Array<{
+    kind: 'node' | 'superagent';
+    missionId: string | null;
+    nodeId: string;
+    ok: boolean;
+    error?: string;
+  }>;
+}
+
 export type MuhoUpdatePhase =
   | 'idle'
   | 'checking'
@@ -423,6 +503,10 @@ export interface RawDaemonSnapshot {
     hc_live?: boolean;
     last_turn: number;
     queued_messages: number;
+    harness_version?: string | null;
+    installed_harness_version?: string | null;
+    latest_harness_version?: string | null;
+    harness_version_stale?: boolean;
   }>;
   kanban: {
     schema: {
@@ -851,6 +935,10 @@ export function mapDaemonSnapshotToMission(
           }
         : null,
       runningApp: n.running_app ?? null,
+      harnessVersion: n.harness_version ?? null,
+      installedHarnessVersion: n.installed_harness_version ?? null,
+      latestHarnessVersion: n.latest_harness_version ?? null,
+      harnessVersionStale: Boolean(n.harness_version_stale),
       agentLost: Boolean(n.agent_lost),
       agentLostReason: n.agent_lost_reason ?? null,
       nodeRole: n.node_role ?? 'normal',
@@ -1218,6 +1306,38 @@ export const daemonApi = {
       method: 'POST',
       body: JSON.stringify({}),
     });
+  },
+
+  checkHarnessUpdates(force = false): Promise<HarnessUpdateCheckResult> {
+    return daemonFetch<HarnessUpdateCheckResult>(
+      `/api/ui/system/harnesses/check${force ? '?force=true' : ''}`,
+    );
+  },
+
+  updateLocalHarness(client: HarnessClient): Promise<HarnessUpdateApplyResult> {
+    return daemonFetch<HarnessUpdateApplyResult>(
+      `/api/ui/system/harnesses/${encodeURIComponent(client)}/update`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  },
+
+  refreshStaleHarnessNodes(
+    client: HarnessClient,
+    options?: {
+      includeWorking?: boolean;
+      nodes?: Array<{ kind: 'node' | 'superagent'; missionId?: string | null; nodeId: string }>;
+    },
+  ): Promise<HarnessRefreshNodesResult> {
+    return daemonFetch<HarnessRefreshNodesResult>(
+      `/api/ui/system/harnesses/${encodeURIComponent(client)}/refresh-nodes`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options ?? {}),
+      },
+    );
   },
 
   getMuhoUpdateStatus(): Promise<MuhoUpdateStatus> {
@@ -2732,6 +2852,12 @@ export function normalizeSuperAgentState(raw: unknown): SuperAgentRuntimeState {
     active_tracks: typeof obj.active_tracks === 'number' ? obj.active_tracks : 0,
     agent_lost: Boolean(obj.agent_lost),
     agent_lost_reason: typeof obj.agent_lost_reason === 'string' ? obj.agent_lost_reason : null,
+    harness_version: typeof obj.harness_version === 'string' ? obj.harness_version : null,
+    installed_harness_version:
+      typeof obj.installed_harness_version === 'string' ? obj.installed_harness_version : null,
+    latest_harness_version:
+      typeof obj.latest_harness_version === 'string' ? obj.latest_harness_version : null,
+    harness_version_stale: Boolean(obj.harness_version_stale),
   };
 }
 

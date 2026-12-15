@@ -17,6 +17,7 @@ import {
   ChevronsUpDown,
   ArrowDown,
   ArrowUp,
+  ArrowUpCircle,
 } from 'lucide-react';
 import {
   ConsoleTab,
@@ -659,6 +660,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           );
                           const isRemoteMachine = node.hc.machine !== 'local';
                           const hostDisplay = shortHost(node.hc.machine);
+                          const isStaleHarness = Boolean(
+                            node.hc.machine === 'local' &&
+                              node.harnessVersionStale &&
+                              node.harnessVersion &&
+                              node.installedHarnessVersion,
+                          );
                           const hasHoverActions = Boolean(
                             isSelected && (onEditNode || onArchiveNode || onDeleteNode),
                           );
@@ -669,6 +676,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + Math.min(depth, 4) * 12}px` }}
                               title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${hostDisplay} (${node.status})${
+                                isStaleHarness
+                                  ? ` · 旧版 v${node.harnessVersion} → 本机已更新至 v${node.installedHarnessVersion}（可刷新会话）`
+                                  : ''
+                              }${
                                 hasGitSync && nodeGit
                                   ? ` · ${[
                                       nodeGit.ahead > 0 ? `领先 ${nodeGit.ahead}` : null,
@@ -689,12 +700,21 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
-                              {(hasGitSync || isRemoteMachine) && (
+                              {(isStaleHarness || hasGitSync || isRemoteMachine) && (
                                 <span
                                   className={`flex items-center gap-1.5 shrink-0 ${
                                     hasHoverActions ? 'group-hover:hidden' : ''
                                   }`}
                                 >
+                                  {isStaleHarness && (
+                                    <span
+                                      title={`旧版 v${node.harnessVersion} → 本机已安装 v${node.installedHarnessVersion}，点击进入可刷新会话并重启终端`}
+                                      className="inline-flex h-[18px] items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                    >
+                                      <ArrowUpCircle className="h-2.5 w-2.5 shrink-0" />
+                                      <span>旧版</span>
+                                    </span>
+                                  )}
                                   {hasGitSync && nodeGit && (
                                     <button
                                       type="button"

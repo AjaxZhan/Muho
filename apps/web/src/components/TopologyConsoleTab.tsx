@@ -349,6 +349,7 @@ export interface TopologyConsoleTabProps {
   glossaryTrigger?: GlossaryTriggerModifier;
   glossaryContextLines?: number;
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
+  onOpenSystemUpdates?: () => void;
   forceLogPanelOpen?: boolean;
 }
 
@@ -659,6 +660,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   glossaryTrigger = 'meta',
   glossaryContextLines = 8,
   onCaptureGlossaryTerm,
+  onOpenSystemUpdates,
   forceLogPanelOpen = false,
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
@@ -1052,6 +1054,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 glossaryTrigger={glossaryTrigger}
                 glossaryContextLines={glossaryContextLines}
                 onCaptureGlossaryTerm={onCaptureGlossaryTerm}
+                onOpenSystemUpdates={onOpenSystemUpdates}
               />
             </div>
           );

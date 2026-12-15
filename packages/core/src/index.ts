@@ -29,6 +29,7 @@ export * from './storage/redact.ts';
 export * from './storage/session-archive.ts';
 export * from './superagent/superagent-service.ts';
 export * from './system/hc-update-service.ts';
+export * from './system/harness-update-service.ts';
 export * from './system/notification-service.ts';
 export * from './system/open-target.ts';
 export * from './system/runtime-info.ts';
