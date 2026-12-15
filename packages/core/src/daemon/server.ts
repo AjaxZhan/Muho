@@ -98,6 +98,7 @@ import {
   buildManagedLabels,
   isAgentTerminalFallenBackToShell,
   reconcileMission,
+  resolveHcParentForTargetMachine,
   stripMuhoLabels,
 } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
@@ -331,6 +332,27 @@ function computeTreeDepth(nodes: NodeConfig[], parentId: string | null): number 
     if (depth > 32) break;
   }
   return depth;
+}
+
+/** Cycle-safe check whether `ancestorId` is a parent or higher ancestor of `targetId`. */
+function isAncestorNode(
+  nodes: ReadonlyArray<{ id: string; parent?: string | null; parentId?: string | null }>,
+  ancestorId: string,
+  targetId: string,
+): boolean {
+  if (ancestorId === targetId) return false;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set<string>([targetId]);
+  let cursor = byId.get(targetId);
+  while (cursor) {
+    const parent = cursor.parent ?? cursor.parentId ?? null;
+    if (!parent) return false;
+    if (parent === ancestorId) return true;
+    if (visited.has(parent)) return false;
+    visited.add(parent);
+    cursor = byId.get(parent);
+  }
+  return false;
 }
 
 const SHELL_EXECUTABLES = new Set([
@@ -2314,7 +2336,19 @@ export class MuhoDaemon {
       action,
       effectiveWorkspacePath: rawEffectiveWorkspace,
     });
-    const parentRow = nodeCfg.parent ? this.store.getNodeRow(missionId, nodeCfg.parent) : null;
+    const parentRow = nodeCfg.parent
+      ? (this.store.getNodeRow(missionId, nodeCfg.parent) ?? null)
+      : null;
+    const parentIsLive =
+      parentRow !== null &&
+      (parentRow.reconcileState === 'synced' || parentRow.reconcileState === 'drifted');
+    const hcParent = parentIsLive
+      ? resolveHcParentForTargetMachine({
+          targetMachine: nodeCfg.hc.machine,
+          parentMachine: parentRow.hcMachine,
+          parentAddress: parentRow.hcAddress,
+        })
+      : undefined;
     const herdrSpaceByName = await this.getHerdrSpaceMap();
     const spawned = await this.hc.terminalRun({
       on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
@@ -2325,7 +2359,7 @@ export class MuhoDaemon {
       labels: buildManagedLabels(missionId, nodeCfg, {
         herdrSpaceId: herdrSpaceByName[nodeCfg.hc.space],
       }),
-      parent: parentRow?.hcAddress ?? undefined,
+      parent: hcParent,
       no_notify: true,
       outlive_parent: true,
       keep: true,
@@ -9128,59 +9162,96 @@ export class MuhoDaemon {
             });
 
             this.store.addNodeToMission(missionId, childNode);
+
+            let rec: Awaited<ReturnType<typeof reconcileMission>>;
+            try {
+              let effectivePath = childNode.workspace.path;
+              if (childNode.workspace.isolation === 'git-worktree') {
+                effectivePath = await ensureNodeWorktree({
+                  hc: this.hc,
+                  machine: childNode.hc.machine,
+                  repoPath: childNode.workspace.path,
+                  missionId,
+                  nodeId: childNode.id,
+                }).catch(() => childNode.workspace.path);
+              }
+
+              const herdrSpaceByName = await this.getHerdrSpaceMap();
+              rec = await reconcileMission({
+                missionId,
+                desiredNodes: this.store.readMissionYaml(missionId).nodes,
+                hc: this.hc,
+                effectiveWorkspaces: {
+                  [childNode.id]:
+                    childNode.hc.machine === 'local'
+                      ? this.resolveLocalWorkspacePath(effectivePath)
+                      : effectivePath,
+                },
+                herdrSpaceByName,
+                herdrSync: this.activeHerdrSync,
+                resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+              });
+            } catch (spawnErr) {
+              try {
+                this.store.removeNodeFromMission(missionId, childNode.id);
+              } catch {
+                // best-effort rollback
+              }
+              const isOffline =
+                spawnErr instanceof HcRpcError &&
+                (spawnErr.kind === 'unavailable' || spawnErr.kind === 'machine_unknown');
+              throw Object.assign(
+                new Error(spawnErr instanceof Error ? spawnErr.message : String(spawnErr)),
+                {
+                  httpStatus: isOffline ? 503 : 502,
+                  errKind: isOffline ? 'machine_offline' : 'io',
+                },
+              );
+            }
+            const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
+            if (!spawnedAction) {
+              const planEntry = rec.after.find((e) => e.nodeId === childNode.id);
+              try {
+                this.store.removeNodeFromMission(missionId, childNode.id);
+              } catch {
+                // best-effort rollback
+              }
+              const isOffline = planEntry?.state === 'machine_offline';
+              throw Object.assign(
+                new Error(
+                  planEntry?.detail ??
+                    `Failed to launch delegated node "${childNode.id}" on "${childNode.hc.machine}"`,
+                ),
+                {
+                  httpStatus: isOffline ? 503 : 502,
+                  errKind: isOffline ? 'machine_offline' : 'io',
+                },
+              );
+            }
+
             this.subs.registerSubscription({
               missionId,
               parentNode: nodeId,
               childNode: childNode.id,
             });
-
-            let effectivePath = childNode.workspace.path;
-            if (childNode.workspace.isolation === 'git-worktree') {
-              effectivePath = await ensureNodeWorktree({
-                hc: this.hc,
-                machine: childNode.hc.machine,
-                repoPath: childNode.workspace.path,
-                missionId,
-                nodeId: childNode.id,
-              }).catch(() => childNode.workspace.path);
-            }
-
-            const herdrSpaceByName = await this.getHerdrSpaceMap();
-            const rec = await reconcileMission({
-              missionId,
-              desiredNodes: this.store.readMissionYaml(missionId).nodes,
-              hc: this.hc,
-              effectiveWorkspaces: {
-                [childNode.id]:
-                  childNode.hc.machine === 'local'
-                    ? this.resolveLocalWorkspacePath(effectivePath)
-                    : effectivePath,
-              },
-              herdrSpaceByName,
-              herdrSync: this.activeHerdrSync,
-              resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+            const delegatedHarnessVersion =
+              childNode.hc.machine === 'local' && childNode.agent
+                ? await this.harnessUpdater
+                    .getInstalledVersion(childNode.agent.client)
+                    .catch(() => null)
+                : null;
+            this.store.patchNodeRuntime(missionId, childNode.id, {
+              address: spawnedAction.hcAddress,
+              effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
+              reconcileState: 'synced',
+              hcStatus: requestedRole === 'normal' ? 'working' : 'idle',
+              ...(delegatedHarnessVersion ? { harnessVersion: delegatedHarnessVersion } : {}),
             });
-            const spawnedAction = rec.applied.find((a) => a.nodeId === childNode.id);
-            if (spawnedAction) {
-              const delegatedHarnessVersion =
-                childNode.hc.machine === 'local' && childNode.agent
-                  ? await this.harnessUpdater
-                      .getInstalledVersion(childNode.agent.client)
-                      .catch(() => null)
-                  : null;
-              this.store.patchNodeRuntime(missionId, childNode.id, {
-                address: spawnedAction.hcAddress,
-                effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
-                reconcileState: 'synced',
-                hcStatus: requestedRole === 'normal' ? 'working' : 'idle',
-                ...(delegatedHarnessVersion ? { harnessVersion: delegatedHarnessVersion } : {}),
-              });
-              this.terminalAddrToNode.set(spawnedAction.hcAddress, {
-                missionId,
-                nodeId: childNode.id,
-              });
-              this.recentNodeLaunchAt.set(`${missionId}:${childNode.id}`, Date.now());
-            }
+            this.terminalAddrToNode.set(spawnedAction.hcAddress, {
+              missionId,
+              nodeId: childNode.id,
+            });
+            this.recentNodeLaunchAt.set(`${missionId}:${childNode.id}`, Date.now());
 
             let taskReceipt: SendMessageReceipt | undefined;
             if (body.task?.trim()) {
@@ -9230,7 +9301,7 @@ export class MuhoDaemon {
               message: err instanceof Error ? err.message : String(err),
             },
           },
-          (typedErr.httpStatus as 400 | 429 | undefined) ?? 400,
+          (typedErr.httpStatus as 400 | 429 | 502 | 503 | undefined) ?? 400,
         );
       }
     });
@@ -9263,7 +9334,7 @@ export class MuhoDaemon {
             body.replace &&
             existingNode.agent === null &&
             existingNode.ownership !== 'adopted' &&
-            (existingNode.parent === nodeId || isDispatcher)
+            (isAncestorNode(current.nodes, nodeId, existingNode.id) || isDispatcher)
           ) {
             this.store.updateNodeInMission(missionId, existingNode.id, {
               description: trimmedCmd ? `Terminal: ${trimmedCmd}` : existingNode.description,
@@ -9365,22 +9436,46 @@ export class MuhoDaemon {
         });
 
         this.store.addNodeToMission(missionId, pureNode);
-        const herdrSpaceByName = await this.getHerdrSpaceMap();
-        const rec = await reconcileMission({
-          missionId,
-          desiredNodes: this.store.readMissionYaml(missionId).nodes,
-          hc: this.hc,
-          effectiveWorkspaces: {
-            [nodeId]:
-              parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? workspacePath,
-            ...(pureNode.hc.machine === 'local' && !inheritWorkspace
-              ? { [pureNode.id]: this.resolveLocalWorkspacePath(workspacePath) }
-              : {}),
-          },
-          herdrSpaceByName,
-          herdrSync: this.activeHerdrSync,
-          resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
-        });
+        let rec: Awaited<ReturnType<typeof reconcileMission>>;
+        try {
+          const herdrSpaceByName = await this.getHerdrSpaceMap();
+          rec = await reconcileMission({
+            missionId,
+            desiredNodes: this.store.readMissionYaml(missionId).nodes,
+            hc: this.hc,
+            effectiveWorkspaces: {
+              [nodeId]:
+                parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? workspacePath,
+              ...(pureNode.hc.machine === 'local' && !inheritWorkspace
+                ? { [pureNode.id]: this.resolveLocalWorkspacePath(workspacePath) }
+                : {}),
+            },
+            herdrSpaceByName,
+            herdrSync: this.activeHerdrSync,
+            resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
+          });
+        } catch (spawnErr) {
+          try {
+            this.store.removeNodeFromMission(missionId, pureNode.id);
+          } catch {
+            // best-effort rollback
+          }
+          const isOffline =
+            spawnErr instanceof HcRpcError &&
+            (spawnErr.kind === 'unavailable' || spawnErr.kind === 'machine_unknown');
+          return c.json(
+            {
+              error: {
+                kind: isOffline ? 'machine_offline' : 'io',
+                message: spawnErr instanceof Error ? spawnErr.message : String(spawnErr),
+                hint: isOffline
+                  ? `Reconnect machine "${machine}" and retry \`muho spawn-terminal\`.`
+                  : `Check hc-core connectivity and retry \`muho spawn-terminal\`.`,
+              },
+            },
+            isOffline ? 503 : 502,
+          );
+        }
         const spawnedAction = rec.applied.find((a) => a.nodeId === pureNode.id);
         if (spawnedAction) {
           this.store.patchNodeRuntime(missionId, pureNode.id, {
@@ -9388,6 +9483,11 @@ export class MuhoDaemon {
             effectiveWorkspacePath: spawnedAction.effectiveWorkspacePath,
             reconcileState: 'synced',
           });
+          this.terminalAddrToNode.set(spawnedAction.hcAddress, {
+            missionId,
+            nodeId: pureNode.id,
+          });
+          this.recentNodeLaunchAt.set(`${missionId}:${pureNode.id}`, Date.now());
         } else {
           const planEntry = rec.after.find((e) => e.nodeId === pureNode.id);
           // Roll back unsynced declaration only when machine wasn't offline (or surface explicit failure)
@@ -9935,12 +10035,13 @@ export class MuhoDaemon {
       }
       const callerRow = this.store.getNodeRow(missionId, nodeId);
       const isDispatcher = callerRow?.nodeRole === 'dispatcher';
-      if (targetRow.parentId !== nodeId && !isDispatcher) {
+      const missionNodes = this.store.listNodeRows(missionId);
+      if (!isAncestorNode(missionNodes, nodeId, targetId) && !isDispatcher) {
         return c.json(
           {
             error: {
               kind: 'forbidden',
-              message: `Node "${nodeId}" may only restart its direct Pure Terminal child nodes`,
+              message: `Node "${nodeId}" may only restart its child or descendant Pure Terminal nodes`,
             },
           },
           403,
@@ -10052,12 +10153,13 @@ export class MuhoDaemon {
       }
       const callerRow = this.store.getNodeRow(missionId, nodeId);
       const isDispatcher = callerRow?.nodeRole === 'dispatcher';
-      if (targetRow.parentId !== nodeId && !isDispatcher) {
+      const missionNodes = this.store.listNodeRows(missionId);
+      if (!isAncestorNode(missionNodes, nodeId, targetId) && !isDispatcher) {
         return c.json(
           {
             error: {
               kind: 'forbidden',
-              message: `Node "${nodeId}" may only remove its direct Pure Terminal child nodes`,
+              message: `Node "${nodeId}" may only remove its child or descendant Pure Terminal nodes`,
             },
           },
           403,
@@ -10148,15 +10250,16 @@ export class MuhoDaemon {
           404,
         );
       }
-      // Security: a managed node can only archive itself or its direct children (or any node if it is dispatcher)
+      // Security: a managed node can only archive itself or nodes in its subtree (or any node if it is dispatcher)
       const callerRow = this.store.getNodeRow(missionId, nodeId);
       const isDispatcher = callerRow?.nodeRole === 'dispatcher';
-      if (targetId !== nodeId && targetRow.parentId !== nodeId && !isDispatcher) {
+      const missionNodes = this.store.listNodeRows(missionId);
+      if (targetId !== nodeId && !isAncestorNode(missionNodes, nodeId, targetId) && !isDispatcher) {
         return c.json(
           {
             error: {
               kind: 'forbidden',
-              message: `Node "${nodeId}" may only archive itself or its direct child nodes`,
+              message: `Node "${nodeId}" may only archive itself or its child/descendant nodes`,
             },
           },
           403,

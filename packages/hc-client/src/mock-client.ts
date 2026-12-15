@@ -148,8 +148,23 @@ export class MockHcClient implements HcClient {
   }
 
   async terminalRun(params: HcRunParams): Promise<HcTerminal> {
+    const targetMachine = params.on && params.on !== 'local' ? params.on : 'local';
+    if (params.parent !== undefined) {
+      // Mirror real hc-core: `terminal.run.parent` is resolved on the target machine (`on`),
+      // so passing a foreign-machine or unstripped remote address fails with `not_found`.
+      const expectedParentAddr =
+        targetMachine !== 'local' ? `${targetMachine}/${params.parent}` : params.parent;
+      const parentTerm = this.terminals.get(expectedParentAddr);
+      if (!parentTerm || parentTerm.state !== 'live') {
+        throw new HcRpcError({
+          code: -32000,
+          kind: 'not_found',
+          message: `not_found: no terminal "${params.parent}"`,
+        });
+      }
+    }
     const localAddr = `t${this.nextId++}`;
-    const address = params.on && params.on !== 'local' ? `${params.on}/${localAddr}` : localAddr;
+    const address = targetMachine !== 'local' ? `${targetMachine}/${localAddr}` : localAddr;
     const cols = params.size?.cols ?? params.cols ?? 200;
     const rows = params.size?.rows ?? params.rows ?? 120;
     const created: HcTerminal = {

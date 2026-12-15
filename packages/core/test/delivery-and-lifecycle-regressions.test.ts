@@ -470,4 +470,250 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
       hc.sentMessages.filter((m) => m.text.includes('Old verification report from previous life')),
     ).toHaveLength(0);
   });
+
+  test('cross-machine spawn-terminal, delegate, and restart preserve Muho parent-child subtree management without passing foreign hc parent', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-xmachine-');
+    const hc = new MockHcClient({
+      machines: [
+        { name: 'local', state: 'connected' },
+        { name: 'devcloud', state: 'connected', target: 'devcloud.internal' },
+      ],
+    });
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const uiHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'flux-x', name: 'Cross-machine Mission', background: '' },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Local Dev node',
+            parent: null,
+            node_role: 'normal',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'flux-x', tag: 'Dev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-dev-x', role: 'dev' },
+          },
+          {
+            id: 'Peer-env',
+            description: 'Unrelated top-level terminal on devcloud',
+            parent: null,
+            hc: { machine: 'devcloud', space: 'flux-x', tag: 'Peer-env', address: null },
+            workspace: { path: '/data/project/flux-x', isolation: 'none' },
+            agent: null,
+          },
+        ],
+      }),
+    );
+
+    const recRes = await fetch(`${info.url}/api/ui/missions/flux-x/reconcile?dry_run=false`, {
+      method: 'POST',
+      headers: uiHeaders,
+      body: '{}',
+    });
+    expect(recRes.status).toBe(200);
+
+    const devToken = daemon.auth.issueNodeToken('flux-x', 'Dev');
+    const devHeaders = {
+      Authorization: `Bearer ${devToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Local `Dev` spawns Pure Terminal `Dev-sync` on remote `devcloud`
+    const spawnRes = await fetch(`${info.url}/api/agent/spawn-terminal`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        node_id: 'Dev-sync',
+        machine: 'devcloud',
+        workspace: '/data/project/flux-x',
+        replace: true,
+      }),
+    });
+    expect(spawnRes.status).toBe(201);
+    const spawnBody = (await spawnRes.json()) as {
+      node: { id: string; parentId: string | null; hcMachine: string; hcAddress: string | null };
+    };
+    expect(spawnBody.node.parentId).toBe('Dev');
+    expect(spawnBody.node.hcMachine).toBe('devcloud');
+    expect(spawnBody.node.hcAddress).toMatch(/^devcloud\/t\d+$/);
+    const syncTerm = await hc.terminalGet(spawnBody.node.hcAddress as string);
+    expect(syncTerm.labels['muho.parent']).toBe('Dev');
+    expect(syncTerm.parent).toBeNull();
+
+    // 2. Kill `Dev-sync` (simulating `set -e` shell exit); `Dev` MUST be able to restart it cross-machine
+    await hc.terminalKill(spawnBody.node.hcAddress as string);
+    const restartRes = await fetch(`${info.url}/api/agent/terminal/restart`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ target: 'Dev-sync' }),
+    });
+    expect(restartRes.status).toBe(200);
+    const restartBody = (await restartRes.json()) as { address: string };
+    expect(restartBody.address).toMatch(/^devcloud\/t\d+$/);
+    expect(restartBody.address).not.toBe(spawnBody.node.hcAddress);
+    const restartedTerm = await hc.terminalGet(restartBody.address);
+    expect(restartedTerm.labels['muho.parent']).toBe('Dev');
+
+    // 3. `Dev` delegates remote Agent `RemoteWorker` on `devcloud`, which spawns same-machine `RemoteTerm`
+    const delRes = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        node_id: 'RemoteWorker',
+        machine: 'devcloud',
+        workspace: '/data/project/flux-x',
+        role: 'Remote runner',
+        client: 'codex',
+      }),
+    });
+    expect(delRes.status).toBe(201);
+    const workerRow = daemon.store.getNodeRow('flux-x', 'RemoteWorker');
+    expect(workerRow?.parentId).toBe('Dev');
+    expect(workerRow?.hcAddress).toMatch(/^devcloud\/t\d+$/);
+
+    const workerToken = daemon.auth.issueNodeToken('flux-x', 'RemoteWorker');
+    const workerHeaders = {
+      Authorization: `Bearer ${workerToken}`,
+      'Content-Type': 'application/json',
+    };
+    const grandRes = await fetch(`${info.url}/api/agent/spawn-terminal`, {
+      method: 'POST',
+      headers: workerHeaders,
+      body: JSON.stringify({
+        node_id: 'RemoteTerm',
+        machine: 'devcloud',
+        workspace: '/data/project/flux-x',
+      }),
+    });
+    expect(grandRes.status).toBe(201);
+    const grandRow = daemon.store.getNodeRow('flux-x', 'RemoteTerm');
+    expect(grandRow?.parentId).toBe('RemoteWorker');
+    const grandTerm = await hc.terminalGet(grandRow?.hcAddress as string);
+    expect(grandTerm.labels['muho.parent']).toBe('RemoteWorker');
+    // Same-machine remote parent strips `devcloud/` prefix cleanly
+    expect(grandTerm.parent).toBe((workerRow?.hcAddress as string).replace(/^devcloud\//, ''));
+
+    // 4. Ancestor `Dev` can manage descendant `RemoteTerm` (restart + rm), while unrelated `Peer-env` remains 403
+    const ancestorRestart = await fetch(`${info.url}/api/agent/terminal/restart`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ target: 'RemoteTerm' }),
+    });
+    expect(ancestorRestart.status).toBe(200);
+
+    const peerRestart = await fetch(`${info.url}/api/agent/terminal/restart`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ target: 'Peer-env' }),
+    });
+    expect(peerRestart.status).toBe(403);
+
+    const ancestorRm = await fetch(`${info.url}/api/agent/terminal/rm`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ target: 'RemoteTerm' }),
+    });
+    expect(ancestorRm.status).toBe(200);
+    expect(daemon.store.getNodeRow('flux-x', 'RemoteTerm')).toBeUndefined();
+  });
+
+  test('spawn-terminal and delegate roll back mission.yaml and SQLite when terminalRun throws', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-rollback-');
+    const hc = new MockHcClient({
+      machines: [
+        { name: 'local', state: 'connected' },
+        { name: 'devcloud', state: 'connected', target: 'devcloud.internal' },
+      ],
+    });
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const uiHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-rb', name: 'Rollback Mission', background: '' },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Local Dev',
+            parent: null,
+            node_role: 'normal',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'm-rb', tag: 'Dev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-rb', role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    await fetch(`${info.url}/api/ui/missions/m-rb/reconcile?dry_run=false`, {
+      method: 'POST',
+      headers: uiHeaders,
+      body: '{}',
+    });
+
+    const devToken = daemon.auth.issueNodeToken('m-rb', 'Dev');
+    const devHeaders = {
+      Authorization: `Bearer ${devToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async () => {
+      throw new Error('simulated hc spawn failure');
+    };
+
+    // 1. spawn-terminal failure MUST roll back cleanly (no ghost node in SQLite or mission.yaml)
+    const badSpawn = await fetch(`${info.url}/api/agent/spawn-terminal`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        node_id: 'Ghost-sync',
+        machine: 'devcloud',
+        workspace: '/data/project/m-rb',
+      }),
+    });
+    expect(badSpawn.status).toBe(502);
+    expect(daemon.store.getNodeRow('m-rb', 'Ghost-sync')).toBeUndefined();
+    expect(daemon.store.readMissionYaml('m-rb').nodes.some((n) => n.id === 'Ghost-sync')).toBe(
+      false,
+    );
+
+    // 2. delegate failure MUST roll back cleanly (no ghost node or orphaned subscription)
+    const badDelegate = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({
+        node_id: 'Ghost-worker',
+        machine: 'devcloud',
+        workspace: '/data/project/m-rb',
+        role: 'worker',
+      }),
+    });
+    expect(badDelegate.status).toBe(502);
+    expect(daemon.store.getNodeRow('m-rb', 'Ghost-worker')).toBeUndefined();
+    expect(daemon.store.readMissionYaml('m-rb').nodes.some((n) => n.id === 'Ghost-worker')).toBe(
+      false,
+    );
+    expect(daemon.subs.listSubscriptions('m-rb', 'Ghost-worker')).toHaveLength(0);
+
+    hc.terminalRun = origRun;
+  });
 });

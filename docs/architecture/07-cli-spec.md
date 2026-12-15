@@ -189,7 +189,7 @@ muho shared write <rel_path> <content | -> [-m <id>] \
   [--mode overwrite|append|create_only] [--sha256 <expected_hex>]
 muho shared stage <rel_path> [--dest <remote_dir>] [-m <id>]   # 大文件经 hc 分片投送至本机目录
 
-# 8. 跨机会话镜像与纯终端输出/执行/重启/清理（exec 仅限纯终端且直接发送原始命令不套 XML 信封；Node 模式下 restart/rm 仅限直接 Pure Terminal 子节点或 dispatcher）
+# 8. 跨机会话镜像与纯终端输出/执行/重启/清理（exec 仅限纯终端且直接发送原始命令不套 XML 信封；Node 模式下 restart/rm 仅限本节点子树内的 Pure Terminal 子/孙节点或 dispatcher）
 muho session read <node_or_session_id> [-m <id>] [--tail 10]
 muho terminal read <node_id> [-m <id>] [--lines 80]
 muho terminal exec <node_id> <shell_command | -> [-m <id>]

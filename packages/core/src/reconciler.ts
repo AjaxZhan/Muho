@@ -566,6 +566,33 @@ function defaultResolveLaunch(ctx: {
 }
 
 /**
+ * Resolve the native `hc` `terminal.run` `parent` address for a target machine.
+ *
+ * `hc-core` validates `terminal.run.parent` against the target machine's own terminal table (`on`),
+ * so passing a parent address from another machine (e.g. local `"t15p"` when spawning on
+ * `"devcloud"`) fails with `not_found: no terminal "t15p"`.
+ *
+ * Muho's logical parent-child topology & management permissions are ALWAYS preserved across
+ * machines via `mission.yaml` (`node.parent`), SQLite `parent_id`, and the `muho.parent` label;
+ * only the native `hc` wire `parent` hint is restricted to a live parent on the same machine
+ * (with any `<machine>/` prefix stripped for remote targets).
+ */
+export function resolveHcParentForTargetMachine(options: {
+  targetMachine: string;
+  parentMachine: string | null | undefined;
+  parentAddress: string | null | undefined;
+}): string | undefined {
+  const { targetMachine, parentMachine, parentAddress } = options;
+  if (!parentAddress || !parentMachine) return undefined;
+  if (parentMachine !== targetMachine) return undefined;
+  if (targetMachine !== 'local') {
+    const prefix = `${targetMachine}/`;
+    return parentAddress.startsWith(prefix) ? parentAddress.slice(prefix.length) : parentAddress;
+  }
+  return parentAddress;
+}
+
+/**
  * Live Topology Reconciler executor: compares desired Mission nodes against live `hc-core`
  * state and converges non-destructively in parent-before-child topological order.
  */
@@ -626,6 +653,7 @@ export async function reconcileMission(
   }
 
   const planByNodeId = new Map(before.map((e) => [e.nodeId, e]));
+  const machineByNodeId = new Map(sortedNodes.map((n) => [n.id, n.hc.machine]));
   const addressByNodeId = new Map<string, string>();
   for (const entry of before) {
     if ((entry.state === 'synced' || entry.state === 'drifted') && entry.hcAddress) {
@@ -680,7 +708,13 @@ export async function reconcileMission(
       effectiveWorkspacePath,
     });
 
-    const parentAddress = node.parent ? addressByNodeId.get(node.parent) : undefined;
+    const parentAddress = node.parent
+      ? resolveHcParentForTargetMachine({
+          targetMachine: node.hc.machine,
+          parentMachine: machineByNodeId.get(node.parent),
+          parentAddress: addressByNodeId.get(node.parent),
+        })
+      : undefined;
     const spawned = await hc.terminalRun({
       on: node.hc.machine !== 'local' ? node.hc.machine : undefined,
       name: launch.name,

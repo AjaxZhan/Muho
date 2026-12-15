@@ -544,7 +544,7 @@ Options:
   --inherit-workspace                    Inherit parent node's effective workspace (do NOT combine with --workspace)
   --cmd <shell_command>                  Command to execute inside the new terminal (persisted for future restarts)
   --tag <t>                              Custom hc tag (default: <node_id>)
-  --replace                              If <node_id> already exists as your managed Pure Terminal child, update & restart it in-place
+  --replace                              If <node_id> already exists as a managed Pure Terminal in your subtree, update & restart it in-place
 
 Tip: Manage the terminal afterwards with \`muho terminal read|exec|restart|rm <node_id>\`.
 `;
@@ -556,13 +556,14 @@ Tip: Manage the terminal afterwards with \`muho terminal read|exec|restart|rm <n
 Executes raw shell input directly in a live Pure Terminal node (agent: null) without XML message envelopes.
 Pass \`-\` as <shell_command> to read multi-line commands from stdin.
 Note: Only applies to Pure Terminal nodes; use \`muho send\` for Agent nodes.
+Tip: Avoid bare \`set -e\` in an interactive Pure Terminal shell—wrap multi-step commands in \`(set -e; ...)\` so a non-zero exit does not terminate the shell.
 `;
     }
     if (sub === 'restart') {
       return `Usage: muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
 
 Restarts a managed Pure Terminal node in-place (re-running its saved \`cmd\`, or updating it if \`--cmd\` is passed).
-In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal for dispatcher).
+In Node mode, scoped to child/descendant Pure Terminal nodes in your subtree (or any Pure Terminal for dispatcher).
 `;
     }
     if (sub === 'rm') {
@@ -570,7 +571,7 @@ In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal
 
 Removes a Pure Terminal node from the Mission (killing its managed PTY unless \`--keep-terminal\` is passed;
 adopted external terminals are cleanly detached without killing).
-In Node mode, scoped to your direct Pure Terminal children (or any Pure Terminal for dispatcher).
+In Node mode, scoped to child/descendant Pure Terminal nodes in your subtree (or any Pure Terminal for dispatcher).
 `;
     }
     return `Usage:
