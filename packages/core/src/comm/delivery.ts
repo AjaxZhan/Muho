@@ -2,12 +2,15 @@ import { randomBytes } from 'node:crypto';
 import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
 import {
   formatDeliveryPayload,
+  type HarnessClient,
+  HarnessClientSchema,
   type MessageKind,
   type MessageRelation,
   type MuhoMessageEnvelope,
 } from '@muho/shared';
 import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
+import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
@@ -78,6 +81,10 @@ export interface DeliveryEngineOptions {
   getRecentLaunchAt?: (missionId: string, nodeId: string) => number | undefined;
   /** Optional hook invoked when an Agent Node is missing, finished, or fallen back to bare shell during delivery. */
   onEnsureAgentAlive?: (missionId: string, nodeId: string) => Promise<void>;
+  /** Startup settle window (ms) for non-OSC-7501 harnesses (`pi`/`opencode`/`kimi`) before first paste (default 3_000). */
+  nonOscStartupGraceMs?: number;
+  /** Retry delay (ms) when deferring delivery for an OSC-7501 harness whose initial status is still null (default 1_500). */
+  bootRetryMs?: number;
 }
 
 interface StoredMessagePayload {
@@ -143,6 +150,8 @@ export class DeliveryEngine {
   private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
   private readonly getRecentLaunchAt?: DeliveryEngineOptions['getRecentLaunchAt'];
   private readonly onEnsureAgentAlive?: DeliveryEngineOptions['onEnsureAgentAlive'];
+  private readonly nonOscStartupGraceMs: number;
+  private readonly bootRetryMs: number;
   private beforeDeliverGuard?: (msg: {
     id: string;
     missionId: string;
@@ -151,6 +160,7 @@ export class DeliveryEngine {
   }) => boolean;
 
   private readonly targetLocks = new Map<string, Promise<void>>();
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private lastCreatedAt = 0;
@@ -166,6 +176,8 @@ export class DeliveryEngine {
     this.onDeliveryUpdate = options.onDeliveryUpdate;
     this.getRecentLaunchAt = options.getRecentLaunchAt;
     this.onEnsureAgentAlive = options.onEnsureAgentAlive;
+    this.nonOscStartupGraceMs = options.nonOscStartupGraceMs ?? 3_000;
+    this.bootRetryMs = options.bootRetryMs ?? 1_500;
   }
 
   /**
@@ -224,6 +236,49 @@ export class DeliveryEngine {
       });
     }
     return matching.length;
+  }
+
+  /**
+   * Cancels all undelivered (`pending` / `queued` / `delivering`) messages addressed to `toNode`
+   * in a Mission (called when a node is removed or archived so stale messages never leak to a
+   * later restored/recreated node with the same ID).
+   */
+  cancelPendingTo(missionId: string, toNode: string): number {
+    this.clearRetryTimer(`${missionId}:${toNode}`);
+    const matching = this.store.db
+      .select({ id: schema.messages.id })
+      .from(schema.messages)
+      .where(
+        and(
+          eq(schema.messages.missionId, missionId),
+          eq(schema.messages.toNode, toNode),
+          inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+        ),
+      )
+      .all();
+    if (matching.length === 0) return 0;
+    const ids = matching.map((m) => m.id);
+    this.store.db
+      .update(schema.messages)
+      .set({ status: 'cancelled' })
+      .where(inArray(schema.messages.id, ids))
+      .run();
+    this.store.appendEvent({
+      missionId,
+      actorNode: 'system:delivery',
+      targetNode: toNode,
+      kind: 'message.cancelled',
+      payload: {
+        messageIds: ids,
+      },
+    });
+    this.onDeliveryUpdate?.({
+      missionId,
+      toNode,
+      messageIds: ids,
+      status: 'cancelled',
+    });
+    return ids.length;
   }
 
   /**
@@ -393,6 +448,32 @@ export class DeliveryEngine {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
+    for (const timer of this.retryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
+  }
+
+  private clearRetryTimer(key: string): void {
+    const existing = this.retryTimers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+      this.retryTimers.delete(key);
+    }
+  }
+
+  private scheduleBootRetry(missionId: string, toNode: string, delayMs: number): void {
+    if (this.stopped || delayMs <= 0) return;
+    const key = `${missionId}:${toNode}`;
+    if (this.retryTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(key);
+      if (!this.stopped) {
+        void this.flushTarget(missionId, toNode);
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.retryTimers.set(key, timer);
   }
 
   private async withTargetLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -601,11 +682,16 @@ export class DeliveryEngine {
         .all();
 
       if (pendingRows.length === 0) {
+        this.clearRetryTimer(`${missionId}:${toNode}`);
         return { delivered: 0, status: 'empty' };
       }
 
       const nodeRow = this.store.getNodeRow(missionId, toNode);
-      if (nodeRow?.client === null) {
+      if (!nodeRow) {
+        this.cancelPendingTo(missionId, toNode);
+        return { delivered: 0, status: 'empty' };
+      }
+      if (nodeRow.client === null) {
         const legacyIds = pendingRows.map((r) => r.id);
         this.store.db
           .update(schema.messages)
@@ -646,13 +732,45 @@ export class DeliveryEngine {
 
       if (isTerminalForegroundShell(liveTerm)) {
         // Still booting inside login-shell wrapper (`.zshrc` before `exec <agent>`); wait for agent process.
+        this.scheduleBootRetry(missionId, toNode, this.bootRetryMs);
         return { delivered: 0, status: 'deferred' };
       }
 
       const hasSteer = pendingRows.some((r) => r.deliveryMode === 'steer');
       const liveState = liveTerm.status?.state ?? null;
+      const parsedClient = nodeRow.client ? HarnessClientSchema.safeParse(nodeRow.client) : null;
+      const emitsOsc7501 = parsedClient?.success
+        ? getHarnessAdapter(parsedClient.data as HarnessClient).capabilities.emitsOsc7501
+        : false;
 
-      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or agent without OSC 7501 status (status === null)
+      if (liveState === null) {
+        if (emitsOsc7501) {
+          // OSC-7501-capable harnesses (`codex`, `claude`, `agy`) report `status === null` while their
+          // TUI is still cold-starting; injecting raw text before the first `idle|done` corrupts or
+          // truncates the initial prompt inside the PTY.
+          this.scheduleBootRetry(missionId, toNode, this.bootRetryMs);
+          return { delivered: 0, status: 'deferred' };
+        }
+        const launchAtMs =
+          typeof recentLaunchAtMs === 'number'
+            ? recentLaunchAtMs
+            : typeof liveTerm.created_ms === 'number'
+              ? liveTerm.created_ms
+              : null;
+        if (launchAtMs !== null && this.nonOscStartupGraceMs > 0) {
+          const elapsed = Date.now() - launchAtMs;
+          if (elapsed >= 0 && elapsed < this.nonOscStartupGraceMs) {
+            this.scheduleBootRetry(
+              missionId,
+              toNode,
+              Math.max(50, this.nonOscStartupGraceMs - elapsed + 50),
+            );
+            return { delivered: 0, status: 'deferred' };
+          }
+        }
+      }
+
+      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or non-OSC-7501 agent after startup settle (status === null)
       const isReadyForNormal =
         liveState === 'idle' || liveState === 'done' || liveState === 'error' || liveState === null;
       if (!hasSteer && !isReadyForNormal) {
@@ -752,7 +870,12 @@ export class DeliveryEngine {
         }
 
         const now = Date.now();
-        const finalStatus = sendResult.started === false ? 'unconfirmed' : 'delivered';
+        const finalStatus =
+          sendResult.started === false ||
+          (emitsOsc7501 && !hasSteer && sendResult.started == null && sendResult.status == null)
+            ? 'unconfirmed'
+            : 'delivered';
+        this.clearRetryTimer(`${missionId}:${toNode}`);
 
         this.store.db
           .update(schema.messages)

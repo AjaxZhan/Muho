@@ -112,4 +112,15 @@ describe('@muho/cli context resolution', () => {
     expect(delegateHelp.out).toContain('--worktree');
     expect(delegateHelp.out).toContain('--lifecycle');
   });
+
+  test('rejects unknown flags on `muho kanban upsert` instead of silently ignoring them', async () => {
+    const res = await captureCli(
+      ['kanban', 'upsert', 'card-1', '--title', 'Test', '--col', 'review', '--owner', 'Dev'],
+      { MUHO_NODE_TOKEN: 'tok' },
+    );
+    expect(res.code).toBe(2);
+    const parsed = JSON.parse(res.err) as { error: { kind: string; message: string } };
+    expect(parsed.error.kind).toBe('invalid_args');
+    expect(parsed.error.message).toContain('Unknown flag "--col"');
+  });
 });

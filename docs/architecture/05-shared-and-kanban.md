@@ -33,4 +33,5 @@ related_adrs: [0002]
 - **一等调度字段**：卡片内置 `complexity`（`low | medium | high`，按改动规模与是否新增大型功能评估）、`t_machine`、`t_workspace`、`depends_on`（写入强制 DAG 环检测）、`acceptance_type`（`review_agent | ask_human | dispatcher_quick`）、`acceptance_criteria` 与 `lifecycle`（`ephemeral | normal`）。
 - **0 Token 守门与常驻 `dispatcher_node`**：Daemon 根据 `mission.yaml` 中的 `scheduler` 段实时统计本 Mission 活跃并发（**排除 `dispatcher_node`、纯终端节点及独立 Review Agent**），满足并发与依赖条件时唤醒常驻 `dispatcher_node` 结合全局 `$MUHO_HOME/models.yaml` 选型并派发或复用节点。
 - **依赖链移交与 `ephemeral` 自动归档**：`ephemeral` 卡片验收通过后先检查是否存在可复用上游工作区的未完成 `depends_on` 下游卡片；有则移交节点继续复用，无则联动 [ADR-0008](../adr/0008-session-centric-archiving-and-harness-resume.md) 自动归档会话并移除活跃节点。
+  - 自动归档严格受安全护栏约束：仅当 Mission `scheduler.enabled === true`、节点自身 `lifecycle === 'ephemeral'`、`ownership !== 'adopted'`、非节点自身调用 `upsert --status done` 且该节点名下无其他未完成卡片时才触发，绝不误伤常驻 `normal` 节点或打断正在执行的命令链。
 - **独立 `recovery` 自愈段**：`mission.yaml` 中的 `recovery.{auto_resume, max_attempts}` 独立于 `scheduler` 生效，网络/休眠恢复后自动续跑带 `interrupt_reason = 'network_or_sleep'` 的停滞节点。

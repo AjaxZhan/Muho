@@ -974,6 +974,7 @@ export class MuhoDaemon {
     // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
     this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
       const prevNode = this.store.getNodeRow(missionId, nodeId);
+      this.delivery.cancelPendingTo(missionId, nodeId);
       const archived = await this.archives.archiveNode({
         missionId,
         nodeId,
@@ -2032,16 +2033,23 @@ export class MuhoDaemon {
       for (const entry of rec.after) {
         if (entry.nodeId !== dispatcherId) continue;
         const updatedNode = rec.updatedNodes.find((n) => n.id === dispatcherId);
+        const resolvedAddr = updatedNode?.hc.address ?? entry.hcAddress;
         this.store.patchNodeRuntime(missionId, dispatcherId, {
-          address: updatedNode?.hc.address ?? entry.hcAddress,
+          address: resolvedAddr,
           effectiveWorkspacePath: rec.effectiveWorkspaces[dispatcherId],
           reconcileState: entry.state,
           ...(dispatcherHarnessVersion ? { harnessVersion: dispatcherHarnessVersion } : {}),
         });
+        if (resolvedAddr) {
+          this.terminalAddrToNode.set(resolvedAddr, { missionId, nodeId: dispatcherId });
+        }
       }
       spawned = rec.applied.some(
         (a) => a.nodeId === dispatcherId && (a.action === 'spawn' || a.action === 'resume'),
       );
+      if (spawned) {
+        this.recentNodeLaunchAt.set(`${missionId}:${dispatcherId}`, Date.now());
+      }
     } catch {
       // Keep the declared dispatcher node in mission.yaml even if hc spawn fails transiently;
       // the node remains visible in topology so the user can retry via Reconcile.
@@ -6403,6 +6411,7 @@ export class MuhoDaemon {
         };
         try {
           const prevNode = this.store.getNodeRow(id, nid);
+          this.delivery.cancelPendingTo(id, nid);
           const archive = await this.archives.archiveNode({
             missionId: id,
             nodeId: nid,
@@ -6584,6 +6593,7 @@ export class MuhoDaemon {
               missionId: plan.targetMissionId,
               nodeId: plan.node.id,
             });
+            this.recentNodeLaunchAt.set(`${plan.targetMissionId}:${plan.node.id}`, Date.now());
           }
 
           this.archives.finalizeRestore({
@@ -7512,14 +7522,19 @@ export class MuhoDaemon {
             for (const entry of rec.after) {
               if (entry.state === 'orphaned') continue;
               const updatedNode = rec.updatedNodes.find((n) => n.id === entry.nodeId);
+              const resolvedAddr = updatedNode?.hc.address ?? entry.hcAddress;
               this.store.patchNodeRuntime(id, entry.nodeId, {
-                address: updatedNode?.hc.address ?? entry.hcAddress,
+                address: resolvedAddr,
                 effectiveWorkspacePath: rec.effectiveWorkspaces[entry.nodeId],
                 reconcileState: entry.state,
               });
+              if (resolvedAddr) {
+                this.terminalAddrToNode.set(resolvedAddr, { missionId: id, nodeId: entry.nodeId });
+              }
             }
             for (const act of rec.applied) {
               if (act.action === 'spawn') {
+                this.recentNodeLaunchAt.set(`${id}:${act.nodeId}`, Date.now());
                 const spawnedCfg = rec.updatedNodes.find((n) => n.id === act.nodeId);
                 if (spawnedCfg) {
                   const spawnedHarnessVersion =
@@ -7693,6 +7708,7 @@ export class MuhoDaemon {
         if (existing.hcAddress) {
           this.terminalAddrToNode.delete(existing.hcAddress);
         }
+        this.delivery.cancelPendingTo(id, nid);
         this.cleanupNodeEnvFile(id, nid);
         try {
           this.store.removeNodeFromMission(id, nid);
@@ -8436,7 +8452,7 @@ export class MuhoDaemon {
           const card = await this.kanban.upsertCard(id, parseKanbanCardBody(body, 'user:web'));
           this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
           if (card.status === 'done' && prevCard?.status !== 'done') {
-            await this.scheduler.handleCardCompleted(id, card).catch(() => {});
+            await this.scheduler.handleCardCompleted(id, card, { actorNode: 'user:web' }).catch(() => {});
           } else if (card.status === 'todo') {
             this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
           } else {
@@ -8489,7 +8505,7 @@ export class MuhoDaemon {
           );
           this.broadcastMissionEvent(id, { type: 'kanban.updated', card });
           if (card.status === 'done' && prevCard?.status !== 'done') {
-            await this.scheduler.handleCardCompleted(id, card).catch(() => {});
+            await this.scheduler.handleCardCompleted(id, card, { actorNode: 'user:web' }).catch(() => {});
           } else if (card.status === 'todo') {
             this.scheduler.evaluateAndWakeDispatcher(id, `card_todo:${card.id}`);
           } else {
@@ -9159,6 +9175,11 @@ export class MuhoDaemon {
                 hcStatus: requestedRole === 'normal' ? 'working' : 'idle',
                 ...(delegatedHarnessVersion ? { harnessVersion: delegatedHarnessVersion } : {}),
               });
+              this.terminalAddrToNode.set(spawnedAction.hcAddress, {
+                missionId,
+                nodeId: childNode.id,
+              });
+              this.recentNodeLaunchAt.set(`${missionId}:${childNode.id}`, Date.now());
             }
 
             let taskReceipt: SendMessageReceipt | undefined;
@@ -9511,7 +9532,7 @@ export class MuhoDaemon {
         });
         this.broadcastMissionEvent(missionId, { type: 'kanban.updated', card });
         if (card.status === 'done' && prevCard?.status !== 'done') {
-          await this.scheduler.handleCardCompleted(missionId, card).catch(() => {});
+          await this.scheduler.handleCardCompleted(missionId, card, { actorNode: nodeId }).catch(() => {});
         } else if (card.status === 'todo') {
           this.scheduler.evaluateAndWakeDispatcher(missionId, `card_todo:${card.id}`, {
             actorNode: nodeId,
@@ -10142,6 +10163,7 @@ export class MuhoDaemon {
         );
       }
       try {
+        this.delivery.cancelPendingTo(missionId, targetId);
         const archive = await this.archives.archiveNode({
           missionId,
           nodeId: targetId,

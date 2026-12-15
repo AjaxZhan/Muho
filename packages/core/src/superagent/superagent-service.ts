@@ -2,21 +2,22 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HcClient, HcTerminal } from '@muho/hc-client';
-import type {
-  HarnessClient,
-  SuperAgentConfig,
-  SuperAgentEntry,
-  SuperAgentEntryKind,
-  SuperAgentEntryRole,
-  SuperAgentEntryVisibility,
-  SuperAgentMention,
-  SuperAgentRuntimeState,
-  SuperAgentTrack,
+import {
+  type HarnessClient,
+  HarnessClientSchema,
+  type SuperAgentConfig,
+  type SuperAgentEntry,
+  type SuperAgentEntryKind,
+  type SuperAgentEntryRole,
+  type SuperAgentEntryVisibility,
+  type SuperAgentMention,
+  type SuperAgentRuntimeState,
+  type SuperAgentTrack,
 } from '@muho/shared';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
-import { isAgentTerminalFallenBackToShell } from '../reconciler.ts';
+import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import { type MissionStore, writeAtomicFile } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
@@ -647,7 +648,18 @@ export class SuperAgentService {
 
       const term = await this.hc.terminalGet(row.hcAddress).catch(() => null);
       if (!term || term.state !== 'live') return;
-      const liveState = term.status?.state ?? 'idle';
+      if (isTerminalForegroundShell(term)) {
+        return;
+      }
+      const rawState = term.status?.state ?? null;
+      const parsedClient = HarnessClientSchema.safeParse(row.client);
+      const emitsOsc7501 = parsedClient.success
+        ? getHarnessAdapter(parsedClient.data as HarnessClient).capabilities.emitsOsc7501
+        : false;
+      if (rawState === null && emitsOsc7501) {
+        return;
+      }
+      const liveState = rawState ?? 'idle';
       if (liveState === 'working' || liveState === 'blocked') {
         return;
       }
@@ -659,7 +671,7 @@ export class SuperAgentService {
           : batch.map((b) => b.formattedText).join('\n\n---\n\n');
 
       try {
-        if (liveState === 'idle') {
+        if (rawState === 'idle') {
           await this.hc.terminalSend({
             terminal: row.hcAddress,
             text: mergedText,

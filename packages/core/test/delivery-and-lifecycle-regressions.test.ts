@@ -1,0 +1,473 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { MissionFileSchema } from '@muho/shared';
+import { MuhoDaemon } from '../src/daemon/server.ts';
+
+const cleanupDirs: string[] = [];
+const daemons: MuhoDaemon[] = [];
+
+function makeTmpDir(prefix = 'muho-reg-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanupDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (daemons.length > 0) {
+    const d = daemons.pop();
+    if (d) await d.stop();
+  }
+  while (cleanupDirs.length > 0) {
+    const dir = cleanupDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () => {
+  test('defers delegated OSC-7501 agent (agy/codex) delivery while status === null and flushes immediately once idle arrives', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-agy-');
+    const hc = new MockHcClient();
+    // Simulate real cold-starting `agy` TUI: process already exec'd (foreground is `agy`, not shell),
+    // but Antigravity CLI has NOT emitted its first OSC 7501 `idle` status yet (`status === null`).
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async (params) => {
+      const term = await origRun(params);
+      if (params.labels?.['muho.node'] === 'agy-verify') {
+        term.status = null;
+        term.foreground = { name: 'agy', argv: ['agy', '--dangerously-skip-permissions'] };
+      }
+      return term;
+    };
+
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'flux-lumen', name: 'Flux', background: '' },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Persistent dev node',
+            parent: null,
+            node_role: 'normal',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'flux-lumen', tag: 'Dev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    const devToken = daemon.auth.issueNodeToken('flux-lumen', 'Dev');
+    const delRes = await fetch(`${info.url}/api/agent/delegate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${devToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        node_id: 'agy-verify',
+        machine: 'local',
+        workspace: workDir,
+        client: 'agy',
+        node_role: 'review',
+        role: 'Independent verifier',
+        task: 'Verify agent runtime end-to-end',
+      }),
+    });
+    expect(delRes.status).toBe(201);
+
+    // Flush immediately while `agy` is still booting (`status === null`): MUST defer (0 PTY writes!)
+    const deferred = await daemon.delivery.flushTarget('flux-lumen', 'agy-verify');
+    expect(deferred.status).toBe('deferred');
+    expect(deferred.delivered).toBe(0);
+    expect(hc.sentMessages).toHaveLength(0);
+
+    // Even an urgent steer must NOT blast into a booting OSC-7501 TUI while status === null
+    daemon.delivery.enqueueMessage({
+      missionId: 'flux-lumen',
+      fromNode: 'Dev',
+      toNode: 'agy-verify',
+      content: 'Urgent check while booting',
+      urgent: true,
+    });
+    const deferredSteer = await daemon.delivery.flushTarget('flux-lumen', 'agy-verify');
+    expect(deferredSteer.status).toBe('deferred');
+    expect(hc.sentMessages).toHaveLength(0);
+
+    // Once `agy` finishes mounting and emits its first OSC 7501 `idle`, messages flush cleanly!
+    const agyRow = daemon.store.getNodeRow('flux-lumen', 'agy-verify');
+    const agyAddr = agyRow?.hcAddress;
+    expect(agyAddr).toBeTruthy();
+    if (!agyAddr) throw new Error('expected agy-verify hcAddress');
+    hc.setTerminalStatus(agyAddr, { state: 'idle' });
+    const delivered = await daemon.delivery.flushTarget('flux-lumen', 'agy-verify');
+    expect(delivered.status).toBe('delivered');
+    expect(delivered.delivered).toBe(2);
+    expect(hc.sentMessages).toHaveLength(1);
+    expect(hc.sentMessages[0]?.text).toContain('Verify agent runtime end-to-end');
+    expect(hc.sentMessages[0]?.text).toContain('Urgent check while booting');
+  });
+
+  test('non-OSC-7501 harness (pi) waits briefly during startup grace when status === null and delivers after settle', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-pi-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    await daemon.start(0);
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-pi', name: 'Pi Mission', background: '' },
+        nodes: [
+          {
+            id: 'pi-worker',
+            description: 'Pi agent',
+            parent: null,
+            hc: { machine: 'local', space: 'm-pi', tag: 'pi-worker', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'pi', session_id: null, role: 'worker' },
+          },
+        ],
+      }),
+    );
+
+    const term = await hc.terminalRun({
+      cwd: workDir,
+      argv: ['pi'],
+      labels: { 'muho.managed': '1', 'muho.mission': 'm-pi', 'muho.node': 'pi-worker' },
+    });
+    term.status = null;
+    term.created_ms = Date.now();
+    term.foreground = { name: 'pi', argv: ['pi'] };
+    daemon.store.patchNodeRuntime('m-pi', 'pi-worker', {
+      address: term.address,
+      reconcileState: 'synced',
+    });
+
+    daemon.delivery.enqueueMessage({
+      missionId: 'm-pi',
+      fromNode: 'user:web',
+      toNode: 'pi-worker',
+      content: 'Run pi analysis',
+    });
+
+    // Right after spawn (< 3000ms grace), must defer
+    const firstTry = await daemon.delivery.flushTarget('m-pi', 'pi-worker');
+    expect(firstTry.status).toBe('deferred');
+    expect(hc.sentMessages).toHaveLength(0);
+
+    // Once past startup grace, delivers cleanly even though pi never emits OSC 7501
+    term.created_ms = Date.now() - 5_000;
+    const secondTry = await daemon.delivery.flushTarget('m-pi', 'pi-worker');
+    expect(secondTry.status).toBe('delivered');
+    expect(hc.sentMessages).toHaveLength(1);
+    expect(hc.sentMessages[0]?.text).toContain('Run pi analysis');
+  });
+
+  test('SuperAgent defers queued prompts while OSC-7501 terminal is cold-starting (status === null)', async () => {
+    const home = makeTmpDir();
+    const hc = new MockHcClient();
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async (params) => {
+      const term = await origRun(params);
+      if (params.labels?.['muho.operator_id'] === '_superagent') {
+        term.status = null;
+        term.foreground = { name: 'agy', argv: ['agy'] };
+      }
+      return term;
+    };
+
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    await daemon.start(0);
+    daemon.superagent.updateConfig({ client: 'agy' });
+
+    const submitted = await daemon.superagent.sendUserMessage({ text: 'Check mission status' });
+    expect(submitted.delivery).toBe('queued');
+    expect(hc.sentMessages).toHaveLength(0);
+
+    const opRow = daemon.store.getOperatorSession('_superagent');
+    const opAddr = opRow?.hcAddress;
+    expect(opAddr).toBeTruthy();
+    if (!opAddr) throw new Error('expected _superagent hcAddress');
+    hc.setTerminalStatus(opAddr, { state: 'idle' });
+    await daemon.superagent.onRuntimeTransition(null, 'idle');
+    expect(hc.sentMessages).toHaveLength(1);
+    expect(hc.sentMessages[0]?.text).toContain('Check mission status');
+  });
+
+  test('ephemeral Kanban completion NEVER auto-archives normal nodes, disabled-scheduler missions, self-completing workers, or workers with other open cards', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-sched-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const uiHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Mission 1: scheduler disabled (like flux-lumen), persistent normal node `Dev`
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-manual', name: 'Manual Mission', background: '' },
+        scheduler: {
+          enabled: false,
+          dispatcher_node: 'dispatcher',
+          max_concurrent_nodes: 3,
+          max_rework_rounds: 2,
+        },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Persistent Dev node',
+            parent: null,
+            node_role: 'normal',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'm-manual', tag: 'Dev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-dev', role: 'dev' },
+          },
+          {
+            id: 'tmp-ephem',
+            description: 'Ephemeral worker',
+            parent: 'Dev',
+            node_role: 'normal',
+            lifecycle: 'ephemeral',
+            hc: { machine: 'local', space: 'm-manual', tag: 'tmp-ephem', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-tmp', role: 'worker' },
+          },
+        ],
+      }),
+    );
+
+    // Even if `Dev` creates a default ephemeral card and marks it done with `--assignee Dev`, Dev MUST survive!
+    const devToken = daemon.auth.issueNodeToken('m-manual', 'Dev');
+    const devDone = await fetch(`${info.url}/api/agent/kanban/upsert`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${devToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'card-agent-runtime',
+        title: 'Built-in runtime',
+        status: 'done',
+        assignee_node: 'Dev',
+      }),
+    });
+    expect(devDone.status).toBe(200);
+    expect(daemon.store.getNodeRow('m-manual', 'Dev')).toBeDefined();
+
+    // When scheduler is disabled, operator marking an ephemeral card done also MUST NOT silently archive `tmp-ephem`
+    const manualCard = await daemon.kanban.upsertCard('m-manual', {
+      id: 'KB-M1',
+      title: 'Manual card',
+      status: 'done',
+      assignee_node: 'tmp-ephem',
+      lifecycle: 'ephemeral',
+    });
+    const manualRes = await daemon.scheduler.handleCardCompleted('m-manual', manualCard, {
+      actorNode: 'user:web',
+    });
+    expect(manualRes.action).toBe('none');
+    expect(daemon.store.getNodeRow('m-manual', 'tmp-ephem')).toBeDefined();
+
+    // Mission 2: scheduler enabled — test normal node, self-completing ephemeral worker, and multi-card worker
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-sched', name: 'Scheduled Mission', background: '' },
+        scheduler: {
+          enabled: true,
+          dispatcher_node: 'dispatcher',
+          max_concurrent_nodes: 3,
+          max_rework_rounds: 2,
+        },
+        nodes: [
+          {
+            id: 'dispatcher',
+            description: 'Dispatcher',
+            parent: null,
+            node_role: 'dispatcher',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'm-sched', tag: 'disp', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-disp', role: 'dispatcher' },
+          },
+          {
+            id: 'persistent_dev',
+            description: 'Persistent role node',
+            parent: null,
+            node_role: 'normal',
+            lifecycle: 'normal',
+            hc: { machine: 'local', space: 'm-sched', tag: 'pdev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-pdev', role: 'dev' },
+          },
+          {
+            id: 'ephem_worker',
+            description: 'Ephemeral worker',
+            parent: 'dispatcher',
+            node_role: 'normal',
+            lifecycle: 'ephemeral',
+            hc: { machine: 'local', space: 'm-sched', tag: 'ew', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-ew', role: 'worker' },
+          },
+        ],
+      }),
+    );
+
+    // 1) Persistent node assigned to an ephemeral card MUST NOT be archived even with scheduler enabled
+    const pCard = await daemon.kanban.upsertCard('m-sched', {
+      id: 'KB-P1',
+      title: 'Persistent work',
+      status: 'done',
+      assignee_node: 'persistent_dev',
+      lifecycle: 'ephemeral',
+    });
+    const pRes = await daemon.scheduler.handleCardCompleted('m-sched', pCard, {
+      actorNode: 'dispatcher',
+    });
+    expect(pRes.action).toBe('none');
+    expect(daemon.store.getNodeRow('m-sched', 'persistent_dev')).toBeDefined();
+
+    // 2) Ephemeral worker marking its OWN card done via agent API MUST NOT self-destruct synchronously
+    const ewToken = daemon.auth.issueNodeToken('m-sched', 'ephem_worker');
+    await daemon.kanban.upsertCard('m-sched', {
+      id: 'KB-E1',
+      title: 'First card',
+      status: 'running',
+      assignee_node: 'ephem_worker',
+      lifecycle: 'ephemeral',
+    });
+    await daemon.kanban.upsertCard('m-sched', {
+      id: 'KB-E2',
+      title: 'Second card on same worker',
+      status: 'running',
+      assignee_node: 'ephem_worker',
+      lifecycle: 'ephemeral',
+    });
+    const selfDoneRes = await fetch(`${info.url}/api/agent/kanban/upsert`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ewToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'KB-E1', status: 'done' }),
+    });
+    expect(selfDoneRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('m-sched', 'ephem_worker')).toBeDefined();
+
+    // 3) Even when dispatcher marks KB-E1 done, worker STILL owns open KB-E2 -> MUST NOT archive yet
+    const e1Card = daemon.kanban.getCard('m-sched', 'KB-E1');
+    expect(e1Card).toBeTruthy();
+    if (!e1Card) throw new Error('expected KB-E1');
+    const stillBusyRes = await daemon.scheduler.handleCardCompleted('m-sched', e1Card, {
+      actorNode: 'dispatcher',
+    });
+    expect(stillBusyRes.action).toBe('none');
+    expect(daemon.store.getNodeRow('m-sched', 'ephem_worker')).toBeDefined();
+
+    // 4) Once dispatcher/operator marks the final open card KB-E2 done -> legitimate ephemeral auto-archive fires!
+    const e2DoneRes = await fetch(`${info.url}/api/ui/missions/m-sched/kanban/cards/KB-E2`, {
+      method: 'PATCH',
+      headers: uiHeaders,
+      body: JSON.stringify({ status: 'done' }),
+    });
+    expect(e2DoneRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('m-sched', 'ephem_worker')).toBeUndefined();
+  });
+
+  test('archiving or removing a node cancels its queued inbound messages so a restored node never receives stale deliveries', async () => {
+    const home = makeTmpDir();
+    const workDir = makeTmpDir('work-cancel-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const uiHeaders = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-stale', name: 'Stale Queue Mission', background: '' },
+        nodes: [
+          {
+            id: 'Dev',
+            description: 'Dev node',
+            parent: null,
+            hc: { machine: 'local', space: 'm-stale', tag: 'Dev', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'codex', session_id: 's-dev-1', role: 'dev' },
+          },
+          {
+            id: 'Reviewer',
+            description: 'Reviewer',
+            parent: 'Dev',
+            hc: { machine: 'local', space: 'm-stale', tag: 'Reviewer', address: null },
+            workspace: { path: workDir, isolation: 'none' },
+            agent: { client: 'agy', session_id: 's-rev-1', role: 'review' },
+          },
+        ],
+      }),
+    );
+
+    await fetch(`${info.url}/api/ui/missions/m-stale/reconcile?dry_run=false`, {
+      method: 'POST',
+      headers: uiHeaders,
+      body: '{}',
+    });
+    const devAddr = daemon.store.getNodeRow('m-stale', 'Dev')?.hcAddress as string;
+    hc.setTerminalStatus(devAddr, { state: 'working', kind: null, msg: 'busy' });
+
+    // Queue a report to busy Dev
+    const msg = daemon.delivery.enqueueMessage({
+      missionId: 'm-stale',
+      fromNode: 'Reviewer',
+      toNode: 'Dev',
+      content: 'Old verification report from previous life',
+    });
+    expect(msg.status).toBe('queued');
+
+    // Archive Dev -> queued inbound message MUST be cancelled immediately
+    const arcRes = await fetch(`${info.url}/api/ui/missions/m-stale/nodes/Dev/archive`, {
+      method: 'POST',
+      headers: uiHeaders,
+      body: JSON.stringify({ title: 'Archived Dev' }),
+    });
+    expect(arcRes.status).toBe(201);
+    const arcData = (await arcRes.json()) as { archive: { archive_id: string } };
+
+    const msgsAfterArchive = daemon.delivery.listMessages('m-stale');
+    expect(msgsAfterArchive.find((m) => m.id === msg.message_id)?.status).toBe('cancelled');
+
+    // Restore Dev with the same ID -> old report MUST NOT be delivered to restored Dev
+    const restoreRes = await fetch(
+      `${info.url}/api/ui/archives/${encodeURIComponent(arcData.archive.archive_id)}/restore`,
+      {
+        method: 'POST',
+        headers: uiHeaders,
+        body: JSON.stringify({ mission_id: 'm-stale', node_id: 'Dev' }),
+      },
+    );
+    expect(restoreRes.status).toBe(201);
+    const flushAfterRestore = await daemon.delivery.flushTarget('m-stale', 'Dev');
+    expect(flushAfterRestore.delivered).toBe(0);
+    expect(
+      hc.sentMessages.filter((m) => m.text.includes('Old verification report from previous life')),
+    ).toHaveLength(0);
+  });
+});

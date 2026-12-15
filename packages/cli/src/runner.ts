@@ -3983,6 +3983,39 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       if (sub === 'upsert') {
         const usage =
           'Usage: muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] [--assignee <node>] [--complexity low|medium|high] [--t-machine <m>] [--t-workspace <path>] [--depends-on a,b] [--acceptance-type dispatcher_quick|review_agent|ask_human] [--acceptance-criteria <text>] [--lifecycle ephemeral|normal] [--version <n>]';
+        const allowedUpsertFlags = new Set([
+          'title',
+          'status',
+          'priority',
+          'assignee',
+          'complexity',
+          't-machine',
+          't-workspace',
+          'depends-on',
+          'acceptance-type',
+          'acceptance-criteria',
+          'lifecycle',
+          'field',
+          'artifact',
+          'version',
+          'm',
+          'mission',
+          'json',
+          'as',
+          'url',
+          'token',
+          'help',
+          'h',
+        ]);
+        const unknownFlag = Object.keys(parsed.flags).find((key) => !allowedUpsertFlags.has(key));
+        if (unknownFlag) {
+          emitError(
+            io,
+            'invalid_args',
+            `Unknown flag "--${unknownFlag}" for "muho kanban upsert". Run \`muho kanban upsert --help\` for valid options.`,
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
         const cardId = parsed.positionals[2];
         const titleFlag = strFlag(parsed.flags, 'title');
         if (!cardId && !titleFlag) {

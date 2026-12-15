@@ -388,7 +388,9 @@ export class KanbanSchedulerService {
 
   /**
    * Called when a card transitions to `done`:
-   * - If `lifecycle === 'ephemeral'` and has an assigned node:
+   * - If scheduler is enabled, `card.lifecycle === 'ephemeral'`, and the assigned node itself
+   *   is a managed `ephemeral` execution node (never `normal` / `adopted` / self-completing /
+   *   still owning other active cards):
    *   - Checks for reusable downstream `depends_on` cards first (Handover instead of deleting!).
    *   - Otherwise invokes `onEphemeralArchive` (ADR-0008 session archive + node release).
    * - Re-evaluates scheduler to dispatch newly unblocked downstream cards.
@@ -396,6 +398,7 @@ export class KanbanSchedulerService {
   async handleCardCompleted(
     missionId: string,
     card: KanbanCard,
+    options?: { actorNode?: string },
   ): Promise<{
     action: 'none' | 'handover' | 'archived';
     nodeId?: string;
@@ -410,12 +413,28 @@ export class KanbanSchedulerService {
     } = { action: 'none' };
 
     if (
+      config.enabled &&
       assignedNodeId &&
       assignedNodeId !== config.dispatcher_node &&
+      options?.actorNode !== assignedNodeId &&
       card.lifecycle === 'ephemeral'
     ) {
       const nodeRow = this.store.getNodeRow(missionId, assignedNodeId);
-      if (nodeRow?.client && nodeRow.nodeRole === 'normal') {
+      const hasOtherActiveAssignedCards = this.kanban
+        .listCards(missionId)
+        .some(
+          (other) =>
+            other.id !== card.id &&
+            other.assignee_node === assignedNodeId &&
+            other.status !== 'done',
+        );
+      if (
+        nodeRow?.client &&
+        nodeRow.nodeRole === 'normal' &&
+        nodeRow.lifecycle === 'ephemeral' &&
+        nodeRow.ownership !== 'adopted' &&
+        !hasOtherActiveAssignedCards
+      ) {
         const downstream = this.kanban.findReusableDownstreamCards(
           missionId,
           card.id,
