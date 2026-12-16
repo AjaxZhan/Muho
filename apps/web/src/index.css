@@ -660,3 +660,27 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   margin-right: 0.45em;
   accent-color: var(--accent);
 }
+
+/* Mermaid diagrams inside Markdown previews */
+.muho-mermaid-svg {
+  display: flex;
+  justify-content: center;
+  min-width: fit-content;
+}
+
+.muho-mermaid-svg > svg {
+  display: block;
+  height: auto;
+  max-width: 100%;
+}
+
+.muho-mermaid-svg.muho-mermaid-zoomed {
+  display: block;
+  min-width: 0;
+}
+
+.muho-mermaid-svg.muho-mermaid-zoomed > svg {
+  width: 100% !important;
+  max-width: none !important;
+  height: auto;
+}

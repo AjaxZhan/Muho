@@ -21,6 +21,8 @@ import {
   SuperAgentEntry,
   SuperAgentHcStatus,
 } from '../../types/muho';
+import { MermaidDiagramBlock } from '../files/MermaidDiagramBlock';
+import { isMermaidLanguage } from '../files/mermaidRenderer';
 
 export interface SuperAgentStreamProps {
   entries: SuperAgentEntry[];
@@ -270,6 +272,9 @@ const MarkdownContent: React.FC<{
     <div className="space-y-2 text-[13px] leading-relaxed text-primary break-words">
       {blocks.map((block, bIdx) => {
         if (block.kind === 'code') {
+          if (isMermaidLanguage(block.lang)) {
+            return <MermaidDiagramBlock key={`mermaid-${bIdx}`} code={block.code} compact />;
+          }
           return <CodeFenceBlock key={`code-${bIdx}`} lang={block.lang} code={block.code} />;
         }
 

@@ -647,7 +647,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(multiFilesHtml).toContain('gpu-trainer');
     expect(multiFilesHtml).toContain('只读 · 锁定在当前根目录');
 
-    // 4. MarkdownFileViewer renders GFM tables/code and blocks raw HTML/script XSS & javascript: links
+    // 4. MarkdownFileViewer renders GFM tables/code/mermaid and blocks raw HTML/script XSS & javascript: links
     const mdHtml = renderToStaticMarkup(
       React.createElement(MarkdownFileViewer, {
         content: [
@@ -656,6 +656,15 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
           '| Col A | Col B |',
           '| --- | --- |',
           '| 1 | 2 |',
+          '',
+          '```mermaid',
+          'graph TD',
+          '  A[Client] --> B[Server]',
+          '```',
+          '',
+          '```ts',
+          'const ok = true;',
+          '```',
           '',
           '<script>alert("xss")</script>',
           '',
@@ -669,6 +678,10 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(mdHtml).toContain('<table');
+    expect(mdHtml).toContain('data-mermaid-block="true"');
+    expect(mdHtml).toContain('图表');
+    expect(mdHtml).toContain('源码');
+    expect(mdHtml).toContain('const');
     expect(mdHtml).not.toContain('<script>');
     expect(mdHtml).not.toContain('javascript:alert');
     expect(mdHtml).toContain('other.md');

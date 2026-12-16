@@ -12,6 +12,8 @@ import {
   resolveRelativeSandboxPath,
 } from '../../utils/fileSandbox';
 import { highlightCodeToSafeHtml } from './highlightEngine';
+import { MermaidDiagramBlock } from './MermaidDiagramBlock';
+import { isMermaidLanguage } from './mermaidRenderer';
 
 interface MarkdownFileViewerProps {
   content: string;
@@ -239,12 +241,12 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
               const text = String(children ?? '');
               const isBlock = Boolean(langMatch) || text.includes('\n');
               if (isBlock) {
-                return (
-                  <MarkdownCodeBlock
-                    language={langMatch?.[1]}
-                    code={text.replace(/\n$/, '')}
-                  />
-                );
+                const codeContent = text.replace(/\n$/, '');
+                const language = langMatch?.[1];
+                if (isMermaidLanguage(language)) {
+                  return <MermaidDiagramBlock code={codeContent} />;
+                }
+                return <MarkdownCodeBlock language={language} code={codeContent} />;
               }
               return (
                 <code className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[0.88em] text-primary">
