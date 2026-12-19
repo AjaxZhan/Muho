@@ -16,12 +16,12 @@ export const STATUS_DOT_META: Record<
     pulse: true,
   },
   need_human: {
-    color: 'bg-amber-500 dark:bg-amber-400 text-amber-500 dark:text-amber-400',
+    color: 'bg-sky-500 dark:bg-sky-400 text-sky-500 dark:text-sky-400',
     label: 'need_human',
     pulse: true,
   },
   blocked: {
-    color: 'bg-amber-500 text-amber-500',
+    color: 'bg-orange-500 dark:bg-orange-400 text-orange-500 dark:text-orange-400',
     label: 'blocked',
     pulse: true,
   },
@@ -105,8 +105,8 @@ interface StatusBadgeProps {
 
 const STATUS_PILL_CLASS: Record<NodeStatus, string> = {
   working: 'bg-yellow-500/12 text-yellow-700 dark:text-yellow-300 border-yellow-500/25',
-  need_human: 'bg-amber-500/14 text-amber-800 dark:text-amber-300 border-amber-500/30',
-  blocked: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35',
+  need_human: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
+  blocked: 'bg-orange-500/14 text-orange-700 dark:text-orange-300 border-orange-500/35',
   idle: 'bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border-zinc-500/20',
   done: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
   disconnected: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
@@ -165,7 +165,7 @@ const RECONCILE_META: Record<
   },
   drifted: {
     label: 'drifted',
-    cls: 'bg-amber-500/14 text-amber-800 dark:text-amber-300 border-amber-500/30',
+    cls: 'bg-orange-500/14 text-orange-700 dark:text-orange-300 border-orange-500/30',
   },
   machine_offline: {
     label: 'offline',
@@ -173,7 +173,7 @@ const RECONCILE_META: Record<
   },
   missing: {
     label: 'missing',
-    cls: 'bg-amber-500/14 text-amber-800 dark:text-amber-300 border-amber-500/30',
+    cls: 'bg-orange-500/14 text-orange-700 dark:text-orange-300 border-orange-500/30',
   },
   orphaned: {
     label: 'orphaned',

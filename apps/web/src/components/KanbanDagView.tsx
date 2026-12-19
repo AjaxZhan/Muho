@@ -226,8 +226,8 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
             ) : meta.semanticStatus === 'running' ? (
               <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
-                <span className="status-pulse absolute inset-0 rounded-full text-sky-500" />
-                <span className="relative h-2 w-2 rounded-full bg-sky-500" />
+                <span className="status-pulse absolute inset-0 rounded-full text-yellow-500 dark:text-yellow-400" />
+                <span className="relative h-2 w-2 rounded-full bg-yellow-500 dark:bg-yellow-400" />
               </span>
             ) : meta.semanticStatus === 'review' ? (
               <Eye className="h-3.5 w-3.5 shrink-0 text-amber-500" />

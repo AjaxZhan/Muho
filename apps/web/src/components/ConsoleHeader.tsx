@@ -314,14 +314,14 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             title="Priority Inbox (I)"
             className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               openInboxCount > 0
-                ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20'
+                ? 'bg-sky-500/14 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
                 : 'text-secondary hover:bg-elevated hover:text-primary'
             }`}
           >
             <Inbox className="h-4 w-4 shrink-0" />
             <span className="hidden @[740px]/header:inline">Inbox</span>
             {openInboxCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11.5px] font-semibold text-zinc-950">
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-sky-500 px-1 text-[11.5px] font-semibold text-white">
                 {openInboxCount}
               </span>
             )}

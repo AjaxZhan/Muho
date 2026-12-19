@@ -76,7 +76,8 @@ const FIT_VIEW_OPTIONS = { padding: 0.22, maxZoom: 1 } as const;
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
   const { muhoNode, selected, isOpenTab, onSpawnChild, onEditNode, onDeleteNode } = data;
   const isTerminal = muhoNode.agent === null;
-  const isNeedHuman = muhoNode.status === 'need_human' || muhoNode.status === 'blocked';
+  const isNeedHuman = muhoNode.status === 'need_human';
+  const isBlocked = muhoNode.status === 'blocked';
   const hasReconcileIssue =
     muhoNode.reconcileState !== 'synced' || muhoNode.status === 'disconnected';
   const queuedCount = muhoNode.queuedMessages.length;
@@ -96,8 +97,10 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           ? ''
           : hasReconcileIssue
           ? 'border-rose-500/45 hover:border-rose-500/70'
+          : isBlocked
+          ? 'border-orange-500/45 hover:border-orange-500/70'
           : isNeedHuman
-          ? 'border-amber-500/40 hover:border-amber-500/65'
+          ? 'border-sky-500/45 hover:border-sky-500/70'
           : 'border-hairline hover:border-strong shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
       }`}
     >
@@ -446,7 +449,8 @@ const TopologyCanvasInner: React.FC<{
       .map((n) => {
         const isWorking = n.status === 'working';
         const isTerminal = n.agent === null;
-        const isBlocked = n.status === 'blocked' || n.status === 'need_human';
+        const isBlocked = n.status === 'blocked';
+        const isNeedHuman = n.status === 'need_human';
         return {
           id: `tree-${n.parent}->${n.id}`,
           source: n.parent!,
@@ -457,9 +461,11 @@ const TopologyCanvasInner: React.FC<{
           animated: isWorking,
           style: {
             stroke: isBlocked
-              ? '#f59e0b'
-              : isWorking
+              ? '#f97316'
+              : isNeedHuman
               ? '#0ea5e9'
+              : isWorking
+              ? '#eab308'
               : isTerminal
               ? '#8b5cf6'
               : 'var(--edge-default)',
@@ -593,11 +599,15 @@ const TopologyCanvasInner: React.FC<{
         <span className="text-primary font-medium">点击任意节点打开受管终端</span>
         <span className="h-3 w-px bg-[var(--border-hairline)]" />
         <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+          <span className="h-1.5 w-1.5 rounded-full bg-yellow-500 dark:bg-yellow-400" />
           working
         </span>
         <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+          <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
+          blocked
+        </span>
+        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
+          <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
           need_human
         </span>
         <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">

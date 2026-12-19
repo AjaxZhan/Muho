@@ -260,13 +260,13 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             <div className="flex items-center justify-between text-[12px] text-muted">
               <span>待处理 Inbox</span>
               <Inbox
-                className={`h-3.5 w-3.5 ${totalOpenInbox > 0 ? 'text-amber-500' : 'text-muted/80'}`}
+                className={`h-3.5 w-3.5 ${totalOpenInbox > 0 ? 'text-sky-500' : 'text-muted/80'}`}
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-2">
               <span
                 className={`text-[22px] font-semibold tracking-tight tabular-nums ${
-                  totalOpenInbox > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-primary'
+                  totalOpenInbox > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-primary'
                 }`}
               >
                 {totalOpenInbox}
@@ -367,8 +367,8 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
 
                         <div className="flex items-center gap-1 shrink-0">
                           {pendingInbox > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/14 px-2 py-0.5 text-[11.5px] font-medium text-amber-800 dark:text-amber-300">
-                              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/14 px-2 py-0.5 text-[11.5px] font-medium text-sky-700 dark:text-sky-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
                               {pendingInbox}
                             </span>
                           )}

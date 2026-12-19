@@ -987,6 +987,12 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(spinnerHtml).toContain('animate-spin');
     expect(spinnerHtml).toContain('text-yellow-500');
 
+    // Distinct status hues: working=yellow, blocked=orange, need_human=sky, done=emerald, disconnected=rose
+    expect(renderToStaticMarkup(React.createElement(StatusDot, { status: 'blocked', size: 'sm' }))).toContain('bg-orange-500');
+    expect(renderToStaticMarkup(React.createElement(StatusDot, { status: 'need_human', size: 'sm' }))).toContain('bg-sky-500');
+    expect(renderToStaticMarkup(React.createElement(StatusDot, { status: 'done', size: 'sm' }))).toContain('bg-emerald-500');
+    expect(renderToStaticMarkup(React.createElement(StatusDot, { status: 'disconnected', size: 'sm' }))).toContain('bg-rose-500');
+
     // Compact relative time helper
     const base = 1_800_000_000_000;
     expect(formatCompactRelativeTime(null, base)).toBeNull();

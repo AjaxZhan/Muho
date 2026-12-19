@@ -112,19 +112,27 @@ const EXPANDED_MISSIONS_STORAGE_KEY = 'muho_expanded_missions_v1';
 function summarizeMissionStatuses(mission: Mission) {
   let working = 0;
   let blocked = 0;
+  let needHuman = 0;
   let done = 0;
   let disconnected = 0;
   let idle = 0;
+  const needHumanNodeIds = new Set<string>();
   for (const n of mission.nodes) {
     if (n.status === 'working') working += 1;
-    else if (n.status === 'blocked' || n.status === 'need_human') blocked += 1;
-    else if (n.status === 'done') done += 1;
+    else if (n.status === 'blocked') blocked += 1;
+    else if (n.status === 'need_human') {
+      needHuman += 1;
+      needHumanNodeIds.add(n.id);
+    } else if (n.status === 'done') done += 1;
     else if (n.status === 'disconnected') disconnected += 1;
     else idle += 1;
   }
-  const openInbox = mission.inboxItems.filter((i) => !i.resolved).length;
-  const attention = blocked + openInbox;
-  return { working, blocked, done, disconnected, idle, openInbox, attention };
+  const openInboxItems = mission.inboxItems.filter((i) => !i.resolved);
+  const openInbox = openInboxItems.length;
+  const extraInbox = openInboxItems.filter((i) => !needHumanNodeIds.has(i.nodeId)).length;
+  const humanAttention = needHuman + extraInbox;
+  const attention = blocked + humanAttention;
+  return { working, blocked, needHuman, humanAttention, done, disconnected, idle, openInbox, attention };
 }
 
 export const LeftRail: React.FC<LeftRailProps> = ({
@@ -480,7 +488,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 summary.working > 0 ? `运行中 ${summary.working}` : null,
                 summary.done > 0 ? `已完成 ${summary.done}` : null,
                 summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
-                summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
+                summary.humanAttention > 0 ? `待人工 ${summary.humanAttention}` : null,
                 summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
                 `共 ${mission.nodes.length} 个节点`,
                 missionLastActiveTitle ?? null,
@@ -542,13 +550,22 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
                     {/* Compact live status summary (always visible, especially helpful when collapsed) */}
                     <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
-                      {summary.attention > 0 && (
+                      {summary.blocked > 0 && (
                         <span
-                          title={`受阻/待确认 ${summary.attention}`}
-                          className="inline-flex h-5 items-center gap-1 rounded-full bg-amber-500/18 px-1.5 font-mono-code text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                          title={`受阻 ${summary.blocked}`}
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-orange-500/16 px-1.5 font-mono-code text-[11px] font-semibold text-orange-700 dark:text-orange-300"
                         >
                           <StatusDot status="blocked" size="sm" />
-                          <span>{summary.attention}</span>
+                          <span>{summary.blocked}</span>
+                        </span>
+                      )}
+                      {summary.humanAttention > 0 && (
+                        <span
+                          title={`待人工确认 ${summary.humanAttention}`}
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-sky-500/14 px-1.5 font-mono-code text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+                        >
+                          <StatusDot status="need_human" size="sm" />
+                          <span>{summary.humanAttention}</span>
                         </span>
                       )}
                       {summary.working > 0 && (
