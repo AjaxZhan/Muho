@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
@@ -12,7 +13,8 @@ import {
   OnboardingSpotlightOverlay,
   OnboardingWelcomeModal,
 } from './components/OnboardingTour';
-import { ReconcileStateBadge, StatusBadge, StatusDot } from './components/StatusBadge';
+import { ReconcileStateBadge, StatusBadge, StatusDot, WorkingSpinner } from './components/StatusBadge';
+import { formatCompactRelativeTime } from './utils/relativeTime';
 import { StatusBar } from './components/StatusBar';
 import { PortsPopover } from './components/PortsPopover';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
@@ -293,7 +295,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(wizardHtml).toContain('Mission ID');
-    expect(wizardHtml).toContain('总控台');
+    expect(wizardHtml).toContain('Muho Bot');
     expect(wizardHtml).not.toContain('让 Agent 创建');
     expect(wizardHtml).not.toContain('客户端配置引导');
   });
@@ -380,8 +382,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
           onCloseSidebar: noop,
         }),
       );
-      expect(emptyHtml).toContain('SuperAgent');
-      expect(emptyHtml).toContain('SuperAgent 全局总控路由');
+      expect(emptyHtml).toContain('Muho Bot');
+      expect(emptyHtml).toContain('Muho Bot 全局总管');
     }
 
     // 2. Populated stream + LiveAttentionBar (open item shown, autoResolved ghost hidden)
@@ -523,7 +525,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(appInOperatorHtml).toContain('Empty Mission');
     expect(appInOperatorHtml).toContain('worker-1');
-    expect(appInOperatorHtml).toContain('SuperAgent');
+    expect(appInOperatorHtml).toContain('Muho Bot');
 
     // 4. Un-restarted Server (HTTP 404) renders actionable one-click restart banner
     const missingBackendHtml = renderToStaticMarkup(
@@ -966,5 +968,112 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(htmlIframe).toContain('<iframe');
     expect(htmlIframe).toContain('allow-scripts');
     expect(htmlIframe).not.toContain('allow-same-origin');
+  });
+
+  test('LeftRail, WorkingSpinner, relative time formatting, and CommandPaletteModal reflect v1.1+ UX refinements', () => {
+    const noop = () => {};
+
+    // WorkingSpinner & StatusDot(working) render a yellow spinning arc SVG
+    const workingDotHtml = renderToStaticMarkup(
+      React.createElement(StatusDot, { status: 'working', size: 'sm' }),
+    );
+    expect(workingDotHtml).toContain('<svg');
+    expect(workingDotHtml).toContain('animate-spin');
+    expect(workingDotHtml).toContain('text-yellow-500');
+
+    const spinnerHtml = renderToStaticMarkup(
+      React.createElement(WorkingSpinner, { size: 'xs' }),
+    );
+    expect(spinnerHtml).toContain('animate-spin');
+    expect(spinnerHtml).toContain('text-yellow-500');
+
+    // Compact relative time helper
+    const base = 1_800_000_000_000;
+    expect(formatCompactRelativeTime(null, base)).toBeNull();
+    expect(formatCompactRelativeTime(0, base)).toBeNull();
+    expect(formatCompactRelativeTime(Number.NaN, base)).toBeNull();
+    expect(formatCompactRelativeTime(base - 20_000, base)).toBe('now');
+    expect(formatCompactRelativeTime(base - 6 * 60_000, base)).toBe('6m');
+    expect(formatCompactRelativeTime(base - 2 * 3_600_000, base)).toBe('2h');
+    expect(formatCompactRelativeTime(base - 3 * 86_400_000, base)).toBe('3d');
+    expect(formatCompactRelativeTime(base - 65 * 86_400_000, base)).toBe('2mo');
+    expect(formatCompactRelativeTime(base - 400 * 86_400_000, base)).toBe('1y');
+
+    // LeftRail shows Muho Bot, Mission列表, yellow working spinner badge, and lastActiveAt
+    const nowMs = Date.now();
+    const workingNode: MuhoNode = {
+      ...makeMinimalNode('active-worker', null),
+      status: 'working',
+      lastActiveAt: nowMs - 6 * 60_000,
+    };
+    const mission: Mission = {
+      ...makeEmptyMission('m-active', [workingNode]),
+      lastActiveAt: nowMs - 6 * 60_000,
+    };
+    const railHtml = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [mission],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'm-active',
+        activePane: 'topology',
+        collapsed: false,
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onOpenSettings: noop,
+        onOpenWizard: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(railHtml).toContain('Muho Bot');
+    expect(railHtml).toContain('Mission列表');
+    expect(railHtml).not.toContain('>总控台<');
+    expect(railHtml).not.toContain('>总览<');
+    expect(railHtml).toContain('animate-spin');
+    expect(railHtml).toContain('6m');
+
+    // MissionOverview header renamed to Mission列表
+    const overviewHtml = renderToStaticMarkup(
+      React.createElement(MissionOverview, {
+        missions: [mission],
+        onSelectMission: noop,
+        onOpenWizard: noop,
+        onOpenOperator: noop,
+      }),
+    );
+    expect(overviewHtml).toContain('Mission列表');
+    expect(overviewHtml).toContain('Muho Bot');
+
+    // CommandPaletteModal only lists Missions and Nodes (no theme switching or extra actions)
+    const paletteHtml = renderToStaticMarkup(
+      React.createElement(CommandPaletteModal, {
+        missions: [mission],
+        activeMissionId: 'm-active',
+        onClose: noop,
+        onSelectMission: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(paletteHtml).toContain('m-active');
+    expect(paletteHtml).toContain('active-worker');
+    expect(paletteHtml).not.toContain('外观主题');
+    expect(paletteHtml).not.toContain('主题：');
+    expect(paletteHtml).not.toContain('Topology Reconcile');
+    expect(paletteHtml).not.toContain('新手引导');
+
+    // CommandPaletteModal empty state renders cleanly with 0 missions
+    const emptyPaletteHtml = renderToStaticMarkup(
+      React.createElement(CommandPaletteModal, {
+        missions: [],
+        onClose: noop,
+        onSelectMission: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(emptyPaletteHtml).toContain('暂无 Mission 或 Node');
   });
 });

@@ -226,7 +226,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 className="inline-flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
-                <span>或直接去总控台让 Agent 帮你创建</span>
+                <span>或直接去 Muho Bot 让 Agent 帮你创建</span>
               </button>
             ) : (
               <span className="text-[11.5px] text-muted">创建后在拓扑画布中可视化添加节点</span>

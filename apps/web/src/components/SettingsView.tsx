@@ -1825,8 +1825,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             },
                             {
                               key: 'operatorCompleted',
-                              title: '总控台回合完成',
-                              desc: '总控台 Agent 完成当前回合',
+                              title: 'Muho Bot 回合完成',
+                              desc: 'Muho Bot 完成当前回合',
                             },
                           ] as const
                         ).map((item) => (

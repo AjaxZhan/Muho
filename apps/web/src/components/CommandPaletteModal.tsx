@@ -4,27 +4,18 @@ import {
   Bot,
   Terminal,
   Layers,
-  GitFork,
-  Kanban,
-  FileDiff,
-  FolderTree,
-  ScrollText,
-  Inbox,
-  FileCode2,
-  Plus,
-  RefreshCw,
   CornerDownLeft,
-  Check,
-  Compass,
 } from 'lucide-react';
-import { ConsoleTab, Mission, ThemeId } from '../types/muho';
-import { THEMES } from './ThemePicker';
+import { Mission, nodeDisplayName } from '../types/muho';
+import { StatusDot } from './StatusBadge';
+import { formatCompactRelativeTime } from '../utils/relativeTime';
 
-interface PaletteAction {
+interface PaletteItem {
   id: string;
   group: string;
   title: string;
   subtitle?: string;
+  meta?: string;
   keywords: string;
   icon: React.ReactNode;
   run: () => void;
@@ -32,221 +23,85 @@ interface PaletteAction {
 
 interface CommandPaletteModalProps {
   missions: Mission[];
-  activeMission: Mission;
-  theme: ThemeId;
+  activeMissionId?: string | null;
   onClose: () => void;
   onSelectMission: (missionId: string) => void;
-  onJumpToNode: (nodeId: string) => void;
-  onChangeTab: (tab: ConsoleTab) => void;
-  onOpenInbox: () => void;
-  onOpenMissionTree: () => void;
-  onOpenSpawn: () => void;
-  onOpenReconcile: () => void;
-  onOpenWizard: () => void;
-  onOpenOnboarding?: () => void;
-  onChangeTheme: (theme: ThemeId) => void;
+  onJumpToNode: (nodeId: string, missionId: string) => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   missions,
-  activeMission,
-  theme,
+  activeMissionId = null,
   onClose,
   onSelectMission,
   onJumpToNode,
-  onChangeTab,
-  onOpenInbox,
-  onOpenMissionTree,
-  onOpenSpawn,
-  onOpenReconcile,
-  onOpenWizard,
-  onOpenOnboarding,
-  onChangeTheme,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
-  const actions = useMemo<PaletteAction[]>(() => {
-    const list: PaletteAction[] = [];
-
-    list.push(
-      {
-        id: 'tab-topology',
-        group: '视图',
-        title: '拓扑与窗口',
-        subtitle: '1',
-        keywords: 'topology tree 拓扑 节点树 窗口 1',
-        icon: <GitFork className="h-3.5 w-3.5 text-accent" />,
-        run: () => onChangeTab('topology'),
-      },
-      {
-        id: 'tab-kanban',
-        group: '视图',
-        title: '内嵌看板',
-        subtitle: '2',
-        keywords: 'kanban board table 看板 多维表格 2',
-        icon: <Kanban className="h-3.5 w-3.5 text-emerald-500" />,
-        run: () => onChangeTab('kanban'),
-      },
-      {
-        id: 'tab-diff',
-        group: '视图',
-        title: '改动审查 (Diff)',
-        subtitle: '3',
-        keywords: 'diff review 改动 审查 批注 3',
-        icon: <FileDiff className="h-3.5 w-3.5 text-amber-500" />,
-        run: () => onChangeTab('diff'),
-      },
-      {
-        id: 'tab-files',
-        group: '视图',
-        title: '只读文件浏览 (Files)',
-        subtitle: '4',
-        keywords: 'files tree markdown preview 文件 目录 预览 4',
-        icon: <FolderTree className="h-3.5 w-3.5 text-sky-500" />,
-        run: () => onChangeTab('files'),
-      },
-      {
-        id: 'tab-audit',
-        group: '视图',
-        title: '通信记录 (Audit)',
-        subtitle: '5',
-        keywords: 'audit ledger comm 通信 审计 5',
-        icon: <ScrollText className="h-3.5 w-3.5 text-violet-500" />,
-        run: () => onChangeTab('audit'),
-      },
-      {
-        id: 'open-inbox',
-        group: '操作',
-        title: 'Priority Inbox',
-        subtitle: 'I',
-        keywords: 'inbox need_human 阻塞 确认 待处理 i',
-        icon: <Inbox className="h-3.5 w-3.5 text-amber-500" />,
-        run: onOpenInbox,
-      },
-      {
-        id: 'open-muho-tree',
-        group: '操作',
-        title: '.muho/ 控制树与 AGENTS.md',
-        subtitle: 'M',
-        keywords: 'muho yaml agents skill 控制树 m',
-        icon: <FileCode2 className="h-3.5 w-3.5 text-accent" />,
-        run: onOpenMissionTree,
-      },
-      {
-        id: 'spawn-node',
-        group: '操作',
-        title: '派生新节点',
-        subtitle: activeMission.id,
-        keywords: 'spawn delegate terminal 派生 新节点',
-        icon: <Plus className="h-3.5 w-3.5 text-accent" />,
-        run: onOpenSpawn,
-      },
-      {
-        id: 'reconcile',
-        group: '操作',
-        title: 'Topology Reconcile (Dry-Run)',
-        keywords: 'reconcile drift 漂移 对齐 hc-core',
-        icon: <RefreshCw className="h-3.5 w-3.5 text-amber-500" />,
-        run: onOpenReconcile,
-      },
-      {
-        id: 'new-mission',
-        group: '操作',
-        title: '新建 Mission 向导',
-        keywords: 'new mission create wizard 新建 向导',
-        icon: <Plus className="h-3.5 w-3.5 text-emerald-500" />,
-        run: onOpenWizard,
-      },
-      ...(onOpenOnboarding
-        ? [
-            {
-              id: 'open-onboarding',
-              group: '操作',
-              title: '新手引导（交互导览）',
-              keywords: 'onboarding tour guide 新手 引导 导览 教程',
-              icon: <Compass className="h-3.5 w-3.5 text-accent" />,
-              run: onOpenOnboarding,
-            },
-          ]
-        : []),
-    );
-
-    for (const n of activeMission.nodes) {
-      list.push({
-        id: `node-${n.id}`,
-        group: `节点 · ${activeMission.id}`,
-        title: n.id,
-        subtitle: `${n.hc.machine} · ${n.hc.paneId ?? 'none'}`,
-        keywords: `${n.id} ${n.hc.machine} ${n.hc.tag} ${n.description}`,
-        icon: n.agent ? (
-          <Bot className="h-3.5 w-3.5 text-secondary" />
-        ) : (
-          <Terminal className="h-3.5 w-3.5 text-violet-500" />
-        ),
-        run: () => onJumpToNode(n.id),
-      });
-    }
+  const items = useMemo<PaletteItem[]>(() => {
+    const nowMs = Date.now();
+    const list: PaletteItem[] = [];
 
     for (const m of missions) {
+      const displayName = m.name && m.name.trim() && m.name.trim() !== m.id ? m.name.trim() : undefined;
       list.push({
         id: `mission-${m.id}`,
         group: 'Mission',
         title: m.id,
-        subtitle: `${m.nodes.length} 节点`,
-        keywords: `${m.id} ${m.name} mission`,
+        subtitle: displayName ?? `${m.nodes.length} 节点`,
+        meta: formatCompactRelativeTime(m.lastActiveAt, nowMs) ?? undefined,
+        keywords: `${m.id} ${m.name} ${m.background} mission`,
         icon: <Layers className="h-3.5 w-3.5 text-secondary" />,
         run: () => onSelectMission(m.id),
       });
     }
 
-    for (const t of THEMES) {
-      list.push({
-        id: `theme-${t.id}`,
-        group: '外观主题',
-        title: `主题：${t.name}`,
-        subtitle: t.tag,
-        keywords: `theme 主题 ${t.id} ${t.name} ${t.tag} dark light`,
-        icon: (
-          <span className="flex items-center -space-x-1">
-            {t.swatches.map((hex, i) => (
-              <span
-                key={i}
-                style={{ backgroundColor: hex }}
-                className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20 dark:ring-white/15"
-              />
-            ))}
-          </span>
-        ),
-        run: () => onChangeTheme(t.id),
-      });
+    const orderedMissions = [...missions].sort((a, b) => {
+      if (a.id === activeMissionId) return -1;
+      if (b.id === activeMissionId) return 1;
+      return 0;
+    });
+
+    for (const m of orderedMissions) {
+      for (const n of m.nodes) {
+        const displayName = nodeDisplayName(n);
+        const rolePart = n.agent?.role ? ` · ${n.agent.role}` : '';
+        list.push({
+          id: `node-${m.id}-${n.id}`,
+          group: `Node · ${m.id}`,
+          title: displayName,
+          subtitle: `${n.hc.machine}${displayName !== n.id ? ` · ${n.id}` : ''}${rolePart}`,
+          meta: formatCompactRelativeTime(n.lastActiveAt, nowMs) ?? undefined,
+          keywords: `${n.id} ${displayName} ${n.hc.machine} ${n.hc.tag} ${n.description} ${n.agent?.role ?? ''} ${m.id} ${m.name}`,
+          icon: (
+            <span className="inline-flex items-center gap-1.5">
+              <StatusDot status={n.status} size="sm" />
+              {n.agent ? (
+                <Bot className="h-3.5 w-3.5 text-secondary" />
+              ) : (
+                <Terminal className="h-3.5 w-3.5 text-violet-500" />
+              )}
+            </span>
+          ),
+          run: () => onJumpToNode(n.id, m.id),
+        });
+      }
     }
 
     return list;
-  }, [
-    missions,
-    activeMission,
-    onChangeTab,
-    onOpenInbox,
-    onOpenMissionTree,
-    onOpenSpawn,
-    onOpenReconcile,
-    onOpenWizard,
-    onChangeTheme,
-    onJumpToNode,
-    onSelectMission,
-  ]);
+  }, [missions, activeMissionId, onJumpToNode, onSelectMission]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return actions;
-    return actions.filter(
+    if (!q) return items;
+    return items.filter(
       (a) =>
         a.title.toLowerCase().includes(q) ||
         a.keywords.toLowerCase().includes(q) ||
-        (a.subtitle?.toLowerCase().includes(q) ?? false)
+        (a.subtitle?.toLowerCase().includes(q) ?? false),
     );
-  }, [actions, query]);
+  }, [items, query]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -260,7 +115,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActiveIndex((i) =>
-          filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0
+          filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
         );
       } else if (e.key === 'Enter') {
         e.preventDefault();
@@ -289,7 +144,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="跳转节点、Mission、主题或操作…"
+            placeholder="搜索 Mission 或 Node…"
             className="flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
           />
           <kbd className="rounded border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-muted">
@@ -299,13 +154,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         <div className="max-h-[54vh] overflow-y-auto p-1.5 space-y-0.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-[12px] text-muted">无匹配项</div>
+            <div className="py-10 text-center text-[12px] text-muted">
+              {items.length === 0 ? '暂无 Mission 或 Node' : '无匹配项'}
+            </div>
           ) : (
             filtered.map((item, idx) => {
               const showGroupHeader =
                 idx === 0 || filtered[idx - 1]?.group !== item.group;
               const active = idx === activeIndex;
-              const isCurrentTheme = item.id === `theme-${theme}`;
               return (
                 <React.Fragment key={item.id}>
                   {showGroupHeader && (
@@ -314,6 +170,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     </div>
                   )}
                   <button
+                    type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => {
                       onClose();
@@ -334,8 +191,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className="shrink-0 flex items-center gap-1.5">
-                      {isCurrentTheme && <Check className="h-3.5 w-3.5 text-accent" />}
+                    <span className="shrink-0 flex items-center gap-2">
+                      {item.meta && (
+                        <span className="font-mono-code text-[11px] text-muted tabular-nums">
+                          {item.meta}
+                        </span>
+                      )}
                       {active && <CornerDownLeft className="h-3 w-3 text-muted" />}
                     </span>
                   </button>
@@ -346,8 +207,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         </div>
 
         <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-4 py-1.5 text-[10.5px] text-muted">
-          <span>↑↓ 选择 · ↵ 执行</span>
-          <span className="font-mono-code">1-4 视图 · I Inbox · M .muho</span>
+          <span>↑↓ 选择 · ↵ 跳转</span>
+          <span className="font-mono-code">ESC 关闭</span>
         </div>
       </div>
     </div>

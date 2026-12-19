@@ -1226,9 +1226,7 @@ export const App: React.FC<AppProps> = ({
         (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
       ) {
         e.preventDefault();
-        if (activeMission) {
-          setShowCommandPalette((v) => !v);
-        }
+        setShowCommandPalette((v) => !v);
         return;
       }
 
@@ -5172,37 +5170,13 @@ export const App: React.FC<AppProps> = ({
         />
       )}
 
-      {showCommandPalette && activeMission && (
+      {showCommandPalette && (
         <CommandPaletteModal
           missions={missions}
-          activeMission={activeMission}
-          theme={theme}
+          activeMissionId={activeMission?.id ?? null}
           onClose={() => setShowCommandPalette(false)}
           onSelectMission={handleSelectMission}
           onJumpToNode={handleJumpToNode}
-          onChangeTab={(tab) => {
-            setActiveView('console');
-            setActiveTab(tab);
-          }}
-          onOpenInbox={() => {
-            setActiveView('console');
-            setShowInbox(true);
-          }}
-          onOpenMissionTree={() => {
-            setActiveView('console');
-            setShowMissionTree(true);
-          }}
-          onOpenSpawn={() => {
-            setActiveView('console');
-            setSpawnParentId(selectedNodeId || null);
-          }}
-          onOpenReconcile={() => {
-            setActiveView('console');
-            setShowReconcileModal(true);
-          }}
-          onOpenWizard={() => setShowWizard(true)}
-          onOpenOnboarding={handleOpenOnboardingWelcome}
-          onChangeTheme={setTheme}
         />
       )}
 

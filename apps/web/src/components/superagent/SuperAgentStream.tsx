@@ -499,7 +499,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
               <Sparkles className="h-5 w-5" />
             </div>
             <h3 className="mt-3.5 text-[15px] font-semibold text-primary">
-              SuperAgent 全局总控路由
+              Muho Bot 全局总管
             </h3>
             <p className="mt-1.5 text-[12.5px] leading-relaxed text-secondary">
               常驻在所有 Mission 之上：轻量状态问询秒级直答，重型编码任务通过{' '}

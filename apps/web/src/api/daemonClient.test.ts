@@ -339,4 +339,120 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     );
     expect(buildLocalhostForwardUrl(5173)).toBe('http://localhost:5173');
   });
+
+  test('mapDaemonSnapshotToMission derives lastActiveAt for mission and nodes from events, messages, inbox, and kanban', () => {
+    const snap: RawDaemonSnapshot = {
+      mission: {
+        id: 'm-ts',
+        name: 'Timestamp Test',
+        rootPath: '/tmp/m-ts',
+        status: 'active',
+        background: '',
+        knowledge: [],
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      nodes: [
+        {
+          id: 'n-ev',
+          parent: null,
+          description: '',
+          hc: { machine: 'local', space: 's', tag: 't1', address: 'a1' },
+          workspace: { path: '.', effective_path: '.', isolation: 'none', inherit_from: null },
+          agent: null,
+          session_id: null,
+          reconcile_state: 'synced',
+          hc_status: 'working',
+          last_turn: 1,
+          queued_messages: 0,
+        },
+        {
+          id: 'n-msg',
+          parent: 'n-ev',
+          description: '',
+          hc: { machine: 'local', space: 's', tag: 't2', address: 'a2' },
+          workspace: { path: '.', effective_path: '.', isolation: 'none', inherit_from: null },
+          agent: null,
+          session_id: null,
+          reconcile_state: 'synced',
+          hc_status: 'idle',
+          last_turn: 0,
+          queued_messages: 0,
+        },
+      ],
+      kanban: {
+        schema: { columns: ['todo', 'done'], fields: [] },
+        cards: [
+          {
+            id: 'c1',
+            title: 'Card 1',
+            status: 'done',
+            priority: 'P1',
+            assignee_node: 'n-ev',
+            fields: {},
+            artifacts: [],
+            version: 1,
+            updated_at: new Date(9000).toISOString(),
+          },
+        ],
+      },
+      inbox: [
+        {
+          id: 'i1',
+          nodeId: 'n-msg',
+          kind: 'need_human',
+          title: '',
+          summary: '',
+          question: '?',
+          options: [],
+          status: 'resolved',
+          resolutionText: null,
+          createdAt: 5000,
+        },
+      ],
+      messages: [
+        {
+          id: 'msg1',
+          fromNode: 'n-ev',
+          toNode: 'n-msg',
+          body: 'hello',
+          kind: 'delegate',
+          relation: 'child',
+          deliveryMode: 'queued',
+          expectsReply: false,
+          status: 'delivered',
+          createdAt: 7000,
+        },
+      ],
+      events: [
+        {
+          id: 'e1',
+          ts: 8000,
+          actorNode: 'n-ev',
+          targetNode: null,
+          kind: 'turn',
+          payloadJson: '{}',
+        },
+      ],
+      agentsMd: '',
+    };
+
+    const mapped = mapDaemonSnapshotToMission(snap);
+    expect(mapped.lastActiveAt).toBe(9000);
+    expect(mapped.nodes.find((n) => n.id === 'n-ev')?.lastActiveAt).toBe(9000);
+    expect(mapped.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt).toBe(7000);
+
+    // Status transition bumps node lastActiveAt forward
+    const nextSnap: RawDaemonSnapshot = {
+      ...snap,
+      nodes: snap.nodes.map((n) =>
+        n.id === 'n-msg' ? { ...n, hc_status: 'working' } : n,
+      ),
+    };
+    const updated = mapDaemonSnapshotToMission(nextSnap, mapped);
+    expect((updated.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt ?? 0)).toBeGreaterThan(7000);
+    expect(updated.lastActiveAt).toBe(
+      updated.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt,
+    );
+  });
 });

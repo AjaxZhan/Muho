@@ -188,6 +188,8 @@ export interface MuhoNode {
   autoResumeAttempts?: number;
   status: NodeStatus;
   statusReason?: string;
+  /** Epoch milliseconds of the most recent known activity for this node. */
+  lastActiveAt?: number;
   reconcileState: ReconcileState;
   reconcileNote?: string;
   queuedMessages: QueuedMessage[];
@@ -387,6 +389,8 @@ export interface Mission {
   auditEvents: AuditEvent[];
   inboxItems: InboxItem[];
   createdAt: string;
+  /** Epoch milliseconds of the most recent known activity across the mission. */
+  lastActiveAt?: number;
 }
 
 export interface ToastNotice {

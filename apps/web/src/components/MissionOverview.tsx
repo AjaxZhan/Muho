@@ -94,7 +94,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent px-5 text-[14px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
               >
                 <Sparkles className="h-4 w-4" />
-                打开全局总控台
+                打开 Muho Bot
               </button>
             )}
             <button
@@ -120,7 +120,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
 
           <div className="mt-8 w-full max-w-[300px] space-y-3 text-[13.5px]">
             <div className="flex items-center justify-between text-muted">
-              <span>打开总控台抽屉</span>
+              <span>打开 Muho Bot 抽屉</span>
               <span className="inline-flex items-center gap-1.5">
                 <kbd className="kbd-cap">⌘</kbd>
                 <kbd className="kbd-cap">J</kbd>
@@ -168,7 +168,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
         className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-6 select-none"
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-[15px] font-semibold text-primary">总览</span>
+          <span className="text-[15px] font-semibold text-primary">Mission列表</span>
           <span className="rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[11.5px] text-secondary">
             {missions.length}
           </span>
@@ -194,7 +194,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[13px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 text-accent" />
-              <span>总控台</span>
+              <span>Muho Bot</span>
             </button>
           )}
           {onOpenOnboarding && (
@@ -248,7 +248,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
               <span className="inline-flex items-center gap-1.5 text-[12px] text-secondary">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    workingNodes > 0 ? 'bg-sky-500' : 'bg-emerald-500/70'
+                    workingNodes > 0 ? 'bg-yellow-500 dark:bg-yellow-400' : 'bg-emerald-500/70'
                   }`}
                 />
                 {workingNodes > 0 ? `${workingNodes} 运行中` : '全部就绪'}

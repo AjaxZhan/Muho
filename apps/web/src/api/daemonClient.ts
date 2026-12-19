@@ -896,6 +896,49 @@ export function mapDaemonSnapshotToMission(
     rawInbox.filter((i) => i.status === 'open' && i.nodeId).map((i) => i.nodeId as string),
   );
 
+  const validTs = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+
+  const nodeLastActiveMap = new Map<string, number>();
+  const bumpNodeTs = (nodeId: string | null | undefined, ts: number) => {
+    if (!nodeId || ts <= 0) return;
+    const cur = nodeLastActiveMap.get(nodeId) ?? 0;
+    if (ts > cur) nodeLastActiveMap.set(nodeId, ts);
+  };
+
+  let missionLastActiveAt = Math.max(
+    validTs(existing?.lastActiveAt),
+    validTs(snap.mission.updatedAt),
+    validTs(snap.mission.createdAt),
+  );
+  const bumpMissionTs = (ts: number) => {
+    if (ts > missionLastActiveAt) missionLastActiveAt = ts;
+  };
+
+  for (const ev of rawEvents) {
+    const ts = validTs(ev.ts);
+    bumpMissionTs(ts);
+    bumpNodeTs(ev.actorNode, ts);
+    bumpNodeTs(ev.targetNode, ts);
+  }
+  for (const m of rawMessages) {
+    const ts = validTs(m.createdAt);
+    bumpMissionTs(ts);
+    bumpNodeTs(m.fromNode, ts);
+    bumpNodeTs(m.toNode, ts);
+  }
+  for (const it of rawInbox) {
+    const ts = validTs(it.createdAt);
+    bumpMissionTs(ts);
+    bumpNodeTs(it.nodeId, ts);
+  }
+  for (const c of rawKanbanCards) {
+    const parsed = typeof c.updated_at === 'string' ? Date.parse(c.updated_at) : 0;
+    const ts = validTs(parsed);
+    bumpMissionTs(ts);
+    bumpNodeTs(c.assignee_node, ts);
+  }
+
   const queuedByNode = new Map<string, QueuedMessage[]>();
   for (const m of rawMessages) {
     if (m.status === 'pending' || m.status === 'queued' || m.status === 'delivering') {
@@ -912,10 +955,19 @@ export function mapDaemonSnapshotToMission(
     }
   }
 
+  const nowMs = Date.now();
   const nodes: MuhoNode[] = rawNodes.map((n) => {
     const prev = existingNodesById.get(n.id);
     const hasInbox = openInboxByNode.has(n.id);
     const status = mapHcStatusToNodeStatus(n.hc_status, n.reconcile_state, hasInbox);
+    let lastActiveAt = Math.max(
+      validTs(prev?.lastActiveAt),
+      nodeLastActiveMap.get(n.id) ?? 0,
+    );
+    if (prev && prev.status !== status) {
+      lastActiveAt = Math.max(lastActiveAt, nowMs);
+    }
+    if (lastActiveAt > 0) bumpMissionTs(lastActiveAt);
 
     return {
       id: n.id,
@@ -957,6 +1009,7 @@ export function mapDaemonSnapshotToMission(
       autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
       statusReason: n.hc_status_detail?.msg ?? prev?.statusReason,
+      ...(lastActiveAt > 0 ? { lastActiveAt } : {}),
       reconcileState: n.reconcile_state,
       queuedMessages: queuedByNode.get(n.id) ?? [],
       terminalLines: prev?.terminalLines ?? [],
@@ -1186,6 +1239,7 @@ export function mapDaemonSnapshotToMission(
     auditEvents,
     inboxItems,
     createdAt: new Date(snap.mission.createdAt).toLocaleDateString(),
+    ...(missionLastActiveAt > 0 ? { lastActiveAt: missionLastActiveAt } : {}),
   };
 }
 

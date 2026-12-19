@@ -349,7 +349,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
         <div className="flex min-w-0 items-center gap-1.5">
           <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-[12.5px] font-semibold text-primary">
             <Sparkles className="h-3.5 w-3.5 text-accent" />
-            <span>SuperAgent</span>
+            <span>Muho Bot</span>
             <StatusDot
               status={mapSuperAgentStatusToDot(state.hc_status)}
               size="sm"
@@ -360,7 +360,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <button
             type="button"
             onClick={openConfigModal}
-            title="点击切换 SuperAgent 底层 Harness / 模型 / 记忆轮转阈值"
+            title="点击切换 Muho Bot 底层 Harness / 模型 / 记忆轮转阈值"
             className="inline-flex h-6 min-w-0 items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <span className={harnessMeta.color}>{harnessMeta.icon}</span>
@@ -403,7 +403,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             onClick={() => setShowRawTerminal((v) => !v)}
             title={
               showRawTerminal
-                ? '切回 SuperAgent 纯净对话流'
+                ? '切回 Muho Bot 纯净对话流'
                 : '查看底层 Harness 原始终端 (Escape Hatch)'
             }
             className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
@@ -428,7 +428,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <button
             type="button"
             onClick={openConfigModal}
-            title="SuperAgent 路由配置"
+            title="Muho Bot 路由配置"
             className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -452,7 +452,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                 <button
                   type="button"
                   onClick={onExpandToFull}
-                  title="展开到主视图总控台"
+                  title="展开到主视图 Muho Bot"
                   className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />

@@ -26,7 +26,8 @@ import {
   MuhoNode,
   nodeDisplayName,
 } from '../types/muho';
-import { shortHost, StatusDot } from './StatusBadge';
+import { shortHost, StatusDot, WorkingSpinner } from './StatusBadge';
+import { formatCompactRelativeTime, formatLastActiveTitle } from '../utils/relativeTime';
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
@@ -164,6 +165,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onRestartServer,
   onNotify,
 }) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() => {
     try {
       const raw = window.localStorage.getItem(EXPANDED_MISSIONS_STORAGE_KEY);
@@ -229,7 +237,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectOperator}
-            title="全局总控台 (Operator · ⌘J)"
+            title="Muho Bot（全局总管 · ⌘J）"
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'operator'
                 ? 'bg-elevated text-accent'
@@ -241,7 +249,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectOverview}
-            title="总览"
+            title="Mission列表"
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'overview'
                 ? 'bg-elevated text-primary'
@@ -362,7 +370,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           type="button"
           data-tour="operator-nav"
           onClick={onSelectOperator}
-          title="在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)"
+          title="Muho Bot（全局总管）：在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)"
           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
             activeView === 'operator'
               ? 'bg-elevated text-primary'
@@ -373,7 +381,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <Sparkles
               className={`h-4 w-4 shrink-0 ${activeView === 'operator' ? 'text-accent' : 'text-accent/80'}`}
             />
-            <span className="truncate">总控台</span>
+            <span className="truncate">Muho Bot</span>
           </span>
           {operatorCount > 0 ? (
             <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
@@ -394,7 +402,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           }`}
         >
           <Layers className="h-4 w-4 shrink-0" />
-          <span>总览</span>
+          <span>Mission列表</span>
         </button>
 
         <button
@@ -466,6 +474,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
               const summary = summarizeMissionStatuses(mission);
               const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
+              const missionLastActive = formatCompactRelativeTime(mission.lastActiveAt, nowMs);
+              const missionLastActiveTitle = formatLastActiveTitle(mission.lastActiveAt);
               const statusTooltipParts = [
                 summary.working > 0 ? `运行中 ${summary.working}` : null,
                 summary.done > 0 ? `已完成 ${summary.done}` : null,
@@ -473,6 +483,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 summary.openInbox > 0 ? `待处理收件箱 ${summary.openInbox}` : null,
                 summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
                 `共 ${mission.nodes.length} 个节点`,
+                missionLastActiveTitle ?? null,
               ].filter(Boolean);
 
               return (
@@ -510,8 +521,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           <ChevronRight className="h-3.5 w-3.5" />
                         )}
                       </button>
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary">
+                      <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary">
                         {missionInitials(mission.id)}
+                        {summary.working > 0 && (
+                          <span
+                            title={`运行中 ${summary.working}`}
+                            className="absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rail ring-1 ring-hairline"
+                          >
+                            <WorkingSpinner size="xs" title={`运行中 ${summary.working}`} />
+                          </span>
+                        )}
                       </span>
                       <span className="truncate text-[13.5px]">{mission.id}</span>
                       {isOnboardingSample && (
@@ -535,13 +554,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       {summary.working > 0 && (
                         <span
                           title={`运行中 ${summary.working}`}
-                          className="inline-flex h-5 items-center gap-1 rounded-full bg-sky-500/14 px-1.5 font-mono-code text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                          className="inline-flex h-5 items-center gap-1 rounded-full bg-yellow-500/14 px-1.5 font-mono-code text-[11px] font-medium text-yellow-700 dark:text-yellow-300"
                         >
-                          <StatusDot status="working" size="sm" />
+                          <WorkingSpinner size="xs" title={`运行中 ${summary.working}`} />
                           <span>{summary.working}</span>
                         </span>
                       )}
-                      {summary.done > 0 && (
+                      {summary.done > 0 && !missionLastActive && (
                         <span
                           title={`已完成 ${summary.done}`}
                           className="inline-flex h-5 items-center gap-1 rounded-full bg-emerald-500/14 px-1.5 font-mono-code text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
@@ -562,14 +581,23 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             <span>{summary.disconnected}</span>
                           </span>
                         )}
-                      {summary.attention === 0 &&
+                      {missionLastActive ? (
+                        <span
+                          title={missionLastActiveTitle}
+                          className="pr-0.5 font-mono-code text-[11px] text-muted tabular-nums"
+                        >
+                          {missionLastActive}
+                        </span>
+                      ) : (
+                        summary.attention === 0 &&
                         summary.working === 0 &&
                         summary.done === 0 &&
                         summary.disconnected === 0 && (
                           <span className="pr-1 text-[12px] text-muted">
                             {mission.nodes.length}
                           </span>
-                        )}
+                        )
+                      )}
                     </span>
 
                     {(onAddNode || onEditMission || onDeleteMission) && (
@@ -676,12 +704,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             isSelected && (onEditNode || onArchiveNode || onDeleteNode),
                           );
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
+                          const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
+                          const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
                           return (
                             <div
                               key={node.id}
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + Math.min(depth, 4) * 12}px` }}
                               title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${hostDisplay} (${node.status})${
+                                nodeLastActiveTitle ? ` · ${nodeLastActiveTitle}` : ''
+                              }${
                                 isStaleHarness
                                   ? ` · 旧版 v${node.harnessVersion} → 本机已更新至 v${node.installedHarnessVersion}（可刷新会话）`
                                   : ''
@@ -706,7 +738,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
-                              {(isStaleHarness || hasGitSync || isRemoteMachine) && (
+                              {(isStaleHarness || hasGitSync || isRemoteMachine || nodeLastActive) && (
                                 <span
                                   className={`flex items-center gap-1.5 shrink-0 ${
                                     hasHoverActions ? 'group-hover:hidden' : ''
@@ -762,6 +794,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                       }`}
                                     >
                                       {hostDisplay}
+                                    </span>
+                                  )}
+                                  {nodeLastActive && (
+                                    <span
+                                      title={nodeLastActiveTitle}
+                                      className="font-mono-code text-[11px] text-muted tabular-nums"
+                                    >
+                                      {nodeLastActive}
                                     </span>
                                   )}
                                 </span>

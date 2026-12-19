@@ -410,7 +410,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold text-primary">
             <Sparkles className="h-3.5 w-3.5 text-accent" />
-            <span>总控台</span>
+            <span>Muho Bot</span>
           </div>
 
           {operators.length > 0 && (
@@ -485,7 +485,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={onExpandToFull}
-              title="全屏打开总控台"
+              title="全屏打开 Muho Bot"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Maximize2 className="h-3.5 w-3.5" />
@@ -676,7 +676,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-rail text-accent">
             <Sparkles className="h-5 w-5" />
           </div>
-          <h3 className="mt-4 text-[15.5px] font-semibold text-primary">全局总控台（Operator）</h3>
+          <h3 className="mt-4 text-[15.5px] font-semibold text-primary">Muho Bot（全局总管）</h3>
           <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-secondary">
             在所有 Mission 之上直接运行 Agent，具备完整{' '}
             <span className="font-mono-code text-[12px] text-primary">muho</span> CLI

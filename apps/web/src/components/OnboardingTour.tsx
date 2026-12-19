@@ -120,10 +120,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'operator',
     target: 'operator-nav',
-    title: '总控台：日常最省事的入口（⌘J）',
+    title: 'Muho Bot：全局总管（⌘J）',
     badge: '开始使用 8/8',
     description:
-      '日常使用无需记忆复杂命令——打开「总控台」，直接用自然语言告诉全局 Agent 你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。',
+      '日常使用无需记忆复杂命令——打开「Muho Bot」，直接用自然语言告诉全局总管你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。',
     tip: '以后想重温引导，随时可以点击侧边栏左下角的导览图标。',
     placement: 'right',
     tab: 'topology',
@@ -335,7 +335,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>节点通信账本与总控台</span>
+              <span>节点通信账本与 Muho Bot</span>
             </div>
           </div>
 
@@ -654,7 +654,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 text-[12.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  <span>打开总控台</span>
+                  <span>打开 Muho Bot</span>
                 </button>
                 <button
                   type="button"
