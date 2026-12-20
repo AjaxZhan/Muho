@@ -1081,5 +1081,104 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(emptyPaletteHtml).toContain('暂无 Mission 或 Node');
+
+    // SuperAgentPanel folds 3+ consecutive assistant narration messages into a toggle, keeping the final bubble prominent
+    const narrState: SuperAgentRuntimeState = {
+      client: 'codex',
+      model: 'gpt-5',
+      effort: null,
+      cwd: '/tmp',
+      auto_rotate_turns: 20,
+      proactive_callbacks: true,
+      hc_space: '_superagent',
+      hc_tag: 'router',
+      hc_address: 'a1',
+      hc_status: 'idle',
+      session_id: 'ep-narr',
+      epoch_turns: 3,
+      active_tracks: 0,
+      agent_lost: false,
+      agent_lost_reason: null,
+    };
+    const narrEntries: SuperAgentEntry[] = [
+      {
+        id: 'u1',
+        reply_to_id: null,
+        epoch_session_id: 'ep-narr',
+        role: 'user',
+        kind: 'chat',
+        visibility: 'visible',
+        content: 'SpaceG',
+        focus_mission_id: null,
+        focus_node_id: null,
+        linked_message_id: null,
+        meta: {},
+        created_at: 1000,
+      },
+      {
+        id: 'a1',
+        reply_to_id: 'u1',
+        epoch_session_id: 'ep-narr',
+        role: 'assistant',
+        kind: 'chat',
+        visibility: 'visible',
+        content: '我先查阅文档。',
+        focus_mission_id: null,
+        focus_node_id: null,
+        linked_message_id: null,
+        meta: {},
+        created_at: 2000,
+      },
+      {
+        id: 'a2',
+        reply_to_id: 'u1',
+        epoch_session_id: 'ep-narr',
+        role: 'assistant',
+        kind: 'chat',
+        visibility: 'visible',
+        content: 'SSH 已连通。',
+        focus_mission_id: null,
+        focus_node_id: null,
+        linked_message_id: null,
+        meta: {},
+        created_at: 3000,
+      },
+      {
+        id: 'a3',
+        reply_to_id: 'u1',
+        epoch_session_id: 'ep-narr',
+        role: 'assistant',
+        kind: 'chat',
+        visibility: 'visible',
+        content: '已纳管设备并创建 deploy 节点。',
+        focus_mission_id: null,
+        focus_node_id: null,
+        linked_message_id: null,
+        meta: {},
+        created_at: 4000,
+      },
+    ];
+    const narrHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'full',
+        visible: true,
+        liveMode: true,
+        theme: 'porcelain',
+        state: narrState,
+        entries: narrEntries,
+        attentionItems: [],
+        missions: [mission],
+        focusMission: mission,
+        focusNode: null,
+        onSendMessage: noop,
+        onUpdateConfig: noop,
+        onRotateMemory: noop,
+        onRestart: noop,
+        onResolveAttentionItem: noop,
+      }),
+    );
+    expect(narrHtml).toContain('查看 2 条执行过程');
+    expect(narrHtml).toContain('已纳管设备并创建 deploy 节点。');
+    expect(narrHtml).not.toContain('我先查阅文档。');
   });
 });

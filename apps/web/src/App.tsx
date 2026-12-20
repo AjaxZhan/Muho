@@ -4268,12 +4268,12 @@ export const App: React.FC<AppProps> = ({
         setSuperAgentState(res.state);
         pushToast({
           tone: 'success',
-          title: options?.fresh ? '已全新启动 SuperAgent 进程' : '已重启 SuperAgent 进程',
+          title: options?.fresh ? '已全新启动 Muho Bot 进程' : '已重启 Muho Bot 进程',
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '重启 SuperAgent 失败',
+          title: '重启 Muho Bot 失败',
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -5306,7 +5306,7 @@ export const App: React.FC<AppProps> = ({
       )}
 
       {/* Toast Notifications */}
-      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+      <div className="fixed bottom-10 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}

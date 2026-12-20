@@ -34,11 +34,17 @@ export interface SuperAgentStreamProps {
 
 type StreamSegment =
   | { type: 'single'; entry: SuperAgentEntry }
-  | { type: 'folded_group'; id: string; entries: SuperAgentEntry[] };
+  | { type: 'folded_group'; id: string; entries: SuperAgentEntry[] }
+  | { type: 'narration_group'; id: string; entries: SuperAgentEntry[] };
+
+function isAssistantChatEntry(entry: SuperAgentEntry): boolean {
+  return entry.role === 'assistant' && entry.kind === 'chat' && entry.visibility !== 'folded';
+}
 
 function groupStreamEntries(entries: SuperAgentEntry[]): StreamSegment[] {
   const segments: StreamSegment[] = [];
   let foldedBuffer: SuperAgentEntry[] = [];
+  let chatBuffer: SuperAgentEntry[] = [];
 
   const flushFolded = () => {
     const first = foldedBuffer[0];
@@ -51,19 +57,43 @@ function groupStreamEntries(entries: SuperAgentEntry[]): StreamSegment[] {
     foldedBuffer = [];
   };
 
+  const flushAssistantChats = () => {
+    if (chatBuffer.length === 0) return;
+    // When a single turn emits 3+ assistant narration entries (e.g. step-by-step tool
+    // monologue), collapse earlier progress notes so the final reply stays clean and prominent.
+    if (chatBuffer.length >= 3) {
+      const earlier = chatBuffer.slice(0, -1);
+      const finalEntry = chatBuffer[chatBuffer.length - 1]!;
+      const firstEarlier = earlier[0]!;
+      segments.push({
+        type: 'narration_group',
+        id: `narr-${firstEarlier.id}`,
+        entries: earlier,
+      });
+      segments.push({ type: 'single', entry: finalEntry });
+    } else {
+      for (const e of chatBuffer) {
+        segments.push({ type: 'single', entry: e });
+      }
+    }
+    chatBuffer = [];
+  };
+
   for (const entry of entries) {
     if (entry.visibility === 'folded') {
+      flushAssistantChats();
       foldedBuffer.push(entry);
+    } else if (isAssistantChatEntry(entry)) {
+      flushFolded();
+      chatBuffer.push(entry);
     } else {
-      if (foldedBuffer.length > 0) {
-        flushFolded();
-      }
+      flushFolded();
+      flushAssistantChats();
       segments.push({ type: 'single', entry });
     }
   }
-  if (foldedBuffer.length > 0) {
-    flushFolded();
-  }
+  flushFolded();
+  flushAssistantChats();
   return segments;
 }
 
@@ -100,10 +130,10 @@ function renderInlineTokens(
       nodes.push(
         <code
           key={tokenKey}
-          className={`rounded px-1.5 py-0.5 font-mono-code text-[12.5px] ${
+          className={`rounded-md px-1.5 py-0.5 font-mono-code text-[12px] ${
             onDarkBubble
               ? 'bg-white/15 dark:bg-black/15'
-              : 'bg-surface/80 text-primary'
+              : 'border border-hairline bg-surface text-primary'
           }`}
         >
           {token.slice(1, -1)}
@@ -277,7 +307,7 @@ const MarkdownContent: React.FC<{
   }, [content]);
 
   return (
-    <div className="space-y-1.5 text-[14px] leading-[1.55] text-primary break-words">
+    <div className="space-y-2 text-[14px] leading-[1.6] text-primary break-words">
       {blocks.map((block, bIdx) => {
         if (block.kind === 'code') {
           if (isMermaidLanguage(block.lang)) {
@@ -293,7 +323,7 @@ const MarkdownContent: React.FC<{
         const flushList = (keySuffix: number) => {
           if (listItems.length === 0) return;
           elements.push(
-            <ul key={`ul-${bIdx}-${keySuffix}`} className="ml-4 list-disc space-y-1">
+            <ul key={`ul-${bIdx}-${keySuffix}`} className="my-1 ml-4 list-disc space-y-1">
               {listItems}
             </ul>,
           );
@@ -313,8 +343,8 @@ const MarkdownContent: React.FC<{
             const level = headingMatch[1].length;
             const cls =
               level === 1
-                ? 'mt-1.5 text-[15px] font-semibold text-primary'
-                : 'mt-1 text-[14px] font-semibold text-primary';
+                ? 'pt-2 first:pt-0 text-[15px] font-semibold text-primary'
+                : 'pt-1.5 first:pt-0 text-[13.5px] font-semibold text-primary';
             elements.push(
               <div key={`h-${bIdx}-${lIdx}`} className={cls}>
                 {renderInlineTokens(
@@ -433,7 +463,7 @@ function getDeliveryStatusMeta(statusRaw: unknown): {
 }
 
 function getSegmentSide(seg: StreamSegment): 'user' | 'bot' | 'center' {
-  if (seg.type === 'folded_group') return 'bot';
+  if (seg.type === 'folded_group' || seg.type === 'narration_group') return 'bot';
   if (seg.entry.kind === 'system') return 'center';
   if (seg.entry.role === 'user') return 'user';
   return 'bot';
@@ -576,13 +606,50 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                     </button>
 
                     {isOpen && (
-                      <div className="mt-1 max-w-[85%] space-y-1 rounded-2xl bg-elevated/60 px-3.5 py-2.5 font-mono-code text-[11.5px] text-secondary">
+                      <div className="mt-1 max-w-[85%] space-y-1 rounded-2xl bg-elevated px-3.5 py-2.5 font-mono-code text-[11.5px] text-secondary">
                         {seg.entries.map((fe) => (
                           <div key={fe.id} className="flex items-start justify-between gap-2">
                             <span className="truncate">{fe.content}</span>
                             <span className="shrink-0 text-[10.5px] text-muted">
                               {formatEntryTime(fe.created_at)}
                             </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (seg.type === 'narration_group') {
+                const isOpen = Boolean(expandedGroups[seg.id]);
+                return (
+                  <div key={seg.id} className={spacingCls}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedGroups((prev) => ({ ...prev, [seg.id]: !isOpen }))
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[12px] text-muted hover:text-secondary transition-colors cursor-pointer"
+                    >
+                      {isOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{isOpen ? '收起' : '查看'} {seg.entries.length} 条执行过程</span>
+                    </button>
+
+                    {isOpen && (
+                      <div className="mt-1.5 max-w-[85%] space-y-2 rounded-2xl border border-hairline bg-rail px-4 py-3 text-[13px] leading-relaxed text-secondary">
+                        {seg.entries.map((ne) => (
+                          <div key={ne.id} className="border-b border-hairline pb-2 last:border-b-0 last:pb-0">
+                            <MarkdownContent
+                              content={ne.content}
+                              missions={missions}
+                              defaultMissionId={ne.focus_mission_id ?? focusMission?.id ?? null}
+                              onJumpToNode={onJumpToNode}
+                            />
                           </div>
                         ))}
                       </div>
@@ -612,7 +679,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                   <div key={entry.id} className={`${spacingCls} flex justify-start`}>
                     <div
                       title={timeStr || undefined}
-                      className="inline-flex max-w-[85%] items-start gap-1.5 rounded-[20px] bg-elevated/85 px-4 py-2 text-[13.5px] leading-snug text-primary"
+                      className="inline-flex max-w-[85%] items-start gap-1.5 rounded-[20px] bg-elevated px-4 py-2 text-[13.5px] leading-snug text-primary"
                     >
                       <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
                       <span className="min-w-0 break-words">
@@ -650,7 +717,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
 
                 return (
                   <div key={entry.id} className={`${spacingCls} flex justify-start`}>
-                    <div className="inline-flex max-w-[85%] flex-col gap-0.5 rounded-[20px] bg-elevated/85 px-4 py-2.5 text-[13.5px] leading-snug text-primary">
+                    <div className="inline-flex max-w-[85%] flex-col gap-0.5 rounded-[20px] bg-elevated px-4 py-2.5 text-[13.5px] leading-snug text-primary">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         {meta.delivered && (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -739,7 +806,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                 <div key={entry.id} className={`${spacingCls} flex justify-start`}>
                   <div
                     title={timeStr || undefined}
-                    className="max-w-[82%] rounded-[22px] bg-elevated/85 px-4 py-2.5 text-primary"
+                    className="max-w-[82%] rounded-[22px] bg-elevated px-4 py-2.5 text-primary"
                   >
                     <MarkdownContent
                       content={entry.content}
@@ -754,7 +821,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
 
             {hcStatus === 'working' && (
               <div className="mt-2 flex justify-start">
-                <div className="inline-flex items-center gap-2 rounded-[22px] bg-elevated/85 px-4 py-2.5 text-[13.5px] text-secondary">
+                <div className="inline-flex items-center gap-2 rounded-[22px] bg-elevated px-4 py-2.5 text-[13.5px] text-secondary">
                   <WorkingSpinner size="sm" title="thinking" />
                   <span>思考中…</span>
                 </div>
