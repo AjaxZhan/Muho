@@ -341,14 +341,13 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
-      {/* Top Bar (40px, aligned with Muho ConsoleHeader / LeftRail) */}
+      {/* Top Bar (48px aligned calm header) */}
       <div
         data-tauri-drag-region={mode === 'full' ? true : undefined}
-        className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-hairline bg-rail/60 px-2.5 select-none"
+        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 select-none"
       >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <div className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-[12.5px] font-semibold text-primary">
-            <Sparkles className="h-3.5 w-3.5 text-accent" />
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="inline-flex shrink-0 items-center gap-2 text-[14px] font-semibold tracking-tight text-primary">
             <span>Muho Bot</span>
             <StatusDot
               status={mapSuperAgentStatusToDot(state.hc_status)}
@@ -361,12 +360,12 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             type="button"
             onClick={openConfigModal}
             title="点击切换 Muho Bot 底层 Harness / 模型 / 记忆轮转阈值"
-            className="inline-flex h-6 min-w-0 items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            className="inline-flex h-6 min-w-0 items-center gap-1 rounded-full bg-elevated/70 px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <span className={harnessMeta.color}>{harnessMeta.icon}</span>
             <span className="font-medium text-primary">{harnessMeta.label}</span>
             {state.model && !isCompact && (
-              <span className="max-w-[120px] truncate font-mono-code text-[10.5px] text-muted">
+              <span className="max-w-[120px] truncate font-mono-code text-[11px] text-muted">
                 · {state.model}
               </span>
             )}
@@ -375,7 +374,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           {state.active_tracks > 0 && (
             <span
               title={`当前正在静默追踪 ${state.active_tracks} 个委派节点的收敛回调`}
-              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 font-mono-code text-[10px] font-medium text-sky-700 dark:text-sky-300"
+              className="hidden sm:inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono-code text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
             >
               追踪 {state.active_tracks}
             </span>

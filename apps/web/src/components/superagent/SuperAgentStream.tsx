@@ -1,28 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
-  ArrowUpRight,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Loader2,
-  Send,
   Sparkles,
-  Terminal,
   Undo2,
 } from 'lucide-react';
 import {
   Mission,
   MuhoNode,
-  nodeDisplayName,
   SuperAgentEntry,
   SuperAgentHcStatus,
 } from '../../types/muho';
 import { MermaidDiagramBlock } from '../files/MermaidDiagramBlock';
 import { isMermaidLanguage } from '../files/mermaidRenderer';
+import { WorkingSpinner } from '../StatusBadge';
 
 export interface SuperAgentStreamProps {
   entries: SuperAgentEntry[];
@@ -84,6 +79,7 @@ function renderInlineTokens(
   missions: Mission[],
   defaultMissionId: string | null,
   onJumpToNode?: (missionId: string, nodeId: string | null) => void,
+  onDarkBubble = false,
 ): React.ReactNode[] {
   const pattern =
     /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?:^|(?<=\s))@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?)/g;
@@ -104,14 +100,18 @@ function renderInlineTokens(
       nodes.push(
         <code
           key={tokenKey}
-          className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11.5px] text-primary"
+          className={`rounded px-1.5 py-0.5 font-mono-code text-[12.5px] ${
+            onDarkBubble
+              ? 'bg-white/15 dark:bg-black/15'
+              : 'bg-surface/80 text-primary'
+          }`}
         >
           {token.slice(1, -1)}
         </code>,
       );
     } else if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
       nodes.push(
-        <strong key={tokenKey} className="font-semibold text-primary">
+        <strong key={tokenKey} className="font-semibold">
           {token.slice(2, -2)}
         </strong>,
       );
@@ -167,6 +167,10 @@ function renderInlineTokens(
         }
       }
 
+      const mentionCls = onDarkBubble
+        ? 'font-medium underline underline-offset-2 decoration-current/60 hover:opacity-85 cursor-pointer'
+        : 'font-medium text-sky-600 dark:text-sky-400 hover:underline underline-offset-2 cursor-pointer';
+
       if (resolvedMission && resolvedNode && onJumpToNode) {
         const targetMissionId = resolvedMission;
         const targetNodeId = resolvedNode;
@@ -175,17 +179,21 @@ function renderInlineTokens(
             key={tokenKey}
             type="button"
             onClick={() => onJumpToNode(targetMissionId, targetNodeId)}
-            title={`点击跳转到节点 ${targetMissionId}/${targetNodeId}`}
-            className="mx-0.5 inline-flex items-center gap-0.5 rounded-md border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[11.5px] font-medium text-primary hover:border-strong transition-colors cursor-pointer"
+            title={`跳转到节点 ${targetMissionId}/${targetNodeId}`}
+            className={mentionCls}
           >
-            <span>{token}</span>
+            {token}
           </button>,
         );
       } else {
         nodes.push(
           <span
             key={tokenKey}
-            className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11.5px] font-medium"
+            className={
+              onDarkBubble
+                ? 'font-medium opacity-90'
+                : 'font-medium text-sky-600 dark:text-sky-400'
+            }
           >
             {token}
           </span>,
@@ -229,7 +237,7 @@ const CodeFenceBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono-code text-[11.5px] leading-relaxed">
+      <pre className="overflow-x-auto p-3 font-mono-code text-[12px] leading-relaxed">
         <code>{code}</code>
       </pre>
     </div>
@@ -269,7 +277,7 @@ const MarkdownContent: React.FC<{
   }, [content]);
 
   return (
-    <div className="space-y-2 text-[13px] leading-relaxed text-primary break-words">
+    <div className="space-y-1.5 text-[14px] leading-[1.55] text-primary break-words">
       {blocks.map((block, bIdx) => {
         if (block.kind === 'code') {
           if (isMermaidLanguage(block.lang)) {
@@ -305,10 +313,8 @@ const MarkdownContent: React.FC<{
             const level = headingMatch[1].length;
             const cls =
               level === 1
-                ? 'mt-2 text-[14.5px] font-semibold text-primary'
-                : level === 2
-                  ? 'mt-1.5 text-[13.5px] font-semibold text-primary'
-                  : 'mt-1 text-[13px] font-semibold text-primary';
+                ? 'mt-1.5 text-[15px] font-semibold text-primary'
+                : 'mt-1 text-[14px] font-semibold text-primary';
             elements.push(
               <div key={`h-${bIdx}-${lIdx}`} className={cls}>
                 {renderInlineTokens(
@@ -345,7 +351,7 @@ const MarkdownContent: React.FC<{
             elements.push(
               <blockquote
                 key={`bq-${bIdx}-${lIdx}`}
-                className="border-l-2 border-strong pl-3 text-[12.5px] text-secondary"
+                className="border-l-2 border-strong pl-3 text-[13.5px] text-secondary"
               >
                 {renderInlineTokens(
                   line.slice(2),
@@ -379,46 +385,58 @@ const MarkdownContent: React.FC<{
   );
 };
 
-function getDeliveryStatusBadge(statusRaw: unknown): {
+function getDeliveryStatusMeta(statusRaw: unknown): {
   label: string;
-  badgeClass: string;
+  textClass: string;
   cancellable: boolean;
+  delivered: boolean;
 } {
   const status = typeof statusRaw === 'string' ? statusRaw : 'pending';
   if (status === 'cancelled') {
     return {
       label: '已撤回',
-      badgeClass: 'border-hairline bg-rail text-muted line-through',
+      textClass: 'text-muted line-through',
       cancellable: false,
+      delivered: false,
     };
   }
   if (status === 'delivered' || status === 'read') {
     return {
       label: '已送达',
-      badgeClass:
-        'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+      textClass: 'text-emerald-600 dark:text-emerald-400',
       cancellable: false,
+      delivered: true,
     };
   }
   if (status === 'delivering') {
     return {
       label: '投递中',
-      badgeClass: 'border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300',
+      textClass: 'text-sky-600 dark:text-sky-400',
       cancellable: false,
+      delivered: false,
     };
   }
   if (status === 'queued') {
     return {
       label: '等待节点空闲',
-      badgeClass: 'border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300',
+      textClass: 'text-orange-600 dark:text-orange-400',
       cancellable: true,
+      delivered: false,
     };
   }
   return {
     label: '待投递',
-    badgeClass: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300',
+    textClass: 'text-muted',
     cancellable: true,
+    delivered: false,
   };
+}
+
+function getSegmentSide(seg: StreamSegment): 'user' | 'bot' | 'center' {
+  if (seg.type === 'folded_group') return 'bot';
+  if (seg.entry.kind === 'system') return 'center';
+  if (seg.entry.role === 'user') return 'user';
+  return 'bot';
 }
 
 export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
@@ -464,23 +482,23 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
     const list: Array<{ label: string; prompt: string }> = [];
     if (focusMission && focusNode) {
       list.push({
-        label: `查看 @${focusNode.id} 当前进展`,
+        label: `看看 @${focusNode.id} 进度`,
         prompt: `帮我看一下 @${focusNode.id} 最近在做什么、有没有遇到阻塞？`,
       });
     } else if (focusMission) {
       list.push({
-        label: `盘点 ${focusMission.name} 进度`,
+        label: `盘点 ${focusMission.name}`,
         prompt: `帮我盘点一下当前 Mission (${focusMission.id}) 各节点与看板的最新进度。`,
       });
     }
     if (missions.length > 0) {
       list.push({
-        label: '全局巡检所有 Mission',
+        label: '巡检所有 Mission',
         prompt: '帮我快速巡检所有 Mission 的活跃节点与待处理事项，给出简明汇报。',
       });
     }
     list.push({
-      label: '规划并拆解新任务',
+      label: '拆解新任务',
       prompt: '我想规划一项新开发任务，请先帮我梳理拆分方案与节点分工建议。',
     });
     return list;
@@ -491,52 +509,43 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className={`flex-1 overflow-y-auto ${compact ? 'px-3 py-3' : 'px-5 py-4'}`}
+        className={`flex-1 overflow-y-auto ${compact ? 'px-3 py-4' : 'px-4 sm:px-6 py-6'}`}
       >
         {segments.length === 0 ? (
           <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center py-8 text-center select-none">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-hairline bg-rail text-accent shadow-2xs">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-elevated text-primary">
               <Sparkles className="h-5 w-5" />
             </div>
-            <h3 className="mt-3.5 text-[15px] font-semibold text-primary">
+            <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-primary">
               Muho Bot 全局总管
             </h3>
-            <p className="mt-1.5 text-[12.5px] leading-relaxed text-secondary">
-              常驻在所有 Mission 之上：轻量状态问询秒级直答，重型编码任务通过{' '}
-              <code className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11.5px] text-primary">
-                @节点
-              </code>{' '}
-              异步委派；你依然随时可在左侧切换并直接操控任意单节点。
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
+              直接发消息问进度，或用 @节点 委派任务。
             </p>
 
-            {focusMission && (
-              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-hairline bg-rail/80 px-3 py-1 text-[11px] text-secondary">
-                <span>当前感知焦点：</span>
-                <span className="font-mono-code font-medium text-primary">
-                  {focusMission.name}
-                  {focusNode ? ` / ${nodeDisplayName(focusNode)}` : ''}
-                </span>
-              </div>
-            )}
-
             {onSelectStarterPrompt && (
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
                 {starterPrompts.map((sp) => (
                   <button
                     key={sp.label}
                     type="button"
                     onClick={() => onSelectStarterPrompt(sp.prompt)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:border-strong hover:bg-elevated transition-colors cursor-pointer"
+                    className="inline-flex h-9 items-center rounded-full border border-hairline bg-surface px-4 text-[13px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                   >
-                    <span>{sp.label}</span>
+                    {sp.label}
                   </button>
                 ))}
               </div>
             )}
           </div>
         ) : (
-          <div className="mx-auto max-w-3xl space-y-3.5">
-            {segments.map((seg) => {
+          <div className="mx-auto max-w-3xl">
+            {segments.map((seg, idx) => {
+              const prevSide = idx > 0 && segments[idx - 1] ? getSegmentSide(segments[idx - 1]!) : null;
+              const side = getSegmentSide(seg);
+              const spacingCls =
+                idx === 0 ? '' : prevSide === side ? 'mt-1.5' : 'mt-5';
+
               if (seg.type === 'folded_group') {
                 const isOpen = Boolean(expandedGroups[seg.id]);
                 const toolSteps = seg.entries.filter((e) => e.kind === 'tool_loop').length;
@@ -546,33 +555,32 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                 if (silentAcks > 0) summaryParts.push(`${silentAcks} 次静默状态确认`);
                 const label =
                   summaryParts.length > 0
-                    ? `已折叠 ${summaryParts.join(' · ')}`
-                    : `已折叠 ${seg.entries.length} 条后台动作`;
+                    ? summaryParts.join(' · ')
+                    : `${seg.entries.length} 条后台动作`;
 
                 return (
-                  <div key={seg.id} className="my-1">
+                  <div key={seg.id} className={spacingCls}>
                     <button
                       type="button"
                       onClick={() =>
                         setExpandedGroups((prev) => ({ ...prev, [seg.id]: !isOpen }))
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-rail/70 px-2.5 py-1 text-[11px] text-muted hover:bg-elevated hover:text-secondary transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11.5px] text-muted hover:text-secondary transition-colors cursor-pointer"
                     >
                       {isOpen ? (
                         <ChevronDown className="h-3 w-3 shrink-0" />
                       ) : (
                         <ChevronRight className="h-3 w-3 shrink-0" />
                       )}
-                      <Terminal className="h-3 w-3 shrink-0" />
                       <span>{label}</span>
                     </button>
 
                     {isOpen && (
-                      <div className="mt-1.5 space-y-1 rounded-xl border border-hairline bg-rail/50 p-2.5 font-mono-code text-[11px] text-secondary">
+                      <div className="mt-1 max-w-[85%] space-y-1 rounded-2xl bg-elevated/60 px-3.5 py-2.5 font-mono-code text-[11.5px] text-secondary">
                         {seg.entries.map((fe) => (
                           <div key={fe.id} className="flex items-start justify-between gap-2">
                             <span className="truncate">{fe.content}</span>
-                            <span className="shrink-0 text-[10px] text-muted">
+                            <span className="shrink-0 text-[10.5px] text-muted">
                               {formatEntryTime(fe.created_at)}
                             </span>
                           </div>
@@ -591,36 +599,37 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                 return (
                   <div
                     key={entry.id}
-                    className="flex items-center justify-center gap-2 py-1.5 text-[11px] text-muted"
+                    className={`${spacingCls} flex items-center justify-center py-2 text-[11.5px] text-muted`}
                   >
-                    <span className="h-px flex-1 bg-[var(--border-hairline)]" />
-                    <span className="rounded-full border border-hairline bg-rail px-2.5 py-0.5">
-                      {entry.content}
-                    </span>
-                    <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+                    <span>{entry.content}</span>
                   </div>
                 );
               }
 
-              // 2. Delegation Settled Event Milestone
+              // 2. Delegation Settled Event — compact soft status bubble like screenshot ✓ line
               if (entry.kind === 'delegation_event' || entry.role === 'event') {
                 return (
-                  <div
-                    key={entry.id}
-                    className="flex items-center gap-2 rounded-xl border border-hairline bg-rail/60 px-3 py-2 text-[11.5px] text-secondary"
-                  >
-                    <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
-                    <span className="min-w-0 flex-1 truncate">{entry.content}</span>
-                    {timeStr && (
-                      <span className="shrink-0 font-mono-code text-[10px] text-muted">
-                        {timeStr}
+                  <div key={entry.id} className={`${spacingCls} flex justify-start`}>
+                    <div
+                      title={timeStr || undefined}
+                      className="inline-flex max-w-[85%] items-start gap-1.5 rounded-[20px] bg-elevated/85 px-4 py-2 text-[13.5px] leading-snug text-primary"
+                    >
+                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
+                      <span className="min-w-0 break-words">
+                        {renderInlineTokens(
+                          entry.content,
+                          `evt-${entry.id}`,
+                          missions,
+                          entry.focus_mission_id ?? focusMission?.id ?? null,
+                          onJumpToNode,
+                        )}
                       </span>
-                    )}
+                    </div>
                   </div>
                 );
               }
 
-              // 3. Inline Delivery Tracking Card (with 1-click Cancel)
+              // 3. Inline Delivery Tracking — sleek compact bubble with inline @link & 1-click undo
               if (entry.kind === 'delivery_track') {
                 const missionId =
                   typeof entry.meta.mission_id === 'string'
@@ -634,56 +643,45 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                   typeof entry.meta.preview === 'string' && entry.meta.preview
                     ? entry.meta.preview
                     : entry.content;
-                const badge = getDeliveryStatusBadge(entry.meta.status);
+                const meta = getDeliveryStatusMeta(entry.meta.status);
                 const messageId = entry.linked_message_id;
                 const isCancelling =
                   Boolean(messageId) && cancellingMessageId === messageId;
 
                 return (
-                  <div
-                    key={entry.id}
-                    className="rounded-xl border border-hairline bg-rail/65 p-3 shadow-2xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <Send className="h-3.5 w-3.5 shrink-0 text-accent" />
-                        <span className="text-[11.5px] font-medium text-secondary">
-                          协同投递
-                        </span>
+                  <div key={entry.id} className={`${spacingCls} flex justify-start`}>
+                    <div className="inline-flex max-w-[85%] flex-col gap-0.5 rounded-[20px] bg-elevated/85 px-4 py-2.5 text-[13.5px] leading-snug text-primary">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        {meta.delivered && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        )}
                         {missionId && toNode ? (
                           <button
                             type="button"
                             onClick={() => onJumpToNode?.(missionId, toNode)}
                             title={`跳转到节点 ${missionId}/${toNode}`}
-                            className="inline-flex items-center gap-0.5 rounded-md border border-hairline bg-surface px-1.5 py-0.5 font-mono-code text-[11px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+                            className="font-semibold text-sky-600 dark:text-sky-400 hover:underline underline-offset-2 cursor-pointer"
                           >
-                            <span>
-                              @{missionId}/{toNode}
-                            </span>
-                            <ArrowUpRight className="h-3 w-3 text-muted" />
+                            @{missionId}/{toNode}
                           </button>
                         ) : (
-                          <span className="font-mono-code text-[11px] text-primary">
+                          <span className="font-semibold text-primary">
                             {toNode ? `@${toNode}` : '目标节点'}
                           </span>
                         )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${badge.badgeClass}`}
-                        >
-                          {badge.label}
+                        <span className="text-muted">→</span>
+                        <span className={`text-[12.5px] font-medium ${meta.textClass}`}>
+                          {meta.label}
                         </span>
-                        {badge.cancellable && messageId && onCancelMessage && (
+                        {meta.cancellable && messageId && onCancelMessage && (
                           <button
                             type="button"
                             disabled={isCancelling}
                             onClick={() =>
                               void onCancelMessage(messageId, missionId ?? undefined)
                             }
-                            title="该消息尚未送入目标终端，点击一键撤回"
-                            className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[10.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 transition-colors cursor-pointer"
+                            title="该消息尚未送入目标终端，点击撤回"
+                            className="ml-1 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             {isCancelling ? (
                               <Loader2 className="h-3 w-3 animate-spin" />
@@ -694,22 +692,33 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                           </button>
                         )}
                       </div>
+                      {preview && (
+                        <p className="line-clamp-2 whitespace-pre-wrap text-[12.5px] leading-relaxed text-secondary">
+                          {preview}
+                        </p>
+                      )}
                     </div>
-
-                    {preview && (
-                      <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[12px] leading-relaxed text-secondary">
-                        {preview}
-                      </p>
-                    )}
                   </div>
                 );
               }
 
-              // 4. User Turn Bubble
+              // 4. User Message — right-aligned solid dark pill bubble (matches reference screenshot)
               if (entry.role === 'user') {
+                const hoverTitle = [
+                  entry.focus_mission_id
+                    ? `${entry.focus_mission_id}${entry.focus_node_id ? `/${entry.focus_node_id}` : ''}`
+                    : null,
+                  timeStr || null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+
                 return (
-                  <div key={entry.id} className="flex flex-col items-end">
-                    <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-hairline bg-elevated px-3.5 py-2.5 text-[13px] leading-relaxed text-primary shadow-2xs">
+                  <div key={entry.id} className={`${spacingCls} flex justify-end`}>
+                    <div
+                      title={hoverTitle || undefined}
+                      className="max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug"
+                    >
                       <p className="whitespace-pre-wrap break-words">
                         {renderInlineTokens(
                           entry.content,
@@ -717,51 +726,38 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                           missions,
                           entry.focus_mission_id,
                           onJumpToNode,
+                          true,
                         )}
                       </p>
-                    </div>
-                    <div className="mt-1 flex items-center gap-1.5 px-1 text-[10px] text-muted">
-                      {entry.focus_mission_id && (
-                        <span className="font-mono-code">
-                          {entry.focus_mission_id}
-                          {entry.focus_node_id ? `/${entry.focus_node_id}` : ''}
-                        </span>
-                      )}
-                      {timeStr && <span className="font-mono-code">{timeStr}</span>}
                     </div>
                   </div>
                 );
               }
 
-              // 5. Assistant Turn Card
+              // 5. Assistant Message — clean left-aligned soft bubble, no avatar/header noise
               return (
-                <div key={entry.id} className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-hairline bg-rail text-accent">
-                    <Bot className="h-3.5 w-3.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="rounded-2xl rounded-tl-sm border border-hairline bg-surface px-3.5 py-2.5 shadow-2xs">
-                      <MarkdownContent
-                        content={entry.content}
-                        missions={missions}
-                        defaultMissionId={entry.focus_mission_id ?? focusMission?.id ?? null}
-                        onJumpToNode={onJumpToNode}
-                      />
-                    </div>
-                    {timeStr && (
-                      <div className="mt-1 px-1 font-mono-code text-[10px] text-muted">
-                        SuperAgent · {timeStr}
-                      </div>
-                    )}
+                <div key={entry.id} className={`${spacingCls} flex justify-start`}>
+                  <div
+                    title={timeStr || undefined}
+                    className="max-w-[82%] rounded-[22px] bg-elevated/85 px-4 py-2.5 text-primary"
+                  >
+                    <MarkdownContent
+                      content={entry.content}
+                      missions={missions}
+                      defaultMissionId={entry.focus_mission_id ?? focusMission?.id ?? null}
+                      onJumpToNode={onJumpToNode}
+                    />
                   </div>
                 </div>
               );
             })}
 
             {hcStatus === 'working' && (
-              <div className="flex items-center gap-2 px-1 py-1 text-[12px] text-secondary">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                <span>SuperAgent 正在路由与思考…</span>
+              <div className="mt-2 flex justify-start">
+                <div className="inline-flex items-center gap-2 rounded-[22px] bg-elevated/85 px-4 py-2.5 text-[13.5px] text-secondary">
+                  <WorkingSpinner size="sm" title="thinking" />
+                  <span>思考中…</span>
+                </div>
               </div>
             )}
           </div>
@@ -773,9 +769,9 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute bottom-3 right-4 inline-flex h-7 items-center gap-1 rounded-full border border-strong bg-surface px-2.5 text-[11px] font-medium text-primary shadow-md hover:bg-elevated transition-colors cursor-pointer"
+          className="absolute bottom-3 right-5 inline-flex h-8 items-center gap-1 rounded-full border border-hairline bg-surface px-3 text-[12px] font-medium text-primary shadow-md hover:bg-elevated transition-colors cursor-pointer"
         >
-          <ArrowDown className="h-3 w-3" />
+          <ArrowDown className="h-3.5 w-3.5" />
           <span>最新消息</span>
         </button>
       )}

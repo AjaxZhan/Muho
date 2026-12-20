@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, AtSign, Loader2, Target } from 'lucide-react';
+import { ArrowUp, AtSign, Loader2 } from 'lucide-react';
 import {
   Mission,
   MuhoNode,
@@ -7,6 +7,7 @@ import {
   SuperAgentMention,
 } from '../../types/muho';
 import { StatusDot } from '../StatusBadge';
+import { isImeComposingKeyEvent } from '../../utils/ime';
 
 export interface MentionCandidate {
   key: string;
@@ -147,6 +148,11 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   const [dismissedTriggerPos, setDismissedTriggerPos] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Bullet-proof CJK IME tracking (guards macOS WKWebView/Safari where compositionend
+  // can fire before keydown(Enter) with isComposing === false).
+  const isComposingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
+
   // Explicit Undo/Redo & Sent-Message History stacks so programmatic React state changes
   // (clearing after send, prefilling starter prompts, inserting @mentions) NEVER destroy Cmd+Z!
   const undoStackRef = useRef<DraftSnapshot[]>([]);
@@ -183,7 +189,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     }
   };
 
-  // Handle external prefill requests (e.g. LiveAttentionBar "交由总控" or starter prompts)
+  // Handle external prefill requests (e.g. LiveAttentionBar or starter prompts)
   useEffect(() => {
     if (!prefillRequest || !prefillRequest.text) return;
     pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
@@ -197,14 +203,14 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillRequest?.nonce]);
 
-  // Auto-resize textarea height
+  // Auto-resize textarea height cleanly inside the floating pill
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, compact ? 52 : 60), 180);
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 24), 160);
     el.style.height = `${nextHeight}px`;
-  }, [draft, compact]);
+  }, [draft]);
 
   const allCandidates = useMemo<MentionCandidate[]>(() => {
     const list: MentionCandidate[] = [];
@@ -304,7 +310,6 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     const trimmed = rawDraft.trim();
     if (!trimmed || disabled || sending) return;
 
-    // Record in prompt recall history immediately (even if send fails, ↑ or Cmd+Z can recall it)
     const sentHist = sentHistoryRef.current;
     if (sentHist[sentHist.length - 1] !== rawDraft) {
       sentHist.push(rawDraft);
@@ -323,283 +328,283 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
         focusNodeId: focusNode?.id ?? null,
       });
       if (ok === false) {
-        // Send failed (e.g. HTTP 404 / offline): preserve user's draft & cursor in place!
         focusAndPlaceCursor(rawDraft.length);
         return;
       }
-      // Only clear AFTER send succeeds, and push to undoStack so Cmd+Z still restores it if needed!
       pushUndoSnapshot({ text: rawDraft, cursor: rawDraft.length }, true);
       redoStackRef.current = [];
       setDraft('');
       setCursorPos(0);
       setDismissedTriggerPos(null);
     } catch {
-      // Never lose the draft on unhandled rejection either
       focusAndPlaceCursor(rawDraft.length);
     }
   };
 
   const pickerOpen = Boolean(activeTrigger && filteredCandidates.length > 0);
+  const canSend = !disabled && !sending && draft.trim().length > 0;
+  const placeholder = focusMission
+    ? `给 Muho Bot 发消息…（当前：${focusMission.name}）`
+    : '给 Muho Bot 发消息…';
 
   return (
-    <div className="relative shrink-0 border-t border-hairline bg-surface p-2.5">
-      {/* Floating @mention Autocomplete Menu */}
-      {pickerOpen && (
-        <div
-          role="listbox"
-          aria-label="选择要提及的节点"
-          className="absolute inset-x-2.5 bottom-full z-30 mb-1.5 max-h-60 overflow-y-auto rounded-xl border border-strong bg-surface p-1 shadow-xl"
-        >
-          <div className="flex items-center justify-between px-2.5 py-1 text-[10.5px] text-muted">
-            <span>选择节点（SuperAgent 将先静默读取上下文，按需下发指令）</span>
-            <span className="font-mono-code">↑↓ · Enter</span>
-          </div>
-          {filteredCandidates.map((cand, idx) => {
-            const active = idx === selectedIndex;
-            const roleLabel = cand.node.agent ? cand.node.agent.client : 'terminal';
-            return (
-              <button
-                key={cand.key}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertCandidate(cand);
-                }}
-                onMouseEnter={() => setSelectedIndex(idx)}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${
-                  active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <StatusDot status={cand.node.status} size="sm" />
-                  <span className="truncate font-mono-code font-medium text-primary">
-                    {cand.token}
-                  </span>
-                  {cand.displayName !== cand.node.id && (
-                    <span className="truncate text-[11.5px] text-secondary">
-                      {cand.displayName}
+    <div
+      className={`relative shrink-0 bg-canvas ${
+        compact ? 'px-3 pb-3 pt-1.5' : 'px-4 sm:px-6 pb-4 pt-2'
+      }`}
+    >
+      <div className={`relative mx-auto ${compact ? 'max-w-full' : 'max-w-3xl'}`}>
+        {/* Floating @mention Autocomplete Menu */}
+        {pickerOpen && (
+          <div
+            role="listbox"
+            aria-label="选择要提及的节点"
+            className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-60 overflow-y-auto rounded-2xl border border-hairline bg-surface p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.08)]"
+          >
+            <div className="flex items-center justify-between px-3 py-1 text-[11px] text-muted">
+              <span>提及节点</span>
+              <span className="font-mono-code">↑↓ · Enter</span>
+            </div>
+            {filteredCandidates.map((cand, idx) => {
+              const active = idx === selectedIndex;
+              const roleLabel = cand.node.agent ? cand.node.agent.client : 'terminal';
+              return (
+                <button
+                  key={cand.key}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertCandidate(cand);
+                  }}
+                  onMouseEnter={() => setSelectedIndex(idx)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                    active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusDot status={cand.node.status} size="sm" />
+                    <span className="truncate font-mono-code font-medium text-sky-600 dark:text-sky-400">
+                      {cand.token}
                     </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-muted">
-                  <span className="rounded bg-rail px-1.5 py-0.5 font-mono-code">
-                    {roleLabel}
-                  </span>
-                  <span className="max-w-[110px] truncate">{cand.missionName}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                    {cand.displayName !== cand.node.id && (
+                      <span className="truncate text-[12px] text-secondary">
+                        {cand.displayName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
+                    <span className="rounded-full bg-rail px-2 py-0.5 font-mono-code">
+                      {roleLabel}
+                    </span>
+                    <span className="max-w-[110px] truncate">{cand.missionName}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-      {/* Composer Surface */}
-      <div className="rounded-xl border border-strong bg-canvas transition-colors focus-within:border-accent">
-        <textarea
-          ref={textareaRef}
-          rows={2}
-          disabled={disabled}
-          readOnly={sending}
-          value={draft}
-          onChange={(e) => {
-            const nextVal = e.target.value;
-            const nextCur = e.target.selectionStart ?? nextVal.length;
-            const now = Date.now();
-            // Group rapid keystrokes (<450ms) into logical undo checkpoints, and always checkpoint whitespace/deletions
-            if (
-              now - lastEditAtRef.current > 450 ||
-              Math.abs(nextVal.length - draft.length) > 1 ||
-              /\s$/.test(draft)
-            ) {
-              pushUndoSnapshot({ text: draft, cursor: cursorPos });
-            }
-            lastEditAtRef.current = now;
-            redoStackRef.current = [];
-            historyNavIdxRef.current = -1;
-            setDraft(nextVal);
-            setCursorPos(nextCur);
-            setDismissedTriggerPos(null);
-          }}
-          onSelect={(e) => {
-            const target = e.currentTarget;
-            setCursorPos(target.selectionStart ?? 0);
-          }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
-
-            // Managed Undo / Redo (`Cmd+Z` / `Cmd+Shift+Z` / `Ctrl+Y`) so programmatic clears never lose text
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-              if (e.shiftKey) {
-                const redoSnap = redoStackRef.current.pop();
-                if (redoSnap) {
-                  e.preventDefault();
-                  pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
-                  setDraft(redoSnap.text);
-                  setCursorPos(redoSnap.cursor);
-                  setDismissedTriggerPos(null);
-                  focusAndPlaceCursor(redoSnap.cursor);
-                }
-                return;
-              }
-              const undoSnap = undoStackRef.current.pop();
-              if (undoSnap) {
-                e.preventDefault();
-                redoStackRef.current.push({ text: draft, cursor: cursorPos });
-                lastRecordedTextRef.current = undoSnap.text;
-                setDraft(undoSnap.text);
-                setCursorPos(undoSnap.cursor);
-                setDismissedTriggerPos(null);
-                focusAndPlaceCursor(undoSnap.cursor);
-                return;
-              }
-            }
-
-            if (pickerOpen) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSelectedIndex((prev) => (prev + 1) % filteredCandidates.length);
-                return;
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSelectedIndex((prev) =>
-                  prev <= 0 ? filteredCandidates.length - 1 : prev - 1,
-                );
-                return;
-              }
-              if (e.key === 'Enter' || e.key === 'Tab') {
-                const chosen = filteredCandidates[selectedIndex];
-                if (chosen) {
-                  e.preventDefault();
-                  insertCandidate(chosen);
-                  return;
-                }
-              }
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                if (activeTrigger) {
-                  setDismissedTriggerPos(activeTrigger.start);
-                }
-                return;
-              }
-            }
-
-            // Up/Down arrow history recall when composer is empty or already browsing history
-            if (
-              !pickerOpen &&
-              !e.metaKey &&
-              !e.ctrlKey &&
-              !e.altKey &&
-              sentHistoryRef.current.length > 0
-            ) {
-              if (e.key === 'ArrowUp' && (draft === '' || historyNavIdxRef.current >= 0)) {
-                const hist = sentHistoryRef.current;
-                const nextIdx =
-                  historyNavIdxRef.current < 0
-                    ? hist.length - 1
-                    : Math.max(0, historyNavIdxRef.current - 1);
-                const recalled = hist[nextIdx];
-                if (recalled !== undefined && (draft === '' || cursorPos === 0 || historyNavIdxRef.current >= 0)) {
-                  e.preventDefault();
-                  if (draft !== '') {
-                    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
-                  }
-                  historyNavIdxRef.current = nextIdx;
-                  setDraft(recalled);
-                  setCursorPos(recalled.length);
-                  focusAndPlaceCursor(recalled.length);
-                  return;
-                }
-              } else if (e.key === 'ArrowDown' && historyNavIdxRef.current >= 0) {
-                const hist = sentHistoryRef.current;
-                const nextIdx = historyNavIdxRef.current + 1;
-                e.preventDefault();
-                if (nextIdx >= hist.length) {
-                  historyNavIdxRef.current = -1;
-                  setDraft('');
-                  setCursorPos(0);
-                } else {
-                  const recalled = hist[nextIdx] ?? '';
-                  historyNavIdxRef.current = nextIdx;
-                  setDraft(recalled);
-                  setCursorPos(recalled.length);
-                  focusAndPlaceCursor(recalled.length);
-                }
-                return;
-              }
-            }
-
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void handleSubmit();
-            }
-          }}
-          placeholder={
-            focusMission
-              ? `直接向 SuperAgent 提问、安排任务，或输入 @ 提及节点（当前焦点：${focusMission.name}）…`
-              : '直接向 SuperAgent 提问、创建 Mission，或输入 @ 跨任务调度节点…'
-          }
-          className={`block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[13px] leading-relaxed text-primary placeholder:text-muted focus:outline-none disabled:opacity-55 ${
-            sending ? 'opacity-70' : ''
+        {/* Single Floating Pill Composer (matches calm messenger reference UI) */}
+        <div
+          className={`flex items-end gap-2 border border-hairline bg-surface px-2 py-1.5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-colors focus-within:border-strong ${
+            draft.includes('\n') ? 'rounded-[24px]' : 'rounded-[28px]'
           }`}
-        />
-
-        {/* Bottom Context & Send Row */}
-        <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <button
-              type="button"
-              disabled={disabled || sending || allCandidates.length === 0}
-              onClick={handleTriggerAtButton}
-              title={
-                allCandidates.length > 0
+        >
+          <button
+            type="button"
+            disabled={disabled || sending || allCandidates.length === 0}
+            onClick={handleTriggerAtButton}
+            title={
+              focusMission
+                ? `插入 @ 提及节点（当前焦点：${focusMission.name}${
+                    focusNode ? ` / ${nodeDisplayName(focusNode)}` : ''
+                  }）`
+                : allCandidates.length > 0
                   ? '插入 @ 选择节点'
                   : '当前尚无节点可提及'
+            }
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 transition-colors cursor-pointer"
+          >
+            <AtSign className="h-4 w-4" />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            disabled={disabled}
+            readOnly={sending}
+            value={draft}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+              lastCompositionEndAtRef.current = Date.now();
+            }}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              const nextCur = e.target.selectionStart ?? nextVal.length;
+              const now = Date.now();
+              if (
+                now - lastEditAtRef.current > 450 ||
+                Math.abs(nextVal.length - draft.length) > 1 ||
+                /\s$/.test(draft)
+              ) {
+                pushUndoSnapshot({ text: draft, cursor: cursorPos });
               }
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-hairline bg-rail px-1.5 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 transition-colors cursor-pointer"
-            >
-              <AtSign className="h-3 w-3" />
-              {!compact && <span>提及节点</span>}
-            </button>
+              lastEditAtRef.current = now;
+              redoStackRef.current = [];
+              historyNavIdxRef.current = -1;
+              setDraft(nextVal);
+              setCursorPos(nextCur);
+              setDismissedTriggerPos(null);
+            }}
+            onSelect={(e) => {
+              const target = e.currentTarget;
+              setCursorPos(target.selectionStart ?? 0);
+            }}
+            onKeyDown={(e) => {
+              // Never send or select mentions while confirming CJK IME input
+              if (
+                isImeComposingKeyEvent(e, {
+                  isComposing: isComposingRef.current,
+                  lastCompositionEndAt: lastCompositionEndAtRef.current,
+                })
+              ) {
+                return;
+              }
 
-            {focusMission && (
-              <span
-                title={`当前 UI 焦点会自动作为轻量信封同步给 SuperAgent：mission=${focusMission.id}${
-                  focusNode ? ` active_node=${focusNode.id}` : ''
-                }`}
-                className="inline-flex min-w-0 items-center gap-1 rounded-md bg-rail/80 px-2 py-0.5 text-[10.5px] text-muted"
-              >
-                <Target className="h-3 w-3 shrink-0 text-accent" />
-                <span className="truncate font-mono-code">
-                  {focusMission.name}
-                  {focusNode ? ` / ${nodeDisplayName(focusNode)}` : ''}
-                </span>
-              </span>
-            )}
-          </div>
+              // Managed Undo / Redo (`Cmd+Z` / `Cmd+Shift+Z` / `Ctrl+Y`)
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+                if (e.shiftKey) {
+                  const redoSnap = redoStackRef.current.pop();
+                  if (redoSnap) {
+                    e.preventDefault();
+                    pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+                    setDraft(redoSnap.text);
+                    setCursorPos(redoSnap.cursor);
+                    setDismissedTriggerPos(null);
+                    focusAndPlaceCursor(redoSnap.cursor);
+                  }
+                  return;
+                }
+                const undoSnap = undoStackRef.current.pop();
+                if (undoSnap) {
+                  e.preventDefault();
+                  redoStackRef.current.push({ text: draft, cursor: cursorPos });
+                  lastRecordedTextRef.current = undoSnap.text;
+                  setDraft(undoSnap.text);
+                  setCursorPos(undoSnap.cursor);
+                  setDismissedTriggerPos(null);
+                  focusAndPlaceCursor(undoSnap.cursor);
+                  return;
+                }
+              }
 
-          <div className="flex shrink-0 items-center gap-2">
-            {!compact && (
-              <span className="hidden sm:inline text-[10.5px] text-muted">
-                Enter 发送 · ↑ 历史
-              </span>
+              if (pickerOpen) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSelectedIndex((prev) => (prev + 1) % filteredCandidates.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSelectedIndex((prev) =>
+                    prev <= 0 ? filteredCandidates.length - 1 : prev - 1,
+                  );
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  const chosen = filteredCandidates[selectedIndex];
+                  if (chosen) {
+                    e.preventDefault();
+                    insertCandidate(chosen);
+                    return;
+                  }
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  if (activeTrigger) {
+                    setDismissedTriggerPos(activeTrigger.start);
+                  }
+                  return;
+                }
+              }
+
+              // Up/Down arrow history recall when composer is empty or already browsing history
+              if (
+                !pickerOpen &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                sentHistoryRef.current.length > 0
+              ) {
+                if (e.key === 'ArrowUp' && (draft === '' || historyNavIdxRef.current >= 0)) {
+                  const hist = sentHistoryRef.current;
+                  const nextIdx =
+                    historyNavIdxRef.current < 0
+                      ? hist.length - 1
+                      : Math.max(0, historyNavIdxRef.current - 1);
+                  const recalled = hist[nextIdx];
+                  if (
+                    recalled !== undefined &&
+                    (draft === '' || cursorPos === 0 || historyNavIdxRef.current >= 0)
+                  ) {
+                    e.preventDefault();
+                    if (draft !== '') {
+                      pushUndoSnapshot({ text: draft, cursor: cursorPos }, true);
+                    }
+                    historyNavIdxRef.current = nextIdx;
+                    setDraft(recalled);
+                    setCursorPos(recalled.length);
+                    focusAndPlaceCursor(recalled.length);
+                    return;
+                  }
+                } else if (e.key === 'ArrowDown' && historyNavIdxRef.current >= 0) {
+                  const hist = sentHistoryRef.current;
+                  const nextIdx = historyNavIdxRef.current + 1;
+                  e.preventDefault();
+                  if (nextIdx >= hist.length) {
+                    historyNavIdxRef.current = -1;
+                    setDraft('');
+                    setCursorPos(0);
+                  } else {
+                    const recalled = hist[nextIdx] ?? '';
+                    historyNavIdxRef.current = nextIdx;
+                    setDraft(recalled);
+                    setCursorPos(recalled.length);
+                    focusAndPlaceCursor(recalled.length);
+                  }
+                  return;
+                }
+              }
+
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+            placeholder={placeholder}
+            className={`min-h-[24px] flex-1 resize-none bg-transparent py-1 text-[14px] leading-6 text-primary placeholder:text-muted focus:outline-none disabled:opacity-55 ${
+              sending ? 'opacity-70' : ''
+            }`}
+          />
+
+          <button
+            type="button"
+            disabled={!canSend}
+            onClick={() => void handleSubmit()}
+            title="发送给 Muho Bot (Enter · Shift+Enter 换行)"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent hover:opacity-90 disabled:opacity-25 transition-opacity cursor-pointer"
+          >
+            {sending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <ArrowUp className="h-4 w-4" />
             )}
-            <button
-              type="button"
-              disabled={disabled || sending || !draft.trim()}
-              onClick={() => void handleSubmit()}
-              title="发送给 SuperAgent (Enter)"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-            >
-              {sending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ArrowUp className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
+          </button>
         </div>
       </div>
     </div>
