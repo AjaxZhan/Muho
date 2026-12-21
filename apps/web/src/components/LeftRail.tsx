@@ -18,6 +18,8 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
+  GripVertical,
+  MoreHorizontal,
 } from 'lucide-react';
 import {
   ConsoleTab,
@@ -54,6 +56,7 @@ interface LeftRailProps {
   onEditNode?: (nodeId: string) => void;
   onArchiveNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
+  onReorderNodes?: (missionId: string, orderedIds: string[]) => void;
   gitSyncStatus?: GitSyncStatusMap;
   gitSyncRefreshingMissionId?: string | null;
   onRefreshGitSync?: (missionId: string) => void;
@@ -71,32 +74,174 @@ interface LeftRailProps {
   onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
-function flattenTreeWithDepth(nodes: MuhoNode[]): { node: MuhoNode; depth: number }[] {
-  const byParent = new Map<string | null, MuhoNode[]>();
+const AUTO_COLLAPSE_LEAF_THRESHOLD = 5;
+const AUTO_COLLAPSE_VISIBLE_HEAD = 2;
+
+type TreeEntry =
+  | { kind: 'node'; node: MuhoNode; depth: number; normalizedParent: string | null; nodeType: 'agent' | 'pty' }
+  | {
+      kind: 'ellipsis';
+      groupKey: string;
+      depth: number;
+      hiddenCount: number;
+      totalCount: number;
+      nodeType: 'agent' | 'pty';
+      working: number;
+      done: number;
+      blocked: number;
+      needHuman: number;
+      expanded: boolean;
+    };
+
+function buildTreeEntries(
+  nodes: MuhoNode[],
+  expandedGroupKeys: Set<string>,
+  activeNodeId: string | null,
+  missionId: string,
+): TreeEntry[] {
   const idSet = new Set(nodes.map((n) => n.id));
+  const normalizedParentMap = new Map<string, string | null>();
+  const byParent = new Map<string | null, MuhoNode[]>();
   for (const n of nodes) {
     const p = n.parent && n.parent !== n.id && idSet.has(n.parent) ? n.parent : null;
+    normalizedParentMap.set(n.id, p);
     const arr = byParent.get(p) ?? [];
     arr.push(n);
     byParent.set(p, arr);
   }
-  const result: { node: MuhoNode; depth: number }[] = [];
+
+  const result: TreeEntry[] = [];
   const visited = new Set<string>();
-  const walk = (parentId: string | null, depth: number) => {
-    for (const child of byParent.get(parentId) ?? []) {
-      if (visited.has(child.id)) continue;
-      visited.add(child.id);
-      result.push({ node: child, depth });
-      walk(child.id, depth + 1);
+
+  const emitNode = (node: MuhoNode, depth: number) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    const nodeType: 'agent' | 'pty' = node.agent === null ? 'pty' : 'agent';
+    result.push({
+      kind: 'node',
+      node,
+      depth,
+      normalizedParent: normalizedParentMap.get(node.id) ?? null,
+      nodeType,
+    });
+    walk(node.id, depth + 1);
+  };
+
+  const emitLeafGroup = (
+    parentId: string | null,
+    depth: number,
+    nodeType: 'agent' | 'pty',
+    group: MuhoNode[],
+  ) => {
+    if (group.length === 0) return;
+    if (group.length < AUTO_COLLAPSE_LEAF_THRESHOLD) {
+      for (const leaf of group) emitNode(leaf, depth);
+      return;
+    }
+    const groupKey = `${missionId}:${parentId ?? 'root'}:${nodeType}`;
+    const isExpanded = expandedGroupKeys.has(groupKey);
+    if (isExpanded) {
+      for (const leaf of group) emitNode(leaf, depth);
+      result.push({
+        kind: 'ellipsis',
+        groupKey,
+        depth,
+        hiddenCount: 0,
+        totalCount: group.length,
+        nodeType,
+        working: 0,
+        done: 0,
+        blocked: 0,
+        needHuman: 0,
+        expanded: true,
+      });
+      return;
+    }
+
+    // Keep active node and urgent attention nodes visible while collapsing the rest behind [...]
+    const pinned: MuhoNode[] = [];
+    const rest: MuhoNode[] = [];
+    for (const leaf of group) {
+      if (
+        leaf.id === activeNodeId ||
+        leaf.status === 'blocked' ||
+        leaf.status === 'need_human'
+      ) {
+        pinned.push(leaf);
+      } else {
+        rest.push(leaf);
+      }
+    }
+    const headCount = Math.max(0, AUTO_COLLAPSE_VISIBLE_HEAD - pinned.length);
+    const visibleSet = new Set<string>([
+      ...pinned.map((n) => n.id),
+      ...rest.slice(0, headCount).map((n) => n.id),
+    ]);
+    const hidden = group.filter((n) => !visibleSet.has(n.id));
+    for (const leaf of group) {
+      if (visibleSet.has(leaf.id)) emitNode(leaf, depth);
+    }
+    if (hidden.length > 0) {
+      let working = 0;
+      let done = 0;
+      let blocked = 0;
+      let needHuman = 0;
+      for (const h of hidden) {
+        visited.add(h.id);
+        if (h.status === 'working') working += 1;
+        else if (h.status === 'done') done += 1;
+        else if (h.status === 'blocked') blocked += 1;
+        else if (h.status === 'need_human') needHuman += 1;
+      }
+      result.push({
+        kind: 'ellipsis',
+        groupKey,
+        depth,
+        hiddenCount: hidden.length,
+        totalCount: group.length,
+        nodeType,
+        working,
+        done,
+        blocked,
+        needHuman,
+        expanded: false,
+      });
     }
   };
+
+  const walk = (parentId: string | null, depth: number) => {
+    const kids = (byParent.get(parentId) ?? []).filter((k) => !visited.has(k.id));
+    if (kids.length === 0) return;
+
+    const branches: MuhoNode[] = [];
+    const agentLeaves: MuhoNode[] = [];
+    const ptyLeaves: MuhoNode[] = [];
+    for (const k of kids) {
+      const hasKids = (byParent.get(k.id) ?? []).length > 0;
+      if (hasKids) branches.push(k);
+      else if (k.agent === null) ptyLeaves.push(k);
+      else agentLeaves.push(k);
+    }
+
+    // Preserve natural order when neither leaf group needs collapsing
+    if (
+      agentLeaves.length < AUTO_COLLAPSE_LEAF_THRESHOLD &&
+      ptyLeaves.length < AUTO_COLLAPSE_LEAF_THRESHOLD
+    ) {
+      for (const k of kids) emitNode(k, depth);
+      return;
+    }
+
+    for (const b of branches) emitNode(b, depth);
+    emitLeafGroup(parentId, depth, 'agent', agentLeaves);
+    emitLeafGroup(parentId, depth, 'pty', ptyLeaves);
+  };
+
   walk(null, 0);
   // Break cycles cleanly by appending any unreachable cycle members at root depth
   for (const n of nodes) {
     if (!visited.has(n.id)) {
-      visited.add(n.id);
-      result.push({ node: n, depth: 0 });
-      walk(n.id, 1);
+      emitNode(n, 0);
     }
   }
   return result;
@@ -161,6 +306,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onEditNode,
   onArchiveNode,
   onDeleteNode,
+  onReorderNodes,
   gitSyncStatus,
   gitSyncRefreshingMissionId,
   onRefreshGitSync,
@@ -178,6 +324,26 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onNotify,
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(() => new Set());
+  const [dragState, setDragState] = useState<{
+    missionId: string;
+    nodeId: string;
+    normalizedParent: string | null;
+    nodeType: 'agent' | 'pty';
+  } | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetNodeId: string;
+    placement: 'before' | 'after' | 'invalid';
+  } | null>(null);
+
+  const toggleGroupExpanded = (groupKey: string) => {
+    setExpandedGroupKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -483,7 +649,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               const isExpanded =
                 expandedSet.has(mission.id) || mission.id === forceExpandedMissionId;
               const isOnboardingSample = mission.id === onboardingMissionId;
-              const treeItems = isExpanded ? flattenTreeWithDepth(mission.nodes) : [];
+              const treeEntries = isExpanded
+                ? buildTreeEntries(
+                    mission.nodes,
+                    expandedGroupKeys,
+                    isSelected && activeTab === 'topology' ? activePane : null,
+                    mission.id,
+                  )
+                : [];
               const summary = summarizeMissionStatuses(mission);
               const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
               const missionLastActive = formatCompactRelativeTime(mission.lastActiveAt, nowMs);
@@ -693,7 +866,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       }
                       className="pl-2 pt-0.5 pb-1.5 space-y-0.5"
                     >
-                      {treeItems.length === 0 ? (
+                      {treeEntries.length === 0 ? (
                         onAddNode ? (
                           <button
                             type="button"
@@ -707,7 +880,52 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           <div className="pl-7 py-1 text-[12px] text-muted">暂无节点</div>
                         )
                       ) : (
-                        treeItems.map(({ node, depth }) => {
+                        treeEntries.map((entry) => {
+                          if (entry.kind === 'ellipsis') {
+                            return (
+                              <button
+                                key={entry.groupKey + (entry.expanded ? ':collapse' : ':expand')}
+                                type="button"
+                                onClick={() => toggleGroupExpanded(entry.groupKey)}
+                                style={{ paddingLeft: `${12 + Math.min(entry.depth, 4) * 12}px` }}
+                                title={
+                                  entry.expanded
+                                    ? `收起 ${entry.totalCount} 个${entry.nodeType === 'pty' ? '终端' : ' Agent '}节点`
+                                    : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : ' Agent '}节点`
+                                }
+                                className="flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1 text-[11.5px] text-muted hover:bg-elevated/70 hover:text-primary transition-colors cursor-pointer"
+                              >
+                                <span className="inline-flex items-center gap-1.5 min-w-0">
+                                  <span className="inline-flex h-4 items-center justify-center rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">
+                                    <MoreHorizontal className="h-3 w-3" />
+                                  </span>
+                                  <span className="truncate">
+                                    {entry.expanded
+                                      ? `收起 (${entry.totalCount})`
+                                      : `还有 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : ''}`}
+                                  </span>
+                                </span>
+                                {!entry.expanded && (entry.working > 0 || entry.done > 0) && (
+                                  <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-code text-[10.5px]">
+                                    {entry.working > 0 && (
+                                      <span className="inline-flex items-center gap-0.5 text-yellow-600 dark:text-yellow-400">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-yellow-500" />
+                                        {entry.working}
+                                      </span>
+                                    )}
+                                    {entry.done > 0 && (
+                                      <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                        {entry.done}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          }
+
+                          const { node, depth, normalizedParent, nodeType } = entry;
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
                           const displayName = nodeDisplayName(node);
@@ -730,9 +948,90 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
                           const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
+                          const isDraggingSelf =
+                            dragState?.missionId === mission.id && dragState.nodeId === node.id;
+                          const dropMark =
+                            dropIndicator?.targetNodeId === node.id ? dropIndicator.placement : null;
+                          const canDrag = Boolean(onReorderNodes);
                           return (
                             <div
                               key={node.id}
+                              draggable={canDrag}
+                              onDragStart={(e) => {
+                                if (!canDrag) return;
+                                setDragState({
+                                  missionId: mission.id,
+                                  nodeId: node.id,
+                                  normalizedParent,
+                                  nodeType,
+                                });
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', node.id);
+                              }}
+                              onDragEnd={() => {
+                                setDragState(null);
+                                setDropIndicator(null);
+                              }}
+                              onDragOver={(e) => {
+                                if (!dragState || !onReorderNodes) return;
+                                if (dragState.missionId !== mission.id || dragState.nodeId === node.id) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                const allowed =
+                                  dragState.normalizedParent === normalizedParent &&
+                                  dragState.nodeType === nodeType;
+                                if (!allowed) {
+                                  setDropIndicator({ targetNodeId: node.id, placement: 'invalid' });
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const placement =
+                                  e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                                setDropIndicator({ targetNodeId: node.id, placement });
+                              }}
+                              onDragLeave={() => {
+                                setDropIndicator((cur) =>
+                                  cur?.targetNodeId === node.id ? null : cur,
+                                );
+                              }}
+                              onDrop={(e) => {
+                                if (!dragState || !onReorderNodes) return;
+                                e.preventDefault();
+                                const currentDrop = dropIndicator;
+                                setDropIndicator(null);
+                                if (
+                                  dragState.missionId !== mission.id ||
+                                  dragState.nodeId === node.id
+                                ) {
+                                  setDragState(null);
+                                  return;
+                                }
+                                const allowed =
+                                  dragState.normalizedParent === normalizedParent &&
+                                  dragState.nodeType === nodeType;
+                                if (!allowed) {
+                                  setDragState(null);
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const before =
+                                  currentDrop?.targetNodeId === node.id
+                                    ? currentDrop.placement === 'before'
+                                    : e.clientY - rect.top < rect.height / 2;
+                                const ids = mission.nodes.map((n) => n.id);
+                                const srcIdx = ids.indexOf(dragState.nodeId);
+                                if (srcIdx >= 0) {
+                                  ids.splice(srcIdx, 1);
+                                  let tgtIdx = ids.indexOf(node.id);
+                                  if (tgtIdx >= 0) {
+                                    if (!before) tgtIdx += 1;
+                                    ids.splice(tgtIdx, 0, dragState.nodeId);
+                                    onReorderNodes(mission.id, ids);
+                                  }
+                                }
+                                setDragState(null);
+                              }}
                               onClick={() => onSelectNode(node.id, mission.id)}
                               style={{ paddingLeft: `${12 + Math.min(depth, 4) * 12}px` }}
                               title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${hostDisplay} (${node.status})${
@@ -751,13 +1050,24 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                       .join(' / ')} (${nodeGit.upstream ?? '远程'})`
                                   : ''
                               }`}
-                              className={`group flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
+                              className={`group relative flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                                 activeNode
                                   ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                                   : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+                              } ${isDraggingSelf ? 'opacity-40' : ''} ${
+                                dropMark === 'invalid' ? 'bg-rose-500/10' : ''
                               }`}
                             >
+                              {dropMark === 'before' && (
+                                <span className="pointer-events-none absolute left-2 right-2 top-0 h-[2px] rounded-full bg-sky-500" />
+                              )}
+                              {dropMark === 'after' && (
+                                <span className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-sky-500" />
+                              )}
                               <span className="flex flex-1 items-center gap-1.5 min-w-0">
+                                {canDrag && (
+                                  <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-muted/60 opacity-0 group-hover:opacity-100 cursor-grab transition-opacity" />
+                                )}
                                 <StatusDot status={node.status} size="sm" />
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>

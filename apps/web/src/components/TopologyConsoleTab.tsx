@@ -43,6 +43,21 @@ import {
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
 import { MissionLogPanel } from './MissionLogPanel';
+import { ConstellationView } from './topology/ConstellationView';
+import { FlightDeckView } from './topology/FlightDeckView';
+
+type TopologyViewMode = 'tree' | 'constellation' | 'deck';
+const TOPOLOGY_VIEW_STORAGE_KEY = 'muho_topology_view_v1';
+
+function readSavedTopologyView(): TopologyViewMode | null {
+  try {
+    const raw = window.localStorage.getItem(TOPOLOGY_VIEW_STORAGE_KEY);
+    if (raw === 'tree' || raw === 'constellation' || raw === 'deck') return raw;
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
 
 interface MuhoNodeCardData extends Record<string, unknown> {
   muhoNode: MuhoNode;
@@ -675,6 +690,20 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 }) => {
   const [rightWidth, setRightWidth] = useState(324);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
+  const [topologyViewOverride, setTopologyViewOverride] = useState<TopologyViewMode | null>(() =>
+    readSavedTopologyView(),
+  );
+  const topologyView: TopologyViewMode =
+    topologyViewOverride ?? (mission.nodes.length > 15 ? 'constellation' : 'tree');
+
+  const handleChangeTopologyView = useCallback((mode: TopologyViewMode) => {
+    setTopologyViewOverride(mode);
+    try {
+      window.localStorage.setItem(TOPOLOGY_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage write errors
+    }
+  }, []);
 
   useEffect(() => {
     if (forceLogPanelOpen) {
@@ -1000,19 +1029,60 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
         {!activeNode && (
-          <div data-tour="topology-canvas" className="flex flex-1 min-h-0 flex-col">
-            <ReactFlowProvider>
-              <TopologyCanvasInner
+          <div data-tour="topology-canvas" className="relative flex flex-1 min-h-0 flex-col">
+            {mission.nodes.length > 0 && (
+              <div className="pointer-events-auto absolute left-3 top-2.5 z-20 inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-surface/90 p-0.5 shadow-2xs backdrop-blur-md">
+                {(
+                  [
+                    { id: 'tree', label: '结构图' },
+                    { id: 'constellation', label: '星图' },
+                    { id: 'deck', label: '甲板' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleChangeTopologyView(opt.id)}
+                    className={`h-6 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                      topologyView === opt.id
+                        ? 'bg-elevated text-primary'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {mission.nodes.length > 0 && topologyView === 'constellation' ? (
+              <ConstellationView
                 mission={mission}
                 selectedNodeId={selectedNodeId}
-                openNodeTabSet={openNodeTabSet}
                 onOpenNodeTab={onOpenNodeTab}
                 onOpenSpawnModal={onOpenSpawnModal}
-                onOpenOperatorDrawer={onOpenOperatorDrawer}
-                onEditNode={onEditNode}
-                onDeleteNode={onDeleteNode}
               />
-            </ReactFlowProvider>
+            ) : mission.nodes.length > 0 && topologyView === 'deck' ? (
+              <FlightDeckView
+                mission={mission}
+                selectedNodeId={selectedNodeId}
+                onOpenNodeTab={onOpenNodeTab}
+                onOpenSpawnModal={onOpenSpawnModal}
+              />
+            ) : (
+              <ReactFlowProvider>
+                <TopologyCanvasInner
+                  mission={mission}
+                  selectedNodeId={selectedNodeId}
+                  openNodeTabSet={openNodeTabSet}
+                  onOpenNodeTab={onOpenNodeTab}
+                  onOpenSpawnModal={onOpenSpawnModal}
+                  onOpenOperatorDrawer={onOpenOperatorDrawer}
+                  onEditNode={onEditNode}
+                  onDeleteNode={onDeleteNode}
+                />
+              </ReactFlowProvider>
+            )}
           </div>
         )}
 

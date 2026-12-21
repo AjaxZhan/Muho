@@ -3,6 +3,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ConstellationView } from './components/topology/ConstellationView';
+import { FlightDeckView } from './components/topology/FlightDeckView';
 import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
@@ -1298,5 +1300,70 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(paletteHtml).toContain('Orbit');
     expect(paletteHtml).toContain('Ajaxwork · 1 节点');
+  });
+
+  test('LeftRail auto-collapses large sibling groups behind [...] while ConstellationView & FlightDeckView handle 0-node, swarm, and cyclic missions safely', () => {
+    const noop = () => {};
+    const swarmNodes = [
+      makeMinimalNode('commander', null),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        ...makeMinimalNode(`worker-${i + 1}`, 'commander'),
+        status: (i === 5 ? 'blocked' : i === 6 ? 'working' : 'done') as Mission['nodes'][number]['status'],
+      })),
+    ];
+    const swarmMission = makeEmptyMission('m-swarm', swarmNodes);
+
+    const railHtml = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [swarmMission],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'm-swarm',
+        activePane: 'topology',
+        collapsed: false,
+        forceExpandedMissionId: 'm-swarm',
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onReorderNodes: noop,
+        onOpenSettings: noop,
+        onOpenWizard: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(railHtml).toContain('还有 6 个');
+    // Blocked worker-6 stays pinned visible even while collapsed
+    expect(railHtml).toContain('worker-6');
+
+    const emptyMission = makeEmptyMission('m-zero', []);
+    const cyclicMission = makeEmptyMission('m-cyc', [
+      makeMinimalNode('a', 'b'),
+      makeMinimalNode('b', 'a'),
+    ]);
+
+    for (const m of [emptyMission, swarmMission, cyclicMission]) {
+      const cHtml = renderToStaticMarkup(
+        React.createElement(ConstellationView, {
+          mission: m,
+          selectedNodeId: '',
+          onOpenNodeTab: noop,
+          onOpenSpawnModal: noop,
+        }),
+      );
+      expect(cHtml).toContain('NODES');
+
+      const dHtml = renderToStaticMarkup(
+        React.createElement(FlightDeckView, {
+          mission: m,
+          selectedNodeId: '',
+          onOpenNodeTab: noop,
+          onOpenSpawnModal: noop,
+        }),
+      );
+      expect(dHtml).toContain('指挥与小队 Lead');
+    }
   });
 });

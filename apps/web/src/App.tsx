@@ -4381,6 +4381,52 @@ export const App: React.FC<AppProps> = ({
     [activeView, handleJumpToNode, handleSelectMission],
   );
 
+  const handleReorderNodes = useCallback(
+    (missionId: string, orderedIds: string[]) => {
+      const target = missions.find((m) => m.id === missionId);
+      const prevOrder = target ? target.nodes.map((n) => n.id) : null;
+      updateMissionById(missionId, (m) => {
+        const byId = new Map(m.nodes.map((n) => [n.id, n]));
+        const nextNodes: MuhoNode[] = [];
+        const seen = new Set<string>();
+        for (const id of orderedIds) {
+          const hit = byId.get(id);
+          if (hit && !seen.has(id)) {
+            seen.add(id);
+            nextNodes.push(hit);
+          }
+        }
+        for (const n of m.nodes) {
+          if (!seen.has(n.id)) nextNodes.push(n);
+        }
+        return { ...m, nodes: nextNodes };
+      });
+      if (daemonConnected) {
+        daemonApi.reorderNodes(missionId, orderedIds).catch((err) => {
+          if (prevOrder) {
+            updateMissionById(missionId, (m) => {
+              const byId = new Map(m.nodes.map((n) => [n.id, n]));
+              const restored = prevOrder
+                .map((id) => byId.get(id))
+                .filter((n): n is MuhoNode => Boolean(n));
+              const seen = new Set(restored.map((n) => n.id));
+              for (const n of m.nodes) {
+                if (!seen.has(n.id)) restored.push(n);
+              }
+              return { ...m, nodes: restored };
+            });
+          }
+          pushToast({
+            tone: 'warning',
+            title: '节点排序保存失败',
+            description: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    },
+    [missions, daemonConnected, updateMissionById, pushToast],
+  );
+
   const handleToggleScheduler = useCallback(async () => {
     if (!activeMission) return;
     const nextEnabled = !activeMission.scheduler?.enabled;
@@ -4718,6 +4764,7 @@ export const App: React.FC<AppProps> = ({
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
+          onReorderNodes={handleReorderNodes}
           gitSyncStatus={gitSyncStatus}
           gitSyncRefreshingMissionId={gitSyncRefreshingMissionId}
           onRefreshGitSync={handleRefreshGitSync}

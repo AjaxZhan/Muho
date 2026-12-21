@@ -2181,6 +2181,16 @@ export const daemonApi = {
     );
   },
 
+  reorderNodes(
+    missionId: string,
+    orderedIds: string[],
+  ): Promise<{ ok: boolean; ordered_ids: string[] }> {
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/nodes/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ ordered_ids: orderedIds }),
+    });
+  },
+
   deleteNode(
     missionId: string,
     nodeId: string,

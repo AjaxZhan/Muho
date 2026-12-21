@@ -945,6 +945,54 @@ export class MissionStore {
   }
 
   /**
+   * Reorders declared nodes inside `mission.yaml` (preserving per-node comments and
+   * keeping any omitted existing IDs in their relative order so no node is ever dropped).
+   */
+  reorderNodesInMission(missionId: string, orderedIds: string[]): MissionFile {
+    const yamlPath = this.missionYamlPath(missionId);
+    const current = readFileSync(yamlPath, 'utf8');
+    const doc = parseDocument(current);
+    const nodes = doc.get('nodes') as
+      | { items?: Array<{ get: (k: string) => unknown }> }
+      | undefined;
+    if (!nodes?.items || nodes.items.length === 0) {
+      return parseMissionYaml(current);
+    }
+
+    const byId = new Map<string, { get: (k: string) => unknown }>();
+    const existingOrder: string[] = [];
+    for (const item of nodes.items) {
+      const idVal = item.get('id');
+      if (typeof idVal === 'string' && !byId.has(idVal)) {
+        byId.set(idVal, item);
+        existingOrder.push(idVal);
+      }
+    }
+
+    const nextItems: Array<{ get: (k: string) => unknown }> = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const hit = byId.get(id);
+      if (hit && !seen.has(id)) {
+        seen.add(id);
+        nextItems.push(hit);
+      }
+    }
+    for (const id of existingOrder) {
+      if (!seen.has(id)) {
+        const hit = byId.get(id);
+        if (hit) nextItems.push(hit);
+      }
+    }
+
+    nodes.items = nextItems;
+    const updatedYaml = doc.toString();
+    const parsedAfter = parseMissionYaml(updatedYaml);
+    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+    return parsedAfter;
+  }
+
+  /**
    * Updates Mission metadata, scheduler, and recovery blocks in `mission.yaml` (preserving comments)
    * and syncs SQLite `missions` row (ADR-0007 D8).
    */

@@ -1197,8 +1197,15 @@ export class MuhoDaemon {
       }
     }
 
+    const missionNodeOrder = new Map(
+      (missionFile?.nodes ?? []).map((n, idx) => [n.id, idx]),
+    );
     const missionNodeById = new Map((missionFile?.nodes ?? []).map((n) => [n.id, n]));
-    const nodeRows = this.store.listNodeRows(missionId);
+    const nodeRows = [...this.store.listNodeRows(missionId)].sort((a, b) => {
+      const ia = missionNodeOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const ib = missionNodeOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ia - ib;
+    });
     const nodes = nodeRows.map((n) => {
       const live = (n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined) ?? liveByNode.get(n.id);
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
@@ -7620,6 +7627,44 @@ export class MuhoDaemon {
 
           this.broadcastMissionEvent(id, { type: 'node.added', nodeId: node.id });
           return c.json({ ok: true, node: this.store.getNodeRow(id, node.id) }, 201);
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            400,
+          );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/reorder`, async (c) => {
+        const id = c.req.param('id');
+        if (!this.store.getMissionRow(id)) {
+          return c.json({ error: { kind: 'not_found', message: `Mission "${id}" not found` } }, 404);
+        }
+        try {
+          const body = (await c.req.json()) as { ordered_ids?: unknown };
+          if (
+            !Array.isArray(body.ordered_ids) ||
+            !body.ordered_ids.every((x): x is string => typeof x === 'string' && x.length > 0)
+          ) {
+            return c.json(
+              {
+                error: {
+                  kind: 'invalid_params',
+                  message: 'ordered_ids must be an array of non-empty node IDs',
+                },
+              },
+              400,
+            );
+          }
+          const updated = this.store.reorderNodesInMission(id, body.ordered_ids);
+          const orderedIds = updated.nodes.map((n) => n.id);
+          this.broadcastMissionEvent(id, { type: 'nodes.reordered', orderedIds });
+          return c.json({ ok: true, ordered_ids: orderedIds });
         } catch (err) {
           return c.json(
             {

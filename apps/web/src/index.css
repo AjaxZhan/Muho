@@ -691,3 +691,43 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   max-width: none !important;
   height: auto;
 }
+
+/* Topology Constellation & Flight Deck calm animations */
+@keyframes muhoOrbBreathe {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.16);
+    opacity: 0.16;
+  }
+}
+
+@keyframes muhoOrbBeacon {
+  0% {
+    transform: translate(-50%, -50%) scale(0.9);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.35);
+    opacity: 0;
+  }
+}
+
+@keyframes muhoPulseDot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.muho-orb-breathe {
+  animation: muhoOrbBreathe 3.6s ease-in-out infinite;
+}
+
+.muho-orb-beacon {
+  animation: muhoOrbBeacon 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+.muho-pulse-dot {
+  animation: muhoPulseDot 1.6s ease-in-out infinite;
+}
