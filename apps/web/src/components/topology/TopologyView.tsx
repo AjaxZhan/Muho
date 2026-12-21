@@ -134,7 +134,8 @@ export function statusCounts(nodes: MuhoNode[]) {
 
 export function needsAttention(node: MuhoNode) {
   return (
-    node.status === 'blocked' || node.status === 'need_human' || node.status === 'disconnected'
+    node.hasPendingRequest || node.status === 'blocked' ||
+    node.status === 'need_human' || node.status === 'disconnected'
   );
 }
 
@@ -143,6 +144,7 @@ export function nodeTitle(node: MuhoNode) {
   return [
     name === node.id ? name : `${name} (${node.id})`,
     `${node.agent?.client ?? '终端'} · ${shortHost(node.hc.machine)} · ${statusLabels[node.status] ?? node.status}`,
+    node.hasPendingRequest && '收件箱有待确认事项',
     node.statusReason || node.agent?.role || node.description,
   ]
     .filter(Boolean)

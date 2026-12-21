@@ -492,11 +492,21 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     // Status transition bumps node lastActiveAt forward
     const nextSnap: RawDaemonSnapshot = {
       ...snap,
+      inbox: snap.inbox.map((item) => ({ ...item, status: 'open' })),
       nodes: snap.nodes.map((n) =>
         n.id === 'n-msg' ? { ...n, hc_status: 'working' } : n,
       ),
     };
     const updated = mapDaemonSnapshotToMission(nextSnap, mapped);
+    const worker = updated.nodes.find((n) => n.id === 'n-msg');
+    expect(worker?.status).toBe('working');
+    expect(worker?.hasPendingRequest).toBe(true);
+    expect(mapped.nodes.find((n) => n.id === 'n-msg')?.hasPendingRequest).toBe(false);
+    const cleared = mapDaemonSnapshotToMission({ ...nextSnap, inbox: [] }, updated);
+    expect(cleared.nodes.find((n) => n.id === 'n-msg')).toMatchObject({
+      status: 'working',
+      hasPendingRequest: false,
+    });
     expect((updated.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt ?? 0)).toBeGreaterThan(7000);
     expect(updated.lastActiveAt).toBe(
       updated.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt,

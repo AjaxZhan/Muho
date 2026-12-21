@@ -9,6 +9,7 @@ import {
   Check,
   Copy,
   FileDiff,
+  Inbox,
   Eye,
   Keyboard,
   Radio,
@@ -441,7 +442,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   };
 
   const connected = Boolean(liveWsUrl && wsStatus === 'connected');
-  const readyForTask = !isTerminal && connected && !observeOnly &&
+  const readyForTask = !isTerminal && connected && !observeOnly && !node.hasPendingRequest &&
     (node.status === 'idle' || node.status === 'done') && node.queuedMessages.length === 0;
   const sending = node.queuedMessages.every((message) => message.status === 'delivering');
   const needsAction = !sending && (node.status === 'blocked' || node.status === 'need_human');
@@ -503,9 +504,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <button
               onClick={copyCoord}
               title={`点击复制 hc 坐标：${fullCoord}`}
-              className="hidden @[540px]/term-bar:inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
+              className="hidden @[540px]/term-bar:inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
-              <span>
+              <span className="truncate">
                 {node.hc.tag}/{node.hc.paneId ?? '—'}
               </span>
               {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
@@ -530,6 +531,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <span className="inline-flex @[300px]/term-bar:hidden shrink-0">
               <StatusDot status={node.status} size="sm" />
             </span>
+            {node.hasPendingRequest && onOpenInbox && (
+              <button
+                type="button"
+                onClick={onOpenInbox}
+                title="打开收件箱查看待确认事项"
+                aria-label="查看收件箱待确认事项"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 cursor-pointer"
+              >
+                <Inbox className="size-3.5" />
+                <span className="hidden @[650px]/term-bar:inline">待确认</span>
+              </button>
+            )}
 
             {node.reconcileState !== 'synced' && (
               <span className="hidden @[460px]/term-bar:inline-flex shrink-0">

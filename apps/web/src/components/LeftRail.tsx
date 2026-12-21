@@ -191,6 +191,7 @@ function buildTreeEntries(
     group.forEach((leaf, idx) => {
       if (
         leaf.id === activeNodeId ||
+        leaf.hasPendingRequest ||
         leaf.status === 'blocked' ||
         leaf.status === 'need_human'
       ) {
@@ -324,7 +325,7 @@ function summarizeMissionStatuses(mission: Mission) {
     else if (n.status === 'disconnected') disconnected += 1;
     else idle += 1;
   }
-  const openInboxItems = mission.inboxItems.filter((i) => !i.resolved);
+  const openInboxItems = mission.inboxItems.filter((i) => !i.resolved && !i.autoResolved);
   const openInbox = openInboxItems.length;
   const extraInbox = openInboxItems.filter((i) => !needHumanNodeIds.has(i.nodeId)).length;
   const humanAttention = needHuman + extraInbox;

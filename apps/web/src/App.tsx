@@ -866,15 +866,11 @@ export const App: React.FC<AppProps> = ({
           if (parsed.type === 'node.status' && parsed.nodeId) {
             const targetId = parsed.nodeId;
             const nextReconcile: ReconcileState = parsed.state === 'live' ? 'synced' : 'stopped';
+            const nextStatus = mapHcStatusToNodeStatus(parsed.hcStatus ?? null, nextReconcile);
             const nextReason = parsed.hcStatusDetail?.msg;
             setMissions((prev) =>
               prev.map((m) => {
                 if (m.id !== activeMission.id) return m;
-                const nextStatus = mapHcStatusToNodeStatus(
-                  parsed.hcStatus ?? null,
-                  nextReconcile,
-                  m.inboxItems.some((item) => item.nodeId === targetId && !item.resolved && !item.autoResolved),
-                );
                 return {
                   ...m,
                   nodes: m.nodes.map((n) =>

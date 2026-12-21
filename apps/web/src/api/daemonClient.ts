@@ -894,13 +894,11 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
 export function mapHcStatusToNodeStatus(
   hcStatus: string | null,
   reconcileState: ReconcileState,
-  hasOpenInbox: boolean,
 ): NodeStatus {
   if (reconcileState === 'stopped' || reconcileState === 'missing' || reconcileState === 'machine_offline') {
     return 'disconnected';
   }
   if (hcStatus === 'blocked') return 'blocked';
-  if (hasOpenInbox) return 'need_human';
   if (hcStatus === 'working') return 'working';
   if (hcStatus === 'done') return 'done';
   return 'idle';
@@ -1101,8 +1099,10 @@ export function mapDaemonSnapshotToMission(
   const rawKanbanCards = snap.kanban?.cards ?? [];
 
   const existingNodesById = new Map((existing?.nodes ?? []).map((n) => [n.id, n]));
-  const openInboxByNode = new Set(
-    rawInbox.filter((i) => i.status === 'open' && i.nodeId).map((i) => i.nodeId as string),
+  const pendingRequests = new Set(
+    rawInbox
+      .filter((i) => i.status === 'open' && !i.autoResolved && i.kind === 'need_human')
+      .map((i) => i.nodeId),
   );
 
   const validTs = (v: unknown): number =>
@@ -1169,8 +1169,7 @@ export function mapDaemonSnapshotToMission(
   const nowMs = Date.now();
   const nodes: MuhoNode[] = rawNodes.map((n) => {
     const prev = existingNodesById.get(n.id);
-    const hasInbox = openInboxByNode.has(n.id);
-    const status = mapHcStatusToNodeStatus(n.hc_status, n.reconcile_state, hasInbox);
+    const status = mapHcStatusToNodeStatus(n.hc_status, n.reconcile_state);
     let lastActiveAt = Math.max(
       validTs(prev?.lastActiveAt),
       nodeLastActiveMap.get(n.id) ?? 0,
@@ -1219,6 +1218,7 @@ export function mapDaemonSnapshotToMission(
       interruptReason: n.interrupt_reason ?? null,
       autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
+      hasPendingRequest: pendingRequests.has(n.id),
       statusReason: n.hc_status_detail?.msg ?? prev?.statusReason,
       ...(lastActiveAt > 0 ? { lastActiveAt } : {}),
       reconcileState: n.reconcile_state,

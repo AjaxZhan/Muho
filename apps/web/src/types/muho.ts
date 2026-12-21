@@ -268,6 +268,8 @@ export interface MuhoNode {
   autoResumeAttempts?: number;
   status: NodeStatus;
   statusReason?: string;
+  /** Explicit ask-human requests can stay open while the terminal continues working. */
+  hasPendingRequest?: boolean;
   /** Epoch milliseconds of the most recent known activity for this node. */
   lastActiveAt?: number;
   reconcileState: ReconcileState;
