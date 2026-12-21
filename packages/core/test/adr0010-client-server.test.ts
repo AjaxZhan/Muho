@@ -368,14 +368,15 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     });
     daemon.store.patchNodeRuntime('m1', 'n1', { address: 't1', reconcileState: 'synced' });
 
-    const connectPty = (windowId: string, observe = false) =>
+    type Attachment = { observe: boolean; cols: number; rows: number };
+    const connectPty = (windowId: string, observe = false, cols = 129, rows = 33) =>
       new Promise<{
         ws: WebSocket;
-        attached: { observe: boolean };
+        attached: Attachment;
         closed: Promise<{ code: number; reason: string }>;
       }>((resolveConn, rejectConn) => {
         const ws = new WebSocket(
-          `${info.url.replace('http://', 'ws://')}/ws/nodes/n1/terminal?mission=m1&observe=${observe ? 'true' : 'false'}&window_id=${encodeURIComponent(windowId)}`,
+          `${info.url.replace('http://', 'ws://')}/ws/nodes/n1/terminal?mission=m1&cols=${cols}&rows=${rows}&observe=${observe ? 'true' : 'false'}&window_id=${encodeURIComponent(windowId)}`,
           { headers: { Authorization: `Bearer ${info.token}` } } as unknown as string[],
         );
         let closeResolve!: (v: { code: number; reason: string }) => void;
@@ -386,9 +387,9 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
         ws.addEventListener('error', (err) => rejectConn(err));
         ws.addEventListener('message', (ev) => {
           if (typeof ev.data === 'string') {
-            const msg = JSON.parse(ev.data) as { type?: string; observe?: boolean };
+            const msg = JSON.parse(ev.data) as Attachment & { type: string };
             if (msg.type === 'attached') {
-              resolveConn({ ws, attached: { observe: Boolean(msg.observe) }, closed });
+              resolveConn({ ws, attached: msg, closed });
             }
           }
         });
@@ -405,8 +406,8 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     winAObs.ws.close();
 
     // 2. Different Window B falls back to observe: true
-    const winB = await connectPty('win-home-mini');
-    expect(winB.attached.observe).toBe(true);
+    const winB = await connectPty('win-home-mini', false, 51, 21);
+    expect(winB.attached).toMatchObject({ observe: true, cols: 129, rows: 33 });
 
     // 3. Same Window A reconnects (simulating half-open tunnel sleep/wake) -> supersedes stale winA1 and inherits observe: false!
     const winA2 = await connectPty('win-laptop-main');
@@ -414,6 +415,28 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     const staleClose = await winA1.closed;
     expect(staleClose.code).toBe(4002);
     expect(staleClose.reason).toBe('superseded_by_reconnect');
+
+    // The new controller owns the grid, including on the demoted client's replay.
+    const nextAttachment = (ws: WebSocket) =>
+      new Promise<Attachment>((resolve) => {
+        function receive(ev: MessageEvent) {
+          if (typeof ev.data !== 'string') return;
+          const msg = JSON.parse(ev.data) as Attachment & { type: string };
+          if (msg.type !== 'attached') return;
+          ws.removeEventListener('message', receive);
+          resolve(msg);
+        }
+        ws.addEventListener('message', receive);
+      });
+    const demoted = nextAttachment(winA2.ws);
+    const promoted = nextAttachment(winB.ws);
+    winB.ws.send(JSON.stringify({ type: 'takeover', cols: 51, rows: 21 }));
+    expect(await promoted).toMatchObject({ observe: false, cols: 51, rows: 21 });
+    expect(await demoted).toMatchObject({ observe: true, cols: 51, rows: 21 });
+    winA2.ws.send(JSON.stringify({ type: 'resize', cols: 180, rows: 60 }));
+    const winC = await connectPty('win-third', false, 95, 30);
+    expect(winC.attached).toMatchObject({ observe: true, cols: 51, rows: 21 });
+    winC.ws.close();
 
     winB.ws.close();
     winA2.ws.close();

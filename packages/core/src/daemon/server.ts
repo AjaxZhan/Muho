@@ -11823,9 +11823,6 @@ export class MuhoDaemon {
                       : {}),
                   }
                 : { ...this.activeDisplayFacts };
-            if (fg || bg || cursor || cell) {
-              this.activeDisplayFacts = display;
-            }
             const upgraded = server.upgrade(req, {
               data: {
                 kind: 'node_terminal',
@@ -11873,9 +11870,6 @@ export class MuhoDaemon {
                       : {}),
                   }
                 : { ...this.activeDisplayFacts };
-            if (fg || bg || cursor || cell) {
-              this.activeDisplayFacts = display;
-            }
             const upgraded = server.upgrade(req, {
               data: {
                 kind: 'operator_terminal',
@@ -11916,9 +11910,6 @@ export class MuhoDaemon {
                       : {}),
                   }
                 : { ...this.activeDisplayFacts };
-            if (fg || bg || cursor || cell) {
-              this.activeDisplayFacts = display;
-            }
             const upgraded = server.upgrade(req, {
               data: {
                 kind: 'operator_terminal',
@@ -12016,7 +12007,8 @@ export class MuhoDaemon {
             return;
           }
           ws.data.lastPongAt = Date.now();
-          void this.openTerminalWs(ws);
+          // Queue early input and demotion behind the initial asynchronous attach.
+          ws.data.msgQueue = this.openTerminalWs(ws);
         },
         pong: (ws) => {
           if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
@@ -12229,19 +12221,25 @@ export class MuhoDaemon {
       currentController && currentController !== ws && !sameWindowReconnect,
     );
     const effectiveObserve = observe || hasOtherController;
+    ws.data.observe = effectiveObserve;
     if (!effectiveObserve) {
       this.terminalControllers.set(key, ws);
+      if (ws.data.display) this.activeDisplayFacts = ws.data.display;
     }
+    const owner = this.terminalControllers.get(key)?.data;
+    const viewport = owner?.kind === 'node_terminal' || owner?.kind === 'operator_terminal'
+      ? owner
+      : undefined;
 
     try {
       const stream = await this.hc.terminalAttach({
         terminal: target.address,
-        cols,
-        rows,
+        cols: viewport?.cols ?? cols,
+        rows: viewport?.rows ?? rows,
         history,
         observe: effectiveObserve,
         resize_notifications: true,
-        display: ws.data.display ?? this.activeDisplayFacts,
+        display: viewport?.display ?? this.activeDisplayFacts,
       });
       // Guard against fast WS close while terminalAttach was in flight (prevents leaked hc attachStream)
       if (ws.data.closed || ws.readyState !== 1) {
@@ -12251,16 +12249,21 @@ export class MuhoDaemon {
         }
         return;
       }
+      // A faster peer may have taken over while this controller was attaching.
+      // Its demotion is queued and will attach a fresh observer for this socket.
+      if (!effectiveObserve && this.terminalControllers.get(key) !== ws) {
+        stream.close();
+        return;
+      }
       ws.data.attachStream = stream;
-      ws.data.observe = effectiveObserve;
 
       ws.send(
         JSON.stringify({
           type: 'attached',
           terminal: target.address,
           observe: effectiveObserve,
-          cols,
-          rows,
+          cols: viewport?.cols ?? stream.terminal?.cols ?? cols,
+          rows: viewport?.rows ?? stream.terminal?.rows ?? rows,
         }),
       );
 
@@ -12308,6 +12311,7 @@ export class MuhoDaemon {
     message: string | Buffer,
   ): Promise<void> {
     if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
+    if (ws.data.closed || ws.readyState !== 1) return;
     const key =
       ws.data.kind === 'operator_terminal'
         ? `operator:${ws.data.operatorId}`
@@ -12372,7 +12376,14 @@ export class MuhoDaemon {
                 // Ignore closing socket
               }
               prev.data.msgQueue = (prev.data.msgQueue ?? Promise.resolve())
-                .then(() => this.openTerminalWs(prev))
+                .then(() => {
+                  if (
+                    (prev.data.kind === 'node_terminal' || prev.data.kind === 'operator_terminal') &&
+                    prev.data.observe && !prev.data.attachStream
+                  ) {
+                    return this.openTerminalWs(prev);
+                  }
+                })
                 .catch(() => {});
             }
           }
@@ -12462,8 +12473,8 @@ export class MuhoDaemon {
               : {}),
           };
           ws.data.display = nextDisplay;
-          this.activeDisplayFacts = nextDisplay;
           if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
+            this.activeDisplayFacts = nextDisplay;
             ws.data.attachStream?.facts(nextDisplay);
           }
           return;

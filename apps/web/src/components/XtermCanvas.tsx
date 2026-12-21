@@ -627,6 +627,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const lastSentCellRef = useRef<[number, number] | null>(null);
   /** Tracks the latest observe state acknowledged/sent on the live PTY WS to prevent demotion echo & double-takeover. */
   const serverObserveRef = useRef<boolean>(false);
+  const observerGridRef = useRef<{ cols: number; rows: number } | null>(null);
+  const syncViewportRef = useRef<(() => void) | null>(null);
   const kittyStateRef = useRef<{ depth: number; flags: number }>({ depth: 0, flags: 0 });
   const inputBufferRef = useRef<string>('');
   const renderStateRef = useRef<{
@@ -1219,7 +1221,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     let lastTuiCopySentTs = 0;
     const tryForwardTuiCopy = (): boolean => {
       const { disabled: isDis, liveMode } = latestRef.current;
-      if (!liveMode || isDis) return false;
+      if (!liveMode || isDis || serverObserveRef.current) return false;
       const hasTuiCopySupport =
         term.modes.mouseTrackingMode !== 'none' ||
         kittyStateRef.current.depth > 0 ||
@@ -1305,6 +1307,12 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       return true;
     });
+
+    // In the alternate buffer xterm turns wheel movement into keyboard arrows.
+    // Keep scrollback usable locally, but never let scrolling acquire control.
+    term.attachCustomWheelEventHandler(() =>
+      !serverObserveRef.current || term.buffer.active.type !== 'alternate'
+    );
 
     // Native macOS terminal shortcuts (Cmd+K/C/V) + Shift+Enter multiline input for TUI harnesses
     // + Herdr-aligned macOS navigation/editing shortcuts (Cmd/Option + Arrow/Backspace/Delete).
@@ -1463,6 +1471,30 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     });
 
     const syncFitAndResize = () => {
+      const grid = observerGridRef.current;
+      if (latestRef.current.liveMode && serverObserveRef.current) {
+        // Keep the controller's exact character grid, including while this tab is hidden.
+        // Fitting to the observer would wrap lines before the TUI's cursor coordinates.
+        if (!grid || !term.element) return;
+        if (term.cols !== grid.cols || term.rows !== grid.rows) {
+          term.resize(grid.cols, grid.rows);
+        }
+        if (!el.clientWidth || !el.clientHeight) return;
+        const local = fit.proposeDimensions();
+        if (!local) return;
+        const scale = Math.min(1, local.cols / grid.cols, local.rows / grid.rows);
+        const style = term.element.style;
+        style.transformOrigin = 'top left';
+        style.transform = scale < 1 ? `scale(${scale})` : '';
+        style.width = scale < 1 ? `${100 / scale}%` : '';
+        style.height = scale < 1 ? `${100 / scale}%` : '';
+        return;
+      }
+      if (term.element && term.element.style.transform) {
+        term.element.style.transform = '';
+        term.element.style.width = '';
+        term.element.style.height = '';
+      }
       if (el.offsetWidth < 160 || el.offsetHeight < 80) return;
       try {
         const proposed = fit.proposeDimensions();
@@ -1503,6 +1535,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     };
 
+    syncViewportRef.current = syncFitAndResize;
     syncFitAndResize();
     if (typeof document !== 'undefined' && document.fonts?.ready) {
       void document.fonts.ready.then(syncFitAndResize);
@@ -1951,7 +1984,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const dataDisposable = term.onData((data) => {
       const fromUser = userInput;
       userInput = false;
-      if (serverObserveRef.current && latestRef.current.liveMode && !fromUser) return;
+      if (serverObserveRef.current && latestRef.current.liveMode) {
+        // xterm also flags SGR mouse motion, clicks and wheel reports as user input.
+        if (!fromUser || data.startsWith('\x1b[<')) return;
+      }
       recordXtermEmitted(data);
       const {
         disabled: isDis,
@@ -2036,6 +2072,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         window.clearTimeout(textareaClearTimer);
         textareaClearTimer = null;
       }
+      syncViewportRef.current = null;
       resizeObserver.disconnect();
       el.removeEventListener('mousedown', onMouseDownCapture, true);
       el.removeEventListener('mouseleave', clearHoveredLink);
@@ -2083,31 +2120,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   useEffect(() => {
     if (!visible) return;
     const raf = requestAnimationFrame(() => {
-      const el = containerRef.current;
-      const term = termRef.current;
-      const fit = fitRef.current;
-      if (!el || !term || !fit || el.offsetWidth < 160 || el.offsetHeight < 80) return;
-      try {
-        const proposed = fit.proposeDimensions();
-        if (!proposed || proposed.cols < 20 || proposed.rows < 6) return;
-        fit.fit();
-        const ws = wsRef.current;
-        if (
-          latestRef.current.liveMode &&
-          !serverObserveRef.current &&
-          ws &&
-          ws.readyState === WebSocket.OPEN &&
-          term.cols >= 20 &&
-          term.rows >= 6 &&
-          (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows)
-        ) {
-          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
-          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        }
-        term.focus();
-      } catch {
-        // ignore
-      }
+      syncViewportRef.current?.();
+      termRef.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
   }, [visible]);
@@ -2138,7 +2152,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   // Real Live PTY WebSocket stream when connected to Central Daemon
   useEffect(() => {
     const term = termRef.current;
-    const fit = fitRef.current;
     setRevokedReason(null);
     setReconnectingAttempt(0);
     if (!liveWsUrl || !term) {
@@ -2174,16 +2187,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const openSocket = (isReconnect: boolean) => {
       if (disposed) return;
-      try {
-        const el = containerRef.current;
-        if (el && el.offsetWidth >= 160 && el.offsetHeight >= 80) {
-          const proposed = fit?.proposeDimensions();
-          if (proposed && proposed.cols >= 20 && proposed.rows >= 6) {
-            fit?.fit();
-          }
-        }
-      } catch {
-        // ignore
+      const reconnectAsObserver = isReconnect && serverObserveRef.current;
+      if (!reconnectAsObserver) {
+        serverObserveRef.current = false;
+        observerGridRef.current = null;
+        syncViewportRef.current?.();
       }
 
       const cols = Math.max(40, term.cols || 120);
@@ -2197,7 +2205,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       // Attach directly in interactive mode; daemon automatically falls back to observe=true if another window holds control,
       // while passing stable `window_id` lets the same window seamlessly inherit control after sleep/tunnel reconnect (ADR-0010 D3 §4).
       const winIdParam = encodeURIComponent(getStableWindowId());
-      const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=false&window_id=${winIdParam}&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
+      const fullUrl = `${liveWsUrl}${sep}cols=${cols}&rows=${rows}&history=500&observe=${reconnectAsObserver}&window_id=${winIdParam}&fg=${encodeURIComponent(facts.fg)}&bg=${encodeURIComponent(facts.bg)}&cursor=${encodeURIComponent(facts.cursor)}${cellQuery}`;
 
       if (!isReconnect) {
         term.reset();
@@ -2210,7 +2218,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       ws.binaryType = 'arraybuffer';
       currentWs = ws;
       wsRef.current = ws;
-      serverObserveRef.current = false;
       intentionalPtyClosed = false;
 
       ws.onopen = () => {
@@ -2270,55 +2277,22 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 serverObserveRef.current = msg.observe;
                 latestRef.current.onModeSync?.(msg.observe);
               }
-              if (!msg.observe) {
+              if (msg.observe) {
+                observerGridRef.current = msg.cols && msg.rows ? { cols: msg.cols, rows: msg.rows } : null;
+              } else {
+                observerGridRef.current = null;
                 if (msg.cols && msg.rows) {
                   lastSentSizeRef.current = { cols: msg.cols, rows: msg.rows };
                 }
-                try {
-                  const el = containerRef.current;
-                  if (el && el.offsetWidth >= 160 && el.offsetHeight >= 80) {
-                    const proposed = fit?.proposeDimensions();
-                    if (proposed && proposed.cols >= 20 && proposed.rows >= 6) {
-                      fit?.fit();
-                    }
-                    if (
-                      term.cols >= 20 &&
-                      term.rows >= 6 &&
-                      (term.cols !== msg.cols || term.rows !== msg.rows)
-                    ) {
-                      lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
-                      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-                    }
-                    const nextCell = measureXtermCellDeviceSize(term);
-                    if (
-                      nextCell &&
-                      (!lastSentCellRef.current ||
-                        lastSentCellRef.current[0] !== nextCell[0] ||
-                        lastSentCellRef.current[1] !== nextCell[1])
-                    ) {
-                      lastSentCellRef.current = nextCell;
-                      const nextFacts = getXtermDisplayFacts(latestRef.current.theme);
-                      ws.send(JSON.stringify({ type: 'facts', ...nextFacts, cell: nextCell }));
-                    }
-                  }
-                } catch {
-                  // ignore
-                }
-                term.focus();
               }
+              syncViewportRef.current?.();
+              if (!msg.observe && containerRef.current?.offsetWidth) term.focus();
             } else if (msg.type === 'mode' && typeof msg.observe === 'boolean') {
               serverObserveRef.current = msg.observe;
               latestRef.current.onModeSync?.(msg.observe);
-            } else if (msg.type === 'resize' && msg.cols && msg.rows) {
-              // Only mirror remote resize when observing; active controller owns its viewport size
-              if (serverObserveRef.current) {
-                const proposed = fit?.proposeDimensions();
-                const maxCols = proposed?.cols ?? msg.cols;
-                const maxRows = proposed?.rows ?? msg.rows;
-                const safeCols = Math.max(20, Math.min(msg.cols, maxCols));
-                const safeRows = Math.max(6, Math.min(msg.rows, maxRows));
-                term.resize(safeCols, safeRows);
-              }
+            } else if (msg.type === 'resize' && msg.cols && msg.rows && serverObserveRef.current) {
+              observerGridRef.current = { cols: msg.cols, rows: msg.rows };
+              syncViewportRef.current?.();
             } else if (msg.type === 'closed') {
               intentionalPtyClosed = true;
               term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
@@ -2471,7 +2445,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       onClick={() => termRef.current?.focus()}
       className="relative flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
     >
-      <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0" />
+      <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0 overflow-hidden" />
       {revokedReason && (
         <div
           onClick={(e) => e.stopPropagation()}
