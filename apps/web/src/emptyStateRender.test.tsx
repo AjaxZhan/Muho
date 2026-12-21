@@ -1710,6 +1710,30 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(botPos).toBeGreaterThan(userPos);
   });
 
+  test('Bot delivery cards only offer withdrawal before dispatch and expose the instruction', () => {
+    const entries = ['completed', 'unconfirmed', 'failed', 'delivering', 'queued'].map(
+      (status, i): SuperAgentEntry => ({
+        id: String(i), reply_to_id: null, epoch_session_id: null,
+        role: 'action', kind: 'delivery_track', visibility: 'visible',
+        content: '派发指令', focus_mission_id: 'dev', focus_node_id: 'writer',
+        linked_message_id: 'msg-' + i, meta: { status, preview: '保留 adr002-revision-response.md' },
+        created_at: i,
+      }),
+    );
+    const html = renderToStaticMarkup(
+      React.createElement(SuperAgentStream, {
+        entries, hcStatus: 'idle', missions: [], focusMission: null, focusNode: null,
+        onCancelMessage: async () => {},
+      }),
+    );
+    expect(html).toContain('节点回合已结束');
+    expect(html).toContain('启动未确认');
+    expect(html).toContain('投递失败');
+    expect(html).toContain('adr002-revision-response.md');
+    expect(html.match(/点击撤回/g)).toHaveLength(1);
+    expect(html).not.toContain('待投递');
+  });
+
   test('Activity24hWidget handles empty, malformed, and blocked states cleanly', () => {
     const empty = normalizeActivity24h(null, 1_700_000_000_000);
     expect(empty.buckets).toHaveLength(24);

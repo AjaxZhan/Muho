@@ -10,6 +10,7 @@ import {
 } from '@muho/shared';
 import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
+import { confirmAgyArtifactPrompt } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
@@ -668,19 +669,21 @@ export class DeliveryEngine {
       if (this.stopped) {
         return { delivered: 0, status: 'deferred' };
       }
-      const pendingRows = this.store.db
-        .select()
-        .from(schema.messages)
-        .where(
-          and(
-            eq(schema.messages.missionId, missionId),
-            eq(schema.messages.toNode, toNode),
-            inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
-          ),
-        )
-        .orderBy(asc(schema.messages.createdAt))
-        .all();
+      const readPending = () =>
+        this.store.db
+          .select()
+          .from(schema.messages)
+          .where(
+            and(
+              eq(schema.messages.missionId, missionId),
+              eq(schema.messages.toNode, toNode),
+              inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+            ),
+          )
+          .orderBy(asc(schema.messages.createdAt))
+          .all();
 
+      const pendingRows = readPending();
       if (pendingRows.length === 0) {
         this.clearRetryTimer(`${missionId}:${toNode}`);
         return { delivered: 0, status: 'empty' };
@@ -736,7 +739,6 @@ export class DeliveryEngine {
         return { delivered: 0, status: 'deferred' };
       }
 
-      const hasSteer = pendingRows.some((r) => r.deliveryMode === 'steer');
       const liveState = liveTerm.status?.state ?? null;
       const parsedClient = nodeRow.client ? HarnessClientSchema.safeParse(nodeRow.client) : null;
       const emitsOsc7501 = parsedClient?.success
@@ -770,17 +772,42 @@ export class DeliveryEngine {
         }
       }
 
-      // Normal queued messages wait while working or blocked; deliver when idle, done, error (e.g. post-disconnect resume), or non-OSC-7501 agent after startup settle (status === null)
+      const artifactReady =
+        nodeRow.client === 'agy' &&
+        liveState === 'blocked' &&
+        (await confirmAgyArtifactPrompt(this.hc, liveTerm));
       const isReadyForNormal =
-        liveState === 'idle' || liveState === 'done' || liveState === 'error' || liveState === null;
-      if (!hasSteer && !isReadyForNormal) {
-        return { delivered: 0, status: 'deferred' };
+        artifactReady ||
+        liveState === 'idle' ||
+        liveState === 'done' ||
+        liveState === 'error' ||
+        liveState === null;
+      let sendState = liveState;
+      if (liveState === 'done' || liveState === 'error') {
+        // hc only supports if=idle. Recheck other sendable states under the target lock.
+        const rechecked = await this.hc.terminalGet(liveTerm.address).catch(() => null);
+        sendState = rechecked?.status?.state ?? null;
+        if (
+          rechecked?.state !== 'live' ||
+          (sendState !== 'done' && sendState !== 'idle' && sendState !== 'error')
+        ) {
+          return { delivered: 0, status: 'deferred' };
+        }
       }
 
-      const candidateBatch =
-        hasSteer && !isReadyForNormal
-          ? pendingRows.filter((r) => r.deliveryMode === 'steer')
-          : pendingRows;
+      // Screen/status RPCs may overlap a cancellation, restart or archive.
+      if (
+        this.stopped ||
+        this.store.getNodeRow(missionId, toNode)?.hcAddress !== liveTerm.address
+      ) {
+        return { delivered: 0, status: 'deferred' };
+      }
+      if (!isReadyForNormal && !pendingRows.some((row) => row.deliveryMode === 'steer')) {
+        return { delivered: 0, status: 'deferred' };
+      }
+      const candidateBatch = readPending().filter(
+        (row) => isReadyForNormal || row.deliveryMode === 'steer',
+      );
 
       // Re-validate queued messages right before delivery (drops stale scheduler wakeups)
       const cancelledIds: string[] = [];
@@ -816,6 +843,7 @@ export class DeliveryEngine {
         return { delivered: 0, status: 'empty' };
       }
 
+      const hasSteer = batchToDeliver.some((r) => r.deliveryMode === 'steer');
       const envelopes: MuhoMessageEnvelope[] = batchToDeliver.map((row) => {
         const parsed = this.parseStoredPayload(row.content);
         return {
@@ -832,60 +860,61 @@ export class DeliveryEngine {
       const formattedText = formatDeliveryPayload(missionId, envelopes);
       const batchIds = batchToDeliver.map((r) => r.id);
 
-      try {
-        let sendResult: HcSendResult;
-        if (hasSteer) {
-          sendResult = await this.hc.terminalSend({
-            terminal: liveTerm.address,
-            text: formattedText,
-            force: liveState === 'blocked',
-          });
-        } else if (liveState === 'idle') {
-          sendResult = await this.hc.terminalSend({
-            terminal: liveTerm.address,
-            text: formattedText,
-            if: 'idle',
-          });
-        } else if (liveState === 'done' || liveState === 'error') {
-          // Double-check state under per-target lock before sending WITHOUT `if: 'idle'`
-          const rechecked = await this.hc.terminalGet(liveTerm.address);
-          const recheckedState = rechecked.status?.state ?? null;
-          if (
-            rechecked.state !== 'live' ||
-            (recheckedState !== 'done' && recheckedState !== 'idle' && recheckedState !== 'error')
-          ) {
-            return { delivered: 0, status: 'deferred' };
-          }
-          sendResult = await this.hc.terminalSend({
-            terminal: liveTerm.address,
-            text: formattedText,
-            ...(recheckedState === 'idle' ? { if: 'idle' as const } : {}),
-          });
-        } else {
-          // Agent terminal without OSC 7501 status (status === null)
-          sendResult = await this.hc.terminalSend({
-            terminal: liveTerm.address,
-            text: formattedText,
+      // Once the send starts, a user must not receive a successful withdrawal receipt.
+      const queuedIds = batchToDeliver
+        .filter((row) => row.deliveryMode === 'queued')
+        .map((row) => row.id);
+      const markQueuedBatch = (status: 'delivering' | 'queued') => {
+        if (!queuedIds.length) return;
+        const updated = this.store.db
+          .update(schema.messages)
+          .set({ status })
+          .where(
+            and(
+              inArray(schema.messages.id, queuedIds),
+              inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+            ),
+          )
+          .returning({ id: schema.messages.id })
+          .all();
+        if (updated.length) {
+          this.onDeliveryUpdate?.({
+            missionId,
+            toNode,
+            messageIds: updated.map((row) => row.id),
+            status,
           });
         }
-
+      };
+      markQueuedBatch('delivering');
+      try {
+        const sendResult: HcSendResult = await this.hc.terminalSend({
+          terminal: liveTerm.address,
+          text: formattedText,
+          ...(artifactReady || (hasSteer && sendState === 'blocked') ? { force: true } : {}),
+          ...(!hasSteer && sendState === 'idle' ? { if: 'idle' as const } : {}),
+        });
         const now = Date.now();
         const finalStatus =
           sendResult.started === false ||
+          (artifactReady && sendResult.started == null && sendResult.status === 'blocked') ||
           (emitsOsc7501 && !hasSteer && sendResult.started == null && sendResult.status == null)
             ? 'unconfirmed'
             : 'delivered';
         this.clearRetryTimer(`${missionId}:${toNode}`);
 
-        this.store.db
+        const updated = this.store.db
           .update(schema.messages)
           .set({
             status: finalStatus,
             targetTurn: sendResult.turn,
             deliveredAt: now,
           })
-          .where(inArray(schema.messages.id, batchIds))
-          .run();
+          .where(
+            and(inArray(schema.messages.id, batchIds), eq(schema.messages.status, 'delivering')),
+          )
+          .returning({ id: schema.messages.id })
+          .all();
 
         let screenTail: string | undefined;
         if (finalStatus === 'unconfirmed') {
@@ -922,12 +951,13 @@ export class DeliveryEngine {
         this.onDeliveryUpdate?.({
           missionId,
           toNode,
-          messageIds: batchIds,
+          messageIds: updated.map((row) => row.id),
           status: finalStatus,
         });
 
         return { delivered: batchIds.length, status: finalStatus };
       } catch (err) {
+        markQueuedBatch('queued');
         // Keep queued on transient status_mismatch / blocked / unavailable so next event or 15s sweep retries
         const kind = (err as { kind?: string })?.kind;
         if (kind === 'status_mismatch' || kind === 'blocked' || kind === 'unavailable') {
@@ -983,6 +1013,15 @@ export class DeliveryEngine {
           reply: parsed.reply,
         };
       });
+  }
+
+  getMessageBody(messageId: string): string | undefined {
+    const row = this.store.db
+      .select({ content: schema.messages.content })
+      .from(schema.messages)
+      .where(eq(schema.messages.id, messageId))
+      .get();
+    return row ? this.parseStoredPayload(row.content).body : undefined;
   }
 
   private parseStoredPayload(raw: string): StoredMessagePayload {

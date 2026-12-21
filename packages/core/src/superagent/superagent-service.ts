@@ -16,6 +16,7 @@ import {
 } from '@muho/shared';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
+import { confirmAgyArtifactPrompt, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import { type MissionStore, writeAtomicFile } from '../storage/mission-store.ts';
@@ -342,7 +343,8 @@ export class SuperAgentService {
       'Core Operator & Router CLI commands:',
       '- Quiet inspection (Pull first): `muho mission ls`, `muho status -m <mission>`, `muho session read <node> -m <mission> --tail 5`, `muho terminal read <node> -m <mission> --lines 50`, `muho kanban ls -m <mission>`, `muho inbox ls --all-missions`',
       '- Recall your own past history across rotations: `muho superagent history --search "<q>" | --around <entry_id> | --recent 20`',
-      '- Dispatch & Topology: `muho send <node> "<msg>" -m <mission> [--urgent] [--expects-reply]`, `muho message cancel <msg_id>`, `muho inbox resolve <item_id> "<reply>" -m <mission>`, `muho node add <id> -m <mission> --machine <m> --workspace <path> [--client codex|claude|agy|pi|opencode|kimi|none] [--role "..."]`, `muho kanban upsert [<card_id>] -m <mission> ...`',
+      '- Dispatch & Topology: `muho send <node> - -m <mission> [--urgent] [--expects-reply]`, `muho message cancel <msg_id>`, `muho inbox resolve <item_id> "<reply>" -m <mission>`, `muho node add <id> -m <mission> --machine <m> --workspace <path> [--client codex|claude|agy|pi|opencode|kimi|none] [--role "..."]`, `muho kanban upsert [<card_id>] -m <mission> ...`',
+      "Pass task text on stdin with a single-quoted heredoc (<<'MUHO_TASK') to preserve Markdown, filenames, and shell literals. Include the requested outcome, constraints, and acceptance criteria. Check the receipt and distinguish queued, delivered, and verified completion.",
       `Current Missions Snapshot:\n${missionSummary}`,
       initialMissionId ? `Initial focused Mission: ${initialMissionId}` : '',
       memoryText ? `Persistent Memory (${this.memoryMdPath}):\n${memoryText}` : '',
@@ -370,7 +372,7 @@ export class SuperAgentService {
       const shellFallback =
         isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs });
       if (live && live.state === 'live' && !shellFallback) {
-        const rawState = live.status?.state ?? 'idle';
+        const rawState = (await projectAgyArtifactStatus(this.hc, live)).status?.state ?? 'idle';
         hcStatus =
           rawState === 'working' ||
           rawState === 'done' ||
@@ -710,7 +712,8 @@ export class SuperAgentService {
         return;
       }
       const liveState = rawState ?? 'idle';
-      if (liveState === 'working' || liveState === 'blocked') {
+      const artifactReady = row.client === 'agy' && await confirmAgyArtifactPrompt(this.hc, term);
+      if (liveState === 'working' || (liveState === 'blocked' && !artifactReady)) {
         return;
       }
 
@@ -732,6 +735,7 @@ export class SuperAgentService {
           await this.hc.terminalSend({
             terminal: row.hcAddress,
             text: mergedText,
+            ...(artifactReady ? { force: true } : {}),
           });
         }
         delivered = true;
@@ -762,10 +766,7 @@ export class SuperAgentService {
   }): { entry: SuperAgentEntry; track: SuperAgentTrack } {
     const nodeRow = this.store.getNodeRow(input.missionId, input.nodeId);
     const missionRow = this.store.getMissionRow(input.missionId);
-    const preview =
-      input.content.trim().length > 180
-        ? `${input.content.trim().slice(0, 180)}…`
-        : input.content.trim();
+    const preview = redactSecrets(input.content.trim());
     const nodeLabel = nodeRow?.name?.trim() || input.nodeId;
     const missionLabel = missionRow?.name?.trim() || input.missionId;
 
@@ -871,10 +872,10 @@ export class SuperAgentService {
       this.onBroadcast?.({ type: 'superagent.entry_updated', entry: updated });
     }
 
-    if (event.status === 'cancelled') {
+    if (event.status === 'cancelled' || event.status === 'unconfirmed') {
       this.store.db
         .update(schema.superagentTracks)
-        .set({ status: 'cancelled', settledAt: Date.now() })
+        .set({ status: event.status === 'cancelled' ? 'cancelled' : 'settled', settledAt: Date.now() })
         .where(
           and(
             inArray(schema.superagentTracks.linkedMessageId, event.messageIds),
@@ -899,8 +900,13 @@ export class SuperAgentService {
     statusMsg?: string | null;
   }): boolean {
     const watching = this.store.db
-      .select()
+      .select({
+        track: schema.superagentTracks,
+        deliveryStatus: schema.messages.status,
+        targetTurn: schema.messages.targetTurn,
+      })
       .from(schema.superagentTracks)
+      .leftJoin(schema.messages, eq(schema.messages.id, schema.superagentTracks.linkedMessageId))
       .where(
         and(
           eq(schema.superagentTracks.missionId, input.missionId),
@@ -912,10 +918,14 @@ export class SuperAgentService {
 
     if (watching.length === 0) return false;
 
-    const eligible =
-      input.reason === 'turn_completed'
-        ? watching.filter((t) => input.turn > t.baselineTurn)
-        : watching;
+    // An older turn can finish while a new instruction is still waiting in the queue.
+    const eligible = watching
+      .filter(({ track, deliveryStatus, targetTurn }) => {
+        if (track.linkedMessageId && deliveryStatus !== 'delivered') return false;
+        if (input.reason !== 'turn_completed') return true;
+        return input.turn > track.baselineTurn && (targetTurn === null || input.turn >= targetTurn);
+      })
+      .map(({ track }) => track);
     if (eligible.length === 0) return false;
 
     // Also update any delivery_track card meta to show the target node finished its turn

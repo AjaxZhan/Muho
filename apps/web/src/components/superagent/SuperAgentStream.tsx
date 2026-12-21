@@ -458,9 +458,17 @@ function getDeliveryStatusMeta(statusRaw: unknown): {
       delivered: false,
     };
   }
-  if (status === 'delivered' || status === 'read') {
+  if (status === 'unconfirmed' || status === 'failed') {
     return {
-      label: '已送达',
+      label: status === 'failed' ? '投递失败' : '已写入终端，启动未确认',
+      textClass: 'text-orange-600 dark:text-orange-400',
+      cancellable: false,
+      delivered: false,
+    };
+  }
+  if (status === 'delivered' || status === 'read' || status === 'completed') {
+    return {
+      label: status === 'completed' ? '节点回合已结束' : '已送达',
       textClass: 'text-emerald-600 dark:text-emerald-400',
       cancellable: false,
       delivered: true,
@@ -485,7 +493,7 @@ function getDeliveryStatusMeta(statusRaw: unknown): {
   return {
     label: '待投递',
     textClass: 'text-muted',
-    cancellable: true,
+    cancellable: status === 'pending',
     delivered: false,
   };
 }
@@ -813,9 +821,20 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                         )}
                       </div>
                       {preview && (
-                        <p className="line-clamp-2 whitespace-pre-wrap text-[12.5px] leading-relaxed text-secondary">
-                          {preview}
-                        </p>
+                        <button
+                          type="button"
+                          aria-expanded={Boolean(expandedGroups[entry.id])}
+                          title={expandedGroups[entry.id] ? '收起指令' : '展开指令'}
+                          onClick={() => setExpandedGroups((prev) => ({
+                            ...prev,
+                            [entry.id]: !prev[entry.id],
+                          }))}
+                          className="cursor-pointer text-left text-[12.5px] leading-relaxed text-secondary hover:text-primary"
+                        >
+                          <span className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${expandedGroups[entry.id] ? 'block' : 'line-clamp-2'}`}>
+                            {preview}
+                          </span>
+                        </button>
                       )}
                     </div>
                   </div>

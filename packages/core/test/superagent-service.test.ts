@@ -181,7 +181,7 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     const saAddr = saOp.hcAddress!;
 
     // 2) Inside SuperAgent (`MUHO_SUPERAGENT=1`), it silently checks status, then dispatches `muho send`
-    const runAsSuperAgent = async (args: string[]) => {
+    const runAsSuperAgent = async (args: string[], stdin = '') => {
       const out: string[] = [];
       const code = await runCli(args, {
         cwd: daemon.superagent.superagentDir,
@@ -189,20 +189,22 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
         isTty: false,
         stdout: (s) => out.push(s),
         stderr: () => {},
-        readStdin: async () => '',
+        readStdin: async () => stdin,
       });
       return { code, text: out.join('') };
     };
 
     const stRes = await runAsSuperAgent(['status', '-m', 'Muho-Dev']);
     expect(stRes.code).toBe(0);
+    const task = '请将登录超时改为 15s 并跑通测试\n' + '保留约束。'.repeat(40) +
+      '\n写入 `adr002-revision-response.md`，保留 $FOO 和 $(example)。';
     const sendRes = await runAsSuperAgent([
       'send',
       'developer',
-      '请将登录超时改为 15s 并跑通测试',
+      '-',
       '-m',
       'Muho-Dev',
-    ]);
+    ], task);
     expect(sendRes.code).toBe(0);
     const sentReceipt = JSON.parse(sendRes.text) as { message_id: string };
 
@@ -218,6 +220,8 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(trackCard?.visibility).toBe('visible');
     expect(trackCard?.reply_to_id).toBe(userMsg.entry.id);
     expect(trackCard?.meta.status).toBe('queued');
+    expect(trackCard?.meta.preview).toBe(task);
+    expect(daemon.superagent.buildDeveloperInstructions()).toContain("<<'MUHO_TASK'");
 
     // 3) Bind mock local JSONL transcript for SuperAgent and verify incremental assistant turn ingestion
     const transcriptFile = join(home, 'superagent', 'mock-rollout.jsonl');
@@ -250,15 +254,17 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(wokeUntracked).toBe(false);
     expect(hc.sentMessages.filter((m) => m.terminal === saAddr)).toHaveLength(sentCountBefore);
 
-    // Tracked `developer` receives queued message and finishes turn 3 -> wakes SuperAgent with `<muho_event>`!
+    // Finishing the previous task cannot consume a queued delegation or an older target turn.
+    const finishTurn = (turn: number) => daemon.superagent.onMissionNodeSettled({
+      missionId: 'Muho-Dev', nodeId: 'developer', reason: 'turn_completed', turn,
+    });
+    expect(finishTurn(3)).toBe(false);
+    tTracked.turn = 3;
     tTracked.status = { state: 'idle' };
     await daemon.delivery.flushTarget('Muho-Dev', 'developer');
-    const wokeTracked = daemon.superagent.onMissionNodeSettled({
-      missionId: 'Muho-Dev',
-      nodeId: 'developer',
-      reason: 'turn_completed',
-      turn: 3,
-    });
+    expect(hc.sentMessages.find((m) => m.terminal === tTracked.address)?.text).toContain(task);
+    expect(finishTurn(3)).toBe(false);
+    const wokeTracked = finishTurn(4);
     expect(wokeTracked).toBe(true);
     await Bun.sleep(20);
     const saPrompts = hc.sentMessages.filter((m) => m.terminal === saAddr);

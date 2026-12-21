@@ -27,6 +27,123 @@ afterEach(async () => {
 });
 
 describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () => {
+  test('only a live, empty Agy artifact composer releases queued work and clears the dialog', async () => {
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome: makeTmpDir(),
+      hc,
+      enableBackgroundLoops: false,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const cwd = makeTmpDir();
+    const term = await hc.terminalRun({
+      cwd,
+      labels: { 'muho.managed': '1', 'muho.mission': 'review', 'muho.node': 'writer' },
+    });
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'review', name: 'Review', background: '' },
+        nodes: [
+          {
+            id: 'writer',
+            parent: null,
+            description: 'Writer',
+            hc: { machine: 'local', space: 'review', tag: 'writer', address: term.address },
+            workspace: { path: cwd, isolation: 'none' },
+            agent: { client: 'agy', session_id: null, role: 'writer' },
+          },
+        ],
+      }),
+    );
+    daemon.store.patchNodeRuntime('review', 'writer', {
+      address: term.address,
+      reconcileState: 'synced',
+    });
+    const blocked = { app: 'antigravity', state: 'blocked', kind: 'permission' } as const;
+    const screen =
+      '1 artifact · /artifact to review\n────────────\n> \n────────────\n? for shortcuts    auto · Gemini Neon · high\n';
+    term.status = { ...blocked, msg: 'Allow bash?' };
+    hc.setScreen(term.address, screen);
+    const bridge = daemon as unknown as {
+      handleHcEvent(event: {
+        type: string;
+        terminal: string;
+        data: { status: typeof term.status };
+      }): Promise<void>;
+    };
+    const update = () =>
+      bridge.handleHcEvent({
+        type: 'status',
+        terminal: term.address,
+        data: { status: term.status },
+      });
+    await update();
+    expect(daemon.subs.listInbox('review')).toHaveLength(1);
+    const enqueue = (content: string) =>
+      daemon.delivery.enqueueMessage({
+        missionId: 'review',
+        toNode: 'writer',
+        fromNode: 'operator:superagent',
+        content,
+      });
+    const first = enqueue('Review the design');
+    enqueue('Preserve the filename');
+    const flush = () => daemon.delivery.flushTarget('review', 'writer');
+    await flush();
+    for (const status of [
+      { ...blocked, app: 'codex' },
+      { ...blocked, kind: 'question' as const },
+      { ...blocked, kind: 'auth' as const },
+    ]) {
+      term.status = status;
+      expect((await flush()).status).toBe('deferred');
+    }
+    term.status = blocked;
+    for (const text of ['', screen.replace('> ', '> draft'), `${screen}Allow command? [y/n]`]) {
+      hc.setScreen(term.address, text);
+      expect((await flush()).status).toBe('deferred');
+    }
+    const read = hc.terminalRead.bind(hc);
+    hc.terminalRead = async () => {
+      throw new Error('unavailable');
+    };
+    expect((await flush()).status).toBe('deferred');
+    let reads = 0;
+    hc.terminalRead = async () => (++reads === 1 ? screen : 'Allow command?');
+    expect((await flush()).status).toBe('deferred');
+    expect(hc.sentMessages).toHaveLength(0);
+    const withdrawn = enqueue('withdrawn during the probe');
+    hc.terminalRead = async (...args) => {
+      daemon.delivery.cancelMessage(withdrawn.message_id);
+      return read(...args);
+    };
+    const send = hc.terminalSend.bind(hc);
+    hc.terminalSend = async (params) => {
+      expect(daemon.delivery.cancelMessage(first.message_id)).toMatchObject({
+        cancelled: false,
+        currentStatus: 'delivering',
+      });
+      return send(params);
+    };
+    hc.setScreen(term.address, screen);
+    await update();
+    await flush();
+    expect(daemon.store.getNodeRow('review', 'writer')?.hcStatus).toBe('done');
+    expect(daemon.subs.listInbox('review')).toHaveLength(0);
+    expect(hc.sentMessages).toHaveLength(1);
+    expect(hc.sentMessages[0]?.text).toContain('count="2"');
+    expect(hc.sentMessages[0]?.text).not.toContain('withdrawn during the probe');
+    expect(hc.sentMessages[0]?.force).toBe(true);
+    expect(term.status.state).toBe('blocked');
+    const res = await fetch(`${info.url}/api/ui/missions/review`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    const snap = (await res.json()) as { nodes: { hc_status: string; queued_messages: number }[] };
+    expect(snap.nodes[0]).toMatchObject({ hc_status: 'done', queued_messages: 0 });
+  });
+
   test('defers delegated OSC-7501 agent (agy/codex) delivery while status === null and flushes immediately once idle arrives', async () => {
     const home = makeTmpDir();
     const workDir = makeTmpDir('work-agy-');
@@ -601,7 +718,8 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
     const grandTerm = await hc.terminalGet(grandRow?.hcAddress as string);
     expect(grandTerm.labels['muho.parent']).toBe('RemoteWorker');
     // Same-machine remote parent strips `devcloud/` prefix cleanly
-    expect(grandTerm.parent).toBe((workerRow?.hcAddress as string).replace(/^devcloud\//, ''));
+    if (!workerRow?.hcAddress) throw new Error('expected worker hcAddress');
+    expect(grandTerm.parent).toBe(workerRow.hcAddress.replace(/^devcloud\//, ''));
 
     // 4. Ancestor `Dev` can manage descendant `RemoteTerm` (restart + rm), while unrelated `Peer-env` remains 403
     const ancestorRestart = await fetch(`${info.url}/api/agent/terminal/restart`, {

@@ -77,6 +77,7 @@ import {
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
 } from '../harnesses/index.ts';
+import { isAgyArtifactCandidate, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
@@ -1178,6 +1179,18 @@ export class MuhoDaemon {
       parent: node?.parentId ?? null,
       open_cards: openCards,
     };
+  }
+
+  private async listMissionTerminals(missionId?: string): Promise<HcTerminal[]> {
+    const terms = await this.hc.terminalList({
+      all: true,
+      ...(missionId ? { labels: { 'muho.mission': missionId } } : {}),
+    });
+    return Promise.all(terms.map((term) =>
+      term.labels['muho.node'] && isAgyArtifactCandidate(term.status)
+        ? projectAgyArtifactStatus(this.hc, term)
+        : term,
+    ));
   }
 
   private buildMissionSnapshot(
@@ -4751,7 +4764,7 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/missions`, async (c) => {
         const rows = this.store.listMissions();
-        const liveTerms = await this.hc.terminalList({ all: true }).catch(() => null);
+        const liveTerms = await this.listMissionTerminals().catch(() => null);
         const snapshots = rows
           .map((r) =>
             this.buildMissionSnapshot(r.id, liveTerms ?? [], { liveQueried: liveTerms !== null }),
@@ -4810,9 +4823,7 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/missions/:id`, async (c) => {
         const id = c.req.param('id');
-        const liveTerms = await this.hc
-          .terminalList({ all: true, labels: { 'muho.mission': id } })
-          .catch(() => null);
+        const liveTerms = await this.listMissionTerminals(id).catch(() => null);
         const snap = this.buildMissionSnapshot(id, liveTerms ?? [], {
           liveQueried: liveTerms !== null,
         });
@@ -4895,9 +4906,7 @@ export class MuhoDaemon {
             // Immediately cancel any undelivered `system:scheduler` wakeups when paused/disabled
             this.scheduler.cancelPendingWakeups(id);
           }
-          const liveTerms = await this.hc
-            .terminalList({ all: true, labels: { 'muho.mission': id } })
-            .catch(() => []);
+          const liveTerms = await this.listMissionTerminals(id).catch(() => []);
           const snap = this.buildMissionSnapshot(id, liveTerms);
           this.broadcastMissionEvent(id, { type: 'mission.updated', mission: snap?.mission });
           return c.json(snap);
@@ -7983,7 +7992,9 @@ export class MuhoDaemon {
               messageId: receipt.message_id,
               deliveryMode: receipt.delivery_mode,
               status: receipt.status,
-              content: body.content,
+              content: receipt.spilled_path
+                ? this.delivery.getMessageBody(receipt.message_id) ?? body.content
+                : body.content,
             });
           }
           return c.json(receipt, 202);
@@ -9217,9 +9228,7 @@ export class MuhoDaemon {
 
     app.post('/api/agent/context', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
-      const liveTerms = await this.hc
-        .terminalList({ all: true, labels: { 'muho.mission': missionId } })
-        .catch(() => []);
+      const liveTerms = await this.listMissionTerminals(missionId).catch(() => []);
       const snap = this.buildMissionSnapshot(missionId, liveTerms);
       if (!snap) {
         return c.json(
@@ -10938,6 +10947,11 @@ export class MuhoDaemon {
       this.terminalAddrToNode.delete(term.address);
       return;
     }
+    if (term.state === 'live' && isAgyArtifactCandidate(term.status)) {
+      // Serialize the screen probe with subsequent status events for this terminal.
+      void this.handleHcEvent({ type: 'snapshot', terminal: term.address });
+      return;
+    }
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       this.terminalAddrToOperator.set(term.address, operatorId);
@@ -11110,7 +11124,10 @@ export class MuhoDaemon {
 
     // Fast path for non-null `status` events: use payload directly without extra hc.terminalGet RPC round-trip.
     // When status clears to `null`, fall through to `terminalGet` so shell-fallback exits are detected immediately.
-    if (ev.type === 'status' && ev.data && 'status' in ev.data && ev.data.status !== null) {
+    if (
+      ev.type === 'status' && ev.data && 'status' in ev.data && ev.data.status !== null &&
+      !isAgyArtifactCandidate(ev.data.status as HcTerminal['status'])
+    ) {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
         const prevOp = this.store.getOperatorSession(cachedOperatorId);
@@ -11195,6 +11212,15 @@ export class MuhoDaemon {
             statusMsg: statusObj?.msg ?? null,
           });
           if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
+            if (prevNode.hcStatus === 'working') {
+              this.superagent.onMissionNodeSettled({
+                missionId: cached.missionId,
+                nodeId: cached.nodeId,
+                reason: 'turn_completed',
+                turn: prevNode.lastTurn,
+                statusMsg: statusObj?.msg,
+              });
+            }
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
             this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`, {
               actorNode: cached.nodeId,
@@ -11245,7 +11271,7 @@ export class MuhoDaemon {
 
     let term: HcTerminal;
     try {
-      term = await this.hc.terminalGet(addr);
+      term = await projectAgyArtifactStatus(this.hc, await this.hc.terminalGet(addr));
     } catch {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
@@ -11427,7 +11453,7 @@ export class MuhoDaemon {
         statusMsg: term.status?.msg ?? null,
       });
     } else if (
-      term.turn > prevTurn &&
+      (term.turn > prevTurn || prevNode.hcStatus === 'working') &&
       (nextHcStatus === 'idle' || nextHcStatus === 'done')
     ) {
       this.superagent.onMissionNodeSettled({

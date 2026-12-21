@@ -34,6 +34,8 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 实测 `hc 0.1.23` 中 `terminal.send` 的 `if` 参数仅支持 `idle | working`，而 Codex 回合结束常停在 **`status.state = "done"`**：
 1. **永不阻塞 CLI 调用**：`muho send` 写 SQLite 后立即返回 `{ message_id, status: "queued" | "delivering" }`，不阻塞等待 `hc` 的 `draft_wait=60s`。
 2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。
+   - Agy 上报 `blocked/permission` 时，若没有其他权限说明，且屏幕末尾依次为 `N artifact(s) · /artifact to review`、分隔线、空输入符 `>`、分隔线和快捷键栏，Mission 快照、事件和 Bot 将其视为 `done`。发送前复查同一回合及输入框，两次读屏均匹配才允许对该提示使用 `force`。输入草稿、真实对话框和读屏失败均保留排队。
+   - 读屏后重新读取队列与目标地址。普通消息在发起发送前进入 `delivering`，发送失败后恢复 `queued`。撤回只适用于 `pending` 和 `queued`。
 3. **回执核验、合并与未送达撤回（ADR-0011）**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；尚未写入目标 PTY（`status ∈ {pending, queued}`）的消息支持由用户在 SuperAgent 投递追踪卡一键撤回（`cancelled`），且目标节点阻塞自愈时系统自动撤回排队的过时 `system:watchdog` 通知；除 `events.subscribe` 触发外设 15s 清扫兜底。
 4. **防乒乓熔断与静默默认**：默认 `expects_reply=false`（`reply="none"`）；单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
 
@@ -80,6 +82,7 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 - **先拉后推（Pull Before Push）与两档事件分发（Tracked Delegation Callback）**：
   - Router 处理进度询问时优先静默调用 `muho status`、`muho session read`、`muho terminal read` 与 `muho kanban ls` 链式读取事实，非下达新指令不调 `muho send` 打扰节点；
   - **档位 1（过程与瞬态噪声）** 由 Server 0-Token 确定性消化；**档位 2（`superagent_tracks` 登记的受托任务到达完工/持续异常终态）** 由 Server 批次合并后以 `<muho_event>` 信封唤醒 Router 静默核验——若需向用户汇总交付或请示则输出简明卡片，若无需打扰则仅回复 `[SILENT_ACK]` 由系统静默折叠。
+  - Bot 派发指令时通过带单引号结束标记的 here-document 从标准输入传递正文。投递卡可展开查看脱敏后的实际消息正文，溢写时包含共享文件路径。关联消息送达且回合超过派发基线并达到 `target_turn` 后，才可以标记 `completed`（节点回合结束）。`unconfirmed` 单独显示，由用户核对执行情况。
 - **防抖 + 状态绑定自动消解（Live Attention）**：
   - 节点进入 `blocked` 或瞬态 `error` 时先经过 **`2500ms` 入站防抖确认**，仅当持续处于异常态才落盘创建关注项并发出订阅通知，彻底过滤 TUI 瞬态闪烁；根节点/无父节点的纯进程退出（`finished`）仅通过节点列表 `stopped` 状态与 SuperAgent 档位 2 呈现，**绝不**升级为 Priority Inbox「待拍板」条目（有父 Agent 的子节点退出仍通过 `[Child Watchdog]` 通知父节点）；
   - 一旦目标节点恢复为 `working | idle | done`，或纯终端/节点由 `finished` 恢复/重启为 `live`（以及离线设备重连、漂移对齐），Server **立即将该节点名下 `open` 的状态绑定型条目（`blocked_dialog | error | machine_offline | drift`）自动置为 `resolved`（`auto_resolved = 1`）**，并同步 `cancel` 队列中尚未送达的 `system:watchdog` 告警，终结“幽灵审批残留”；唯独显式 `muho ask-human`（`need_human`）保持打开直至人工或 SuperAgent 授权答复。
