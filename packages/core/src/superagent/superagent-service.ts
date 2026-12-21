@@ -1031,10 +1031,14 @@ export class SuperAgentService {
       }
 
       // Legacy rows written before `transcript_turn_index` metadata existed:
-      // advance past already-persisted assistant turns matching the session transcript prefix
-      // so daemon restarts never replay old replies after the user's latest prompt.
+      // advance past already-persisted assistant turns so daemon restarts never replay
+      // old replies (e.g. a 26-step previous turn) after the user's latest prompt.
       if (turns && turns.length > 0 && this.syncedTurnCount === 0) {
         const persistedContents = existing.map((r) => redactSecrets(r.content).trim());
+        const persistedSet = new Set(
+          persistedContents.filter((c) => c.length >= 4 && c !== SILENT_ACK_TOKEN),
+        );
+
         let matchIdx = 0;
         let lastMatchedTurnIdx = -1;
         for (let i = 0; i < turns.length && matchIdx < persistedContents.length; i += 1) {
@@ -1048,6 +1052,24 @@ export class SuperAgentService {
             matchIdx += 1;
           }
         }
+
+        // If `persistedContents[0]` didn't match (e.g. an earlier row was redacted/edited
+        // or came from a slightly different window), anchor on the latest substantial
+        // assistant turn already stored in SQLite for this session.
+        if (lastMatchedTurnIdx === -1 && persistedSet.size > 0) {
+          for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const t = turns[i];
+            if (!t || t.role !== 'assistant') continue;
+            const txt = t.text.trim();
+            if (!txt) continue;
+            const norm = isSilentAckText(txt) ? SILENT_ACK_TOKEN : redactSecrets(txt).trim();
+            if (persistedSet.has(norm)) {
+              lastMatchedTurnIdx = i;
+              break;
+            }
+          }
+        }
+
         if (lastMatchedTurnIdx >= 0) {
           this.syncedTurnCount = lastMatchedTurnIdx + 1;
         }

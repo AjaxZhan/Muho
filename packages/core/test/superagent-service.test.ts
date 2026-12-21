@@ -435,5 +435,38 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(legacyNew).toHaveLength(1);
     expect(legacyNew[0]?.content).toBe('新回复');
     expect(legacyNew[0]?.created_at).toBeGreaterThan(uLegacy.entry.created_at);
+
+    // Even when the first persisted legacy row doesn't match turns[0], later substantial
+    // turns already in SQLite still advance the cursor instead of replaying from turn 0.
+    const gappedTranscript = join(home, 'superagent', 'gapped-rollout.jsonl');
+    writeFileSync(
+      gappedTranscript,
+      [
+        turnLine('user', '老任务'),
+        turnLine('assistant', '执行步骤 1'),
+        turnLine('assistant', '全部完成。已删除旧节点。'),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    daemon2.superagent.appendEntry({
+      role: 'assistant',
+      kind: 'chat',
+      visibility: 'visible',
+      epochSessionId: 'ses-gapped-1',
+      content: 'DB 里存在但 JSONL 开头没有的历史记录',
+    });
+    daemon2.superagent.appendEntry({
+      role: 'assistant',
+      kind: 'chat',
+      visibility: 'visible',
+      epochSessionId: 'ses-gapped-1',
+      content: '全部完成。已删除旧节点。',
+    });
+    const uGapped = await daemon2.superagent.sendUserMessage({ text: '你当前所在节点和任务是哪？' });
+    daemon2.superagent.bindSessionTranscript('ses-gapped-1', gappedTranscript);
+    const gappedReplay = await daemon2.superagent.syncTranscriptFromHarness();
+    expect(gappedReplay).toHaveLength(0);
+    const afterGapped = daemon2.superagent.listEntries({ includeFolded: true });
+    expect(afterGapped[afterGapped.length - 1]?.id).toBe(uGapped.entry.id);
   });
 });
