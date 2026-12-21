@@ -17,13 +17,23 @@ import {
 } from '../components/files/highlightEngine';
 
 describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
-  test('splitPathAndLine parses plain paths, :line, and :line:col', () => {
+  test('splitPathAndLine parses plain paths, :line, :line:col, :line-end, and #L line/range fragments', () => {
     expect(splitPathAndLine('docs/adr/0012.md')).toEqual({ path: 'docs/adr/0012.md' });
     expect(splitPathAndLine('src/App.tsx:42')).toEqual({ path: 'src/App.tsx', line: 42 });
     expect(splitPathAndLine('src/App.tsx:42:12')).toEqual({ path: 'src/App.tsx', line: 42 });
+    expect(splitPathAndLine('src/App.tsx:42-58')).toEqual({ path: 'src/App.tsx', line: 42 });
     expect(splitPathAndLine('`packages/core/src/index.ts:7`')).toEqual({
       path: 'packages/core/src/index.ts',
       line: 7,
+    });
+    expect(splitPathAndLine('专题/OpenViking/OpenViking-SuperAgent-架构解读.md#L285-L298')).toEqual({
+      path: '专题/OpenViking/OpenViking-SuperAgent-架构解读.md',
+      line: 285,
+    });
+    expect(splitPathAndLine('docs/guide.md#L12')).toEqual({ path: 'docs/guide.md', line: 12 });
+    expect(splitPathAndLine('docs/guide.md#L12C4-L20C9')).toEqual({
+      path: 'docs/guide.md',
+      line: 12,
     });
   });
 

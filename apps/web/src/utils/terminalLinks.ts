@@ -80,7 +80,7 @@ const ALLOWED_URI_PROTOCOLS = new Set([
 ]);
 
 const KNOWN_FILE_EXT_RE =
-  /\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch|dockerfile|makefile)(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)?$/i;
+  /\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch|dockerfile|makefile)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/i;
 
 const ROOT_DIR_PREFIX_RE =
   /^\/(?:Users|home|tmp|var|etc|opt|usr|Applications|Volumes|private|System|Library|root|mnt|srv|bin|sbin|dev|proc)\b/;
@@ -97,11 +97,11 @@ const FILE_PATH_RE = new RegExp(
     // Explicit relative path: ./foo or ../bar
     String.raw`(?:\.\.?\/[^\s"'<>` + '`' + String.raw`()[\]{}│╭╮╰╯┌┐└┘├┤─═，。；：！？（）【】「」《》]+)`,
     // Unix absolute path: at least two segments (/a/b) or root file (/foo.ext or /.env)
-    String.raw`(?:\/(?:[A-Za-z0-9._@+\-~]+\/[A-Za-z0-9._@+\-~/%:=#]*|\.[A-Za-z0-9._-]+|[A-Za-z0-9._@+\-]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)?))`,
+    String.raw`(?:\/(?:[A-Za-z0-9._@+\-~]+\/[A-Za-z0-9._@+\-~/%:=#]*|\.[A-Za-z0-9._-]+|[A-Za-z0-9._@+\-]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?))`,
     // Workspace-relative path with directory + file extension or :line suffix: src/app.ts:42
-    String.raw`(?:[A-Za-z0-9._@\-]+(?:\/[A-Za-z0-9._@\-]+)+(?:\.[A-Za-z0-9]{1,8})?(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)?)`,
+    String.raw`(?:[A-Za-z0-9._@\-]+(?:\/[A-Za-z0-9._@\-]+)+(?:\.[A-Za-z0-9]{1,8})?(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
     // Bare filename with known file extension: showcase.html, README.md, app.ts:12
-    String.raw`(?:[A-Za-z0-9._@\-]+\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch)(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)?)`,
+    String.raw`(?:[A-Za-z0-9._@\-]+\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
   ].join('|'),
   'g',
 );
@@ -211,7 +211,7 @@ function looksLikeValidRelativePath(candidate: string): boolean {
   if (/^v?\d+(?:\.\d+)*\/v?\d+(?:\.\d+)*$/i.test(candidate)) return false;
   const lastSeg = candidate.split('/').pop() ?? '';
   if (!lastSeg) return false;
-  if (/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?)$/i.test(lastSeg)) return true;
+  if (/(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i.test(lastSeg)) return true;
   if (/\.[A-Za-z0-9]{1,8}$/.test(lastSeg)) return true;
   return false;
 }

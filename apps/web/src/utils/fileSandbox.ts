@@ -15,11 +15,19 @@ export type ParsedTerminalPathMatch =
     };
 
 /**
- * Strips `:line` or `:line:col` suffix from a terminal file path token.
+ * Strips `:line`, `:line:col`, `:line-endLine`, `#Lline`, `#LlineCcol`, or `#Lline-LendLine`
+ * suffixes from a terminal file path token.
  */
 export function splitPathAndLine(raw: string): { path: string; line?: number } {
   const trimmed = raw.trim().replace(/^['"`(]+|['"`),.;]+$/g, '');
-  const match = /^(.*?):(\d+)(?::(\d+))?$/.exec(trimmed);
+  const hashMatch = /^(.*?)#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(trimmed);
+  if (hashMatch && hashMatch[1] && hashMatch[2]) {
+    const lineNum = Number.parseInt(hashMatch[2], 10);
+    if (Number.isFinite(lineNum) && lineNum > 0) {
+      return { path: hashMatch[1], line: lineNum };
+    }
+  }
+  const match = /^(.*?):(\d+)(?::(\d+)|-\d+)?$/.exec(trimmed);
   if (match && match[1] && match[2]) {
     const lineNum = Number.parseInt(match[2], 10);
     if (Number.isFinite(lineNum) && lineNum > 0) {

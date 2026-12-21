@@ -89,7 +89,7 @@ function extractLineAndColumn(rawPath: string): {
       };
     }
   }
-  const hashMatch = rawPath.match(/^(.+?)#L(\d+)(?:C(\d+))?$/i);
+  const hashMatch = rawPath.match(/^(.+?)#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i);
   if (hashMatch) {
     const [, base, lineStr, colStr] = hashMatch;
     if (base) {
@@ -117,7 +117,7 @@ function parseFileUrlCandidate(raw: string): {
   let line: number | undefined;
   let column: number | undefined;
   if (parsed.hash) {
-    const hashMatch = parsed.hash.match(/^#L(\d+)(?:C(\d+))?$/i);
+    const hashMatch = parsed.hash.match(/^#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i);
     if (hashMatch) {
       line = Number.parseInt(hashMatch[1], 10);
       column = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
