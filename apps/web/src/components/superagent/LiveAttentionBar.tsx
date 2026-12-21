@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -23,23 +23,58 @@ export interface LiveAttentionBarProps {
   onDelegateToSuperAgent?: (item: GlobalLiveAttentionItem) => void;
 }
 
+function isAuthBlockedItem(item: GlobalLiveAttentionItem): boolean {
+  if (item.kind !== 'blocked_dialog') return false;
+  const text = `${item.title}\n${item.summary}`;
+  return /\bblocked\s*\(auth\)|sign\s*in\s*required/i.test(text);
+}
+
 function getAttentionKindMeta(item: GlobalLiveAttentionItem): {
   dotClass: string;
   label: string;
+  isAuthBlock: boolean;
 } {
   if (item.kind === 'machine_offline') {
-    return { dotClass: 'bg-rose-500', label: '机器离线' };
+    return { dotClass: 'bg-rose-500', label: '机器离线', isAuthBlock: false };
   }
   if (item.kind === 'blocked_dialog') {
-    return { dotClass: 'bg-orange-500', label: '等待确认' };
+    const isAuthBlock = isAuthBlockedItem(item);
+    return {
+      dotClass: 'bg-orange-500',
+      label: isAuthBlock ? '需要登录' : '等待确认',
+      isAuthBlock,
+    };
   }
   if (item.kind === 'error') {
-    return { dotClass: 'bg-rose-500', label: '异常告警' };
+    return { dotClass: 'bg-rose-500', label: '异常告警', isAuthBlock: false };
   }
   if (item.kind === 'drift') {
-    return { dotClass: 'bg-orange-500', label: '状态漂移' };
+    return { dotClass: 'bg-orange-500', label: '状态漂移', isAuthBlock: false };
   }
-  return { dotClass: 'bg-sky-500', label: '需要你确认' };
+  return { dotClass: 'bg-sky-500', label: '需要你确认', isAuthBlock: false };
+}
+
+function formatRelativeAge(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${diffDay}天前`;
+}
+
+function summarizeKinds(items: GlobalLiveAttentionItem[]): string {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const label = getAttentionKindMeta(item).label;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([label, count]) => `${count} ${label}`)
+    .join(' · ');
 }
 
 export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
@@ -50,14 +85,22 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
   onJumpToNode,
   onDelegateToSuperAgent,
 }) => {
-  const [expanded, setExpanded] = useState(true);
+  // Default expanded only when there is an explicit `need_human` decision;
+  // collapse passive status alerts (`blocked_dialog` / `error` / `drift`) into a calm 1-line bar.
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const [openReplyId, setOpenReplyId] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
 
-  const openItems = items.filter((item) => item.status === 'open' && !item.autoResolved);
+  const openItems = useMemo(
+    () => items.filter((item) => item.status === 'open' && !item.autoResolved),
+    [items],
+  );
+  const hasNeedHuman = openItems.some((item) => item.kind === 'need_human');
+  const expanded = userExpanded ?? hasNeedHuman;
+
   if (openItems.length === 0) {
     return null;
   }
@@ -82,34 +125,47 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
     });
   };
 
+  const summaryText = summarizeKinds(openItems);
+  const dotColor = hasNeedHuman
+    ? 'bg-sky-500'
+    : openItems.some((it) => it.kind === 'machine_offline' || it.kind === 'error')
+      ? 'bg-rose-500'
+      : 'bg-orange-500';
+
   return (
-    <div className="shrink-0 bg-canvas">
-      <div className={`mx-auto ${compact ? 'px-3 pt-2.5' : 'max-w-3xl px-4 sm:px-6 pt-3'}`}>
-        {/* Subtle Collapsible Summary Header */}
-        <div className="flex items-center justify-between gap-2 pb-1.5">
+    <div className="shrink-0 border-b border-hairline bg-rail/60">
+      <div className={compact ? 'px-3 py-2' : 'mx-auto max-w-3xl px-4 sm:px-6 py-2'}>
+        {/* Calm 1-Line Collapsible Summary Header */}
+        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="inline-flex min-w-0 items-center gap-2 text-left text-[12px] font-medium text-muted hover:text-primary transition-colors cursor-pointer"
+            onClick={() => setUserExpanded(!expanded)}
+            className="inline-flex min-w-0 items-center gap-1.5 text-left text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
           >
-            <span className="truncate">实时待关注</span>
-            <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-elevated px-1.5 font-mono-code text-[10.5px] font-semibold text-primary">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} />
+            <span className="shrink-0">实时待关注</span>
+            <span className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-elevated px-1.5 font-mono-code text-[10.5px] font-semibold text-primary">
               {openItems.length}
             </span>
+            {!expanded && summaryText && (
+              <span className="truncate text-[11.5px] font-normal text-muted">
+                · {summaryText}
+              </span>
+            )}
             {expanded ? (
-              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-muted" />
             ) : (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
             )}
           </button>
 
-          {expanded && openItems.length > 1 && onMarkAllRead && (
+          {openItems.length > 1 && onMarkAllRead && (
             <button
               type="button"
               disabled={busyKey !== null}
               onClick={() => void runAction('mark-all', () => onMarkAllRead(openItems))}
               title="将当前所有待关注事项静默标为已读"
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
             >
               <CheckCheck className="h-3.5 w-3.5" />
               <span>全部已读</span>
@@ -117,16 +173,20 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
           )}
         </div>
 
-        {/* Clean "Needs your OK" Approval Cards */}
+        {/* Compact Attention Rows */}
         {expanded && (
           <div
-            className={`space-y-2.5 overflow-y-auto pb-1 ${
-              compact ? 'max-h-[220px]' : 'max-h-[280px]'
+            className={`mt-2 space-y-1.5 overflow-y-auto pr-0.5 ${
+              compact ? 'max-h-[220px]' : 'max-h-[260px]'
             }`}
           >
             {openItems.map((item) => {
               const meta = getAttentionKindMeta(item);
               const nodeLabel = item.nodeName?.trim() || item.nodeId || 'mission';
+              const locationLabel = item.nodeId
+                ? `${item.missionName} · ${nodeLabel}`
+                : item.missionName;
+              const ageLabel = formatRelativeAge(item.createdAt);
               const options =
                 item.options.length > 0
                   ? item.options
@@ -135,32 +195,53 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                     : [];
               const isReplying = openReplyId === item.id;
               const headline = item.title || item.summary || item.question || meta.label;
-              const subtitleParts: string[] = [];
-              if (item.summary && item.summary !== headline) subtitleParts.push(item.summary);
-              if (item.question && item.question !== headline && item.question !== item.summary) {
-                subtitleParts.push(item.question);
-              }
-              subtitleParts.push(
-                item.nodeId ? `${item.missionName} · ${nodeLabel}` : item.missionName,
-              );
+              const detailText =
+                item.summary && item.summary !== headline
+                  ? item.summary
+                  : item.question && item.question !== headline
+                    ? item.question
+                    : '';
+              const showReplyBtn = Boolean(item.nodeId) && !meta.isAuthBlock;
+              const showJumpPrimary = meta.isAuthBlock && Boolean(onJumpToNode) && Boolean(item.nodeId);
 
               return (
                 <div
                   key={`${item.missionId}:${item.id}`}
-                  className="rounded-2xl border border-hairline bg-surface px-4 py-3.5 shadow-[0_1px_4px_rgba(0,0,0,0.03)]"
+                  className="rounded-xl border border-hairline bg-surface px-3 py-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[12px] text-muted">
-                      <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
-                      <span>{meta.label}</span>
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {onJumpToNode && (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted">
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
+                        <span className="font-medium text-secondary">{meta.label}</span>
+                        <span>·</span>
+                        <span className="truncate">{locationLabel}</span>
+                        {ageLabel && (
+                          <>
+                            <span>·</span>
+                            <span className="shrink-0">{ageLabel}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="mt-0.5 text-[13px] font-semibold leading-snug text-primary">
+                        {headline}
+                      </div>
+
+                      {detailText && (
+                        <div className="mt-0.5 truncate text-[12px] leading-snug text-muted">
+                          {detailText}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      {onJumpToNode && !showJumpPrimary && (
                         <button
                           type="button"
                           onClick={() => onJumpToNode(item.missionId, item.nodeId)}
                           title="跳转到该节点"
-                          className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                          className="inline-flex h-6 items-center gap-0.5 rounded-full px-2 text-[11px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                         >
                           <span>跳转</span>
                           <ArrowUpRight className="h-3 w-3" />
@@ -175,7 +256,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           )
                         }
                         title="静默标为已读"
-                        className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
+                        className="inline-flex h-6 items-center gap-0.5 rounded-full px-2 text-[11px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
                       >
                         <Check className="h-3 w-3" />
                         <span>已读</span>
@@ -183,57 +264,62 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-1 text-[14.5px] font-semibold leading-snug text-primary">
-                    {headline}
-                  </div>
-                  <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted">
-                    {subtitleParts.join(' · ')}
-                  </div>
+                  {(options.length > 0 || showJumpPrimary || showReplyBtn || onDelegateToSuperAgent) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {showJumpPrimary && onJumpToNode && (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToNode(item.missionId, item.nodeId)}
+                          className="inline-flex h-7 items-center gap-1 rounded-full bg-accent px-3 text-[11.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          <span>跳转终端登录</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      )}
+                      {options.map((opt, idx) => (
+                        <button
+                          key={`${item.id}-opt-${idx}`}
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            void runAction(`opt-${item.id}-${idx}`, () =>
+                              onResolveItem(item, opt, true),
+                            )
+                          }
+                          className={`inline-flex h-7 items-center rounded-full px-3 text-[11.5px] font-medium transition-all disabled:opacity-50 cursor-pointer ${
+                            idx === 0 && !showJumpPrimary
+                              ? 'bg-accent hover:opacity-90'
+                              : 'border border-hairline bg-surface text-primary hover:bg-elevated'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                      {showReplyBtn && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenReplyId((cur) => (cur === item.id ? null : item.id))
+                          }
+                          className="inline-flex h-7 items-center rounded-full border border-hairline bg-surface px-3 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+                        >
+                          回复
+                        </button>
+                      )}
+                      {onDelegateToSuperAgent && (
+                        <button
+                          type="button"
+                          onClick={() => onDelegateToSuperAgent(item)}
+                          className="inline-flex h-7 items-center rounded-full px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                        >
+                          交给 Muho Bot
+                        </button>
+                      )}
+                    </div>
+                  )}
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    {options.map((opt, idx) => (
-                      <button
-                        key={`${item.id}-opt-${idx}`}
-                        type="button"
-                        disabled={busyKey !== null}
-                        onClick={() =>
-                          void runAction(`opt-${item.id}-${idx}`, () =>
-                            onResolveItem(item, opt, true),
-                          )
-                        }
-                        className={`inline-flex h-8 items-center rounded-full px-3.5 text-[12.5px] font-medium transition-all disabled:opacity-50 cursor-pointer ${
-                          idx === 0
-                            ? 'bg-accent hover:opacity-90'
-                            : 'border border-hairline bg-surface text-primary hover:bg-elevated'
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                    {item.nodeId && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenReplyId((cur) => (cur === item.id ? null : item.id))
-                        }
-                        className="inline-flex h-8 items-center rounded-full border border-hairline bg-surface px-3.5 text-[12.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
-                      >
-                        回复
-                      </button>
-                    )}
-                    {onDelegateToSuperAgent && (
-                      <button
-                        type="button"
-                        onClick={() => onDelegateToSuperAgent(item)}
-                        className="inline-flex h-8 items-center rounded-full px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                      >
-                        交给 Muho Bot
-                      </button>
-                    )}
-                  </div>
-
-                  {isReplying && (
-                    <div className="mt-2.5 flex items-center gap-2">
+                  {isReplying && showReplyBtn && (
+                    <div className="mt-2 flex items-center gap-2">
                       <input
                         type="text"
                         value={replyDrafts[item.id] ?? ''}
@@ -260,13 +346,13 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           }
                         }}
                         placeholder={`直接答复 ${nodeLabel}…`}
-                        className="h-8 min-w-0 flex-1 rounded-full border border-hairline bg-canvas px-3.5 text-[13px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                        className="h-7.5 min-w-0 flex-1 rounded-full border border-hairline bg-canvas px-3 text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                       />
                       <button
                         type="button"
                         disabled={busyKey !== null || !(replyDrafts[item.id] ?? '').trim()}
                         onClick={() => handleCustomSubmit(item)}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
+                        className="inline-flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full bg-accent hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
                         title="发送回复"
                       >
                         <Send className="h-3.5 w-3.5" />

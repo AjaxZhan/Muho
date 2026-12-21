@@ -748,7 +748,7 @@ export class SubscriptionAndInboxService {
   }> {
     let autoResolvedIds: string[] = [];
 
-    if (input.state === 'live' && input.status?.state !== 'blocked') {
+    if (input.state !== 'live' || input.status?.state !== 'blocked') {
       this.cancelBlockedTimer(input.missionId, input.nodeId);
     }
 
@@ -767,6 +767,15 @@ export class SubscriptionAndInboxService {
           ? `Auto-resolved: node returned to ${input.status?.state}`
           : 'Auto-resolved: terminal returned live',
         kinds: ['blocked_dialog', 'error'],
+      });
+      autoResolvedIds = healed.resolvedIds;
+    } else if (input.state === 'finished') {
+      // A live interactive prompt dialog (e.g. permission/auth) cannot remain actionable once the terminal exits.
+      const healed = this.autoResolveNodeStateItems({
+        missionId: input.missionId,
+        nodeId: input.nodeId,
+        reason: 'Auto-resolved: terminal exited',
+        kinds: ['blocked_dialog'],
       });
       autoResolvedIds = healed.resolvedIds;
     }

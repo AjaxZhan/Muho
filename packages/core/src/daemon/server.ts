@@ -10675,6 +10675,29 @@ export class MuhoDaemon {
     if (term.state === 'live' && !shellFallback && term.status !== null) {
       this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
     }
+    // Reconcile stale open Live Attention items during startup/missed-event snapshots
+    // even when the stored node runtime state already matches the snapshot.
+    if (
+      term.state === 'live' &&
+      !shellFallback &&
+      (nextHcStatus === 'working' || nextHcStatus === 'idle' || nextHcStatus === 'done')
+    ) {
+      this.subs.autoResolveNodeStateItems({
+        missionId,
+        nodeId,
+        reason: `Auto-resolved on snapshot: node is ${nextHcStatus}`,
+        kinds: ['blocked_dialog', 'error'],
+      });
+    } else if (term.state !== 'live' || shellFallback) {
+      this.subs.autoResolveNodeStateItems({
+        missionId,
+        nodeId,
+        reason: shellFallback
+          ? 'Auto-resolved on snapshot: agent fell back to shell'
+          : 'Auto-resolved on snapshot: terminal is not live',
+        kinds: ['blocked_dialog'],
+      });
+    }
     if (
       prevNode.hcStatus === nextHcStatus &&
       prevNode.lastTurn === term.turn &&

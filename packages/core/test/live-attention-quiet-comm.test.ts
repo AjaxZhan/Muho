@@ -525,4 +525,108 @@ describe('ADR-0011 M1: Quiet communication, debounced Live Attention auto-heal, 
     expect(restartRes.status).toBe(200);
     expect(daemon.subs.listInbox('m-fin')).toHaveLength(0);
   });
+
+  test('open blocked_dialog auto-resolves when terminal exits (finished) and on startup/missed snapshots even when runtime status already matches', async () => {
+    const home = makeTmpDir('muho-snap-heal-');
+    const ws = makeTmpDir('muho-snap-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    await daemon.start(0);
+
+    const tIdle = await hc.terminalRun({ cwd: ws });
+    tIdle.status = { state: 'idle' };
+    tIdle.labels = { 'muho.managed': '1', 'muho.mission': 'm-snap', 'muho.node': 'dev-1' };
+
+    const tExit = await hc.terminalRun({ cwd: ws });
+    tExit.status = { state: 'blocked', kind: 'auth', msg: 'Sign in required' };
+    tExit.labels = { 'muho.managed': '1', 'muho.mission': 'm-snap', 'muho.node': 'dev-2' };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-snap', name: 'Snapshot Heal', background: '' },
+        nodes: [
+          {
+            id: 'dev-1',
+            description: 'Node already idle in DB',
+            parent: null,
+            hc: { machine: 'local', space: 'm-snap', tag: 'dev-1', address: tIdle.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dev' },
+          },
+          {
+            id: 'dev-2',
+            description: 'Node that exits while blocked',
+            parent: null,
+            hc: { machine: 'local', space: 'm-snap', tag: 'dev-2', address: tExit.address },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'codex', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    // 1) dev-1 is already `idle` in DB, yet has a stale open blocked_dialog + open need_human
+    daemon.store.patchNodeRuntime('m-snap', 'dev-1', {
+      address: tIdle.address,
+      hcStatus: 'idle',
+      lastTurn: tIdle.turn,
+      reconcileState: 'synced',
+    });
+    const staleAuth1 = daemon.subs.createInboxItem({
+      missionId: 'm-snap',
+      nodeId: 'dev-1',
+      kind: 'blocked_dialog',
+      title: 'Node "dev-1" blocked (auth)',
+      summary: 'Sign in required',
+      question: 'Please inspect the terminal or provide guidance to unblock this node.',
+    });
+    const human1 = daemon.subs.createInboxItem({
+      missionId: 'm-snap',
+      nodeId: 'dev-1',
+      kind: 'need_human',
+      title: 'Approve migration',
+      question: 'Proceed?',
+    });
+
+    // Trigger applyTerminalSnapshot (same path as startup initialTerminals & onMissed)
+    (daemon as unknown as { applyTerminalSnapshot: (t: typeof tIdle) => void }).applyTerminalSnapshot(
+      tIdle,
+    );
+
+    const openAfterSnap = daemon.subs.listInbox('m-snap');
+    expect(openAfterSnap.map((i) => i.id)).toEqual([human1.id]);
+    const resolvedAuth1 = daemon.subs
+      .listInbox('m-snap', { includeResolved: true })
+      .find((i) => i.id === staleAuth1.id);
+    expect(resolvedAuth1?.autoResolved).toBe(true);
+
+    // 2) dev-2 transitions from blocked -> finished: blocked_dialog auto-resolves
+    daemon.store.patchNodeRuntime('m-snap', 'dev-2', {
+      address: tExit.address,
+      hcStatus: 'blocked',
+      reconcileState: 'synced',
+    });
+    const staleAuth2 = daemon.subs.createInboxItem({
+      missionId: 'm-snap',
+      nodeId: 'dev-2',
+      kind: 'blocked_dialog',
+      title: 'Node "dev-2" blocked (auth)',
+      summary: 'Sign in required',
+      question: 'Please inspect the terminal or provide guidance to unblock this node.',
+    });
+    const finishRes = await daemon.subs.handleNodeTransition({
+      missionId: 'm-snap',
+      nodeId: 'dev-2',
+      state: 'finished',
+      status: null,
+      previousState: 'live',
+      previousStatus: 'blocked',
+      previousTurn: 0,
+      currentTurn: 0,
+    });
+    expect(finishRes.autoResolvedIds).toContain(staleAuth2.id);
+    expect(daemon.subs.listInbox('m-snap').map((i) => i.id)).toEqual([human1.id]);
+  });
 });

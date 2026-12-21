@@ -516,6 +516,70 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(populatedHtml).toContain('等待节点空闲');
     expect(populatedHtml).toContain('撤回');
 
+    // 2b. Passive blocked (auth) items default collapsed to a 1-line summary bar with clear divider
+    const authOnlyAttention: GlobalLiveAttentionItem[] = [
+      {
+        id: 'att-auth-1',
+        missionId: 'm-tm',
+        missionName: 'TraceMetis',
+        nodeId: 'dev-1',
+        nodeName: 'dev-1',
+        kind: 'blocked_dialog',
+        title: 'Node "dev-1" blocked (auth)',
+        summary: 'Sign in required',
+        question: 'Please inspect the terminal or provide guidance to unblock this node.',
+        options: [],
+        status: 'open',
+        autoResolved: false,
+        resolutionText: null,
+        createdAt: Date.now() - 3600_000,
+        resolvedAt: null,
+      },
+      {
+        id: 'att-auth-2',
+        missionId: 'm-aw',
+        missionName: 'Ajaxwork',
+        nodeId: 'dev-1',
+        nodeName: 'dev-1',
+        kind: 'blocked_dialog',
+        title: 'Node "dev-1" blocked (auth)',
+        summary: 'Sign in required',
+        question: 'Please inspect the terminal or provide guidance to unblock this node.',
+        options: [],
+        status: 'open',
+        autoResolved: false,
+        resolutionText: null,
+        createdAt: Date.now() - 7200_000,
+        resolvedAt: null,
+      },
+    ];
+    const collapsedAuthHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'full',
+        visible: true,
+        liveMode: true,
+        theme: 'porcelain',
+        state: baseState,
+        entries: sampleEntries,
+        attentionItems: authOnlyAttention,
+        missions: [sampleMission],
+        focusMission: sampleMission,
+        focusNode: sampleMission.nodes[0] ?? null,
+        onSendMessage: noop,
+        onUpdateConfig: noop,
+        onRotateMemory: noop,
+        onRestart: noop,
+        onResolveAttentionItem: noop,
+        onMarkAllAttentionRead: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(collapsedAuthHtml).toContain('实时待关注');
+    expect(collapsedAuthHtml).toContain('2 需要登录');
+    expect(collapsedAuthHtml).toContain('全部已读');
+    expect(collapsedAuthHtml).toContain('border-b border-hairline bg-rail/60');
+    expect(collapsedAuthHtml).not.toContain('Sign in required');
+
     // 3. LeftRail Mission & Node list MUST stay visible when App is in 'operator' view
     const appInOperatorHtml = renderToStaticMarkup(
       React.createElement(App, {
