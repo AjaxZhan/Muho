@@ -1343,8 +1343,12 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       makeMinimalNode('a', 'b'),
       makeMinimalNode('b', 'a'),
     ]);
+    const flatSpecialIdMission = makeEmptyMission('mission with/spaces', [
+      { ...makeMinimalNode('app', null), name: 'APP_DEV', status: 'done' },
+      { ...makeMinimalNode('paper', null), name: 'PAPER', status: 'disconnected' },
+    ]);
 
-    for (const m of [emptyMission, swarmMission, cyclicMission]) {
+    for (const m of [emptyMission, swarmMission, cyclicMission, flatSpecialIdMission]) {
       const cHtml = renderToStaticMarkup(
         React.createElement(ConstellationView, {
           mission: m,
@@ -1354,6 +1358,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         }),
       );
       expect(cHtml).toContain('NODES');
+      // Rings stay strictly centered via 50%/50% transform (never border-box inset offset)
+      expect(cHtml).toContain('left:50%;top:50%');
 
       const dHtml = renderToStaticMarkup(
         React.createElement(FlightDeckView, {
@@ -1365,6 +1371,20 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       );
       expect(dHtml).toContain('指挥与小队 Lead');
     }
+
+    const flatHtml = renderToStaticMarkup(
+      React.createElement(ConstellationView, {
+        mission: flatSpecialIdMission,
+        selectedNodeId: '',
+        onOpenNodeTab: noop,
+        onOpenSpawnModal: noop,
+      }),
+    );
+    expect(flatHtml).toContain('muho-sec-arc-mission_with_spaces-0');
+    expect(flatHtml).toContain('APP_DEV</textPath>');
+    expect(flatHtml).not.toContain('APP_DEV · 1');
+    expect(flatHtml).toContain('已完成');
+    expect(flatHtml).toContain('离线');
   });
 
   test('NodeTerminalPanel shows direct 新开会话 button for live Agent nodes and hides it for Pure Terminals', () => {
