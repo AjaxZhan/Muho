@@ -891,7 +891,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
   return result;
 }
 
-function mapHcStatusToNodeStatus(
+export function mapHcStatusToNodeStatus(
   hcStatus: string | null,
   reconcileState: ReconcileState,
   hasOpenInbox: boolean,
@@ -1149,11 +1149,13 @@ export function mapDaemonSnapshotToMission(
   }
 
   const queuedByNode = new Map<string, QueuedMessage[]>();
-  for (const m of rawMessages) {
+  // The audit feed is newest first. Show pending instructions in delivery order.
+  for (const m of [...rawMessages].sort((a, b) => a.createdAt - b.createdAt)) {
     if (m.status === 'pending' || m.status === 'queued' || m.status === 'delivering') {
       const list = queuedByNode.get(m.toNode) ?? [];
       list.push({
         id: m.id,
+        status: m.status,
         from: m.fromNode,
         text: m.body,
         timestamp: fmtClock(m.createdAt),

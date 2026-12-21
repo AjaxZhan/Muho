@@ -139,7 +139,7 @@ export interface XtermCanvasHandle {
   /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
   sendRaw: (data: string) => boolean;
   takeControl: () => void;
-  focus: () => void;
+  focus: (options?: { scrollToBottom?: boolean }) => void;
 }
 
 interface XtermCanvasProps {
@@ -943,7 +943,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         ws.send(JSON.stringify({ type: 'input', data }));
         return true;
       },
-      focus: () => {
+      focus: (options) => {
+        if (options?.scrollToBottom) termRef.current?.scrollToBottom();
         termRef.current?.focus();
       },
     }),

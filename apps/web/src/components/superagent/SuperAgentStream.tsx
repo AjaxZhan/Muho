@@ -18,6 +18,7 @@ import {
 import { MermaidDiagramBlock } from '../files/MermaidDiagramBlock';
 import { isMermaidLanguage } from '../files/mermaidRenderer';
 import { WorkingSpinner } from '../StatusBadge';
+import { messageQueueHint } from '../../utils/messageQueue';
 
 export interface SuperAgentStreamProps {
   entries: SuperAgentEntry[];
@@ -443,7 +444,7 @@ const MarkdownContent: React.FC<{
   );
 };
 
-function getDeliveryStatusMeta(statusRaw: unknown): {
+function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
   label: string;
   textClass: string;
   cancellable: boolean;
@@ -484,7 +485,7 @@ function getDeliveryStatusMeta(statusRaw: unknown): {
   }
   if (status === 'queued') {
     return {
-      label: '等待节点空闲',
+      label: messageQueueHint(target),
       textClass: 'text-orange-600 dark:text-orange-400',
       cancellable: true,
       delivered: false,
@@ -771,7 +772,10 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                   typeof entry.meta.preview === 'string' && entry.meta.preview
                     ? entry.meta.preview
                     : entry.content;
-                const meta = getDeliveryStatusMeta(entry.meta.status);
+                const target = entry.meta.status === 'queued'
+                  ? missions.find((m) => m.id === missionId)?.nodes.find((n) => n.id === toNode)
+                  : undefined;
+                const meta = getDeliveryStatusMeta(entry.meta.status, target);
                 const messageId = entry.linked_message_id;
                 const isCancelling =
                   Boolean(messageId) && cancellingMessageId === messageId;

@@ -524,7 +524,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(populatedHtml).toContain('需要确认数据库迁移方案');
     expect(populatedHtml).not.toContain('GHOST_AUTO_RESOLVED_SHOULD_NOT_RENDER');
     expect(populatedHtml).toContain('1 步静默只读巡检');
-    expect(populatedHtml).toContain('等待节点空闲');
+    expect(populatedHtml).toContain('等待系统自动发送，无需重发');
     expect(populatedHtml).toContain('撤回');
 
     // 2b. Passive blocked (auth) items default collapsed to a 1-line summary bar with clear divider
@@ -1564,6 +1564,34 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(termHtml).not.toContain('新开会话');
+  });
+
+  test('NodeTerminalPanel explains when to wait, handle a prompt, or open the inbox', () => {
+    const noop = () => {};
+    const renderQueue = (status: MuhoNode['status'], sending = false) =>
+      renderToStaticMarkup(React.createElement(NodeTerminalPanel, {
+        missionId: 'queue',
+        node: {
+          ...makeMinimalNode('writer', null),
+          agent: { client: 'agy', sessionId: 's1', role: 'writer' },
+          status,
+          queuedMessages: [{
+            id: 'msg', from: 'operator:superagent', text: '排队任务', timestamp: '11:45:00',
+            source: 'agent', expectsReply: false, status: sending ? 'delivering' : 'queued',
+          }],
+        },
+        theme: 'porcelain', liveMode: true, onOpenInbox: noop, onSendMessage: noop,
+        onCompleteTurnFlush: noop, onFlushQueuedSteer: noop, onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop, onOpenSpawnModal: noop, onToggleWindowClose: noop,
+        onOpenSessionMirror: noop, onJumpToDiff: noop,
+      }));
+    expect(renderQueue('idle')).toContain('等待系统自动发送，无需重发');
+    expect(renderQueue('working')).toContain('本轮结束后自动发送，无需操作');
+    expect(renderQueue('blocked')).toContain('请先处理终端提示');
+    expect(renderQueue('need_human')).toContain('查看收件箱');
+    expect(renderQueue('disconnected')).toContain('恢复会话后自动发送');
+    expect(renderQueue('idle', true)).toContain('发送中');
+    expect(renderQueue('idle', true)).not.toContain('待发</span>');
   });
 
   test('NodeTerminalPanel renders top-right Harness switcher for Agent nodes, hides it for Pure Terminals, and tolerates unknown Harness clients', () => {

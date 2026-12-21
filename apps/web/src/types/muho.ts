@@ -174,6 +174,7 @@ export interface TerminalLine {
 
 export interface QueuedMessage {
   id: string;
+  status?: 'pending' | 'queued' | 'delivering';
   from: string;
   text: string;
   timestamp: string;

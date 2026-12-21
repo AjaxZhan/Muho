@@ -14,6 +14,8 @@ import {
   Radio,
   CheckCircle2,
   Clock,
+  Undo2,
+  AlertCircle,
   Info,
   MoreHorizontal,
   MessageSquarePlus,
@@ -37,6 +39,7 @@ import {
   TerminalTermCapture,
   ThemeId,
 } from '../types/muho';
+import { messageQueueHint } from '../utils/messageQueue';
 import { daemonApi } from '../api/daemonClient';
 import { ReconcileStateBadge, shortHost, StatusBadge, StatusDot } from './StatusBadge';
 import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
@@ -50,6 +53,9 @@ interface NodeTerminalPanelProps {
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: () => void;
   onFlushQueuedSteer: () => void;
+  onCancelMessage?: (messageId: string, missionId: string) => Promise<void>;
+  cancellingMessageId?: string | null;
+  onOpenInbox?: () => void;
   onTerminalQuickCommand: (cmd: string) => void;
   onAppendTerminalLine: (text: string) => void;
   onOpenSpawnModal: () => void;
@@ -146,6 +152,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onSendMessage,
   onCompleteTurnFlush,
   onFlushQueuedSteer,
+  onCancelMessage,
+  cancellingMessageId,
+  onOpenInbox,
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
@@ -172,6 +181,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [discoveredSessionId, setDiscoveredSessionId] = useState<string | null>(null);
   const [observeOnly, setObserveOnly] = useState(!liveMode);
   const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
+  const [queueOpen, setQueueOpen] = useState(false);
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -251,6 +261,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setDiscoveredSessionId(null);
     setObserveOnly(!liveMode);
     setLiveTail(false);
+    setQueueOpen(false);
     setShowMeta(false);
     setShowMoreMenu(false);
     setShowHarnessMenu(false);
@@ -429,6 +440,16 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setInput('');
   };
 
+  const connected = Boolean(liveWsUrl && wsStatus === 'connected');
+  const readyForTask = !isTerminal && connected && !observeOnly &&
+    (node.status === 'idle' || node.status === 'done') && node.queuedMessages.length === 0;
+  const sending = node.queuedMessages.every((message) => message.status === 'delivering');
+  const needsAction = !sending && (node.status === 'blocked' || node.status === 'need_human');
+  const focusTerminal = () => {
+    if (observeOnly) xtermRef.current?.takeControl();
+    xtermRef.current?.focus({ scrollToBottom: true });
+  };
+
   const copyCoord = () => {
     navigator.clipboard?.writeText(fullCoord);
     setCopiedCoord(true);
@@ -490,9 +511,22 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
             </button>
 
-            <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
-              <StatusBadge status={node.status} compact />
-            </span>
+            {readyForTask ? (
+              <button
+                type="button"
+                onClick={focusTerminal}
+                title="在终端输入任务，按 Enter 发送"
+                className="hidden @[300px]/term-bar:inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <StatusDot status={node.status} size="sm" />
+                <span className="hidden @[700px]/term-bar:inline">{node.status === 'idle' ? '空闲' : '本轮结束'} · </span>
+                {node.status === 'idle' ? '输入任务' : '继续输入'}
+              </button>
+            ) : (
+              <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
+                <StatusBadge status={node.status} compact />
+              </span>
+            )}
             <span className="inline-flex @[300px]/term-bar:hidden shrink-0">
               <StatusDot status={node.status} size="sm" />
             </span>
@@ -539,10 +573,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             {liveWsUrl && observeOnly && wsStatus === 'connected' && (
               <button
                 type="button"
-                onClick={() => {
-                  xtermRef.current?.takeControl();
-                  xtermRef.current?.focus();
-                }}
+                onClick={focusTerminal}
                 title="另一个标签页正在控制终端，直接打字或点击即可接管"
                 className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
@@ -1175,48 +1206,90 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           )}
         </div>
 
-        {/* Queued Mailbox Banner (only visible when queued > 0) */}
         {!isTerminal && node.queuedMessages.length > 0 && (
-          <div className="shrink-0 border-t border-violet-500/20 bg-violet-500/6 px-3.5 py-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 font-medium text-violet-700 dark:text-violet-300">
-                <Clock className="h-3 w-3" />
-                状态感知队列 {node.queuedMessages.length} 条（节点空闲后自动合并投递）
-              </span>
-              <div className="flex items-center gap-1.5">
-                {!liveMode && node.status === 'working' && (
+          <section aria-label="待发消息" className="shrink-0 border-t border-hairline bg-surface">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-[12px]">
+              <div role="status" className="flex min-w-0 flex-1 basis-52 items-center gap-2">
+                {needsAction ? (
+                  <AlertCircle className="size-4 shrink-0 text-orange-600 dark:text-orange-400" />
+                ) : (
+                  <Clock className="size-4 shrink-0 text-secondary" />
+                )}
+                <span className="font-medium text-primary whitespace-nowrap">
+                  {node.queuedMessages.length} 条{sending ? '发送中' : '待发'}
+                </span>
+                {!sending && <span className="text-secondary">{messageQueueHint(node)}</span>}
+              </div>
+              <div className="ml-auto flex items-center gap-2">
+                {needsAction && node.status === 'blocked' && connected && (
                   <button
                     type="button"
-                    onClick={onCompleteTurnFlush}
-                    className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
+                    onClick={focusTerminal}
+                    className="cursor-pointer rounded-md bg-accent px-2.5 py-1 font-medium text-[var(--accent-fg)]"
                   >
-                    模拟 flush
+                    {observeOnly ? '接管并处理' : '跳到提示'}
+                  </button>
+                )}
+                {needsAction && node.status === 'need_human' && onOpenInbox && (
+                  <button
+                    type="button"
+                    onClick={onOpenInbox}
+                    className="cursor-pointer rounded-md bg-accent px-2.5 py-1 font-medium text-[var(--accent-fg)]"
+                  >
+                    查看收件箱
+                  </button>
+                )}
+                {!liveMode && node.status === 'working' && (
+                  <button type="button" onClick={onCompleteTurnFlush} className="cursor-pointer text-accent">
+                    模拟任务结束
                   </button>
                 )}
                 {!liveMode && (
-                  <button
-                    type="button"
-                    onClick={onFlushQueuedSteer}
-                    className="rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-                  >
-                    Steer 强推
+                  <button type="button" onClick={onFlushQueuedSteer} className="cursor-pointer text-amber-600">
+                    模拟立即发送
                   </button>
                 )}
+                <button
+                  type="button"
+                  aria-expanded={queueOpen}
+                  onClick={() => setQueueOpen((open) => !open)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-hairline px-2 py-1 font-medium text-secondary hover:bg-elevated hover:text-primary"
+                >
+                  {queueOpen ? '收起消息' : '查看消息'}
+                  <ChevronDown className={queueOpen ? 'size-3.5 rotate-180' : 'size-3.5'} />
+                </button>
               </div>
             </div>
-
-            <div className="max-h-16 overflow-y-auto space-y-1">
-              {node.queuedMessages.map((qm) => (
-                <div
-                  key={qm.id}
-                  className="truncate rounded-md bg-surface border border-hairline px-2.5 py-1 text-[11px] text-primary"
-                >
-                  <span className="font-mono-code text-muted mr-1.5">[{qm.from}]</span>
-                  {qm.text}
-                </div>
-              ))}
-            </div>
-          </div>
+            {queueOpen && (
+              <ol className="max-h-48 overflow-y-auto overscroll-contain divide-y divide-hairline border-t border-hairline bg-rail/50 px-3">
+                {node.queuedMessages.map((message) => (
+                  <li key={message.id} className="py-2">
+                    <div className="flex items-center gap-2 text-[11px] text-secondary">
+                      <span className="truncate font-medium text-primary">
+                        {message.from === 'operator:superagent' ? 'Muho Bot'
+                          : message.from === 'user:web' ? '工作台' : message.from}
+                      </span>
+                      <span className="tabular-nums">{message.timestamp}</span>
+                      {message.status === 'delivering' ? (
+                        <span className="ml-auto">发送中</span>
+                      ) : onCancelMessage && (message.status === 'queued' || message.status === 'pending') && (
+                        <button
+                          type="button"
+                          disabled={Boolean(cancellingMessageId)}
+                          onClick={() => void onCancelMessage(message.id, missionId)}
+                          className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 hover:bg-elevated hover:text-rose-600 disabled:opacity-50"
+                        >
+                          <Undo2 className="size-3.5" />
+                          {cancellingMessageId === message.id ? '撤回中…' : '撤回'}
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-0.5 whitespace-pre-wrap text-[12px] leading-relaxed text-primary [overflow-wrap:anywhere]">{message.text}</p>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         )}
 
         {/* Bottom Quick-Command Bar: only rendered for Demo Pure Terminal; Agent Nodes & Live Terminals are full-bleed interactive PTYs */}

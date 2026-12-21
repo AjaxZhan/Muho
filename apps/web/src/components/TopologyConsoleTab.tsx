@@ -321,6 +321,9 @@ export interface TopologyConsoleTabProps {
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: (nodeId: string) => void;
   onFlushQueuedSteer: (nodeId: string) => void;
+  onCancelMessage?: (messageId: string, missionId: string) => Promise<void>;
+  cancellingMessageId?: string | null;
+  onOpenInbox?: () => void;
   onTerminalQuickCommand: (nodeId: string, cmd: string) => void;
   onAppendTerminalLine: (nodeId: string, text: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
@@ -592,6 +595,9 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onSendMessage,
   onCompleteTurnFlush,
   onFlushQueuedSteer,
+  onCancelMessage,
+  cancellingMessageId,
+  onOpenInbox,
   onTerminalQuickCommand,
   onAppendTerminalLine,
   onOpenSpawnModal,
@@ -1038,6 +1044,9 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onSendMessage={onSendMessage}
                 onCompleteTurnFlush={() => onCompleteTurnFlush(tabNode.id)}
                 onFlushQueuedSteer={() => onFlushQueuedSteer(tabNode.id)}
+                onCancelMessage={onCancelMessage}
+                cancellingMessageId={cancellingMessageId}
+                onOpenInbox={onOpenInbox}
                 onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(tabNode.id, cmd)}
                 onAppendTerminalLine={(text) => onAppendTerminalLine(tabNode.id, text)}
                 onOpenSpawnModal={() => onOpenSpawnModal(tabNode.id)}

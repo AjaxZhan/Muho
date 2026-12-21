@@ -16,7 +16,6 @@ import {
   Mission,
   MissionFileJumpTarget,
   MuhoNode,
-  NodeStatus,
   QueuedMessage,
   ReconcileState,
   SuperAgentConfig,
@@ -88,6 +87,7 @@ import {
   AdoptTerminalInput,
   buildWebSocketUrl,
   daemonApi,
+  mapHcStatusToNodeStatus,
   DaemonHealthResult,
   mergeSuperAgentEntries,
   normalizeSuperAgentEntry,
@@ -865,20 +865,15 @@ export const App: React.FC<AppProps> = ({
           if (parsed.type === 'node.status' && parsed.nodeId) {
             const targetId = parsed.nodeId;
             const nextReconcile: ReconcileState = parsed.state === 'live' ? 'synced' : 'stopped';
-            const nextStatus: NodeStatus =
-              nextReconcile === 'stopped'
-                ? 'disconnected'
-                : parsed.hcStatus === 'blocked'
-                  ? 'blocked'
-                  : parsed.hcStatus === 'working'
-                    ? 'working'
-                    : parsed.hcStatus === 'done'
-                      ? 'done'
-                      : 'idle';
             const nextReason = parsed.hcStatusDetail?.msg;
             setMissions((prev) =>
               prev.map((m) => {
                 if (m.id !== activeMission.id) return m;
+                const nextStatus = mapHcStatusToNodeStatus(
+                  parsed.hcStatus ?? null,
+                  nextReconcile,
+                  m.inboxItems.some((item) => item.nodeId === targetId && !item.resolved && !item.autoResolved),
+                );
                 return {
                   ...m,
                   nodes: m.nodes.map((n) =>
@@ -4214,7 +4209,7 @@ export const App: React.FC<AppProps> = ({
     [daemonConnected, superAgentState.client, pushToast],
   );
 
-  const handleCancelSuperAgentMessage = useCallback(
+  const handleCancelMessage = useCallback(
     async (messageId: string, missionId?: string) => {
       setCancellingMessageId(messageId);
       try {
@@ -4229,16 +4224,16 @@ export const App: React.FC<AppProps> = ({
               ),
             );
             if (missionId && missionId === activeMissionId) {
-              void refreshActiveMissionFromDaemon(missionId);
+              await refreshActiveMissionFromDaemon(missionId);
             }
             pushToast({
               tone: 'success',
-              title: '已撤回尚未投递的协同指令',
+              title: '消息已撤回',
             });
           } else {
             pushToast({
               tone: 'info',
-              title: '该消息已进入目标终端，无法撤回',
+              title: '消息状态已变化，无法撤回',
               description: res.currentStatus ? `当前状态：${res.currentStatus}` : undefined,
             });
           }
@@ -4253,6 +4248,14 @@ export const App: React.FC<AppProps> = ({
         );
         pushToast({ tone: 'success', title: '已撤回协同指令（演示模式）' });
       } catch (err) {
+        if ((err as { status?: number })?.status === 409) {
+          if (missionId && missionId === activeMissionId) {
+            await refreshActiveMissionFromDaemon(missionId);
+          }
+          void refreshSuperAgentData();
+          pushToast({ tone: 'info', title: '消息状态已变化，无法撤回' });
+          return;
+        }
         pushToast({
           tone: 'warning',
           title: '撤回消息失败',
@@ -4262,7 +4265,7 @@ export const App: React.FC<AppProps> = ({
         setCancellingMessageId(null);
       }
     },
-    [daemonConnected, activeMissionId, refreshActiveMissionFromDaemon, pushToast],
+    [daemonConnected, activeMissionId, refreshActiveMissionFromDaemon, refreshSuperAgentData, pushToast],
   );
 
   const handleUpdateSuperAgentConfig = useCallback(
@@ -5007,6 +5010,9 @@ export const App: React.FC<AppProps> = ({
                   onSendMessage={handleSendMessage}
                   onCompleteTurnFlush={handleCompleteTurnFlush}
                   onFlushQueuedSteer={handleFlushQueuedSteer}
+                  onCancelMessage={daemonConnected && !isTourActive ? handleCancelMessage : undefined}
+                  cancellingMessageId={cancellingMessageId}
+                  onOpenInbox={() => setShowInbox(true)}
                   onTerminalQuickCommand={handleTerminalQuickCommand}
                   onAppendTerminalLine={handleAppendTerminalLine}
                   onOpenSpawnModal={(pid) => setSpawnParentId(pid)}
@@ -5126,7 +5132,7 @@ export const App: React.FC<AppProps> = ({
               restartingServer={restartingDaemon}
               onRestartServer={handleRestartDaemon}
               onSendMessage={handleSendSuperAgentMessage}
-              onCancelMessage={handleCancelSuperAgentMessage}
+              onCancelMessage={handleCancelMessage}
               onUpdateConfig={handleUpdateSuperAgentConfig}
               onRotateMemory={handleRotateSuperAgent}
               onRestart={handleRestartSuperAgent}
