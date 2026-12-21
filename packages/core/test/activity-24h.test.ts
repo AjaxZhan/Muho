@@ -94,8 +94,13 @@ describe('24h activity rollup ledger', () => {
           'INSERT INTO events (id, mission_id, ts, actor_node, target_node, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
         )
         .run('EV-3', 'm1', bTs - ACTIVITY_HOUR_MS + 3000, 'a', null, 'node.interrupted', '{}');
+      handle.sqlite
+        .query(
+          'INSERT INTO superagent_entries (id, role, kind, visibility, content, focus_mission_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run('SAE-1', 'assistant', 'chat', 'visible', 'ok', null, bTs - ACTIVITY_HOUR_MS + 4000);
 
-      expect(store.backfillActivityFromEventsIfEmpty(now)).toBe(2);
+      expect(store.backfillActivityFromEventsIfEmpty(now)).toBe(3);
       // Second call is a no-op once rollup has data
       expect(store.backfillActivityFromEventsIfEmpty(now)).toBe(0);
 
@@ -110,8 +115,8 @@ describe('24h activity rollup ledger', () => {
       });
 
       const summary = store.getActivity24h({ nowTs: now });
-      expect(summary.totals.events).toBe(3);
-      expect(summary.totals.runs).toBe(1);
+      expect(summary.totals.events).toBe(4);
+      expect(summary.totals.runs).toBe(2);
       expect(summary.totals.retries).toBe(1);
       expect(summary.totals.errors).toBe(1);
     } finally {

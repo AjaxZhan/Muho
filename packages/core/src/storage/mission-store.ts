@@ -1318,6 +1318,27 @@ export class MissionStore {
       });
       seeded += 1;
     }
+
+    const saRows = this.db
+      .select({
+        role: schema.superagentEntries.role,
+        focusMissionId: schema.superagentEntries.focusMissionId,
+        createdAt: schema.superagentEntries.createdAt,
+      })
+      .from(schema.superagentEntries)
+      .where(gte(schema.superagentEntries.createdAt, cutoff))
+      .all();
+
+    for (const row of saRows) {
+      if (row.role !== 'user' && row.role !== 'assistant') continue;
+      this.recordActivityDelta({
+        missionId: row.focusMissionId?.trim() || GLOBAL_ACTIVITY_MISSION_ID,
+        ts: row.createdAt,
+        events: 1,
+        runs: row.role === 'assistant' ? 1 : 0,
+      });
+      seeded += 1;
+    }
     return seeded;
   }
 

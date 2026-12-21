@@ -146,6 +146,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
   const [scopeMissionOnly, setScopeMissionOnly] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [summary, setSummary] = useState<Activity24hSummary>(() => buildEmptyActivity24h());
+  const [backendMissing, setBackendMissing] = useState(false);
   const mountedRef = useRef(true);
 
   const effectiveMissionId =
@@ -185,6 +186,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   useEffect(() => {
     if (!liveMode) {
+      setBackendMissing(false);
       setSummary(buildEmptyActivity24h(Date.now(), effectiveMissionId));
       return;
     }
@@ -195,9 +197,14 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
         .getActivity24h(effectiveMissionId)
         .then((res) => {
           if (cancelled || !mountedRef.current) return;
+          setBackendMissing(false);
           setSummary(normalizeActivity24h(res));
         })
-        .catch(() => {
+        .catch((err: unknown) => {
+          if (cancelled || !mountedRef.current) return;
+          if ((err as { status?: number } | null)?.status === 404) {
+            setBackendMissing(true);
+          }
           // Keep last good rollup snapshot on transient network hiccups
         });
     };
@@ -409,21 +416,31 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
       </div>
 
       {/* Bottom Summary Row */}
-      <div
-        className="mt-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
-        title={`活跃时长 ${formatActiveDuration(summary.totals.busyMs)} · ${summary.totals.runs} runs · ${summary.totals.events} events · ${summary.totals.retries} retries · ${summary.totals.errors} errors`}
-      >
-        <span className="text-secondary truncate">{leftSummaryLabel}</span>
-        <span
-          className={`shrink-0 ${
-            totalAlerts > 0
-              ? 'font-medium text-[#b57e3e] dark:text-[#e0b276]'
-              : 'text-muted'
-          }`}
+      {backendMissing ? (
+        <div
+          className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#9e6f35] dark:text-[#e0b276]"
+          title="后台 Muho Server 尚未重启加载 /api/ui/activity/24h 接口，请重启 Server（不中断终端）"
         >
-          {rightSummaryLabel}
-        </span>
-      </div>
+          <span className="truncate">Server 需重启以加载</span>
+          <span className="shrink-0 font-mono-code text-[10px] opacity-80">404</span>
+        </div>
+      ) : (
+        <div
+          className="mt-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+          title={`活跃时长 ${formatActiveDuration(summary.totals.busyMs)} · ${summary.totals.runs} runs · ${summary.totals.events} events · ${summary.totals.retries} retries · ${summary.totals.errors} errors`}
+        >
+          <span className="text-secondary truncate">{leftSummaryLabel}</span>
+          <span
+            className={`shrink-0 ${
+              totalAlerts > 0
+                ? 'font-medium text-[#b57e3e] dark:text-[#e0b276]'
+                : 'text-muted'
+            }`}
+          >
+            {rightSummaryLabel}
+          </span>
+        </div>
+      )}
     </div>
   );
 };

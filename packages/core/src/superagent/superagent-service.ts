@@ -520,6 +520,18 @@ export class SuperAgentService {
       createdAt,
     };
     this.store.db.insert(schema.superagentEntries).values(row).run();
+    if (row.role === 'user' || row.role === 'assistant') {
+      try {
+        this.store.recordActivityDelta({
+          missionId: row.focusMissionId?.trim() || '_global',
+          ts: createdAt,
+          events: 1,
+          runs: row.role === 'assistant' ? 1 : 0,
+        });
+      } catch {
+        // Best-effort activity rollup
+      }
+    }
     const entry = this.rowToEntry(row);
     this.onBroadcast?.({ type: 'superagent.entry', entry });
     return entry;
