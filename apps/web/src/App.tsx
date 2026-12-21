@@ -4718,6 +4718,7 @@ export const App: React.FC<AppProps> = ({
         {/* Clean Single Spacious Sidebar */}
         <LeftRail
           missions={displayMissions}
+          liveMode={daemonConnected}
           activeView={displayEffectiveView}
           activeTab={displayActiveTab}
           activeMissionId={displayActiveMission?.id ?? ''}

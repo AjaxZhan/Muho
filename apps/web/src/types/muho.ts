@@ -807,3 +807,29 @@ export interface GlobalLiveAttentionItem {
   createdAt: number;
   resolvedAt: number | null;
 }
+
+export interface Activity24hBucket {
+  bucketTs: number;
+  busyMs: number;
+  runs: number;
+  retries: number;
+  errors: number;
+  events: number;
+  score: number;
+}
+
+export interface Activity24hSummary {
+  windowStartTs: number;
+  windowEndTs: number;
+  generatedAt: number;
+  missionId: string | null;
+  totals: {
+    busyMs: number;
+    runs: number;
+    retries: number;
+    errors: number;
+    events: number;
+    activeHours: number;
+  };
+  buckets: Activity24hBucket[];
+}

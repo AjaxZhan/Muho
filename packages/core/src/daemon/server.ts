@@ -107,7 +107,12 @@ import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
 import { SkillRegistry } from '../skills/skill-registry.ts';
 import { SkillSyncService } from '../skills/skill-sync.ts';
-import { MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
+import {
+  GLOBAL_ACTIVITY_MISSION_ID,
+  MissionStore,
+  sha256Hex,
+  writeAtomicFile,
+} from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { SessionArchiveService } from '../storage/session-archive.ts';
 import {
@@ -694,6 +699,12 @@ export class MuhoDaemon {
   >();
   private static readonly RECOVERY_CIRCUIT_WINDOW_MS = 2 * 60_000;
   private static readonly RECOVERY_CIRCUIT_MAX_ATTEMPTS = 2;
+  /** Active working spans tracked in memory for accurate 24h busy-time rollups. */
+  private readonly activeWorkingNodes = new Map<string, { missionId: string; sinceTs: number }>();
+  private lastActivityFlushAt = 0;
+  private static readonly ACTIVITY_FLUSH_INTERVAL_MS = 30_000;
+  /** Cap a single unflushed working span so OS sleep/wake gaps never inflate busy time. */
+  private static readonly ACTIVITY_MAX_SPAN_CHUNK_MS = 5 * 60_000;
   /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
   private readonly hcEventLocks = new Map<string, Promise<void>>();
   /** Cached git branch behind/ahead status per unique `(machine, cwd)` workspace. */
@@ -8846,6 +8857,17 @@ export class MuhoDaemon {
         return c.json({ messages: this.delivery.listMessages(id, limit) });
       });
 
+      app.get(`${prefix}/activity/24h`, (c) => {
+        const missionParam = c.req.query('mission')?.trim() || null;
+        const liveSpans = Array.from(this.activeWorkingNodes.values());
+        return c.json(
+          this.store.getActivity24h({
+            missionId: missionParam,
+            liveSpans,
+          }),
+        );
+      });
+
       app.get(`${prefix}/missions/:id/events`, (c) => {
         const id = c.req.param('id');
         const limit = Number.parseInt(c.req.query('limit') ?? '100', 10) || 100;
@@ -10755,6 +10777,12 @@ export class MuhoDaemon {
             hcStatus: nextStatus,
           });
         }
+        this.trackActivityTransition(
+          `op:${operatorId}`,
+          GLOBAL_ACTIVITY_MISSION_ID,
+          prevOp.hcStatus,
+          nextStatus,
+        );
       }
       return;
     }
@@ -10817,6 +10845,12 @@ export class MuhoDaemon {
       lastTurn: term.turn,
       reconcileState: nextReconcile,
     });
+    this.trackActivityTransition(
+      `node:${missionId}:${nodeId}`,
+      missionId,
+      prevNode.hcStatus,
+      nextHcStatus,
+    );
     this.broadcastMissionEvent(missionId, {
       type: 'node.status',
       nodeId,
@@ -10904,6 +10938,12 @@ export class MuhoDaemon {
         this.store.updateOperatorSession(cachedOperatorId, {
           hcStatus: nextOpStatus,
         });
+        this.trackActivityTransition(
+          `op:${cachedOperatorId}`,
+          GLOBAL_ACTIVITY_MISSION_ID,
+          prevOp?.hcStatus ?? null,
+          nextOpStatus,
+        );
         if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId) {
           void this.captureOperatorSessionId(prevOp).catch(() => {});
         }
@@ -10949,6 +10989,12 @@ export class MuhoDaemon {
             hcStatus: nextHcStatus,
             reconcileState: 'synced',
           });
+          this.trackActivityTransition(
+            `node:${cached.missionId}:${cached.nodeId}`,
+            cached.missionId,
+            prevNode.hcStatus,
+            nextHcStatus,
+          );
           this.broadcastMissionEvent(cached.missionId, {
             type: 'node.status',
             nodeId: cached.nodeId,
@@ -11021,7 +11067,14 @@ export class MuhoDaemon {
     } catch {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
+        const prevOp = this.store.getOperatorSession(cachedOperatorId);
         this.store.updateOperatorSession(cachedOperatorId, { hcStatus: 'stopped' });
+        this.trackActivityTransition(
+          `op:${cachedOperatorId}`,
+          GLOBAL_ACTIVITY_MISSION_ID,
+          prevOp?.hcStatus ?? null,
+          'stopped',
+        );
       }
       return;
     }
@@ -11044,6 +11097,12 @@ export class MuhoDaemon {
         hcAddress: term.address,
         hcStatus: nextStatus,
       });
+      this.trackActivityTransition(
+        `op:${operatorId}`,
+        GLOBAL_ACTIVITY_MISSION_ID,
+        prevOp?.hcStatus ?? null,
+        nextStatus,
+      );
       if (prevOp && prevOp.client !== 'terminal' && !prevOp.sessionId && !opShellFallback) {
         void this.captureOperatorSessionId(prevOp).catch(() => {});
       }
@@ -11103,6 +11162,12 @@ export class MuhoDaemon {
       lastTurn: term.turn,
       reconcileState: nextReconcile,
     });
+    this.trackActivityTransition(
+      `node:${missionId}:${nodeId}`,
+      missionId,
+      prevNode.hcStatus,
+      nextHcStatus,
+    );
 
     this.broadcastMissionEvent(missionId, {
       type: 'node.status',
@@ -11840,6 +11905,7 @@ export class MuhoDaemon {
         this.ptyHeartbeatTimer.unref();
       }
       this.syncLocalMuhoSkill();
+      this.seedActiveWorkingNodes();
       void this.harnessUpdater.warmLocalVersions();
       this.delivery.start();
       this.superagent.startBackgroundPolling();
@@ -12218,7 +12284,96 @@ export class MuhoDaemon {
     }
   }
 
+  private seedActiveWorkingNodes(nowTs = Date.now()): void {
+    try {
+      this.store.backfillActivityFromEventsIfEmpty(nowTs);
+    } catch {
+      // Best-effort backfill
+    }
+    this.lastActivityFlushAt = nowTs;
+    for (const m of this.store.listMissions()) {
+      for (const n of this.store.listNodeRows(m.id)) {
+        if (n.hcStatus === 'working') {
+          this.activeWorkingNodes.set(`node:${m.id}:${n.id}`, {
+            missionId: m.id,
+            sinceTs: nowTs,
+          });
+        }
+      }
+    }
+    for (const op of this.store.listOperatorSessions()) {
+      if (op.hcStatus === 'working') {
+        this.activeWorkingNodes.set(`op:${op.id}`, {
+          missionId: GLOBAL_ACTIVITY_MISSION_ID,
+          sinceTs: nowTs,
+        });
+      }
+    }
+  }
+
+  private trackActivityTransition(
+    key: string,
+    missionId: string,
+    prevStatus: string | null,
+    nextStatus: string | null,
+    nowTs = Date.now(),
+  ): void {
+    try {
+      if (nextStatus === 'working') {
+        if (!this.activeWorkingNodes.has(key)) {
+          this.activeWorkingNodes.set(key, { missionId, sinceTs: nowTs });
+        }
+        return;
+      }
+
+      const active = this.activeWorkingNodes.get(key);
+      if (active) {
+        this.activeWorkingNodes.delete(key);
+        const spanEnd =
+          nowTs - active.sinceTs <= MuhoDaemon.ACTIVITY_MAX_SPAN_CHUNK_MS
+            ? nowTs
+            : active.sinceTs + 60_000;
+        this.store.recordActivitySpan(active.missionId, active.sinceTs, spanEnd);
+      }
+
+      const runs =
+        prevStatus === 'working' && (nextStatus === 'idle' || nextStatus === 'done') ? 1 : 0;
+      const errors = prevStatus !== 'error' && nextStatus === 'error' ? 1 : 0;
+      const retries = prevStatus !== 'blocked' && nextStatus === 'blocked' ? 1 : 0;
+      if (runs > 0 || errors > 0 || retries > 0) {
+        this.store.recordActivityDelta({ missionId, ts: nowTs, runs, errors, retries });
+      }
+    } catch {
+      // Activity telemetry must never interrupt state transitions
+    }
+  }
+
+  private flushActiveWorkingNodes(nowTs = Date.now()): void {
+    if (this.activeWorkingNodes.size === 0) return;
+    try {
+      for (const entry of this.activeWorkingNodes.values()) {
+        if (nowTs <= entry.sinceTs) continue;
+        const delta = nowTs - entry.sinceTs;
+        const spanEnd =
+          delta <= MuhoDaemon.ACTIVITY_MAX_SPAN_CHUNK_MS
+            ? nowTs
+            : entry.sinceTs + 60_000;
+        this.store.recordActivitySpan(entry.missionId, entry.sinceTs, spanEnd);
+        entry.sinceTs = nowTs;
+      }
+    } catch {
+      // Best-effort rollup flush
+    }
+    this.lastActivityFlushAt = nowTs;
+  }
+
   private async pollConnectivityAndSleep(): Promise<void> {
+    // 0) Periodically flush in-flight working durations to SQLite activity_hourly
+    const nowTs = Date.now();
+    if (nowTs - this.lastActivityFlushAt >= MuhoDaemon.ACTIVITY_FLUSH_INTERVAL_MS) {
+      this.flushActiveWorkingNodes(nowTs);
+    }
+
     // 1) Detect OS sleep/wake clock jump + schedule delayed follow-up sweep for late error events
     const wake = this.recovery.checkClockJump();
     if (wake.woke) {
@@ -12284,6 +12439,8 @@ export class MuhoDaemon {
     this.superagent.dispose();
     this.subs.dispose();
     this.delivery.stop();
+    this.flushActiveWorkingNodes();
+    this.activeWorkingNodes.clear();
     this.hcEventSub?.close();
     this.hcEventSub = null;
     for (const peers of this.terminalSocketsByNode.values()) {

@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const missions = sqliteTable('missions', {
   id: text('id').primaryKey(),
@@ -271,3 +271,20 @@ export const superagentTracks = sqliteTable('superagent_tracks', {
   createdAt: integer('created_at').notNull(),
   settledAt: integer('settled_at'),
 });
+
+/** Hourly rollup ledger for accurate 24h workspace busy time, runs, retries, and errors. */
+export const activityHourly = sqliteTable(
+  'activity_hourly',
+  {
+    bucketTs: integer('bucket_ts').notNull(),
+    /** Mission id, or '_global' for SuperAgent / Operator activity. */
+    missionId: text('mission_id').notNull(),
+    /** Accumulated node-active wall time in ms (may exceed 3_600_000 across concurrent nodes). */
+    busyMs: integer('busy_ms').notNull().default(0),
+    runs: integer('runs').notNull().default(0),
+    retries: integer('retries').notNull().default(0),
+    errors: integer('errors').notNull().default(0),
+    events: integer('events').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.bucketTs, table.missionId] })],
+);

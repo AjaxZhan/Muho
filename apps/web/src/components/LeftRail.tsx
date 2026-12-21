@@ -32,10 +32,12 @@ import { shortHost, StatusDot, WorkingSpinner } from './StatusBadge';
 import { formatCompactRelativeTime, formatLastActiveTitle } from '../utils/relativeTime';
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
+import { Activity24hWidget } from './Activity24hWidget';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
 
 interface LeftRailProps {
   missions: Mission[];
+  liveMode?: boolean;
   activeView: 'overview' | 'console' | 'operator' | 'machines' | 'settings';
   activeTab: ConsoleTab;
   activeMissionId: string;
@@ -286,6 +288,7 @@ function summarizeMissionStatuses(mission: Mission) {
 
 export const LeftRail: React.FC<LeftRailProps> = ({
   missions,
+  liveMode = false,
   activeView,
   activeTab,
   activeMissionId,
@@ -1195,6 +1198,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           </div>
         )}
       </div>
+
+      {/* Last 24 Hours Activity Rollup (Scheme C: persistent bottom-left widget) */}
+      <Activity24hWidget
+        missions={missions}
+        activeMissionId={activeMissionId}
+        liveMode={liveMode}
+      />
 
       {/* Bottom Settings & Onboarding (Orca-style bottom-left utility bar) */}
       <div className="flex items-center justify-between border-t border-hairline px-3 py-2.5">

@@ -9,6 +9,11 @@ import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
+import {
+  Activity24hWidget,
+  formatActiveDuration,
+  normalizeActivity24h,
+} from './components/Activity24hWidget';
 import { MissionOverview } from './components/MissionOverview';
 import {
   ONBOARDING_STEPS,
@@ -1496,5 +1501,45 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const botPos = streamHtml.indexOf('BOT_REPLY_SECOND');
     expect(userPos).toBeGreaterThan(-1);
     expect(botPos).toBeGreaterThan(userPos);
+  });
+
+  test('Activity24hWidget handles empty, malformed, and blocked states cleanly', () => {
+    const empty = normalizeActivity24h(null, 1_700_000_000_000);
+    expect(empty.buckets).toHaveLength(24);
+    expect(empty.totals.busyMs).toBe(0);
+    expect(empty.totals.retries).toBe(0);
+
+    const malformed = normalizeActivity24h(
+      { buckets: [{ bucketTs: 'bad', busyMs: -5, runs: Number.NaN }] },
+      1_700_000_000_000,
+    );
+    expect(malformed.buckets).toHaveLength(24);
+    expect(malformed.totals.busyMs).toBe(0);
+
+    expect(formatActiveDuration(0)).toBe('0m');
+    expect(formatActiveDuration(30_000)).toBe('<1m');
+    expect(formatActiveDuration(42 * 60_000)).toBe('42m');
+    expect(formatActiveDuration(2 * 3_600_000 + 15 * 60_000)).toBe('2h 15m');
+    expect(formatActiveDuration(2 * 3_600_000)).toBe('2h');
+
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(Activity24hWidget, { missions: [], liveMode: false }),
+    );
+    expect(emptyHtml).toContain('LAST 24 HOURS');
+    expect(emptyHtml).toContain('Healthy');
+    expect(emptyHtml).toContain('0 runs');
+    expect(emptyHtml).toContain('0 retries');
+
+    const blockedMission = makeEmptyMission('m-blk', [
+      { ...makeMinimalNode('n-1', null), status: 'blocked' },
+    ]);
+    const blockedHtml = renderToStaticMarkup(
+      React.createElement(Activity24hWidget, {
+        missions: [blockedMission],
+        activeMissionId: 'm-blk',
+        liveMode: false,
+      }),
+    );
+    expect(blockedHtml).toContain('1 blocked');
   });
 });

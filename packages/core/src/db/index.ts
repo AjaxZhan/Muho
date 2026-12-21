@@ -256,6 +256,18 @@ CREATE TABLE IF NOT EXISTS superagent_tracks (
   settled_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS superagent_tracks_status_idx ON superagent_tracks (status, mission_id, node_id);
+
+CREATE TABLE IF NOT EXISTS activity_hourly (
+  bucket_ts INTEGER NOT NULL,
+  mission_id TEXT NOT NULL,
+  busy_ms INTEGER NOT NULL DEFAULT 0,
+  runs INTEGER NOT NULL DEFAULT 0,
+  retries INTEGER NOT NULL DEFAULT 0,
+  errors INTEGER NOT NULL DEFAULT 0,
+  events INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket_ts, mission_id)
+);
+CREATE INDEX IF NOT EXISTS activity_hourly_bucket_idx ON activity_hourly (bucket_ts);
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [

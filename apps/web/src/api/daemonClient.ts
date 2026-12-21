@@ -1,4 +1,5 @@
 import {
+  Activity24hSummary,
   ArchivedSessionItem,
   AuditEvent,
   CardAcceptanceType,
@@ -1289,6 +1290,11 @@ export const daemonApi = {
 
   checkHealth(): Promise<DaemonHealthResult> {
     return daemonFetch<DaemonHealthResult>('/api/ui/health');
+  },
+
+  getActivity24h(missionId?: string | null): Promise<Activity24hSummary> {
+    const query = missionId ? `?mission=${encodeURIComponent(missionId)}` : '';
+    return daemonFetch<Activity24hSummary>(`/api/ui/activity/24h${query}`);
   },
 
   getSystemInfo(): Promise<SystemInfoResult> {

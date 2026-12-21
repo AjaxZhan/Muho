@@ -20,11 +20,80 @@ import {
   patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
 } from '@muho/shared';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { parseDocument, stringify } from 'yaml';
 import type { MuhoDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { redactSecrets } from './redact.ts';
+
+export const GLOBAL_ACTIVITY_MISSION_ID = '_global';
+export const ACTIVITY_HOUR_MS = 3_600_000;
+
+export interface Activity24hBucket {
+  bucketTs: number;
+  busyMs: number;
+  runs: number;
+  retries: number;
+  errors: number;
+  events: number;
+  score: number;
+}
+
+export interface Activity24hSummary {
+  windowStartTs: number;
+  windowEndTs: number;
+  generatedAt: number;
+  missionId: string | null;
+  totals: {
+    busyMs: number;
+    runs: number;
+    retries: number;
+    errors: number;
+    events: number;
+    activeHours: number;
+  };
+  buckets: Activity24hBucket[];
+}
+
+export function hourBucketStart(ts: number): number {
+  return Math.floor(ts / ACTIVITY_HOUR_MS) * ACTIVITY_HOUR_MS;
+}
+
+export function classifyActivityEvent(kind: string): {
+  events: number;
+  runs: number;
+  retries: number;
+  errors: number;
+} | null {
+  if (kind === 'terminal.read') return null;
+  const retries =
+    kind === 'recovery.auto_resume_triggered' ||
+    kind === 'node.auto_recovered' ||
+    kind === 'node.interrupted' ||
+    kind === 'message.unconfirmed'
+      ? 1
+      : 0;
+  const errors = kind === 'message.delivery_error' ? 1 : 0;
+  const runs =
+    kind === 'message.delivered' ||
+    kind === 'message.steer' ||
+    kind === 'scheduler.dispatcher_woken' ||
+    kind === 'terminal.exec'
+      ? 1
+      : 0;
+  return { events: 1, runs, retries, errors };
+}
+
+export function computeActivityScore(b: {
+  busyMs: number;
+  runs: number;
+  retries: number;
+  errors: number;
+  events: number;
+}): number {
+  const busyMin = b.busyMs / 60_000;
+  return Number((busyMin + b.runs * 0.5 + b.events * 0.1 + (b.retries + b.errors) * 0.5).toFixed(2));
+}
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
@@ -1126,6 +1195,16 @@ export class MissionStore {
 
     this.db.insert(schema.events).values(row).run();
 
+    const delta = classifyActivityEvent(input.kind);
+    if (delta) {
+      this.recordActivityDelta({
+        missionId: input.missionId,
+        ts,
+        busyMs: 0,
+        ...delta,
+      });
+    }
+
     const jsonlPath = this.missionEventsJsonlPath(input.missionId);
     mkdirSync(dirname(jsonlPath), { recursive: true });
     appendFileSync(jsonlPath, `${JSON.stringify(row)}\n`, 'utf8');
@@ -1141,6 +1220,224 @@ export class MissionStore {
       .orderBy(desc(schema.events.ts))
       .limit(limit)
       .all();
+  }
+
+  // ---- Hourly Activity Rollup Ledger (Last 24 Hours) ----
+
+  recordActivityDelta(input: {
+    missionId: string;
+    ts?: number;
+    busyMs?: number;
+    runs?: number;
+    retries?: number;
+    errors?: number;
+    events?: number;
+  }): void {
+    const busyMs = Math.max(0, Math.round(input.busyMs ?? 0));
+    const runs = Math.max(0, Math.round(input.runs ?? 0));
+    const retries = Math.max(0, Math.round(input.retries ?? 0));
+    const errors = Math.max(0, Math.round(input.errors ?? 0));
+    const events = Math.max(0, Math.round(input.events ?? 0));
+    if (busyMs === 0 && runs === 0 && retries === 0 && errors === 0 && events === 0) return;
+
+    const bucketTs = hourBucketStart(input.ts ?? Date.now());
+    this.db
+      .insert(schema.activityHourly)
+      .values({
+        bucketTs,
+        missionId: input.missionId,
+        busyMs,
+        runs,
+        retries,
+        errors,
+        events,
+      })
+      .onConflictDoUpdate({
+        target: [schema.activityHourly.bucketTs, schema.activityHourly.missionId],
+        set: {
+          busyMs: sql`${schema.activityHourly.busyMs} + ${busyMs}`,
+          runs: sql`${schema.activityHourly.runs} + ${runs}`,
+          retries: sql`${schema.activityHourly.retries} + ${retries}`,
+          errors: sql`${schema.activityHourly.errors} + ${errors}`,
+          events: sql`${schema.activityHourly.events} + ${events}`,
+        },
+      })
+      .run();
+  }
+
+  /**
+   * Splits a continuous working span `[startTs, endTs]` across UTC hour buckets so
+   * long-running turns accurately illuminate every hour they spanned.
+   */
+  recordActivitySpan(missionId: string, startTs: number, endTs: number): void {
+    if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || endTs <= startTs) return;
+    let cursor = Math.floor(startTs);
+    const limit = Math.floor(endTs);
+    while (cursor < limit) {
+      const nextHour = hourBucketStart(cursor) + ACTIVITY_HOUR_MS;
+      const chunkEnd = Math.min(limit, nextHour);
+      const chunkMs = chunkEnd - cursor;
+      if (chunkMs > 0) {
+        this.recordActivityDelta({ missionId, ts: cursor, busyMs: chunkMs });
+      }
+      cursor = chunkEnd;
+    }
+  }
+
+  /**
+   * One-time idempotent backfill for upgrading installations so the last 24h widget
+   * shows existing event history immediately instead of starting blank.
+   */
+  backfillActivityFromEventsIfEmpty(nowTs = Date.now()): number {
+    const existing = this.db
+      .select({ bucketTs: schema.activityHourly.bucketTs })
+      .from(schema.activityHourly)
+      .limit(1)
+      .get();
+    if (existing) return 0;
+
+    const cutoff = hourBucketStart(nowTs) - 23 * ACTIVITY_HOUR_MS;
+    const rows = this.db
+      .select({
+        missionId: schema.events.missionId,
+        ts: schema.events.ts,
+        kind: schema.events.kind,
+      })
+      .from(schema.events)
+      .where(gte(schema.events.ts, cutoff))
+      .all();
+
+    let seeded = 0;
+    for (const row of rows) {
+      const delta = classifyActivityEvent(row.kind);
+      if (!delta) continue;
+      this.recordActivityDelta({
+        missionId: row.missionId,
+        ts: row.ts,
+        ...delta,
+      });
+      seeded += 1;
+    }
+    return seeded;
+  }
+
+  getActivity24h(options?: {
+    missionId?: string | null;
+    nowTs?: number;
+    liveSpans?: Array<{ missionId: string; sinceTs: number }>;
+  }): Activity24hSummary {
+    const nowTs = options?.nowTs ?? Date.now();
+    const missionId = options?.missionId?.trim() || null;
+    const currentBucket = hourBucketStart(nowTs);
+    const windowStartTs = currentBucket - 23 * ACTIVITY_HOUR_MS;
+    const windowEndTs = currentBucket + ACTIVITY_HOUR_MS;
+
+    const rows = this.db
+      .select({
+        bucketTs: schema.activityHourly.bucketTs,
+        busyMs: sql<number>`sum(${schema.activityHourly.busyMs})`,
+        runs: sql<number>`sum(${schema.activityHourly.runs})`,
+        retries: sql<number>`sum(${schema.activityHourly.retries})`,
+        errors: sql<number>`sum(${schema.activityHourly.errors})`,
+        events: sql<number>`sum(${schema.activityHourly.events})`,
+      })
+      .from(schema.activityHourly)
+      .where(
+        missionId
+          ? and(
+              gte(schema.activityHourly.bucketTs, windowStartTs),
+              lt(schema.activityHourly.bucketTs, windowEndTs),
+              eq(schema.activityHourly.missionId, missionId),
+            )
+          : and(
+              gte(schema.activityHourly.bucketTs, windowStartTs),
+              lt(schema.activityHourly.bucketTs, windowEndTs),
+            ),
+      )
+      .groupBy(schema.activityHourly.bucketTs)
+      .all();
+
+    const byBucket = new Map<
+      number,
+      { busyMs: number; runs: number; retries: number; errors: number; events: number }
+    >();
+    for (let i = 0; i < 24; i += 1) {
+      byBucket.set(windowStartTs + i * ACTIVITY_HOUR_MS, {
+        busyMs: 0,
+        runs: 0,
+        retries: 0,
+        errors: 0,
+        events: 0,
+      });
+    }
+
+    for (const r of rows) {
+      const target = byBucket.get(Number(r.bucketTs));
+      if (!target) continue;
+      target.busyMs += Number(r.busyMs ?? 0);
+      target.runs += Number(r.runs ?? 0);
+      target.retries += Number(r.retries ?? 0);
+      target.errors += Number(r.errors ?? 0);
+      target.events += Number(r.events ?? 0);
+    }
+
+    // Overlay any in-flight working spans not yet flushed to SQLite
+    if (options?.liveSpans && options.liveSpans.length > 0) {
+      for (const span of options.liveSpans) {
+        if (missionId && span.missionId !== missionId) continue;
+        const start = Math.max(windowStartTs, Math.floor(span.sinceTs));
+        const end = Math.min(nowTs, windowEndTs);
+        if (end <= start) continue;
+        let cursor = start;
+        while (cursor < end) {
+          const bTs = hourBucketStart(cursor);
+          const nextHour = bTs + ACTIVITY_HOUR_MS;
+          const chunkEnd = Math.min(end, nextHour);
+          const target = byBucket.get(bTs);
+          if (target) {
+            target.busyMs += chunkEnd - cursor;
+          }
+          cursor = chunkEnd;
+        }
+      }
+    }
+
+    const buckets: Activity24hBucket[] = [];
+    let totalBusyMs = 0;
+    let totalRuns = 0;
+    let totalRetries = 0;
+    let totalErrors = 0;
+    let totalEvents = 0;
+    let activeHours = 0;
+
+    for (let i = 0; i < 24; i += 1) {
+      const bucketTs = windowStartTs + i * ACTIVITY_HOUR_MS;
+      const raw = byBucket.get(bucketTs)!;
+      const score = computeActivityScore(raw);
+      buckets.push({ bucketTs, ...raw, score });
+      totalBusyMs += raw.busyMs;
+      totalRuns += raw.runs;
+      totalRetries += raw.retries;
+      totalErrors += raw.errors;
+      totalEvents += raw.events;
+      if (score > 0) activeHours += 1;
+    }
+
+    return {
+      windowStartTs,
+      windowEndTs,
+      generatedAt: nowTs,
+      missionId,
+      totals: {
+        busyMs: totalBusyMs,
+        runs: totalRuns,
+        retries: totalRetries,
+        errors: totalErrors,
+        events: totalEvents,
+        activeHours,
+      },
+      buckets,
+    };
   }
 
   // ---- Global Operator Sessions (above all Missions) ----
