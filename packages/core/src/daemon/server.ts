@@ -11489,6 +11489,11 @@ export class MuhoDaemon {
         previousState: prevNode.reconcileState === 'stopped' ? 'finished' : 'live',
         previousTurn: prevTurn,
         currentTurn: term.turn,
+        // Agy can publish OSC status before the empty composer reaches the PTY.
+        // No new status event is guaranteed once the screen is painted.
+        recheckBlocked: isAgyArtifactCandidate(term.status)
+          ? () => this.handleHcEvent({ type: 'prompt_recheck', terminal: addr })
+          : undefined,
       })
       .catch(() => {});
   }

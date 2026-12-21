@@ -27,12 +27,13 @@ afterEach(async () => {
 });
 
 describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () => {
-  test('only a live, empty Agy artifact composer releases queued work and clears the dialog', async () => {
+  async function setupAgyReview(blockedDebounceMs = 0) {
     const hc = new MockHcClient();
     const daemon = new MuhoDaemon({
       muhoHome: makeTmpDir(),
       hc,
       enableBackgroundLoops: false,
+      blockedDebounceMs,
     });
     daemons.push(daemon);
     const info = await daemon.start(0);
@@ -64,8 +65,6 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
     const blocked = { app: 'antigravity', state: 'blocked', kind: 'permission' } as const;
     const screen =
       '1 artifact · /artifact to review\n────────────\n> \n────────────\n? for shortcuts    auto · Gemini Neon · high\n';
-    term.status = { ...blocked, msg: 'Allow bash?' };
-    hc.setScreen(term.address, screen);
     const bridge = daemon as unknown as {
       handleHcEvent(event: {
         type: string;
@@ -79,6 +78,60 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
         terminal: term.address,
         data: { status: term.status },
       });
+    return { daemon, hc, term, info, blocked, screen, update };
+  }
+
+  test('rechecks Agy after the composer renders without a second status event', async () => {
+    const { daemon, hc, term, blocked, screen, update } = await setupAgyReview(35);
+    term.status = blocked;
+    hc.setScreen(term.address, 'Rendering...');
+    await update();
+    expect(daemon.store.getNodeRow('review', 'writer')?.hcStatus).toBe('blocked');
+    daemon.delivery.enqueueMessage({
+      missionId: 'review',
+      toNode: 'writer',
+      fromNode: 'operator:superagent',
+      content: 'Next task',
+    });
+    await daemon.delivery.flushTarget('review', 'writer');
+    expect(hc.sentMessages).toHaveLength(0);
+
+    // Only PTY output changes. The OSC status stays blocked/permission.
+    hc.setScreen(term.address, screen);
+    await Bun.sleep(90);
+    expect(daemon.subs.listInbox('review', { includeResolved: true })).toHaveLength(0);
+    expect(daemon.store.getNodeRow('review', 'writer')?.hcStatus).toBe('done');
+    expect(hc.sentMessages).toHaveLength(1);
+    expect(hc.sentMessages[0]?.text).toContain('Next task');
+
+    // A genuine prompt still escalates exactly once, with the latest reason.
+    hc.setScreen(term.address, 'Allow command? [y/n]');
+    await update();
+    term.status = { ...blocked, kind: 'auth', msg: 'Sign in required' };
+    await update();
+    await Bun.sleep(90);
+    const alerts = daemon.subs.listInbox('review');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.summary).toBe('Sign in required');
+    expect(hc.sentMessages).toHaveLength(1);
+  });
+
+  test('an Agy recheck cannot approve a draft or an actual review dialog', async () => {
+    const { daemon, hc, term, blocked, screen, update } = await setupAgyReview(30);
+    term.status = blocked;
+    hc.setScreen(term.address, screen.replace('> ', '> draft'));
+    await update();
+    hc.setScreen(term.address, `${screen}Approve changes? [y/n]`);
+    await Bun.sleep(80);
+    expect(daemon.store.getNodeRow('review', 'writer')?.hcStatus).toBe('blocked');
+    expect(daemon.subs.listInbox('review')).toHaveLength(1);
+    expect(hc.sentMessages).toHaveLength(0);
+  });
+
+  test('only a live, empty Agy artifact composer releases queued work and clears the dialog', async () => {
+    const { daemon, hc, term, info, blocked, screen, update } = await setupAgyReview();
+    term.status = { ...blocked, msg: 'Allow bash?' };
+    hc.setScreen(term.address, screen);
     await update();
     expect(daemon.subs.listInbox('review')).toHaveLength(1);
     const enqueue = (content: string) =>

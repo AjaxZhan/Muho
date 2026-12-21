@@ -77,7 +77,14 @@ export class SubscriptionAndInboxService {
     nodeId: string;
     status: HcTerminalStatus | null;
   }) => void;
-  private readonly pendingBlockedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingBlockedTimers = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      status: HcTerminalStatus;
+      recheck?: () => Promise<void>;
+    }
+  >();
 
   constructor(options: {
     store: MissionStore;
@@ -102,7 +109,7 @@ export class SubscriptionAndInboxService {
 
   /** Clears all pending debounce timers on daemon shutdown. */
   dispose(): void {
-    for (const timer of this.pendingBlockedTimers.values()) {
+    for (const { timer } of this.pendingBlockedTimers.values()) {
       clearTimeout(timer);
     }
     this.pendingBlockedTimers.clear();
@@ -110,9 +117,9 @@ export class SubscriptionAndInboxService {
 
   private cancelBlockedTimer(missionId: string, nodeId: string): boolean {
     const key = `${missionId}:${nodeId}`;
-    const timer = this.pendingBlockedTimers.get(key);
-    if (!timer) return false;
-    clearTimeout(timer);
+    const pending = this.pendingBlockedTimers.get(key);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
     this.pendingBlockedTimers.delete(key);
     return true;
   }
@@ -261,10 +268,7 @@ export class SubscriptionAndInboxService {
             .from(schema.inboxItems)
             .where(and(...conditions))
             .orderBy(desc(schema.inboxItems.createdAt))
-        : this.store.db
-            .select()
-            .from(schema.inboxItems)
-            .orderBy(desc(schema.inboxItems.createdAt));
+        : this.store.db.select().from(schema.inboxItems).orderBy(desc(schema.inboxItems.createdAt));
 
     const rows = options?.limit ? query.limit(options.limit).all() : query.all();
     const missionNames = new Map<string, string>();
@@ -739,6 +743,8 @@ export class SubscriptionAndInboxService {
     previousTurn: number;
     currentTurn: number;
     turnStartedAtMs?: number;
+    /** Re-read a screen-dependent prompt via the normal serialized terminal event path. */
+    recheckBlocked?: () => Promise<void>;
   }): Promise<{
     notifiedParents: string[];
     createdInboxIds: string[];
@@ -789,6 +795,13 @@ export class SubscriptionAndInboxService {
             ? 'error'
             : null;
 
+    const key = `${input.missionId}:${input.nodeId}`;
+    const pending = this.pendingBlockedTimers.get(key);
+    if (pending && input.status?.state === 'blocked') {
+      // The prompt can change during the debounce window (e.g. permission -> auth).
+      pending.status = { ...input.status };
+      pending.recheck = input.recheckBlocked;
+    }
     // Edge-triggered: ignore repeated events while the node stays in the same alert state
     const isRepeatState =
       (rawTriggerKind === 'finished' && input.previousState === 'finished') ||
@@ -806,11 +819,16 @@ export class SubscriptionAndInboxService {
       };
     }
 
-    if (triggerKind === 'blocked' && this.blockedDebounceMs > 0) {
-      const key = `${input.missionId}:${input.nodeId}`;
-      if (!this.pendingBlockedTimers.has(key)) {
-        const snapshotStatus = input.status ? { ...input.status } : null;
-        const timer = setTimeout(() => {
+    if (triggerKind === 'blocked' && input.status && this.blockedDebounceMs > 0) {
+      if (!pending) {
+        const timer = setTimeout(async () => {
+          const alert = this.pendingBlockedTimers.get(key);
+          if (alert?.timer !== timer) return;
+          if (alert.recheck) {
+            await alert.recheck().catch(() => {});
+            // Recovery, replacement or shutdown may have cancelled this specific alert.
+            if (this.pendingBlockedTimers.get(key) !== alert) return;
+          }
           this.pendingBlockedTimers.delete(key);
           const latest = this.store.getNodeRow(input.missionId, input.nodeId);
           if (!latest || latest.reconcileState === 'stopped' || latest.hcStatus !== 'blocked') {
@@ -820,11 +838,15 @@ export class SubscriptionAndInboxService {
             missionId: input.missionId,
             nodeId: input.nodeId,
             triggerKind: 'blocked',
-            status: snapshotStatus,
+            status: alert.status,
           });
         }, this.blockedDebounceMs);
         timer.unref?.();
-        this.pendingBlockedTimers.set(key, timer);
+        this.pendingBlockedTimers.set(key, {
+          timer,
+          status: { ...input.status },
+          recheck: input.recheckBlocked,
+        });
       }
       return {
         notifiedParents: [],

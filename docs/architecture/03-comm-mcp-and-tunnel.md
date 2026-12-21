@@ -35,6 +35,7 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 1. **永不阻塞 CLI 调用**：`muho send` 写 SQLite 后立即返回 `{ message_id, status: "queued" | "delivering" }`，不阻塞等待 `hc` 的 `draft_wait=60s`。
 2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。
    - Agy 上报 `blocked/permission` 时，若没有其他权限说明，且屏幕末尾依次为 `N artifact(s) · /artifact to review`、分隔线、空输入符 `>`、分隔线和快捷键栏，Mission 快照、事件和 Bot 将其视为 `done`。发送前复查同一回合及输入框，两次读屏均匹配才允许对该提示使用 `force`。输入草稿、真实对话框和读屏失败均保留排队。
+   - Agy 的状态事件可能先于输入框绘制到达。Agent 节点首次读屏无法确认上述提示时，Server 在 `blocked` 防抖结束时通过同一终端的串行事件处理路径重新检查。发现被动提示即取消本次告警并重试队列，仍受阻时按最新提示生成提醒。
    - 读屏后重新读取队列与目标地址。普通消息在发起发送前进入 `delivering`，发送失败后恢复 `queued`。撤回只适用于 `pending` 和 `queued`。
 3. **回执核验、合并与未送达撤回（ADR-0011）**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；尚未写入目标 PTY（`status ∈ {pending, queued}`）的消息支持由用户在 SuperAgent 投递追踪卡一键撤回（`cancelled`），且目标节点阻塞自愈时系统自动撤回排队的过时 `system:watchdog` 通知；除 `events.subscribe` 触发外设 15s 清扫兜底。
 4. **防乒乓熔断与静默默认**：默认 `expects_reply=false`（`reply="none"`）；单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
