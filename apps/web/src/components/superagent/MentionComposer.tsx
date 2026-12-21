@@ -131,6 +131,63 @@ function detectActiveMentionTrigger(
 }
 
 const MAX_HISTORY_ITEMS = 40;
+const DRAFT_STORAGE_KEY = 'muho_superagent_draft_v1';
+
+interface CachedComposerState {
+  draft: string;
+  cursorPos: number;
+  undoStack: DraftSnapshot[];
+  redoStack: DraftSnapshot[];
+  sentHistory: string[];
+  lastRecordedText: string;
+}
+
+const composerCache: CachedComposerState = {
+  draft: '',
+  cursorPos: 0,
+  undoStack: [],
+  redoStack: [],
+  sentHistory: [],
+  lastRecordedText: '',
+};
+
+function readPersistedDraft(): { draft: string; cursorPos: number } {
+  if (typeof window === 'undefined') {
+    return { draft: '', cursorPos: 0 };
+  }
+  if (composerCache.draft) {
+    return {
+      draft: composerCache.draft,
+      cursorPos: Math.min(composerCache.cursorPos, composerCache.draft.length),
+    };
+  }
+  try {
+    const raw = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (raw) {
+      composerCache.draft = raw;
+      composerCache.cursorPos = raw.length;
+      return { draft: raw, cursorPos: raw.length };
+    }
+  } catch {
+    // Ignore storage errors (private mode / quota)
+  }
+  return { draft: '', cursorPos: 0 };
+}
+
+function writePersistedDraft(draft: string, cursorPos: number): void {
+  if (typeof window === 'undefined') return;
+  composerCache.draft = draft;
+  composerCache.cursorPos = Math.max(0, Math.min(cursorPos, draft.length));
+  try {
+    if (draft.length > 0) {
+      window.sessionStorage.setItem(DRAFT_STORAGE_KEY, draft);
+    } else {
+      window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const MentionComposer: React.FC<MentionComposerProps> = ({
   missions,
@@ -142,8 +199,12 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   prefillRequest,
   onSend,
 }) => {
-  const [draft, setDraft] = useState('');
-  const [cursorPos, setCursorPos] = useState(0);
+  const initialRef = useRef<{ draft: string; cursorPos: number } | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = readPersistedDraft();
+  }
+  const [draft, setDraft] = useState<string>(() => initialRef.current?.draft ?? '');
+  const [cursorPos, setCursorPos] = useState<number>(() => initialRef.current?.cursorPos ?? 0);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [dismissedTriggerPos, setDismissedTriggerPos] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -153,14 +214,36 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
 
-  // Explicit Undo/Redo & Sent-Message History stacks so programmatic React state changes
-  // (clearing after send, prefilling starter prompts, inserting @mentions) NEVER destroy Cmd+Z!
-  const undoStackRef = useRef<DraftSnapshot[]>([]);
-  const redoStackRef = useRef<DraftSnapshot[]>([]);
-  const lastRecordedTextRef = useRef<string>('');
+  // Explicit Undo/Redo & Sent-Message History stacks backed by module cache so both
+  // programmatic edits and view switches NEVER destroy Cmd+Z or ↑/↓ history!
+  const undoStackRef = useRef<DraftSnapshot[]>(
+    typeof window !== 'undefined' ? composerCache.undoStack : [],
+  );
+  const redoStackRef = useRef<DraftSnapshot[]>(
+    typeof window !== 'undefined' ? composerCache.redoStack : [],
+  );
+  const lastRecordedTextRef = useRef<string>(
+    typeof window !== 'undefined' ? composerCache.lastRecordedText : '',
+  );
   const lastEditAtRef = useRef<number>(0);
-  const sentHistoryRef = useRef<string[]>([]);
+  const sentHistoryRef = useRef<string[]>(
+    typeof window !== 'undefined' ? composerCache.sentHistory : [],
+  );
   const historyNavIdxRef = useRef<number>(-1);
+
+  useEffect(() => {
+    writePersistedDraft(draft, cursorPos);
+  }, [draft, cursorPos]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window === 'undefined') return;
+      composerCache.undoStack = undoStackRef.current;
+      composerCache.redoStack = redoStackRef.current;
+      composerCache.sentHistory = sentHistoryRef.current;
+      composerCache.lastRecordedText = lastRecordedTextRef.current;
+    };
+  }, []);
 
   const pushUndoSnapshot = (snap: DraftSnapshot, force = false) => {
     if (!force && snap.text === lastRecordedTextRef.current) return;
@@ -336,6 +419,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
       setDraft('');
       setCursorPos(0);
       setDismissedTriggerPos(null);
+      writePersistedDraft('', 0);
     } catch {
       focusAndPlaceCursor(rawDraft.length);
     }
