@@ -899,4 +899,68 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       await env.cleanup();
     }
   });
+
+  test('files/read supports ETag / 304 Not Modified and gzip compression for large payloads', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      const bodyV1 = `# Long Doc\n\n${'alpha beta gamma delta\n'.repeat(300)}`;
+      const filePath = join(env.workspaceDir, 'long-doc.md');
+      writeFileSync(filePath, bodyV1);
+
+      // 1) Initial request returns 200 with ETag and gzip encoding when accepted
+      const res1 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=long-doc.md`,
+        { headers: { ...env.headers, 'Accept-Encoding': 'gzip' } },
+      );
+      expect(res1.status).toBe(200);
+      const etag1 = res1.headers.get('etag');
+      expect(etag1).toBeTruthy();
+      expect(res1.headers.get('cache-control')).toBe('private, no-cache');
+      const data1 = (await res1.json()) as { status: string; content?: string };
+      expect(data1.status).toBe('ok');
+      expect(data1.content).toBe(bodyV1);
+
+      // 2) Conditional request with matching ETag returns 304 with empty body
+      const res304 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=long-doc.md`,
+        { headers: { ...env.headers, 'If-None-Match': etag1! } },
+      );
+      expect(res304.status).toBe(304);
+      expect(res304.headers.get('etag')).toBe(etag1);
+      expect(await res304.text()).toBe('');
+
+      // 3) Modifying the file changes size/mtime -> ETag changes and returns 200 with fresh content
+      const bodyV2 = `${bodyV1}\n## Appendix\nUpdated!\n`;
+      writeFileSync(filePath, bodyV2);
+      const res2 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=long-doc.md`,
+        { headers: { ...env.headers, 'If-None-Match': etag1! } },
+      );
+      expect(res2.status).toBe(200);
+      const etag2 = res2.headers.get('etag');
+      expect(etag2).toBeTruthy();
+      expect(etag2).not.toBe(etag1);
+      const data2 = (await res2.json()) as { content?: string };
+      expect(data2.content).toBe(bodyV2);
+
+      // 4) External file also supports ETag / 304
+      const extPath = join(env.outsideDir, 'ext-note.md');
+      writeFileSync(extPath, '# External Note\nhello\n');
+      const extRes1 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=${encodeURIComponent(extPath)}`,
+        { headers: env.headers },
+      );
+      expect(extRes1.status).toBe(200);
+      const extEtag = extRes1.headers.get('etag');
+      expect(extEtag).toBeTruthy();
+      const extRes304 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&external_path=${encodeURIComponent(extPath)}`,
+        { headers: { ...env.headers, 'If-None-Match': extEtag! } },
+      );
+      expect(extRes304.status).toBe(304);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

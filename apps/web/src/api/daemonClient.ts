@@ -1532,17 +1532,63 @@ export const daemonApi = {
     path: string,
     options?: { signal?: AbortSignal; externalPath?: string },
   ): Promise<MissionFileReadResponse> {
+    const res = await this.readMissionFileWithEtag(missionId, scope, path, options);
+    if (res.notModified) {
+      throw new Error('Unexpected 304 response without If-None-Match');
+    }
+    return res.data;
+  },
+
+  async readMissionFileWithEtag(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    options?: { signal?: AbortSignal; externalPath?: string; ifNoneMatch?: string },
+  ): Promise<
+    | { notModified: true; etag?: string }
+    | { notModified: false; data: MissionFileReadResponse; etag?: string }
+  > {
     const qs = new URLSearchParams({ scope });
     if (options?.externalPath) {
       qs.set('external_path', options.externalPath);
     } else {
       qs.set('path', path);
     }
-    const raw = await daemonFetch<unknown>(
+    const headers: Record<string, string> = {};
+    if (options?.ifNoneMatch) {
+      headers['If-None-Match'] = options.ifNoneMatch;
+    }
+    const res = await fetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/read?${qs.toString()}`,
-      { signal: options?.signal },
+      {
+        credentials: 'include',
+        signal: options?.signal,
+        headers,
+      },
     );
-    return normalizeMissionFileRead(raw, scope, options?.externalPath ?? path);
+    const etag = res.headers.get('etag') ?? undefined;
+    if (res.status === 304) {
+      return { notModified: true, etag: etag ?? options?.ifNoneMatch };
+    }
+    const raw = (await res.json().catch(() => ({}))) as {
+      error?: { kind?: string; message?: string; hint?: string };
+    };
+    if (!res.ok) {
+      const err = new Error(raw.error?.message ?? `HTTP ${res.status}`) as Error & {
+        kind?: string;
+        status?: number;
+        hint?: string;
+      };
+      err.kind = raw.error?.kind;
+      err.status = res.status;
+      err.hint = raw.error?.hint;
+      throw err;
+    }
+    return {
+      notModified: false,
+      data: normalizeMissionFileRead(raw, scope, options?.externalPath ?? path),
+      etag,
+    };
   },
 
   async fetchMissionFileImageBlob(

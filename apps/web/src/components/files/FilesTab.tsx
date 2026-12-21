@@ -67,14 +67,25 @@ interface FilesTabProps {
 
 interface DirCacheRecord {
   loading: boolean;
+  fetchedAt?: number;
   error?: { kind: string; message: string };
   data?: MissionFileListResponse;
+}
+
+interface FileCacheEntry {
+  data: MissionFileReadResponse;
+  etag?: string;
+  fetchedAt: number;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
 const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
 const HTML_EXT_RE = /\.html?$/i;
 const MAX_HTML_PREVIEW_BYTES = 16 * 1024 * 1024;
+const MAX_DIR_CACHE_ENTRIES = 200;
+const DIR_STALE_MS = 10_000;
+const MAX_FILE_CACHE_ENTRIES = 32;
+const FILE_REVALIDATE_MS = 2_000;
 
 function defaultScopeForMission(mission: Mission, selectedNodeId: string): MissionFileScope {
   if (selectedNodeId && mission.nodes.some((n) => n.id === selectedNodeId)) {
@@ -333,6 +344,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const missionRef = useRef(mission);
   missionRef.current = mission;
   const dirCacheRef = useRef<Record<string, DirCacheRecord>>({});
+  const dirCacheLruRef = useRef<Map<string, DirCacheRecord>>(new Map());
+  const fileCacheRef = useRef<Map<string, FileCacheEntry>>(new Map());
   const expandedDirsRef = useRef<Set<string>>(expandedDirs);
   expandedDirsRef.current = expandedDirs;
   const showHiddenRef = useRef(showHidden);
@@ -340,6 +353,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
   const fileControllerRef = useRef<AbortController | null>(null);
   const htmlControllerRef = useRef<AbortController | null>(null);
+  const jumpDirTimerRef = useRef<number | null>(null);
   const fileReqSeqRef = useRef(0);
   const lastJumpNonceRef = useRef<number>(0);
   const copiedTimerRef = useRef<number | null>(null);
@@ -355,14 +369,69 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [browserNotice, setBrowserNotice] = useState<string | null>(null);
 
-  const updateDirCacheEntry = useCallback((key: string, record: DirCacheRecord) => {
-    dirCacheRef.current = { ...dirCacheRef.current, [key]: record };
-    setDirCache(dirCacheRef.current);
+  const syncDirCacheSnapshot = useCallback(() => {
+    const next: Record<string, DirCacheRecord> = {};
+    for (const [k, v] of dirCacheLruRef.current.entries()) {
+      next[k] = v;
+    }
+    dirCacheRef.current = next;
+    setDirCache(next);
   }, []);
 
-  const clearDirCache = useCallback(() => {
-    dirCacheRef.current = {};
-    setDirCache({});
+  const updateDirCacheEntry = useCallback(
+    (key: string, record: DirCacheRecord) => {
+      const map = dirCacheLruRef.current;
+      if (map.has(key)) map.delete(key);
+      map.set(key, record);
+      while (map.size > MAX_DIR_CACHE_ENTRIES) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        map.delete(oldest);
+      }
+      syncDirCacheSnapshot();
+    },
+    [syncDirCacheSnapshot],
+  );
+
+  const clearPendingDirLoading = useCallback(
+    (keys: Iterable<string>) => {
+      const map = dirCacheLruRef.current;
+      let mutated = false;
+      for (const key of keys) {
+        const cur = map.get(key);
+        if (!cur || !cur.loading) continue;
+        mutated = true;
+        if (cur.data) {
+          map.set(key, { ...cur, loading: false });
+        } else {
+          map.delete(key);
+        }
+      }
+      if (mutated) {
+        syncDirCacheSnapshot();
+      }
+    },
+    [syncDirCacheSnapshot],
+  );
+
+  const getCachedFileEntry = useCallback((key: string): FileCacheEntry | null => {
+    const map = fileCacheRef.current;
+    const hit = map.get(key);
+    if (!hit) return null;
+    map.delete(key);
+    map.set(key, hit);
+    return hit;
+  }, []);
+
+  const setCachedFileEntry = useCallback((key: string, entry: FileCacheEntry) => {
+    const map = fileCacheRef.current;
+    if (map.has(key)) map.delete(key);
+    map.set(key, entry);
+    while (map.size > MAX_FILE_CACHE_ENTRIES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
   }, []);
 
   // Close scope dropdown on outside click
@@ -380,6 +449,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   // Abort all in-flight requests and timers on unmount
   useEffect(() => {
     return () => {
+      if (jumpDirTimerRef.current !== null) {
+        window.clearTimeout(jumpDirTimerRef.current);
+        jumpDirTimerRef.current = null;
+      }
       for (const ctrl of dirControllersRef.current.values()) ctrl.abort();
       dirControllersRef.current.clear();
       fileControllerRef.current?.abort();
@@ -396,13 +469,21 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   }, []);
 
   const cancelAllInFlight = useCallback(() => {
+    if (jumpDirTimerRef.current !== null) {
+      window.clearTimeout(jumpDirTimerRef.current);
+      jumpDirTimerRef.current = null;
+    }
+    const abortedKeys = Array.from(dirControllersRef.current.keys());
     for (const ctrl of dirControllersRef.current.values()) ctrl.abort();
     dirControllersRef.current.clear();
+    if (abortedKeys.length > 0) {
+      clearPendingDirLoading(abortedKeys);
+    }
     fileControllerRef.current?.abort();
     fileControllerRef.current = null;
     htmlControllerRef.current?.abort();
     htmlControllerRef.current = null;
-  }, []);
+  }, [clearPendingDirLoading]);
 
   const resetScopeSelection = useCallback(
     (nextScope: MissionFileScope) => {
@@ -422,10 +503,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     [cancelAllInFlight],
   );
 
-  // Reset state whenever Mission changes (LESSONS_LEARNED.md §1.1)
+  // Reset selection state whenever Mission changes while retaining mission-keyed LRU caches (LESSONS_LEARNED.md §1.1)
   useEffect(() => {
     cancelAllInFlight();
-    clearDirCache();
     const nextScope = defaultScopeForMission(missionRef.current, selectedNodeId);
     setScope(nextScope);
     setScopeMenuOpen(false);
@@ -475,19 +555,27 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       if (!liveMode) {
         updateDirCacheEntry(key, {
           loading: false,
+          fetchedAt: Date.now(),
           data: buildDemoListing(missionRef.current, targetScope, dirPath),
         });
         return;
       }
 
-      if (!force) {
-        const cur = dirCacheRef.current[key];
-        if (cur && (cur.loading || cur.data)) {
+      const cur = dirCacheRef.current[key];
+      const now = Date.now();
+      if (!force && cur) {
+        if (cur.loading) return;
+        if (cur.data && cur.fetchedAt && now - cur.fetchedAt < DIR_STALE_MS) {
           return;
         }
       }
 
-      updateDirCacheEntry(key, { loading: true });
+      // Preserve existing cached entries while refreshing / revalidating (Stale-While-Revalidate)
+      updateDirCacheEntry(key, {
+        loading: true,
+        fetchedAt: cur?.fetchedAt,
+        data: cur?.data,
+      });
 
       const existingCtrl = dirControllersRef.current.get(key);
       if (existingCtrl) existingCtrl.abort();
@@ -500,26 +588,44 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted) return;
-        updateDirCacheEntry(key, { loading: false, data: res });
+        updateDirCacheEntry(key, { loading: false, fetchedAt: Date.now(), data: res });
       } catch (err) {
         if (ctrl.signal.aborted) return;
         const kind = extractErrorKind(err);
         const message = err instanceof Error ? err.message : String(err);
-        updateDirCacheEntry(key, { loading: false, error: { kind, message } });
+        // Keep stale listing on background SWR failure if we already had data and user didn't force-refresh
+        if (!force && cur?.data) {
+          updateDirCacheEntry(key, {
+            loading: false,
+            fetchedAt: cur.fetchedAt,
+            data: cur.data,
+          });
+        } else {
+          updateDirCacheEntry(key, { loading: false, error: { kind, message } });
+        }
       } finally {
         if (dirControllersRef.current.get(key) === ctrl) {
           dirControllersRef.current.delete(key);
+          if (ctrl.signal.aborted) {
+            clearPendingDirLoading([key]);
+          }
         }
       }
     },
-    [cacheKeyFor, liveMode, mission.id, updateDirCacheEntry],
+    [cacheKeyFor, clearPendingDirLoading, liveMode, mission.id, updateDirCacheEntry],
   );
 
   const openFile = useCallback(
     async (
       targetScope: MissionFileScope,
       relPath: string,
-      options?: { line?: number; anchor?: string; forceSource?: boolean; externalPath?: string },
+      options?: {
+        line?: number;
+        anchor?: string;
+        forceSource?: boolean;
+        externalPath?: string;
+        force?: boolean;
+      },
     ) => {
       fileControllerRef.current?.abort();
       const ctrl = new AbortController();
@@ -528,11 +634,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
       const isExt = Boolean(options?.externalPath);
       const displayTarget = options?.externalPath ?? relPath;
+      const fileCacheKey = `${mission.id}::${targetScope}::${isExt ? 'ext' : 'rel'}::${displayTarget}`;
+      const cached = liveMode ? getCachedFileEntry(fileCacheKey) : null;
+
       setSelectedFilePath(displayTarget);
       setSelectedFileIsExternal(isExt);
-      setFileData(null);
       setFileError(null);
-      setFileLoading(true);
       setRevealedSensitivePath(null);
       if (options?.line && options.line > 0) {
         setHighlightLine(options.line);
@@ -559,27 +666,61 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         return;
       }
 
+      // Instant render from LRU cache (Stale-While-Revalidate) with background ETag check
+      const now = Date.now();
+      if (cached) {
+        setFileData(cached.data);
+        setFileLoading(false);
+        if (cached.data.isMarkdown) {
+          setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
+        }
+        if (!options?.force && now - cached.fetchedAt < FILE_REVALIDATE_MS) {
+          return;
+        }
+      } else {
+        setFileData(null);
+        setFileLoading(true);
+      }
+
       try {
-        const res = await daemonApi.readMissionFile(
+        const res = await daemonApi.readMissionFileWithEtag(
           mission.id,
           targetScope,
           isExt ? '' : relPath,
           {
             signal: ctrl.signal,
             externalPath: options?.externalPath,
+            ifNoneMatch: cached?.etag,
           },
         );
         if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
-        setFileData(res);
-        setFileLoading(false);
-        if (res.isMarkdown) {
-          setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
+        if (res.notModified && cached) {
+          setCachedFileEntry(fileCacheKey, {
+            data: cached.data,
+            etag: res.etag ?? cached.etag,
+            fetchedAt: Date.now(),
+          });
+          setFileLoading(false);
+          return;
+        }
+        if (!res.notModified) {
+          setCachedFileEntry(fileCacheKey, {
+            data: res.data,
+            etag: res.etag,
+            fetchedAt: Date.now(),
+          });
+          setFileData(res.data);
+          setFileLoading(false);
+          if (res.data.isMarkdown) {
+            setMdViewMode(options?.forceSource || options?.line ? 'source' : 'preview');
+          }
         }
       } catch (err) {
         if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
         const kind = extractErrorKind(err);
         // P2-3: If terminal Cmd+Click targeted a sandbox directory, expand it in the tree cleanly
         if (kind === 'is_a_directory' && !isExt) {
+          fileCacheRef.current.delete(fileCacheKey);
           const ancestors = getAncestorDirPaths(relPath);
           const dirsToOpen = [...ancestors, relPath];
           setExpandedDirs((prev) => {
@@ -597,13 +738,25 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           setFileLoading(false);
           return;
         }
+        if (
+          kind === 'not_found' ||
+          kind === 'permission_denied' ||
+          kind === 'symlink_outside_root' ||
+          kind === 'broken_symlink'
+        ) {
+          fileCacheRef.current.delete(fileCacheKey);
+        } else if (cached && !options?.force) {
+          // Transient error during silent SWR revalidation: keep cached preview intact
+          setFileLoading(false);
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         setFileData(null);
         setFileError({ kind, message });
         setFileLoading(false);
       }
     },
-    [fetchDirectory, liveMode, mission.id],
+    [fetchDirectory, getCachedFileEntry, liveMode, mission.id, setCachedFileEntry],
   );
 
   // Load root + all currently expanded directories whenever scope or showHidden changes (P1-3)
@@ -640,16 +793,21 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
 
     if (jumpTarget.externalPath) {
-      if (scopeChanged) {
-        setExpandedDirs(new Set(['']));
-        void fetchDirectory(targetScope, '', showHidden, false);
-      }
+      // Prioritize file content fetch ahead of tree directory listing
       void openFile(targetScope, '', {
         externalPath: jumpTarget.externalPath,
         line: jumpTarget.line,
         anchor: jumpTarget.anchor,
         forceSource: Boolean(jumpTarget.line),
       });
+      if (scopeChanged) {
+        setExpandedDirs(new Set(['']));
+        if (jumpDirTimerRef.current !== null) window.clearTimeout(jumpDirTimerRef.current);
+        jumpDirTimerRef.current = window.setTimeout(() => {
+          jumpDirTimerRef.current = null;
+          void fetchDirectory(targetScope, '', showHidden, false);
+        }, 15);
+      }
     } else if (jumpTarget.path) {
       const ancestors = getAncestorDirPaths(jumpTarget.path);
       const needsHidden = jumpTarget.path
@@ -659,19 +817,24 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       if (needsHidden && !showHidden) {
         setShowHidden(true);
       }
-      setExpandedDirs((prev) => {
-        const next = scopeChanged ? new Set<string>() : new Set(prev);
-        for (const a of ancestors) next.add(a);
-        return next;
-      });
-      for (const a of ancestors) {
-        void fetchDirectory(targetScope, a, effectiveHidden, false);
-      }
+      // Dispatch target file read first so it claims the first socket before ancestor listings
       void openFile(targetScope, jumpTarget.path, {
         line: jumpTarget.line,
         anchor: jumpTarget.anchor,
         forceSource: Boolean(jumpTarget.line),
       });
+      setExpandedDirs((prev) => {
+        const next = scopeChanged ? new Set<string>() : new Set(prev);
+        for (const a of ancestors) next.add(a);
+        return next;
+      });
+      if (jumpDirTimerRef.current !== null) window.clearTimeout(jumpDirTimerRef.current);
+      jumpDirTimerRef.current = window.setTimeout(() => {
+        jumpDirTimerRef.current = null;
+        for (const a of ancestors) {
+          void fetchDirectory(targetScope, a, effectiveHidden, false);
+        }
+      }, 15);
     } else if (scopeChanged) {
       setExpandedDirs(new Set(['']));
       void fetchDirectory(targetScope, '', showHidden, false);
@@ -723,6 +886,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         line: highlightLine ?? undefined,
         anchor: targetAnchor ?? undefined,
         forceSource: mdViewMode === 'source',
+        force: true,
       });
     }
   };
@@ -745,6 +909,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       const needsHidden = relPath.split('/').some((seg) => seg.startsWith('.') && seg.length > 1);
       const effectiveHidden = needsHidden ? true : showHidden;
       if (needsHidden && !showHidden) setShowHidden(true);
+      void openFile(scope, relPath, { anchor });
       setExpandedDirs((prev) => {
         const next = new Set(prev);
         for (const a of ancestors) next.add(a);
@@ -753,7 +918,6 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       for (const a of ancestors) {
         void fetchDirectory(scope, a, effectiveHidden, false);
       }
-      void openFile(scope, relPath, { anchor });
     },
     [fetchDirectory, openFile, scope, showHidden],
   );

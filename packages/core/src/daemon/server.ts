@@ -1365,6 +1365,25 @@ export class MuhoDaemon {
     return trimmed;
   }
 
+  private jsonResponseWithCompression(
+    acceptEncoding: string | undefined,
+    payload: unknown,
+    extraHeaders?: Record<string, string>,
+  ): Response {
+    const json = JSON.stringify(payload);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+      Vary: 'Accept-Encoding',
+      ...(extraHeaders ?? {}),
+    };
+    if (json.length >= 2048 && /\bgzip\b/i.test(acceptEncoding ?? '')) {
+      const gz = Bun.gzipSync(Buffer.from(json, 'utf8'));
+      headers['Content-Encoding'] = 'gzip';
+      return new Response(new Uint8Array(gz), { status: 200, headers });
+    }
+    return new Response(json, { status: 200, headers });
+  }
+
   private resolveMissionFileScope(missionId: string, rawScope: string): ResolvedScopeRoot {
     const missionRow = this.store.getMissionRow(missionId);
     if (!missionRow) {
@@ -8115,7 +8134,9 @@ export class MuhoDaemon {
             relPath,
             showHidden,
           });
-          return c.json(result);
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
+            'Cache-Control': 'private, no-cache',
+          });
         } catch (err) {
           if (err instanceof MissionFilesError) {
             return c.json(
@@ -8146,19 +8167,35 @@ export class MuhoDaemon {
         const rawScope = (c.req.query('scope') ?? '').trim();
         const relPath = c.req.query('path') ?? '';
         const externalPath = (c.req.query('external_path') ?? '').trim();
+        const ifNoneMatch = c.req.header('if-none-match');
         try {
           const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
           const result = externalPath
-            ? await this.missionFiles.readExternalFile({
+            ? await this.missionFiles.readExternalFileCached({
                 scope: resolvedRoot.scope,
                 machine: resolvedRoot.machine,
                 externalPath,
+                ifNoneMatch,
               })
-            : await this.missionFiles.readFile({
+            : await this.missionFiles.readFileCached({
                 resolvedRoot,
                 relPath,
+                ifNoneMatch,
               });
-          return c.json(result);
+          if (result.notModified) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: result.etag,
+                'Cache-Control': 'private, no-cache',
+                Vary: 'Accept-Encoding',
+              },
+            });
+          }
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result.data, {
+            'Cache-Control': 'private, no-cache',
+            ...(result.etag ? { ETag: result.etag } : {}),
+          });
         } catch (err) {
           if (err instanceof MissionFilesError) {
             return c.json(
@@ -8249,7 +8286,7 @@ export class MuhoDaemon {
                 resolvedRoot,
                 relPath,
               });
-          return c.json(result, 200, {
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
           });

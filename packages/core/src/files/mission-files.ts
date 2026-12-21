@@ -123,6 +123,41 @@ export interface MissionFileReadResponse {
   content?: string;
 }
 
+export type MissionFileCachedReadResult =
+  | { notModified: true; etag: string }
+  | { notModified: false; data: MissionFileReadResponse; etag?: string };
+
+export function buildFileMetaEtag(meta: {
+  ino?: number;
+  size: number;
+  mtimeMs: number;
+  status?: string;
+}): string | undefined {
+  if (meta.mtimeMs <= 0 && !meta.ino) return undefined;
+  const inoPart = (meta.ino ?? 0).toString(36);
+  const sizePart = Math.max(0, Math.round(meta.size)).toString(36);
+  const mtimePart = Math.max(0, Math.round(meta.mtimeMs)).toString(36);
+  const statusPart = meta.status ? `-${meta.status}` : '';
+  return `W/"${inoPart}-${sizePart}-${mtimePart}${statusPart}"`;
+}
+
+function stripWeakEtagPrefix(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith('W/') || trimmed.startsWith('w/') ? trimmed.slice(2).trim() : trimmed;
+}
+
+export function etagMatches(
+  ifNoneMatchHeader: string | undefined | null,
+  etag: string | undefined | null,
+): boolean {
+  if (!ifNoneMatchHeader || !etag) return false;
+  const trimmed = ifNoneMatchHeader.trim();
+  if (!trimmed) return false;
+  if (trimmed === '*') return true;
+  const target = stripWeakEtagPrefix(etag);
+  return trimmed.split(',').some((candidate) => stripWeakEtagPrefix(candidate) === target);
+}
+
 export interface MissionFileRawImageResult {
   bytes: Uint8Array;
   mime: string;
@@ -1147,6 +1182,18 @@ export class MissionFilesService {
     resolvedRoot: ResolvedScopeRoot;
     relPath: string;
   }): Promise<MissionFileReadResponse> {
+    const res = await this.readFileCached(options);
+    if (res.notModified) {
+      throw new MissionFilesError('io', 'Unexpected 304 without If-None-Match');
+    }
+    return res.data;
+  }
+
+  async readFileCached(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+    ifNoneMatch?: string;
+  }): Promise<MissionFileCachedReadResult> {
     const normRel = normalizeRelativeSubpath(options.relPath);
     if (!normRel) {
       throw new MissionFilesError('is_a_directory', 'Cannot read root directory as a file', {
@@ -1156,20 +1203,30 @@ export class MissionFilesService {
     const { scope, machine, rootPath, ensureExists } = options.resolvedRoot;
 
     if (machine === 'local') {
-      return this.readLocal({
+      return this.readLocalCached({
         scope,
         rootPath,
         relPath: normRel,
         ensureExists,
+        ifNoneMatch: options.ifNoneMatch,
       });
     }
 
-    return this.readRemote({
+    const data = await this.readRemote({
       scope,
       machine,
       rootPath,
       relPath: normRel,
     });
+    const etag = buildFileMetaEtag({
+      size: data.size,
+      mtimeMs: data.mtimeMs,
+      status: data.status,
+    });
+    if (etag && etagMatches(options.ifNoneMatch, etag)) {
+      return { notModified: true, etag };
+    }
+    return { notModified: false, data, etag };
   }
 
   async readRawImage(options: {
@@ -1201,15 +1258,41 @@ export class MissionFilesService {
     machine: string;
     externalPath: string;
   }): Promise<MissionFileReadResponse> {
+    const res = await this.readExternalFileCached(options);
+    if (res.notModified) {
+      throw new MissionFilesError('io', 'Unexpected 304 without If-None-Match');
+    }
+    return res.data;
+  }
+
+  async readExternalFileCached(options: {
+    scope: MissionFileScope;
+    machine: string;
+    externalPath: string;
+    ifNoneMatch?: string;
+  }): Promise<MissionFileCachedReadResult> {
     const normExt = normalizeExternalFilePath(options.externalPath);
     if (options.machine === 'local') {
-      return this.readExternalLocal({ scope: options.scope, externalPath: normExt });
+      return this.readExternalLocalCached({
+        scope: options.scope,
+        externalPath: normExt,
+        ifNoneMatch: options.ifNoneMatch,
+      });
     }
-    return this.readExternalRemote({
+    const data = await this.readExternalRemote({
       scope: options.scope,
       machine: options.machine,
       externalPath: normExt,
     });
+    const etag = buildFileMetaEtag({
+      size: data.size,
+      mtimeMs: data.mtimeMs,
+      status: data.status,
+    });
+    if (etag && etagMatches(options.ifNoneMatch, etag)) {
+      return { notModified: true, etag };
+    }
+    return { notModified: false, data, etag };
   }
 
   async readExternalRawImage(options: {
@@ -1414,10 +1497,11 @@ export class MissionFilesService {
     return { expanded, realTarget };
   }
 
-  private readExternalLocal(options: {
+  private readExternalLocalCached(options: {
     scope: MissionFileScope;
     externalPath: string;
-  }): MissionFileReadResponse {
+    ifNoneMatch?: string;
+  }): MissionFileCachedReadResult {
     const { expanded, realTarget } = this.resolveLocalExternalTarget(options.externalPath);
     let st;
     try {
@@ -1441,42 +1525,58 @@ export class MissionFilesService {
     const name = basename(expanded) || basename(realTarget);
     const size = st.size;
     const mtimeMs = Math.round(st.mtimeMs);
+    const etag = buildFileMetaEtag({ ino: st.ino, size, mtimeMs });
 
-    let head: Uint8Array;
-    try {
-      head = readBoundedBytesLocal(realTarget, 16);
-    } catch (err) {
-      throw this.mapFsError(err, options.externalPath);
-    }
-
-    const imageMime = detectImageMimeBytes(head);
-    if (imageMime) {
-      return {
-        scope: options.scope,
-        machine: 'local',
-        path: realTarget,
-        absPath: realTarget,
-        isExternal: true,
-        name,
-        size,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
-        status: size <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
-      };
+    if (etag && etagMatches(options.ifNoneMatch, etag)) {
+      try {
+        accessSync(realTarget, fsConstants.R_OK);
+      } catch (err) {
+        throw this.mapFsError(err, options.externalPath);
+      }
+      return { notModified: true, etag };
     }
 
     if (size > MAX_PREVIEW_TEXT_BYTES) {
+      let head: Uint8Array;
+      try {
+        head = readBoundedBytesLocal(realTarget, 16);
+      } catch (err) {
+        throw this.mapFsError(err, options.externalPath);
+      }
+      const imageMime = detectImageMimeBytes(head);
+      if (imageMime) {
+        return {
+          notModified: false,
+          etag,
+          data: {
+            scope: options.scope,
+            machine: 'local',
+            path: realTarget,
+            absPath: realTarget,
+            isExternal: true,
+            name,
+            size,
+            mtimeMs,
+            maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+            status: size <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
+          },
+        };
+      }
       return {
-        scope: options.scope,
-        machine: 'local',
-        path: realTarget,
-        absPath: realTarget,
-        isExternal: true,
-        name,
-        size,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'too_large',
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: realTarget,
+          absPath: realTarget,
+          isExternal: true,
+          name,
+          size,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'too_large',
+        },
       };
     }
 
@@ -1486,51 +1586,81 @@ export class MissionFilesService {
     } catch (err) {
       throw this.mapFsError(err, options.externalPath);
     }
+    if (detectImageMimeBytes(bytes)) {
+      return {
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: realTarget,
+          absPath: realTarget,
+          isExternal: true,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+          status: bytes.length <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
+        },
+      };
+    }
     if (bytes.length > MAX_PREVIEW_TEXT_BYTES) {
       return {
-        scope: options.scope,
-        machine: 'local',
-        path: realTarget,
-        absPath: realTarget,
-        isExternal: true,
-        name,
-        size: bytes.length,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'too_large',
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: realTarget,
+          absPath: realTarget,
+          isExternal: true,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'too_large',
+        },
       };
     }
     if (looksLikeBinaryBytes(bytes)) {
       return {
-        scope: options.scope,
-        machine: 'local',
-        path: realTarget,
-        absPath: realTarget,
-        isExternal: true,
-        name,
-        size: bytes.length,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'binary',
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: realTarget,
+          absPath: realTarget,
+          isExternal: true,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'binary',
+        },
       };
     }
 
     const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     return {
-      scope: options.scope,
-      machine: 'local',
-      path: realTarget,
-      absPath: realTarget,
-      isExternal: true,
-      name,
-      size: bytes.length,
-      mtimeMs,
-      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-      status: 'ok',
-      isMarkdown: isMarkdownFilename(name),
-      language: inferLanguageFromFilename(name),
-      lineCount: countLines(content),
-      content,
+      notModified: false,
+      etag,
+      data: {
+        scope: options.scope,
+        machine: 'local',
+        path: realTarget,
+        absPath: realTarget,
+        isExternal: true,
+        name,
+        size: bytes.length,
+        mtimeMs,
+        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+        status: 'ok',
+        isMarkdown: isMarkdownFilename(name),
+        language: inferLanguageFromFilename(name),
+        lineCount: countLines(content),
+        content,
+      },
     };
   }
 
@@ -1966,12 +2096,13 @@ export class MissionFilesService {
     };
   }
 
-  private readLocal(options: {
+  private readLocalCached(options: {
     scope: MissionFileScope;
     rootPath: string;
     relPath: string;
     ensureExists?: boolean;
-  }): MissionFileReadResponse {
+    ifNoneMatch?: string;
+  }): MissionFileCachedReadResult {
     const { realTarget } = this.resolveLocalSafeTarget(
       options.rootPath,
       options.relPath,
@@ -2000,18 +2131,46 @@ export class MissionFilesService {
     const name = options.relPath.split('/').pop() ?? basename(realTarget);
     const size = st.size;
     const mtimeMs = Math.round(st.mtimeMs);
+    const etag = buildFileMetaEtag({ ino: st.ino, size, mtimeMs });
 
-    let head: Uint8Array;
-    try {
-      head = readBoundedBytesLocal(realTarget, 16);
-    } catch (err) {
-      throw this.mapFsError(err, options.relPath);
+    if (etag && etagMatches(options.ifNoneMatch, etag)) {
+      try {
+        accessSync(realTarget, fsConstants.R_OK);
+      } catch (err) {
+        throw this.mapFsError(err, options.relPath);
+      }
+      return { notModified: true, etag };
     }
 
-    const imageMime = detectImageMimeBytes(head);
-    if (imageMime) {
-      if (size <= MAX_PREVIEW_IMAGE_BYTES) {
+    if (size > MAX_PREVIEW_TEXT_BYTES) {
+      let head: Uint8Array;
+      try {
+        head = readBoundedBytesLocal(realTarget, 16);
+      } catch (err) {
+        throw this.mapFsError(err, options.relPath);
+      }
+      const imageMime = detectImageMimeBytes(head);
+      if (imageMime) {
         return {
+          notModified: false,
+          etag,
+          data: {
+            scope: options.scope,
+            machine: 'local',
+            path: options.relPath,
+            absPath: realTarget,
+            name,
+            size,
+            mtimeMs,
+            maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+            status: size <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
+          },
+        };
+      }
+      return {
+        notModified: false,
+        etag,
+        data: {
           scope: options.scope,
           machine: 'local',
           path: options.relPath,
@@ -2019,34 +2178,9 @@ export class MissionFilesService {
           name,
           size,
           mtimeMs,
-          maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
-          status: 'image',
-        };
-      }
-      return {
-        scope: options.scope,
-        machine: 'local',
-        path: options.relPath,
-        absPath: realTarget,
-        name,
-        size,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
-        status: 'too_large',
-      };
-    }
-
-    if (size > MAX_PREVIEW_TEXT_BYTES) {
-      return {
-        scope: options.scope,
-        machine: 'local',
-        path: options.relPath,
-        absPath: realTarget,
-        name,
-        size,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'too_large',
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'too_large',
+        },
       };
     }
 
@@ -2057,22 +2191,65 @@ export class MissionFilesService {
       throw this.mapFsError(err, options.relPath);
     }
 
+    if (detectImageMimeBytes(bytes)) {
+      return {
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: options.relPath,
+          absPath: realTarget,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_IMAGE_BYTES,
+          status: bytes.length <= MAX_PREVIEW_IMAGE_BYTES ? 'image' : 'too_large',
+        },
+      };
+    }
+
     if (bytes.length > MAX_PREVIEW_TEXT_BYTES) {
       return {
-        scope: options.scope,
-        machine: 'local',
-        path: options.relPath,
-        absPath: realTarget,
-        name,
-        size: bytes.length,
-        mtimeMs,
-        maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'too_large',
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: options.relPath,
+          absPath: realTarget,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'too_large',
+        },
       };
     }
 
     if (looksLikeBinaryBytes(bytes)) {
       return {
+        notModified: false,
+        etag,
+        data: {
+          scope: options.scope,
+          machine: 'local',
+          path: options.relPath,
+          absPath: realTarget,
+          name,
+          size: bytes.length,
+          mtimeMs,
+          maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
+          status: 'binary',
+        },
+      };
+    }
+
+    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return {
+      notModified: false,
+      etag,
+      data: {
         scope: options.scope,
         machine: 'local',
         path: options.relPath,
@@ -2081,25 +2258,12 @@ export class MissionFilesService {
         size: bytes.length,
         mtimeMs,
         maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-        status: 'binary',
-      };
-    }
-
-    const content = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    return {
-      scope: options.scope,
-      machine: 'local',
-      path: options.relPath,
-      absPath: realTarget,
-      name,
-      size: bytes.length,
-      mtimeMs,
-      maxPreviewBytes: MAX_PREVIEW_TEXT_BYTES,
-      status: 'ok',
-      isMarkdown: isMarkdownFilename(name),
-      language: inferLanguageFromFilename(name),
-      lineCount: countLines(content),
-      content,
+        status: 'ok',
+        isMarkdown: isMarkdownFilename(name),
+        language: inferLanguageFromFilename(name),
+        lineCount: countLines(content),
+        content,
+      },
     };
   }
 

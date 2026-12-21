@@ -52,7 +52,8 @@ import { AuditTab } from './components/AuditTab';
 
 import { lazyWithChunkReload } from './utils/chunkReload';
 
-const LazyFilesTab = lazyWithChunkReload(() => import('./components/files/FilesTab'));
+const loadFilesTab = () => import('./components/files/FilesTab');
+const LazyFilesTab = lazyWithChunkReload(loadFilesTab);
 import { MissionTreeDrawer } from './components/MissionTreeDrawer';
 import { PriorityInboxDrawer } from './components/PriorityInboxDrawer';
 import { SpawnNodeModal } from './components/SpawnNodeModal';
@@ -1623,6 +1624,26 @@ export const App: React.FC<AppProps> = ({
       setFilesTabMounted(true);
     }
   }, [activeTab]);
+
+  // Idle-prefetch the lazy FilesTab chunk once connected so first click / Cmd+Click opens instantaneously
+  useEffect(() => {
+    if (!daemonConnected || filesTabMounted) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const trigger = () => {
+      void loadFilesTab().catch(() => {});
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(trigger, { timeout: 3000 });
+      return () => {
+        win.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(trigger, 1800);
+    return () => window.clearTimeout(timer);
+  }, [daemonConnected, filesTabMounted]);
 
   // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
   const executeReconcileForMission = useCallback(

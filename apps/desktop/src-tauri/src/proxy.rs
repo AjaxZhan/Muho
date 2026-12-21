@@ -28,6 +28,8 @@ const MAX_WS_HEADERS: usize = 128;
 const MAX_WS_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BOOTSTRAP_CODES: usize = 16;
 const BOOTSTRAP_CODE_TTL: Duration = Duration::from_secs(60);
+const MAX_IDLE_UPSTREAM_CONNS: usize = 8;
+const UPSTREAM_IDLE_TTL: Duration = Duration::from_secs(45);
 const MUHO_MARK_SVG: &str = include_str!("../../splash/muho-mark.svg");
 
 #[derive(Debug, Clone)]
@@ -39,6 +41,18 @@ pub struct ProxyUpstream {
     pub tls_sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpstreamPoolKey {
+    base_url: String,
+    tls_sha256: Option<String>,
+}
+
+struct PooledUpstreamSender {
+    key: UpstreamPoolKey,
+    sender: hyper::client::conn::http1::SendRequest<BoxBody>,
+    idle_since: Instant,
+}
+
 struct ProxyState {
     proxy_port: u16,
     cookie_name: String,
@@ -46,6 +60,7 @@ struct ProxyState {
     bootstrap_codes: Mutex<HashMap<String, Instant>>,
     upstream: Mutex<ProxyUpstream>,
     cached_tls: Mutex<(Option<String>, Option<TlsConnector>)>,
+    upstream_pool: Mutex<Vec<PooledUpstreamSender>>,
     shutdown_rx: watch::Receiver<bool>,
 }
 
@@ -79,8 +94,16 @@ impl LoopbackProxyHandle {
 
     pub fn update_upstream(&self, next: ProxyUpstream) {
         let next_pin = next.tls_sha256.clone();
+        let next_base = next.base_url.clone();
+        let mut upstream_changed = true;
         if let Ok(mut guard) = self.state.upstream.lock() {
+            upstream_changed = guard.base_url != next_base || guard.tls_sha256 != next_pin;
             *guard = next;
+        }
+        if upstream_changed {
+            if let Ok(mut pool) = self.state.upstream_pool.lock() {
+                pool.clear();
+            }
         }
         if let Ok(mut tls_guard) = self.state.cached_tls.lock() {
             if tls_guard.0 != next_pin {
@@ -226,6 +249,7 @@ async fn connect_upstream_stream_with_connector(
         .await
         .map_err(|_| format!("连接上游 {host}:{port} 超时"))?
         .map_err(|e| format!("连接上游 {host}:{port} 失败: {e}"))?;
+    let _ = tcp.set_nodelay(true);
 
     if parsed.scheme() == "https" {
         let connector = tls_connector.ok_or_else(|| "TLS connector unavailable".to_string())?;
@@ -525,6 +549,7 @@ pub async fn start_loopback_proxy(
         bootstrap_codes: Mutex::new(HashMap::new()),
         upstream: Mutex::new(upstream),
         cached_tls: Mutex::new((initial_pin, None)),
+        upstream_pool: Mutex::new(Vec::new()),
         shutdown_rx: shutdown_rx.clone(),
     });
 
@@ -540,6 +565,7 @@ pub async fn start_loopback_proxy(
                 }
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
+                    let _ = stream.set_nodelay(true);
                     let st = state_loop.clone();
                     let mut conn_cancel = shutdown_rx.clone();
                     tokio::spawn(async move {
@@ -743,6 +769,64 @@ async fn handle_proxy_request(
     Ok(handle_http_proxy(req, state, upstream, cookie_ok).await)
 }
 
+fn take_pooled_upstream_sender(
+    state: &ProxyState,
+    key: &UpstreamPoolKey,
+) -> Option<hyper::client::conn::http1::SendRequest<BoxBody>> {
+    let mut pool = state.upstream_pool.lock().ok()?;
+    let now = Instant::now();
+    pool.retain(|entry| {
+        now.saturating_duration_since(entry.idle_since) < UPSTREAM_IDLE_TTL
+            && !entry.sender.is_closed()
+    });
+    // Pop LIFO so the warmest keep-alive socket is reused first
+    if let Some(pos) = pool.iter().rposition(|entry| entry.key == *key) {
+        Some(pool.remove(pos).sender)
+    } else {
+        None
+    }
+}
+
+fn return_pooled_upstream_sender(
+    state: &ProxyState,
+    key: UpstreamPoolKey,
+    sender: hyper::client::conn::http1::SendRequest<BoxBody>,
+) {
+    if sender.is_closed() {
+        return;
+    }
+    if let Ok(mut pool) = state.upstream_pool.lock() {
+        let now = Instant::now();
+        pool.retain(|entry| {
+            now.saturating_duration_since(entry.idle_since) < UPSTREAM_IDLE_TTL
+                && !entry.sender.is_closed()
+        });
+        while pool.len() >= MAX_IDLE_UPSTREAM_CONNS {
+            pool.remove(0);
+        }
+        pool.push(PooledUpstreamSender {
+            key,
+            sender,
+            idle_since: now,
+        });
+    }
+}
+
+async fn dial_upstream_http1_sender(
+    parsed: &url::Url,
+    tls_connector: Option<TlsConnector>,
+) -> Result<hyper::client::conn::http1::SendRequest<BoxBody>, String> {
+    let stream = connect_upstream_stream_with_connector(parsed, tls_connector).await?;
+    let io = TokioIo::new(stream);
+    let (sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("Upstream HTTP handshake failed: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Ok(sender)
+}
+
 async fn handle_http_proxy(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
@@ -763,6 +847,7 @@ async fn handle_http_proxy(
     let is_root_doc = is_html_navigation_request(&req);
 
     let method = req.method().clone();
+    let is_idempotent = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
     let incoming_headers = req.headers().clone();
     let body_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -784,69 +869,102 @@ async fn handle_http_proxy(
         None
     };
 
-    let stream = match connect_upstream_stream_with_connector(&parsed, tls_connector).await {
-        Ok(s) => s,
-        Err(err) => {
-            return if is_root_doc {
-                recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err)
-            } else {
-                text_response(StatusCode::BAD_GATEWAY, &err)
-            };
-        }
-    };
-
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
-        Ok(pair) => pair,
-        Err(e) => {
-            let msg = format!("Upstream HTTP handshake failed: {e}");
-            return if is_root_doc {
-                recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &msg)
-            } else {
-                text_response(StatusCode::BAD_GATEWAY, &msg)
-            };
-        }
-    };
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
     let upstream_host = match parsed.port() {
         Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or("127.0.0.1")),
         None => parsed.host_str().unwrap_or("127.0.0.1").to_string(),
     };
 
-    let mut out_req_builder = Request::builder()
-        .method(method)
-        .uri(path_and_query)
-        .version(Version::HTTP_11)
-        .header(HOST, upstream_host);
-    if inject_auth && !upstream.bearer_token.is_empty() {
-        out_req_builder = out_req_builder
-            .header(AUTHORIZATION, format!("Bearer {}", upstream.bearer_token));
-    }
+    let build_out_req = || -> Result<Request<BoxBody>, String> {
+        let mut out_req_builder = Request::builder()
+            .method(method.clone())
+            .uri(path_and_query.as_str())
+            .version(Version::HTTP_11)
+            .header(HOST, upstream_host.as_str());
+        if inject_auth && !upstream.bearer_token.is_empty() {
+            out_req_builder = out_req_builder
+                .header(AUTHORIZATION, format!("Bearer {}", upstream.bearer_token));
+        }
+        // Strictly strip Cookie, Origin, Host, Authorization, and ALL hop-by-hop / Transfer-Encoding headers (ADR-0010 P0-4)
+        for (name, val) in incoming_headers.iter() {
+            if is_hop_by_hop_or_stripped_request_header(name) {
+                continue;
+            }
+            out_req_builder = out_req_builder.header(name, val);
+        }
+        out_req_builder
+            .body(Full::new(body_bytes.clone()))
+            .map_err(|e| format!("Build upstream req failed: {e}"))
+    };
 
-    // Strictly strip Cookie, Origin, Host, Authorization, and ALL hop-by-hop / Transfer-Encoding headers (ADR-0010 P0-4)
-    for (name, val) in incoming_headers.iter() {
-        if is_hop_by_hop_or_stripped_request_header(name) {
+    let pool_key = UpstreamPoolKey {
+        base_url: upstream.base_url.clone(),
+        tls_sha256: upstream.tls_sha256.clone(),
+    };
+
+    // Reuse an idle keep-alive upstream HTTP/1.1 connection when available; fall back to dialing fresh.
+    let mut from_pool = false;
+    let mut sender = loop {
+        if let Some(mut pooled) = take_pooled_upstream_sender(&state, &pool_key) {
+            if pooled.ready().await.is_ok() {
+                from_pool = true;
+                break pooled;
+            }
+            // Stale idle connection died before sending anything; try next pooled or dial fresh.
             continue;
         }
-        out_req_builder = out_req_builder.header(name, val);
-    }
-
-    let out_req = match out_req_builder.body(Full::new(body_bytes)) {
-        Ok(r) => r,
-        Err(e) => {
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Build upstream req failed: {e}"),
-            )
+        match dial_upstream_http1_sender(&parsed, tls_connector.clone()).await {
+            Ok(fresh) => break fresh,
+            Err(err) => {
+                return if is_root_doc {
+                    recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err)
+                } else {
+                    text_response(StatusCode::BAD_GATEWAY, &err)
+                };
+            }
         }
     };
 
-    let up_res = match tokio::time::timeout(Duration::from_secs(30), sender.send_request(out_req))
-        .await
-    {
+    let out_req = match build_out_req() {
+        Ok(r) => r,
+        Err(msg) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+    };
+
+    let mut send_result =
+        tokio::time::timeout(Duration::from_secs(30), sender.send_request(out_req)).await;
+
+    // Classic HTTP/1.1 keep-alive race: upstream closed idle socket right as we wrote an idempotent request.
+    // Retry once transparently on a fresh connection.
+    if from_pool && is_idempotent {
+        if let Ok(Err(ref e)) = send_result {
+            if e.is_closed() || e.is_incomplete_message() || e.is_canceled() {
+                match dial_upstream_http1_sender(&parsed, tls_connector.clone()).await {
+                    Ok(fresh) => {
+                        if let Ok(retry_req) = build_out_req() {
+                            sender = fresh;
+                            send_result = tokio::time::timeout(
+                                Duration::from_secs(30),
+                                sender.send_request(retry_req),
+                            )
+                            .await;
+                        }
+                    }
+                    Err(err) => {
+                        return if is_root_doc {
+                            recovery_html_response(
+                                StatusCode::BAD_GATEWAY,
+                                &upstream.server_name,
+                                &err,
+                            )
+                        } else {
+                            text_response(StatusCode::BAD_GATEWAY, &err)
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    let up_res = match send_result {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             let msg = format!("Upstream request failed: {e}");
@@ -876,6 +994,15 @@ async fn handle_http_proxy(
     }
 
     let up_headers = up_res.headers().clone();
+    let upstream_wants_close = up_headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|s| {
+            s.split(',')
+                .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
+        });
+
     let res_bytes = match tokio::time::timeout(Duration::from_secs(60), up_res.into_body().collect())
         .await
     {
@@ -893,6 +1020,11 @@ async fn handle_http_proxy(
             )
         }
     };
+
+    // Return the clean keep-alive connection to the pool for immediate reuse
+    if !upstream_wants_close && !sender.is_closed() {
+        return_pooled_upstream_sender(&state, pool_key, sender);
+    }
 
     let mut resp_builder = Response::builder().status(status);
     // Strictly strip Set-Cookie and hop-by-hop headers from upstream responses (ADR-0010 P0-2/P0-4)
@@ -1231,6 +1363,96 @@ mod tests {
         assert!(!resp_body.to_ascii_lowercase().contains("\r\norigin:"));
         assert!(!resp_body.to_ascii_lowercase().contains("\r\ncookie:"));
         assert!(!resp_body.to_ascii_lowercase().contains("\r\nkeep-alive:"));
+
+        proxy.shutdown();
+    }
+
+    #[tokio::test]
+    async fn reuses_upstream_keep_alive_connection_across_sequential_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accept_count_bg = accept_count.clone();
+
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = up_listener.accept().await {
+                accept_count_bg.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(|req: Request<Incoming>| async move {
+                        let path = req.uri().path().to_string();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "text/plain")
+                                .body(Full::new(Bytes::from(format!("ok:{path}"))))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(true)
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let mut proxy = start_loopback_proxy(
+            ProxyUpstream {
+                server_id: "pool-srv".to_string(),
+                server_name: "Pool Server".to_string(),
+                base_url: format!("http://127.0.0.1:{up_port}"),
+                bearer_token: "mct1_pool_token".to_string(),
+                tls_sha256: None,
+            },
+            Some(0),
+        )
+        .await
+        .expect("proxy start");
+        let p = proxy.proxy_port;
+
+        // Bootstrap cookie
+        let boot_url = proxy.mint_bootstrap_url();
+        let boot_query = boot_url.split('?').nth(1).unwrap();
+        let boot_res = raw_http_call(
+            p,
+            &format!("GET /?{boot_query} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        let cookie_line = boot_res
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .expect("set-cookie");
+        let proxy_cookie = cookie_line
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // Issue 5 sequential API requests through the proxy; upstream should accept only 1 TCP connection
+        for idx in 0..5 {
+            let res = raw_http_call(
+                p,
+                &format!(
+                    "GET /api/ui/ping/{idx} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nCookie: {proxy_cookie}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(res.starts_with("HTTP/1.1 200"), "req {idx} failed: {res}");
+            assert!(res.ends_with(&format!("ok:/api/ui/ping/{idx}")));
+        }
+
+        assert_eq!(
+            accept_count.load(Ordering::SeqCst),
+            1,
+            "expected LoopbackProxy to reuse a single upstream keep-alive TCP connection"
+        );
 
         proxy.shutdown();
     }
