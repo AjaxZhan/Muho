@@ -4,9 +4,11 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -84,6 +86,126 @@ export function classifyActivityEvent(kind: string): {
   return { events: 1, runs, retries, errors };
 }
 
+const SESSION_ACTIVITY_MAX_GAP_MS = 5 * 60_000;
+
+interface CachedSessionFileActivity {
+  mtimeMs: number;
+  size: number;
+  /** Per UTC hour bucket inside this session file. */
+  byBucket: Map<number, { busyMs: number; turns: number; steps: number }>;
+}
+
+const sessionActivityCache = new Map<string, CachedSessionFileActivity>();
+
+function parseSessionLineTimestampMs(obj: Record<string, unknown>): number | null {
+  const raw = obj.created_at ?? obj.timestamp ?? obj.ts ?? obj.createdAt ?? obj.time;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function isSessionUserTurn(obj: Record<string, unknown>): boolean {
+  const type = typeof obj.type === 'string' ? obj.type.toUpperCase() : '';
+  const source = typeof obj.source === 'string' ? obj.source.toUpperCase() : '';
+  const role = typeof obj.role === 'string' ? obj.role.toLowerCase() : '';
+  if (type === 'USER_INPUT' || type === 'USER' || source === 'USER_EXPLICIT' || role === 'user') {
+    return true;
+  }
+  // Claude Code / Codex nested envelopes
+  const msg =
+    obj.message && typeof obj.message === 'object' && !Array.isArray(obj.message)
+      ? (obj.message as Record<string, unknown>)
+      : null;
+  if (msg && typeof msg.role === 'string' && msg.role.toLowerCase() === 'user') return true;
+  const payload =
+    obj.payload && typeof obj.payload === 'object' && !Array.isArray(obj.payload)
+      ? (obj.payload as Record<string, unknown>)
+      : null;
+  if (payload) {
+    if (typeof payload.type === 'string' && payload.type === 'user_message') return true;
+    if (typeof payload.role === 'string' && payload.role.toLowerCase() === 'user') return true;
+  }
+  return false;
+}
+
+function addSpanToBucketMap(
+  map: Map<number, { busyMs: number; turns: number; steps: number }>,
+  startTs: number,
+  endTs: number,
+): void {
+  let cursor = Math.floor(startTs);
+  const limit = Math.floor(endTs);
+  while (cursor < limit) {
+    const bTs = hourBucketStart(cursor);
+    const chunkEnd = Math.min(limit, bTs + ACTIVITY_HOUR_MS);
+    const chunkMs = chunkEnd - cursor;
+    if (chunkMs > 0) {
+      let cell = map.get(bTs);
+      if (!cell) {
+        cell = { busyMs: 0, turns: 0, steps: 0 };
+        map.set(bTs, cell);
+      }
+      cell.busyMs += chunkMs;
+    }
+    cursor = chunkEnd;
+  }
+}
+
+function parseSessionFileActivity(
+  filePath: string,
+  mtimeMs: number,
+  size: number,
+): CachedSessionFileActivity {
+  const cached = sessionActivityCache.get(filePath);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    return cached;
+  }
+  const byBucket = new Map<number, { busyMs: number; turns: number; steps: number }>();
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    let prevTs: number | null = null;
+    const lines = raw.split('\n');
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, unknown>;
+      const ts = parseSessionLineTimestampMs(obj);
+      if (ts === null) continue;
+      const bTs = hourBucketStart(ts);
+      let cell = byBucket.get(bTs);
+      if (!cell) {
+        cell = { busyMs: 0, turns: 0, steps: 0 };
+        byBucket.set(bTs, cell);
+      }
+      cell.steps += 1;
+      if (isSessionUserTurn(obj)) {
+        cell.turns += 1;
+      }
+      if (prevTs !== null && ts > prevTs && ts - prevTs <= SESSION_ACTIVITY_MAX_GAP_MS) {
+        addSpanToBucketMap(byBucket, prevTs, ts);
+      }
+      prevTs = ts;
+    }
+  } catch {
+    // Ignore unreadable/rotating mirror files
+  }
+  const entry: CachedSessionFileActivity = { mtimeMs, size, byBucket };
+  sessionActivityCache.set(filePath, entry);
+  return entry;
+}
+
 export function computeActivityScore(b: {
   busyMs: number;
   runs: number;
@@ -92,7 +214,7 @@ export function computeActivityScore(b: {
   events: number;
 }): number {
   const busyMin = b.busyMs / 60_000;
-  return Number((busyMin + b.runs * 0.5 + b.events * 0.1 + (b.retries + b.errors) * 0.5).toFixed(2));
+  return Number((busyMin + b.runs * 0.35 + Math.min(b.events, 200) * 0.01).toFixed(2));
 }
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
@@ -1342,6 +1464,63 @@ export class MissionStore {
     return seeded;
   }
 
+  private scanSessionMirrorActivity(
+    windowStartTs: number,
+    windowEndTs: number,
+    missionFilter: string | null,
+  ): Map<string, { busyMs: number; turns: number; steps: number }> {
+    const out = new Map<string, { busyMs: number; turns: number; steps: number }>();
+    const missionsDir = join(this.muhoHome, 'missions');
+    if (!existsSync(missionsDir)) return out;
+
+    let missionNames: string[] = [];
+    if (missionFilter) {
+      missionNames = [missionFilter];
+    } else {
+      try {
+        missionNames = readdirSync(missionsDir);
+      } catch {
+        return out;
+      }
+    }
+
+    for (const mId of missionNames) {
+      const sessionsDir = join(missionsDir, mId, 'sessions');
+      if (!existsSync(sessionsDir)) continue;
+      let files: string[];
+      try {
+        files = readdirSync(sessionsDir);
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        if (!file.endsWith('.jsonl')) continue;
+        const fullPath = join(sessionsDir, file);
+        let st: ReturnType<typeof statSync>;
+        try {
+          st = statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!st.isFile() || st.mtimeMs < windowStartTs) continue;
+        const parsed = parseSessionFileActivity(fullPath, st.mtimeMs, st.size);
+        for (const [bTs, cell] of parsed.byBucket) {
+          if (bTs < windowStartTs || bTs >= windowEndTs) continue;
+          const key = `${bTs}\0${mId}`;
+          let agg = out.get(key);
+          if (!agg) {
+            agg = { busyMs: 0, turns: 0, steps: 0 };
+            out.set(key, agg);
+          }
+          agg.busyMs += cell.busyMs;
+          agg.turns += cell.turns;
+          agg.steps += cell.steps;
+        }
+      }
+    }
+    return out;
+  }
+
   getActivity24h(options?: {
     missionId?: string | null;
     nowTs?: number;
@@ -1356,11 +1535,12 @@ export class MissionStore {
     const rows = this.db
       .select({
         bucketTs: schema.activityHourly.bucketTs,
-        busyMs: sql<number>`sum(${schema.activityHourly.busyMs})`,
-        runs: sql<number>`sum(${schema.activityHourly.runs})`,
-        retries: sql<number>`sum(${schema.activityHourly.retries})`,
-        errors: sql<number>`sum(${schema.activityHourly.errors})`,
-        events: sql<number>`sum(${schema.activityHourly.events})`,
+        missionId: schema.activityHourly.missionId,
+        busyMs: schema.activityHourly.busyMs,
+        runs: schema.activityHourly.runs,
+        retries: schema.activityHourly.retries,
+        errors: schema.activityHourly.errors,
+        events: schema.activityHourly.events,
       })
       .from(schema.activityHourly)
       .where(
@@ -1375,31 +1555,31 @@ export class MissionStore {
               lt(schema.activityHourly.bucketTs, windowEndTs),
             ),
       )
-      .groupBy(schema.activityHourly.bucketTs)
       .all();
 
-    const byBucket = new Map<
-      number,
-      { busyMs: number; runs: number; retries: number; errors: number; events: number }
+    // Per `(bucketTs, missionId)` rollup so DB live busyMs and session-mirror busyMs
+    // combine via `max` without double counting the same active session.
+    const perCell = new Map<
+      string,
+      { bucketTs: number; busyMs: number; runs: number; retries: number; errors: number; events: number }
     >();
-    for (let i = 0; i < 24; i += 1) {
-      byBucket.set(windowStartTs + i * ACTIVITY_HOUR_MS, {
-        busyMs: 0,
-        runs: 0,
-        retries: 0,
-        errors: 0,
-        events: 0,
-      });
-    }
+    const ensureCell = (bTs: number, mId: string) => {
+      const key = `${bTs}\0${mId}`;
+      let cell = perCell.get(key);
+      if (!cell) {
+        cell = { bucketTs: bTs, busyMs: 0, runs: 0, retries: 0, errors: 0, events: 0 };
+        perCell.set(key, cell);
+      }
+      return cell;
+    };
 
     for (const r of rows) {
-      const target = byBucket.get(Number(r.bucketTs));
-      if (!target) continue;
-      target.busyMs += Number(r.busyMs ?? 0);
-      target.runs += Number(r.runs ?? 0);
-      target.retries += Number(r.retries ?? 0);
-      target.errors += Number(r.errors ?? 0);
-      target.events += Number(r.events ?? 0);
+      const cell = ensureCell(Number(r.bucketTs), r.missionId);
+      cell.busyMs += Number(r.busyMs ?? 0);
+      cell.runs += Number(r.runs ?? 0);
+      cell.retries += Number(r.retries ?? 0);
+      cell.errors += Number(r.errors ?? 0);
+      cell.events += Number(r.events ?? 0);
     }
 
     // Overlay any in-flight working spans not yet flushed to SQLite
@@ -1414,13 +1594,46 @@ export class MissionStore {
           const bTs = hourBucketStart(cursor);
           const nextHour = bTs + ACTIVITY_HOUR_MS;
           const chunkEnd = Math.min(end, nextHour);
-          const target = byBucket.get(bTs);
-          if (target) {
-            target.busyMs += chunkEnd - cursor;
-          }
+          const cell = ensureCell(bTs, span.missionId);
+          cell.busyMs += chunkEnd - cursor;
           cursor = chunkEnd;
         }
       }
+    }
+
+    // Enrich with accurate per-hour activity reconstructed from local mirrored session JSONLs
+    const mirrorMap = this.scanSessionMirrorActivity(windowStartTs, windowEndTs, missionId);
+    for (const [key, m] of mirrorMap) {
+      const sep = key.indexOf('\0');
+      const bTs = Number(key.slice(0, sep));
+      const mId = key.slice(sep + 1);
+      const cell = ensureCell(bTs, mId);
+      cell.busyMs = Math.max(cell.busyMs, m.busyMs);
+      cell.runs += m.turns;
+      cell.events += m.steps;
+    }
+
+    const byBucket = new Map<
+      number,
+      { busyMs: number; runs: number; retries: number; errors: number; events: number }
+    >();
+    for (let i = 0; i < 24; i += 1) {
+      byBucket.set(windowStartTs + i * ACTIVITY_HOUR_MS, {
+        busyMs: 0,
+        runs: 0,
+        retries: 0,
+        errors: 0,
+        events: 0,
+      });
+    }
+    for (const cell of perCell.values()) {
+      const target = byBucket.get(cell.bucketTs);
+      if (!target) continue;
+      target.busyMs += cell.busyMs;
+      target.runs += cell.runs;
+      target.retries += cell.retries;
+      target.errors += cell.errors;
+      target.events += cell.events;
     }
 
     const buckets: Activity24hBucket[] = [];

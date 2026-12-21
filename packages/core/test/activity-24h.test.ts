@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -119,6 +119,52 @@ describe('24h activity rollup ledger', () => {
       expect(summary.totals.runs).toBe(2);
       expect(summary.totals.retries).toBe(1);
       expect(summary.totals.errors).toBe(1);
+    } finally {
+      handle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('reconstructs accurate busy time and user turns from local session mirrors without double counting', () => {
+    const dir = makeTempDir('muho-activity-mirror-');
+    const handle = openMuhoDatabase(':memory:');
+    try {
+      const store = new MissionStore({ muhoHome: dir, db: handle.db });
+      const now = Date.now();
+      const baseHour = hourBucketStart(now);
+      const t1 = new Date(baseHour - 2 * ACTIVITY_HOUR_MS + 10 * 60_000).toISOString();
+      const t2 = new Date(baseHour - 2 * ACTIVITY_HOUR_MS + 14 * 60_000).toISOString();
+      // Gap > 5 min must NOT count as busy time
+      const t3 = new Date(baseHour - 2 * ACTIVITY_HOUR_MS + 35 * 60_000).toISOString();
+      const t4 = new Date(baseHour - 1 * ACTIVITY_HOUR_MS + 2 * 60_000).toISOString();
+      const t3b = new Date(baseHour - 2 * ACTIVITY_HOUR_MS + 58 * 60_000).toISOString();
+
+      const sessDir = join(dir, 'missions', 'm-mirror', 'sessions');
+      mkdirSync(sessDir, { recursive: true });
+      writeFileSync(
+        join(sessDir, 's1.jsonl'),
+        [
+          JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: t1 }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', created_at: t2 }),
+          JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: t3 }),
+          JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: t3b }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', created_at: t4 }),
+        ].join('\n'),
+        'utf8',
+      );
+
+      // DB already recorded 2m in the -2h bucket (smaller than mirror's 6m) -> max keeps 6m
+      store.recordActivitySpan(
+        'm-mirror',
+        baseHour - 2 * ACTIVITY_HOUR_MS,
+        baseHour - 2 * ACTIVITY_HOUR_MS + 2 * 60_000,
+      );
+
+      const summary = store.getActivity24h({ missionId: 'm-mirror', nowTs: now });
+      expect(summary.buckets[21]!.busyMs).toBe(6 * 60_000);
+      expect(summary.buckets[22]!.busyMs).toBe(2 * 60_000);
+      expect(summary.totals.runs).toBe(3);
+      expect(summary.totals.events).toBe(5);
     } finally {
       handle.close();
       rmSync(dir, { recursive: true, force: true });

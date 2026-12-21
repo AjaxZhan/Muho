@@ -277,7 +277,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   const leftSummaryLabel =
     summary.totals.busyMs >= 60_000
-      ? `${formatActiveDuration(summary.totals.busyMs)} active`
+      ? `${formatActiveDuration(summary.totals.busyMs)} · ${summary.totals.runs} runs`
       : summary.totals.runs === 1
         ? '1 run'
         : `${summary.totals.runs} runs`;
@@ -376,7 +376,9 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
           const alerts = bucket.retries + bucket.errors;
           const hasAlerts = alerts > 0;
           const heavyAlert =
-            hasAlerts && (bucket.busyMs < 60_000 || alerts >= Math.max(2, bucket.runs * 0.25));
+            hasAlerts &&
+            ((bucket.busyMs < 60_000 && bucket.runs <= 2) ||
+              alerts >= Math.max(3, bucket.runs * 0.4));
           const isHovered = hoveredIdx === idx;
           const dimmed = hoveredIdx !== null && !isHovered;
 
