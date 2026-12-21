@@ -336,7 +336,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           <button
             type="button"
             onClick={onToggleSuperAgentSidebar}
-            title="展开/收起右侧 SuperAgent 常驻栏 (⌘J)"
+            title="展开/收起右侧 Muho Bot 常驻栏 (⌘J)"
             className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
               superAgentSidebarOpen
                 ? 'border border-strong bg-elevated text-primary'
@@ -344,7 +344,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             }`}
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-            <span className="hidden @[740px]/header:inline">SuperAgent</span>
+            <span className="hidden @[740px]/header:inline">Muho Bot</span>
           </button>
         )}
 

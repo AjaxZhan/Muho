@@ -484,7 +484,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="leading-snug">
-                SuperAgent 当前运行旧版 <strong>{harnessMeta.label}</strong>（
+                Muho Bot 当前运行旧版 <strong>{harnessMeta.label}</strong>（
                 <code className="font-mono-code text-[10.5px]">v{state.harness_version}</code>
                 ），本机已安装{' '}
                 <code className="font-mono-code text-[10.5px]">
@@ -532,7 +532,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span className="leading-snug">
-              当前连接的后台 Muho Server 进程尚未加载 SuperAgent 新接口（404）。重启 Server 即可热加载，运行中的节点终端不会中断。
+              当前连接的后台 Muho Server 进程尚未加载 Muho Bot 新接口（404）。重启 Server 即可热加载，运行中的节点终端不会中断。
             </span>
           </div>
           {onRestartServer && (
@@ -591,7 +591,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             liveMode && !isProcessReady ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-zinc-300">
                 <p className="text-[12.5px]">
-                  SuperAgent 底层进程当前处于休眠态（发送首条消息或点击下方按钮即刻唤醒）。
+                  Muho Bot 底层进程当前处于休眠态（发送首条消息或点击下方按钮即刻唤醒）。
                 </p>
                 <button
                   type="button"
@@ -657,7 +657,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div className="min-w-0">
                 <h3 className="truncate text-[14.5px] font-semibold text-primary">
-                  SuperAgent 全局路由配置
+                  Muho Bot 全局路由配置
                 </h3>
                 <p className="mt-0.5 text-[11.5px] text-muted">
                   复用本地 CLI Harness 驱动，变更模型将平滑重启底层进程
