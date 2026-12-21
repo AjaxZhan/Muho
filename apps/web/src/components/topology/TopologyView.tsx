@@ -1,0 +1,186 @@
+import {
+  CircleDot,
+  GitFork,
+  LayoutGrid,
+  Maximize,
+  Minus,
+  Plus,
+  type LucideIcon,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+import { nodeDisplayName, type Mission, type MuhoNode, type NodeStatus } from '../../types/muho';
+import { NodeAppIcon } from '../NodeAppIcon';
+import { shortHost, StatusDot } from '../StatusBadge';
+
+export type TopologyViewMode = 'tree' | 'constellation' | 'deck';
+
+export interface TopologyViewProps {
+  mission: Mission;
+  selectedNodeId: string;
+  onOpenNodeTab: (nodeId: string) => void;
+  onOpenSpawnModal: (parentId: string | null) => void;
+  onChangeView: (view: TopologyViewMode) => void;
+}
+
+const views = [
+  { id: 'tree', label: '结构图', icon: GitFork },
+  { id: 'constellation', label: '星图', icon: CircleDot },
+  { id: 'deck', label: '甲板', icon: LayoutGrid },
+] as const;
+
+export function ToolButton({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  icon: LucideIcon;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors ${
+        active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail hover:text-primary'
+      }`}
+    >
+      <Icon size={14} />
+      {children}
+    </button>
+  );
+}
+
+export function TopologyToolbar({
+  view,
+  onChangeView,
+  onOpenSpawnModal,
+  children,
+}: Pick<TopologyViewProps, 'onChangeView' | 'onOpenSpawnModal'> & {
+  view: TopologyViewMode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="@container flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2">
+      <div role="group" aria-label="拓扑视图" className="mr-auto flex items-center gap-0.5">
+        {views.map(({ id, label, icon }) => (
+          <ToolButton
+            key={id}
+            icon={icon}
+            label={label}
+            active={view === id}
+            onClick={() => onChangeView(id)}
+          >
+            <span className="hidden @[480px]:inline">{label}</span>
+          </ToolButton>
+        ))}
+      </div>
+      <div className="flex items-center gap-0.5">{children}</div>
+      {children && <span className="hidden h-4 w-px bg-subtle @[380px]:block" />}
+      <button
+        type="button"
+        title="添加根节点"
+        aria-label="添加节点"
+        onClick={() => onOpenSpawnModal(null)}
+        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-accent px-2 text-[12px] font-medium hover:opacity-85"
+      >
+        <Plus size={14} />
+        <span className="hidden @[540px]:inline">添加节点</span>
+      </button>
+    </div>
+  );
+}
+
+const statusLabels: Record<NodeStatus, string> = {
+  working: '运行中',
+  need_human: '待人工',
+  blocked: '受阻',
+  disconnected: '离线',
+  done: '已完成',
+  idle: '空闲',
+};
+
+export function needsAttention(node: MuhoNode) {
+  return (
+    node.status === 'blocked' || node.status === 'need_human' || node.status === 'disconnected'
+  );
+}
+
+export function nodeTitle(node: MuhoNode) {
+  const name = nodeDisplayName(node);
+  return [
+    name === node.id ? name : `${name} (${node.id})`,
+    `${node.agent?.client ?? '终端'} · ${shortHost(node.hc.machine)} · ${statusLabels[node.status] ?? node.status}`,
+    node.statusReason || node.agent?.role || node.description,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function NodeIcon({ node }: { node: MuhoNode }) {
+  return (
+    <span className="inline-flex size-[32px] shrink-0 items-center justify-center rounded-lg border border-hairline bg-rail">
+      <NodeAppIcon node={node} className="size-[18px]" />
+    </span>
+  );
+}
+
+export function NodeState({ status, count }: { status: NodeStatus; count?: number }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] text-secondary">
+      <StatusDot status={status} size="sm" />
+      {statusLabels[status] ?? status}
+      {count !== undefined && (
+        <span className="font-medium tabular-nums text-primary">{count}</span>
+      )}
+    </span>
+  );
+}
+
+export function TopologyFooter({ nodes, children }: { nodes: MuhoNode[]; children?: ReactNode }) {
+  const counts = new Map<NodeStatus, number>();
+  for (const { status } of nodes) counts.set(status, (counts.get(status) ?? 0) + 1);
+  const ordered = Object.keys(statusLabels) as NodeStatus[];
+  return (
+    <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface px-4 py-1">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {ordered.map(
+          (status) =>
+            counts.has(status) && (
+              <NodeState key={status} status={status} count={counts.get(status)} />
+            ),
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function ZoomControls({
+  zoom,
+  onZoomOut,
+  onZoomIn,
+  onFit,
+}: {
+  zoom: number;
+  onZoomOut: () => void;
+  onZoomIn: () => void;
+  onFit: () => void;
+}) {
+  return (
+    <div className="flex items-center text-xs tabular-nums text-secondary">
+      <ToolButton label="缩小" icon={Minus} onClick={onZoomOut} />
+      <span className="min-w-10 text-center">{Math.round(zoom * 100)}%</span>
+      <ToolButton label="放大" icon={Plus} onClick={onZoomIn} />
+      <span className="mx-1 h-4 w-px bg-subtle" />
+      <ToolButton label="居中适应" icon={Maximize} onClick={onFit} />
+    </div>
+  );
+}

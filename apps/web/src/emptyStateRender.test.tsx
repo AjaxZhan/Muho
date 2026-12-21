@@ -1355,41 +1355,27 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       { ...makeMinimalNode('paper', null), name: 'PAPER', status: 'disconnected' },
     ]);
 
-    for (const m of [emptyMission, swarmMission, cyclicMission, flatSpecialIdMission]) {
-      const cHtml = renderToStaticMarkup(
-        React.createElement(ConstellationView, {
-          mission: m,
-          selectedNodeId: '',
-          onOpenNodeTab: noop,
-          onOpenSpawnModal: noop,
-        }),
-      );
-      expect(cHtml).toContain('NODES');
-      // Rings stay strictly centered via 50%/50% transform (never border-box inset offset)
-      expect(cHtml).toContain('left:50%;top:50%');
-
-      const dHtml = renderToStaticMarkup(
-        React.createElement(FlightDeckView, {
-          mission: m,
-          selectedNodeId: '',
-          onOpenNodeTab: noop,
-          onOpenSpawnModal: noop,
-        }),
-      );
-      expect(dHtml).toContain('指挥与小队 Lead');
+    const viewProps = {
+      selectedNodeId: '',
+      onOpenNodeTab: noop,
+      onOpenSpawnModal: noop,
+      onChangeView: noop,
+    };
+    for (const mission of [emptyMission, swarmMission, cyclicMission, flatSpecialIdMission]) {
+      const star = renderToStaticMarkup(<ConstellationView {...viewProps} mission={mission} />);
+      const deck = renderToStaticMarkup(<FlightDeckView {...viewProps} mission={mission} />);
+      expect(star).toContain(`${mission.nodes.length} 个节点`);
+      expect(deck).toContain('按机器');
+      for (const node of mission.nodes) {
+        const name = node.name || node.id;
+        expect(star).toContain(`aria-label="${name}`);
+        expect(deck).toContain(`aria-label="${name}`);
+      }
     }
 
-    const flatHtml = renderToStaticMarkup(
-      React.createElement(ConstellationView, {
-        mission: flatSpecialIdMission,
-        selectedNodeId: '',
-        onOpenNodeTab: noop,
-        onOpenSpawnModal: noop,
-      }),
-    );
-    expect(flatHtml).toContain('muho-sec-arc-mission_with_spaces-0');
-    expect(flatHtml).toContain('APP_DEV</textPath>');
-    expect(flatHtml).not.toContain('APP_DEV · 1');
+    const flatHtml = renderToStaticMarkup(<ConstellationView {...viewProps} mission={flatSpecialIdMission} />);
+    expect(flatHtml).toContain('>APP_DEV</span>');
+    expect(flatHtml).toContain('已完成 50%');
     expect(flatHtml).toContain('已完成');
     expect(flatHtml).toContain('离线');
   });

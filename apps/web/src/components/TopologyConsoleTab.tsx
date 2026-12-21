@@ -3,7 +3,9 @@ import {
   ReactFlow,
   ReactFlowProvider,
   Background,
-  Controls,
+  BaseEdge,
+  type EdgeProps,
+  useStore,
   Handle,
   Position,
   Node,
@@ -14,7 +16,7 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import {
-  Terminal,
+  ArrowUpRight,
   GitBranch,
   Plus,
   AlertTriangle,
@@ -24,9 +26,7 @@ import {
   GitFork,
   X,
   PanelRight,
-  Cpu,
   Sparkles,
-  Bot,
   Pencil,
   Trash2,
   PowerOff,
@@ -46,7 +46,20 @@ import { MissionLogPanel } from './MissionLogPanel';
 import { ConstellationView } from './topology/ConstellationView';
 import { FlightDeckView } from './topology/FlightDeckView';
 
-type TopologyViewMode = 'tree' | 'constellation' | 'deck';
+import { NodeAppIcon } from './NodeAppIcon';
+import { buildForest } from './topology/forest';
+import {
+  NodeIcon,
+  NodeState,
+  nodeTitle,
+  ToolButton,
+  TopologyFooter,
+  TopologyToolbar,
+  type TopologyViewMode,
+  type TopologyViewProps,
+  ZoomControls,
+} from './topology/TopologyView';
+
 const TOPOLOGY_VIEW_STORAGE_KEY = 'muho_topology_view_v1';
 
 function readSavedTopologyView(): TopologyViewMode | null {
@@ -63,275 +76,234 @@ interface MuhoNodeCardData extends Record<string, unknown> {
   muhoNode: MuhoNode;
   selected: boolean;
   isOpenTab: boolean;
+  compact: boolean;
+  onOpenNodeTab: (id: string) => void;
   onSpawnChild: (parentId: string) => void;
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
 }
 
-const CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
-  codex: <Cpu className="h-3 w-3 text-blue-600 dark:text-blue-400 shrink-0" />,
-  claude: <Sparkles className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0" />,
-  agy: <Sparkles className="h-3 w-3 text-violet-600 dark:text-violet-400 shrink-0" />,
-  pi: <Bot className="h-3 w-3 text-cyan-600 dark:text-cyan-400 shrink-0" />,
-  opencode: <Terminal className="h-3 w-3 text-emerald-600 dark:text-emerald-400 shrink-0" />,
-  kimi: <Sparkles className="h-3 w-3 text-rose-600 dark:text-rose-400 shrink-0" />,
-};
-
-const CARD_CLIENT_ICON: Record<HarnessClient, React.ReactNode> = {
-  codex: <Cpu className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />,
-  claude: <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />,
-  agy: <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400 shrink-0" />,
-  pi: <Bot className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />,
-  opencode: <Terminal className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />,
-  kimi: <Sparkles className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />,
-};
-
-const FIT_VIEW_OPTIONS = { padding: 0.22, maxZoom: 1 } as const;
+const regularCard = { width: 260, height: 112 };
+const compactCard = { width: 214, height: 78 };
+const FIT_VIEW_OPTIONS = { padding: 0.12, maxZoom: 1 } as const;
 
 const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => {
-  const { muhoNode, selected, isOpenTab, onSpawnChild, onEditNode, onDeleteNode } = data;
-  const isTerminal = muhoNode.agent === null;
-  const isNeedHuman = muhoNode.status === 'need_human';
-  const isBlocked = muhoNode.status === 'blocked';
-  const hasReconcileIssue =
-    muhoNode.reconcileState !== 'synced' || muhoNode.status === 'disconnected';
-  const queuedCount = muhoNode.queuedMessages.length;
+  const { muhoNode: node, selected, isOpenTab, onSpawnChild, onEditNode, onDeleteNode } = data;
+  const issue = node.reconcileState !== 'synced' || node.status === 'disconnected';
+  const queued = node.queuedMessages.length;
+  const description = node.statusReason || node.agent?.role || node.description;
+  const activeBorder = selected
+    ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
+    : 'border-strong hover:border-[var(--text-muted)]';
 
   return (
     <div
-      style={
-        selected
-          ? {
-              borderColor: 'var(--accent)',
-              boxShadow: '0 0 0 1px var(--accent), 0 4px 12px rgba(0,0,0,0.06)',
-            }
-          : undefined
-      }
-      className={`group relative w-[308px] rounded-xl border px-[18px] py-4 transition-colors duration-150 bg-surface cursor-pointer ${
-        selected
-          ? ''
-          : hasReconcileIssue
-          ? 'border-rose-500/45 hover:border-rose-500/70'
-          : isBlocked
-          ? 'border-orange-500/45 hover:border-orange-500/70'
-          : isNeedHuman
-          ? 'border-sky-500/45 hover:border-sky-500/70'
-          : 'border-hairline hover:border-strong shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
-      }`}
+      style={data.compact ? compactCard : regularCard}
+      title={nodeTitle(node)}
+      className={`group relative flex cursor-pointer flex-col justify-between rounded-xl border bg-surface px-3 py-2.5 shadow-xs transition-colors ${activeBorder}`}
     >
-      {muhoNode.parent && (
+      {node.parent && (
         <Handle
           id="top"
           type="target"
           position={Position.Top}
-          className="!h-2 !w-2 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+          className="!border-strong !bg-surface"
         />
       )}
-
-      {/* Side handles for lateral cross-tree communication edges */}
-      <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
-      <Handle id="right" type="source" position={Position.Right} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
-      <Handle id="left-src" type="source" position={Position.Left} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
-      <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !opacity-0 !border-0" />
-
-      {/* Row 1: Status dot + node display name + indicators */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <StatusDot status={muhoNode.status} />
-          <span
-            title={
-              muhoNode.name && muhoNode.name !== muhoNode.id
-                ? `${muhoNode.name} (${muhoNode.id})`
-                : muhoNode.id
-            }
-            className="truncate text-[15.5px] font-semibold text-primary"
-          >
-            {nodeDisplayName(muhoNode)}
-          </span>
+      <Handle id="left" type="target" position={Position.Left} className="!opacity-0" />
+      <Handle id="right" type="source" position={Position.Right} className="!opacity-0" />
+      <Handle id="left-src" type="source" position={Position.Left} className="!opacity-0" />
+      <Handle id="right-tgt" type="target" position={Position.Right} className="!opacity-0" />
+      <div className="flex items-center gap-2.5">
+        <NodeIcon node={node} />
+        <span
+          title={nodeTitle(node)}
+          className="min-w-0 flex-1 truncate text-[15px] font-semibold text-primary"
+        >
+          {nodeDisplayName(node)}
+        </span>
+        <NodeState status={node.status} />
+      </div>
+      {!data.compact && (
+        <div className="truncate text-[13px] text-secondary" title={description}>
+          {description}
         </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {queuedCount > 0 && (
-            <span
-              title={`${queuedCount} 条消息待投递`}
-              className="inline-flex items-center gap-0.5 rounded-full bg-elevated px-1.5 py-0.5 font-mono-code text-[10.5px] font-medium text-secondary"
-            >
-              <Clock className="h-3 w-3" />
-              {queuedCount}
-            </span>
-          )}
-          {hasReconcileIssue && (
-            <span title={muhoNode.reconcileNote ?? muhoNode.reconcileState}>
-              <AlertTriangle className="h-4 w-4 text-rose-500" />
-            </span>
-          )}
-          {isTerminal ? (
-            <span
-              title={muhoNode.ownership === 'adopted' ? '接入的已有终端 (Adopted)' : '纯终端'}
-              className="group-hover:hidden inline-flex items-center gap-1"
-            >
-              {muhoNode.ownership === 'adopted' && (
-                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300">
-                  已接入
-                </span>
-              )}
-              <Terminal className="h-4 w-4 text-muted" />
-            </span>
-          ) : (
-            <span
-              title={
-                muhoNode.ownership === 'adopted'
-                  ? `接入的已有 Agent (${muhoNode.agent!.client})`
-                  : muhoNode.agent!.client
-              }
-              className="group-hover:hidden inline-flex items-center gap-1"
-            >
-              {muhoNode.ownership === 'adopted' && (
-                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.2 font-mono-code text-[10px] text-emerald-700 dark:text-emerald-300">
-                  已接入
-                </span>
-              )}
-              {CARD_CLIENT_ICON[muhoNode.agent!.client]}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onEditNode(muhoNode.id);
-            }}
-            title={`编辑节点 ${muhoNode.id}`}
-            className="nodrag nopan hidden group-hover:flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteNode(muhoNode.id);
-            }}
-            title={`删除节点 ${muhoNode.id}`}
-            className="nodrag nopan hidden group-hover:flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+      )}
+      <div className="flex items-center gap-1.5 text-[11.5px] text-secondary">
+        <span className="min-w-0 flex-1 truncate font-mono-code" title={nodeTitle(node)}>
+          {shortHost(node.hc.machine)} · {node.hc.tag}/{node.hc.paneId ?? '—'}
+        </span>
+        {(node.workspace.isolation === 'git-worktree' || node.workspace.inheritFrom) && (
+          <GitBranch size={13} aria-label="worktree" />
+        )}
+        {queued > 0 && (
+          <span title={`${queued} 条消息待投递`} className="inline-flex items-center gap-1">
+            <Clock size={12} />
+            {queued}
+          </span>
+        )}
+        {issue && (
+          <span title={node.reconcileNote ?? node.reconcileState}>
+            <AlertTriangle size={14} className="text-rose-500" />
+          </span>
+        )}
+        {node.ownership === 'adopted' && <span className="shrink-0">已接入</span>}
+        <span className="group-hover:hidden group-focus-within:hidden">
+          {node.agent?.client ?? '终端'}
+        </span>
+        <div
+          onClick={(event) => event.stopPropagation()}
+          className="nodrag nopan -my-1.5 hidden gap-0.5 group-hover:flex group-focus-within:flex"
+        >
+          <ToolButton
+            icon={ArrowUpRight}
+            label={isOpenTab ? '切到终端' : '打开终端'}
+            onClick={() => data.onOpenNodeTab(node.id)}
+          />
+          <ToolButton
+            icon={Pencil}
+            label={`编辑节点 ${node.id}`}
+            onClick={() => onEditNode(node.id)}
+          />
+          <ToolButton
+            icon={Trash2}
+            label={`删除节点 ${node.id}`}
+            onClick={() => onDeleteNode(node.id)}
+          />
         </div>
       </div>
-
-      {/* Row 2: Role / status snippet */}
-      <div className="mt-2 truncate text-[13.5px] leading-snug text-secondary">
-        {muhoNode.statusReason ?? muhoNode.description}
-      </div>
-
-      {/* Row 3: Compact coordinate + client/worktree micro-meta */}
-      <div className="mt-3 flex items-center justify-between gap-2 font-mono-code text-[12.5px] text-muted">
-        <span className="truncate">
-          {shortHost(muhoNode.hc.machine)} · {muhoNode.hc.tag}/{muhoNode.hc.paneId ?? '—'}
-        </span>
-
-        <span className="inline-flex items-center gap-1 shrink-0">
-          {(muhoNode.workspace.isolation === 'git-worktree' || muhoNode.workspace.inheritFrom) && (
-            <GitBranch
-              className="h-3 w-3 text-secondary"
-              aria-label="worktree"
-            />
-          )}
-          <span className="group-hover:hidden">
-            {muhoNode.agent ? muhoNode.agent.client : 'pty'}
-          </span>
-          <span className="hidden group-hover:inline text-accent font-medium">
-            {isOpenTab ? '切到终端 →' : '打开终端 →'}
-          </span>
-        </span>
-      </div>
-
       <Handle
         id="bottom"
         type="source"
         position={Position.Bottom}
-        className="!h-2 !w-2 !border !border-surface !bg-zinc-400 dark:!bg-zinc-500"
+        className="!border-strong !bg-surface"
       />
-
-      {/* Visual child-node spawn handle revealed on hover */}
       <button
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onSpawnChild(muhoNode.id);
+        onClick={(event) => {
+          event.stopPropagation();
+          onSpawnChild(node.id);
         }}
-        title={`在 ${muhoNode.id} 下添加子节点`}
-        className="nodrag nopan absolute -bottom-3 left-1/2 -translate-x-1/2 z-20 flex h-6 w-6 items-center justify-center rounded-full border border-strong bg-surface text-secondary shadow-sm opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)] hover:border-transparent transition-[opacity,background-color,color,border-color] duration-150 cursor-pointer"
+        title={`在 ${node.id} 下添加子节点`}
+        className="nodrag nopan absolute -bottom-3 left-1/2 z-20 flex size-6 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-strong bg-surface text-secondary opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)]"
       >
-        <Plus className="h-3.5 w-3.5" />
+        <Plus size={14} />
       </button>
     </div>
   );
 };
 
-const nodeTypes = {
-  muhoNode: MuhoFlowNode,
-};
+const nodeTypes = { muhoNode: MuhoFlowNode };
 
-function layoutForest(nodes: MuhoNode[]): Record<string, { x: number; y: number }> {
-  const childrenMap = new Map<string | null, MuhoNode[]>();
-  const idSet = new Set(nodes.map((n) => n.id));
-  for (const n of nodes) {
-    const key = n.parent && n.parent !== n.id && idSet.has(n.parent) ? n.parent : null;
-    const list = childrenMap.get(key) ?? [];
-    list.push(n);
-    childrenMap.set(key, list);
+const INDENT = 28;
+
+function BranchEdge({ id, sourceX, sourceY, targetX, targetY, style, type }: EdgeProps) {
+  const startX = type === 'outline' ? sourceX - compactCard.width / 2 + 12 : sourceX;
+  const spineX = targetX - 16;
+  const bendY = sourceY + 24;
+  const path = `M ${startX} ${sourceY} V ${bendY} H ${spineX} V ${targetY - 6} q 0 6 6 6 H ${targetX}`;
+  return <BaseEdge id={id} path={path} style={style} />;
+}
+
+const edgeTypes = { branch: BranchEdge, outline: BranchEdge };
+
+function layoutForest(nodes: MuhoNode[], aspect: number) {
+  const { roots, children } = buildForest(nodes);
+  const positions = new Map<string, { x: number; y: number }>();
+  const edges: Edge[] = [];
+  const leaves = nodes.filter((node) => !children.get(node.id)?.length);
+  const stacked = leaves.length > 3 && leaves.length < nodes.length;
+  const compact = stacked || nodes.length > 8;
+  const card = compact ? compactCard : regularCard;
+  const column = card.width + 26;
+  const row = card.height + (compact ? 48 : 64);
+  const columns = Math.max(
+    1,
+    Math.round(Math.sqrt((nodes.length * aspect * (card.height + 22)) / column)),
+  );
+  const singleRoot = roots.length === 1 ? roots[0] : undefined;
+
+  function connect(parent: MuhoNode, child: MuhoNode, type: string) {
+    edges.push({
+      id: `tree-${parent.id}->${child.id}`,
+      source: parent.id,
+      sourceHandle: 'bottom',
+      target: child.id,
+      targetHandle: type === 'smoothstep' ? 'top' : 'left',
+      type,
+    });
   }
 
-  const NODE_W = 336;
-  const LEVEL_H = 188;
-  const positions: Record<string, { x: number; y: number }> = {};
-  const placed = new Set<string>();
-
-  function subtreeWidth(id: string, stack: Set<string>): number {
-    if (stack.has(id)) return NODE_W;
-    const kids = (childrenMap.get(id) ?? []).filter((k) => !placed.has(k.id) && !stack.has(k.id));
-    if (kids.length === 0) return NODE_W;
-    stack.add(id);
-    const total = kids.reduce((acc, k) => acc + subtreeWidth(k.id, stack), 0);
-    stack.delete(id);
-    return Math.max(NODE_W, total);
-  }
-
-  function place(node: MuhoNode, leftX: number, depth: number) {
-    if (placed.has(node.id)) return;
-    placed.add(node.id);
-    const w = subtreeWidth(node.id, new Set<string>());
-    positions[node.id] = {
-      x: leftX + w / 2 - NODE_W / 2,
-      y: depth * LEVEL_H + 36,
-    };
-    const kids = (childrenMap.get(node.id) ?? []).filter((k) => !placed.has(k.id));
-    let cursor = leftX;
-    for (const child of kids) {
-      const cw = subtreeWidth(child.id, new Set<string>());
-      place(child, cursor, depth + 1);
-      cursor += cw;
+  if (stacked) {
+    const heads = singleRoot ? (children.get(singleRoot.id) ?? []) : roots;
+    const count = Math.min(columns, heads.length);
+    const heights = Array<number>(count).fill(singleRoot ? row : 0);
+    const widths = Array<number>(count).fill(column);
+    const stacks: Array<{ node: MuhoNode; index: number; depth: number; y: number }> = [];
+    function stack(node: MuhoNode, index: number, depth: number) {
+      const y = heights[index] ?? 0;
+      heights[index] = y + card.height + 22;
+      widths[index] = Math.max(widths[index] ?? 0, column + depth * INDENT);
+      stacks.push({ node, index, depth, y });
+      for (const child of children.get(node.id) ?? []) {
+        connect(node, child, 'outline');
+        stack(child, index, depth + 1);
+      }
     }
+    for (const head of heads) {
+      if (singleRoot) connect(singleRoot, head, 'branch');
+      const index = heights.indexOf(Math.min(...heights));
+      stack(head, index, 0);
+    }
+    let width = 0;
+    const offsets = widths.map((size) => {
+      width += size + 14;
+      return width - size - 14;
+    });
+    if (singleRoot) positions.set(singleRoot.id, { x: (width - column - 14) / 2, y: 0 });
+    for (const { node, index, depth, y } of stacks) {
+      positions.set(node.id, { x: (offsets[index] ?? 0) + depth * INDENT, y });
+    }
+  } else {
+    let cursor = 0;
+    let offset = 0;
+    let nextRow = 0;
+    function place(node: MuhoNode, depth: number) {
+      const start = cursor;
+      const kids = children.get(node.id) ?? [];
+      if (!kids.length) cursor += column;
+      for (const child of kids) {
+        connect(node, child, 'smoothstep');
+        place(child, depth + 1);
+      }
+      const y = offset + depth * row;
+      positions.set(node.id, { x: (start + cursor - column) / 2, y });
+      nextRow = Math.max(nextRow, y + card.height + (kids.length ? 64 : 32));
+    }
+    roots.forEach((root, index) => {
+      if (index % columns === 0) {
+        cursor = 0;
+        offset = nextRow;
+      }
+      place(root, 0);
+    });
   }
+  return { positions, columns, edges, compact };
+}
 
-  const roots = childrenMap.get(null) ?? [];
-  let rootCursor = 24;
-  for (const r of roots) {
-    if (placed.has(r.id)) continue;
-    const rw = subtreeWidth(r.id, new Set<string>());
-    place(r, rootCursor, 0);
-    rootCursor += rw + 72;
-  }
-  // Place any cycle members that were unreachable from roots
-  for (const n of nodes) {
-    if (placed.has(n.id)) continue;
-    const rw = subtreeWidth(n.id, new Set<string>());
-    place(n, rootCursor, 0);
-    rootCursor += rw + 72;
-  }
-
-  return positions;
+function TreeFooter({ nodes }: { nodes: MuhoNode[] }) {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const zoom = useStore((state) => state.transform[2]);
+  return (
+    <TopologyFooter nodes={nodes}>
+      <ZoomControls
+        zoom={zoom}
+        onZoomIn={() => zoomIn()}
+        onZoomOut={() => zoomOut()}
+        onFit={() => fitView(FIT_VIEW_OPTIONS)}
+      />
+    </TopologyFooter>
+  );
 }
 
 export interface TopologyConsoleTabProps {
@@ -356,9 +328,7 @@ export interface TopologyConsoleTabProps {
   onToggleWindowClose: (nodeId: string) => void;
   onRestartNode?: (nodeId: string, options?: { fresh?: boolean }) => void;
   onSwitchNodeHarness?: (nodeId: string, nextClient: HarnessClient) => void;
-  onEnsureNodeAlive?: (
-    nodeId: string,
-  ) => Promise<{ ok: boolean; status: string; error?: string }>;
+  onEnsureNodeAlive?: (nodeId: string) => Promise<{ ok: boolean; status: string; error?: string }>;
   restartingNodeIds?: Set<string>;
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
@@ -372,19 +342,18 @@ export interface TopologyConsoleTabProps {
   forceLogPanelOpen?: boolean;
 }
 
-const TopologyCanvasInner: React.FC<{
-  mission: Mission;
-  selectedNodeId: string;
-  openNodeTabSet: Set<string>;
-  onOpenNodeTab: (nodeId: string) => void;
-  onOpenSpawnModal: (parentId: string | null) => void;
-  onOpenOperatorDrawer?: () => void;
-  onEditNode: (nodeId: string) => void;
-  onDeleteNode: (nodeId: string) => void;
-}> = ({
+const TopologyCanvasInner: React.FC<
+  TopologyViewProps & {
+    openNodeTabSet: Set<string>;
+    onOpenOperatorDrawer?: () => void;
+    onEditNode: (nodeId: string) => void;
+    onDeleteNode: (nodeId: string) => void;
+  }
+> = ({
   mission,
   selectedNodeId,
   openNodeTabSet,
+  onChangeView,
   onOpenNodeTab,
   onOpenSpawnModal,
   onOpenOperatorDrawer,
@@ -394,120 +363,104 @@ const TopologyCanvasInner: React.FC<{
   const { fitView } = useReactFlow();
   const [showLateralEdges, setShowLateralEdges] = useState(true);
   const [flowNodes, setFlowNodes, onNodesChange] = useNodesState<Node<MuhoNodeCardData>>([]);
-  const prevMissionIdRef = useRef<string>(mission.id);
-  const prevNodeCountRef = useRef<number>(mission.nodes.length);
-
-  const computedPositions = useMemo(() => layoutForest(mission.nodes), [mission.nodes]);
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
+  const aspect = width && height ? width / height : 1;
+  const { positions, columns, edges, compact } = useMemo(
+    () => layoutForest(mission.nodes, aspect),
+    [mission.nodes, aspect],
+  );
+  const structure = JSON.stringify([
+    mission.id,
+    mission.nodes.map((node) => [node.id, node.parent]),
+  ]);
+  const previousStructure = useRef('');
+  const dragged = useRef(false);
+  const previousColumns = useRef(columns);
 
   useEffect(() => {
-    const missionChanged = prevMissionIdRef.current !== mission.id;
-    const countChanged = prevNodeCountRef.current !== mission.nodes.length;
-
+    if (previousStructure.current !== structure) dragged.current = false;
+    const relayout =
+      !dragged.current &&
+      (previousStructure.current !== structure || previousColumns.current !== columns);
+    previousColumns.current = columns;
+    previousStructure.current = structure;
     setFlowNodes((existing) => {
-      const existingPosMap = new Map(existing.map((n) => [n.id, n.position]));
-      return mission.nodes.map((n) => {
-        const preservePos = !missionChanged && existingPosMap.has(n.id);
-        return {
-          id: n.id,
-          type: 'muhoNode',
-          position: preservePos
-            ? existingPosMap.get(n.id)!
-            : computedPositions[n.id] ?? { x: 40, y: 40 },
-          data: {
-            muhoNode: n,
-            selected: n.id === selectedNodeId,
-            isOpenTab: openNodeTabSet.has(n.id),
-            onSpawnChild: (pid: string) => onOpenSpawnModal(pid),
-            onEditNode: (nid: string) => onEditNode(nid),
-            onDeleteNode: (nid: string) => onDeleteNode(nid),
-          },
-        };
-      });
+      const previous = new Map(existing.map((node) => [node.id, node.position]));
+      return mission.nodes.map((node) => ({
+        id: node.id,
+        type: 'muhoNode',
+        position: (!relayout && previous.get(node.id)) || positions.get(node.id) || { x: 0, y: 0 },
+        data: {
+          muhoNode: node,
+          compact,
+          selected: node.id === selectedNodeId,
+          isOpenTab: openNodeTabSet.has(node.id),
+          onSpawnChild: onOpenSpawnModal,
+          onOpenNodeTab,
+          onEditNode,
+          onDeleteNode,
+        },
+      }));
     });
-
-    if (missionChanged || countChanged) {
-      prevMissionIdRef.current = mission.id;
-      prevNodeCountRef.current = mission.nodes.length;
-      requestAnimationFrame(() => {
-        fitView({ duration: 280, ...FIT_VIEW_OPTIONS });
-      });
-    }
   }, [
-    mission.id,
+    structure,
+    columns,
     mission.nodes,
+    positions,
+    compact,
     selectedNodeId,
     openNodeTabSet,
-    computedPositions,
     setFlowNodes,
-    fitView,
     onOpenSpawnModal,
+    onOpenNodeTab,
     onEditNode,
     onDeleteNode,
   ]);
 
-  const handleResetLayout = useCallback(() => {
-    const freshPos = layoutForest(mission.nodes);
-    setFlowNodes((prev) =>
-      prev.map((n) => ({
-        ...n,
-        position: freshPos[n.id] ?? n.position,
-      }))
+  useEffect(() => {
+    if (!width || !height) return;
+    const frame = requestAnimationFrame(() => fitView(FIT_VIEW_OPTIONS));
+    return () => cancelAnimationFrame(frame);
+  }, [width, height, structure, fitView]);
+
+  const handleResetLayout = () => {
+    dragged.current = false;
+    setFlowNodes((previous) =>
+      previous.map((node) => ({
+        ...node,
+        position: positions.get(node.id) ?? node.position,
+      })),
     );
-    requestAnimationFrame(() => {
-      fitView({ duration: 280, ...FIT_VIEW_OPTIONS });
-    });
-  }, [mission.nodes, setFlowNodes, fitView]);
+    requestAnimationFrame(() => fitView({ ...FIT_VIEW_OPTIONS, duration: 240 }));
+  };
 
   const flowEdges = useMemo<Edge[]>(() => {
-    const nodeIds = new Set(mission.nodes.map((n) => n.id));
-    const parentEdges: Edge[] = mission.nodes
-      .filter((n) => n.parent !== null && nodeIds.has(n.parent))
-      .map((n) => {
-        const isWorking = n.status === 'working';
-        const isTerminal = n.agent === null;
-        const isBlocked = n.status === 'blocked';
-        const isNeedHuman = n.status === 'need_human';
-        return {
-          id: `tree-${n.parent}->${n.id}`,
-          source: n.parent!,
-          sourceHandle: 'bottom',
-          target: n.id,
-          targetHandle: 'top',
-          type: 'smoothstep',
-          animated: isWorking,
-          style: {
-            stroke: isBlocked
-              ? '#f97316'
-              : isNeedHuman
-              ? '#0ea5e9'
-              : isWorking
-              ? '#eab308'
-              : isTerminal
-              ? '#8b5cf6'
-              : 'var(--edge-default)',
-            strokeWidth: n.id === selectedNodeId ? 2 : 1.4,
-            strokeDasharray: isTerminal ? '4 4' : undefined,
-          },
-        };
-      });
-
+    const parentEdges = edges.map((edge) => ({
+      ...edge,
+      style: {
+        stroke: edge.target === selectedNodeId ? 'var(--accent)' : 'var(--edge-default)',
+        strokeWidth: 1.5,
+      },
+    }));
     if (!showLateralEdges) return parentEdges;
 
     const seenPairs = new Set<string>();
     const lateralEdges: Edge[] = [];
     const posMap = new Map(flowNodes.map((fn) => [fn.id, fn.position]));
 
+    const nodes = new Map(mission.nodes.map((node) => [node.id, node]));
     for (const ev of mission.auditEvents) {
-      if (!nodeIds.has(ev.from) || !nodeIds.has(ev.to) || ev.from === ev.to) continue;
-      const fromNode = mission.nodes.find((n) => n.id === ev.from)!;
-      const toNode = mission.nodes.find((n) => n.id === ev.to)!;
+      const fromNode = nodes.get(ev.from);
+      const toNode = nodes.get(ev.to);
+      if (!fromNode || !toNode || ev.from === ev.to) continue;
       if (fromNode.parent === toNode.id || toNode.parent === fromNode.id) continue;
       const pairKey = `${ev.from}->${ev.to}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
 
-      const fromX = (posMap.get(ev.from) ?? computedPositions[ev.from])?.x ?? 0;
-      const toX = (posMap.get(ev.to) ?? computedPositions[ev.to])?.x ?? 0;
+      const fromX = (posMap.get(ev.from) ?? positions.get(ev.from))?.x ?? 0;
+      const toX = (posMap.get(ev.to) ?? positions.get(ev.to))?.x ?? 0;
       const goingLeft = toX < fromX;
 
       lateralEdges.push({
@@ -517,10 +470,11 @@ const TopologyCanvasInner: React.FC<{
         target: ev.to,
         targetHandle: goingLeft ? 'right-tgt' : 'left',
         type: 'default',
-        animated: true,
+
         style: {
           stroke: 'var(--edge-lateral)',
-          strokeWidth: 1.4,
+          strokeWidth: 1.25,
+          opacity: 0.45,
           strokeDasharray: '4 4',
         },
       });
@@ -533,7 +487,8 @@ const TopologyCanvasInner: React.FC<{
     selectedNodeId,
     showLateralEdges,
     flowNodes,
-    computedPositions,
+    positions,
+    edges,
   ]);
 
   if (mission.nodes.length === 0) {
@@ -543,9 +498,7 @@ const TopologyCanvasInner: React.FC<{
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-hairline bg-rail text-secondary">
             <GitFork className="h-6 w-6" />
           </div>
-          <h3 className="mt-4 text-[16px] font-semibold text-primary">
-            在拓扑画布中添加首个节点
-          </h3>
+          <h3 className="mt-4 text-[16px] font-semibold text-primary">在拓扑画布中添加首个节点</h3>
           <p className="mt-1.5 text-[13.5px] text-secondary">
             添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点
           </p>
@@ -575,83 +528,42 @@ const TopologyCanvasInner: React.FC<{
   }
 
   return (
-    <div className="relative flex-1 min-h-0 min-w-0 bg-canvas">
-      {/* Minimal top-right floating controls */}
-      <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-1.5">
-        <button
-          onClick={() => setShowLateralEdges((v) => !v)}
-          title="显示/隐藏横向通信流"
-          className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors cursor-pointer ${
-            showLateralEdges
-              ? 'border-accent bg-accent-soft text-primary'
-              : 'border-hairline bg-surface/90 text-secondary hover:text-primary'
-          }`}
+    <>
+      <TopologyToolbar view="tree" onChangeView={onChangeView} onOpenSpawnModal={onOpenSpawnModal}>
+        <ToolButton
+          icon={Share2}
+          label="横向通信流"
+          active={showLateralEdges}
+          onClick={() => setShowLateralEdges((value) => !value)}
         >
-          <Share2 className="h-3 w-3" />
-          横向通信流
-        </button>
-
-        <button
-          onClick={handleResetLayout}
-          title="重置布局"
-          className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          <span className="hidden @[600px]:inline">横向通信流</span>
+        </ToolButton>
+        <ToolButton icon={RotateCcw} label="重置布局" onClick={handleResetLayout} />
+      </TopologyToolbar>
+      <div className="relative min-h-0 flex-1 bg-rail/60">
+        <ReactFlow
+          nodes={flowNodes}
+          edges={flowEdges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodesChange={onNodesChange}
+          onNodeDragStart={() => {
+            dragged.current = true;
+          }}
+          onNodeClick={(_, node) => onOpenNodeTab(node.id)}
+          fitView
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          minZoom={0.05}
+          maxZoom={1.6}
+          nodesConnectable={false}
+          deleteKeyCode={null}
+          proOptions={{ hideAttribution: true }}
         >
-          <RotateCcw className="h-3 w-3" />
-          重置
-        </button>
-
-        <button
-          onClick={() => onOpenSpawnModal(null)}
-          title="添加根节点（悬停任意节点底部 + 可派生子节点）"
-          className="inline-flex h-7 items-center gap-1 rounded-lg border border-strong bg-surface/95 backdrop-blur-md px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
-        >
-          <Plus className="h-3 w-3" />
-          添加节点
-        </button>
+          <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--flow-dot)" />
+        </ReactFlow>
       </div>
-
-      {/* Bottom-left calm legend + click hint */}
-      <div className="pointer-events-none absolute bottom-3 left-12 z-10 hidden sm:flex items-center gap-3 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-3 py-1.5 text-[10.5px] text-secondary shadow-2xs">
-        <span className="text-primary font-medium">点击任意节点打开受管终端</span>
-        <span className="h-3 w-px bg-[var(--border-hairline)]" />
-        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-yellow-500 dark:bg-yellow-400" />
-          working
-        </span>
-        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
-          blocked
-        </span>
-        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
-          need_human
-        </span>
-        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          done
-        </span>
-        <span className="flex items-center gap-1 font-mono-code text-[10px] text-muted">
-          <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
-          pty
-        </span>
-      </div>
-
-      <ReactFlow
-        nodes={flowNodes}
-        edges={flowEdges}
-        nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
-        onNodeClick={(_, node) => onOpenNodeTab(node.id)}
-        fitView
-        fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={0.35}
-        maxZoom={1}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--flow-dot)" />
-        <Controls showInteractive={false} fitViewOptions={FIT_VIEW_OPTIONS} />
-      </ReactFlow>
-    </div>
+      <TreeFooter nodes={mission.nodes} />
+    </>
   );
 };
 
@@ -890,11 +802,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                   }`}
                 >
                   <StatusDot status={node.status} size="sm" />
-                  {node.agent ? (
-                    CLIENT_ICON[node.agent.client]
-                  ) : (
-                    <Terminal className="h-3 w-3 text-violet-500 shrink-0" />
-                  )}
+                  <NodeAppIcon node={node} />
                   <span className="truncate font-mono-code text-[11.5px]">
                     {nodeDisplayName(node)}
                   </span>
@@ -1034,33 +942,9 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
         {!activeNode && (
           <div data-tour="topology-canvas" className="relative flex flex-1 min-h-0 flex-col">
-            {mission.nodes.length > 0 && (
-              <div className="pointer-events-auto absolute left-3 top-2.5 z-20 inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-surface/90 p-0.5 shadow-2xs backdrop-blur-md">
-                {(
-                  [
-                    { id: 'tree', label: '结构图' },
-                    { id: 'constellation', label: '星图' },
-                    { id: 'deck', label: '甲板' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleChangeTopologyView(opt.id)}
-                    className={`h-6 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                      topologyView === opt.id
-                        ? 'bg-elevated text-primary'
-                        : 'text-secondary hover:text-primary'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
             {mission.nodes.length > 0 && topologyView === 'constellation' ? (
               <ConstellationView
+                onChangeView={handleChangeTopologyView}
                 mission={mission}
                 selectedNodeId={selectedNodeId}
                 onOpenNodeTab={onOpenNodeTab}
@@ -1068,6 +952,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               />
             ) : mission.nodes.length > 0 && topologyView === 'deck' ? (
               <FlightDeckView
+                onChangeView={handleChangeTopologyView}
                 mission={mission}
                 selectedNodeId={selectedNodeId}
                 onOpenNodeTab={onOpenNodeTab}
@@ -1076,6 +961,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             ) : (
               <ReactFlowProvider>
                 <TopologyCanvasInner
+                  onChangeView={handleChangeTopologyView}
                   mission={mission}
                   selectedNodeId={selectedNodeId}
                   openNodeTabSet={openNodeTabSet}

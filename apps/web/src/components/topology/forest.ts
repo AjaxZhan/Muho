@@ -1,0 +1,49 @@
+import type { MuhoNode } from '../../types/muho';
+
+export function buildForest(nodes: MuhoNode[]) {
+  const ids = new Set(nodes.map((node) => node.id));
+  const roots: MuhoNode[] = [];
+  const children = new Map<string, MuhoNode[]>();
+  for (const node of nodes) {
+    if (!node.parent || node.parent === node.id || !ids.has(node.parent)) {
+      roots.push(node);
+      continue;
+    }
+    const siblings = children.get(node.parent) ?? [];
+    siblings.push(node);
+    children.set(node.parent, siblings);
+  }
+
+  const visited = new Set<string>();
+  function visit(root: MuhoNode) {
+    const queue = [root];
+    visited.add(root.id);
+    for (const node of queue) {
+      const next = (children.get(node.id) ?? []).filter((child) => !visited.has(child.id));
+      children.set(node.id, next);
+      for (const child of next) {
+        visited.add(child.id);
+        queue.push(child);
+      }
+    }
+  }
+  for (const root of roots) visit(root);
+  for (const node of nodes) {
+    if (visited.has(node.id)) continue;
+    roots.push(node);
+    visit(node);
+  }
+  return { roots, children };
+}
+
+export function groupBranches(nodes: MuhoNode[]) {
+  const { roots, children } = buildForest(nodes);
+  const center = roots.length === 1 ? roots[0] : undefined;
+  const leads = center ? (children.get(center.id) ?? []) : roots;
+  const branches = leads.map((lead) => {
+    const members = [...(children.get(lead.id) ?? [])];
+    for (const member of members) members.push(...(children.get(member.id) ?? []));
+    return { lead, members };
+  });
+  return { center, branches };
+}
