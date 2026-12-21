@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, ExternalLink, ImageOff } from 'lucide-react';
@@ -12,6 +12,11 @@ import {
   resolveRelativeSandboxPath,
 } from '../../utils/fileSandbox';
 import { highlightCodeToSafeHtml } from './highlightEngine';
+import {
+  buildImageCandidatePaths,
+  convertObsidianImageEmbeds,
+  parseMarkdownImageWidthTitle,
+} from './markdownImageUtils';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
 import { isMermaidLanguage } from './mermaidRenderer';
 
@@ -31,52 +36,61 @@ interface MarkdownFileViewerProps {
 const SandboxedMarkdownImage: React.FC<{
   src: string;
   alt?: string;
+  title?: string;
   missionId: string;
   scope: MissionFileScope;
   currentRelPath: string;
   isExternalFile?: boolean;
   liveMode: boolean;
-}> = ({ src, alt, missionId, scope, currentRelPath, isExternalFile = false, liveMode }) => {
+}> = ({ src, alt, title, missionId, scope, currentRelPath, isExternalFile = false, liveMode }) => {
   const isExternalUrl = /^https?:\/\//i.test(src.trim());
-  const resolvedPath = isExternalUrl
-    ? null
-    : isExternalFile
-      ? resolveRelativeExternalPath(currentRelPath, src)
-      : resolveRelativeSandboxPath(currentRelPath, src);
+  const widthHint = parseMarkdownImageWidthTitle(title);
+  const candidates = useMemo(
+    () =>
+      isExternalUrl ? [] : buildImageCandidatePaths(src, currentRelPath, isExternalFile),
+    [isExternalUrl, src, currentRelPath, isExternalFile],
+  );
+  const primaryPath = candidates[0] ?? null;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (isExternalUrl || !liveMode || !resolvedPath) {
+    if (isExternalUrl || !liveMode || candidates.length === 0) {
       setBlobUrl(null);
-      setFailed(!isExternalUrl && !resolvedPath);
+      setFailed(!isExternalUrl && candidates.length === 0);
       return;
     }
 
     const controller = new AbortController();
     let activeUrl: string | null = null;
+    setBlobUrl(null);
     setFailed(false);
 
-    daemonApi
-      .fetchMissionFileImageBlob(
-        missionId,
-        scope,
-        isExternalFile ? '' : resolvedPath,
-        controller.signal,
-        isExternalFile ? resolvedPath : undefined,
-      )
-      .then((blob) => {
+    (async () => {
+      for (const candidate of candidates) {
         if (controller.signal.aborted) return;
-        if (!blob) {
-          setFailed(true);
-          return;
+        try {
+          const blob = await daemonApi.fetchMissionFileImageBlob(
+            missionId,
+            scope,
+            isExternalFile ? '' : candidate,
+            controller.signal,
+            isExternalFile ? candidate : undefined,
+          );
+          if (controller.signal.aborted) return;
+          if (blob) {
+            activeUrl = URL.createObjectURL(blob);
+            setBlobUrl(activeUrl);
+            return;
+          }
+        } catch {
+          if (controller.signal.aborted) return;
         }
-        activeUrl = URL.createObjectURL(blob);
-        setBlobUrl(activeUrl);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
+      }
+      if (!controller.signal.aborted) {
+        setFailed(true);
+      }
+    })();
 
     return () => {
       controller.abort();
@@ -84,13 +98,17 @@ const SandboxedMarkdownImage: React.FC<{
         URL.revokeObjectURL(activeUrl);
       }
     };
-  }, [isExternalUrl, isExternalFile, liveMode, missionId, scope, resolvedPath]);
+  }, [isExternalUrl, isExternalFile, liveMode, missionId, scope, candidates]);
+
+  const imgStyle = widthHint ? { maxWidth: `min(100%, ${widthHint}px)` } : undefined;
 
   if (isExternalUrl) {
     return (
       <img
         src={src}
         alt={alt ?? ''}
+        title={widthHint ? undefined : title}
+        style={imgStyle}
         loading="lazy"
         referrerPolicy="no-referrer"
         className="my-3 max-w-full rounded-lg border border-hairline"
@@ -98,7 +116,7 @@ const SandboxedMarkdownImage: React.FC<{
     );
   }
 
-  if (!resolvedPath || failed) {
+  if (!primaryPath || failed) {
     return (
       <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5 text-[12px] text-muted">
         <ImageOff className="h-3.5 w-3.5 shrink-0" />
@@ -110,7 +128,7 @@ const SandboxedMarkdownImage: React.FC<{
   if (!blobUrl) {
     return (
       <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated/60 px-2.5 py-1.5 text-[12px] text-muted">
-        正在加载图片 {alt || resolvedPath}…
+        正在加载图片 {alt || primaryPath}…
       </span>
     );
   }
@@ -119,6 +137,8 @@ const SandboxedMarkdownImage: React.FC<{
     <img
       src={blobUrl}
       alt={alt ?? ''}
+      title={widthHint ? undefined : title}
+      style={imgStyle}
       className="my-3 max-w-full rounded-lg border border-hairline bg-surface"
     />
   );
@@ -197,6 +217,8 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
   onNavigateRelativeFile,
   onNavigateExternalFile,
 }) => {
+  const normalizedContent = useMemo(() => convertObsidianImageEmbeds(content), [content]);
+
   useEffect(() => {
     if (!anchor) return;
     const targetId = anchor.trim().toLowerCase();
@@ -331,13 +353,14 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
               // Block unsafe schemes (javascript:, data:, vbscript:) or out-of-sandbox paths
               return <span className="text-secondary">{children}</span>;
             },
-            img: ({ src, alt }) => {
+            img: ({ src, alt, title }) => {
               const rawSrc = (src ?? '').trim();
               if (!rawSrc) return null;
               return (
                 <SandboxedMarkdownImage
                   src={rawSrc}
                   alt={alt}
+                  title={title}
                   missionId={missionId}
                   scope={scope}
                   currentRelPath={currentRelPath}
@@ -348,7 +371,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = ({
             },
           }}
         >
-          {content}
+          {normalizedContent}
         </ReactMarkdown>
       </article>
     </div>
