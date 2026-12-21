@@ -655,10 +655,11 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(terms1[0].argv).toContain('high');
     expect(terms1[0].argv).toContain('--dangerously-skip-permissions');
 
-    // Bind a Claude session_id to simulate active session
+    // Bind a Claude session_id and stale harnessVersion to simulate active session
     daemon.store.patchNodeRuntime('disp-switch', 'dispatcher', {
       sessionId: 'claude-sess-old-999',
       rolloutPath: '/tmp/claude-old.jsonl',
+      harnessVersion: '2.1.99-old-claude',
     });
 
     // 3) Switch dispatcher from claude -> agy with restart: true
@@ -677,14 +678,21 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     const switchJson = (await switchRes.json()) as {
       restarted: boolean;
       clientChanged: boolean;
-      node: { client: string; sessionId: string | null; rolloutPath: string | null; hcAddress: string };
+      node: {
+        client: string;
+        sessionId: string | null;
+        rolloutPath: string | null;
+        harnessVersion: string | null;
+        hcAddress: string;
+      };
     };
     expect(switchJson.restarted).toBe(true);
     expect(switchJson.clientChanged).toBe(true);
     expect(switchJson.node.client).toBe('agy');
-    // Stale Claude session_id & rolloutPath MUST be cleared so AGY never gets --conversation claude-sess-old-999
+    // Stale Claude session_id, rolloutPath & harnessVersion MUST be cleared so AGY never inherits Claude state
     expect(switchJson.node.sessionId).toBeNull();
     expect(switchJson.node.rolloutPath).toBeNull();
+    expect(switchJson.node.harnessVersion).not.toBe('2.1.99-old-claude');
     expect(switchJson.node.hcAddress).not.toBe(oldAddr);
 
     // Old Claude PTY was cleanly killed and replaced by a single live AGY PTY

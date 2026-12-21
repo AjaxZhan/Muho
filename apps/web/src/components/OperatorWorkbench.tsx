@@ -538,15 +538,18 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 setOpTabMenu(null);
                 void handleRestart(targetOp.id, { fresh: false });
               }}
+              title={
+                targetOp.client !== 'terminal'
+                  ? '重启终端并重载环境，自动恢复当前会话'
+                  : '重启终端并重载环境'
+              }
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw
-                className={`h-3.5 w-3.5 text-emerald-500 ${restartingId === targetOp.id ? 'animate-spin' : ''}`}
+                className={`h-3.5 w-3.5 shrink-0 text-emerald-500 ${restartingId === targetOp.id ? 'animate-spin' : ''}`}
               />
-              <span>
-                {targetOp.client !== 'terminal'
-                  ? '重启终端并重载环境（恢复会话）'
-                  : '重启终端并重载环境'}
+              <span className="whitespace-nowrap">
+                {targetOp.client !== 'terminal' ? '重启并恢复会话' : '重启终端'}
               </span>
             </button>
             {targetOp.client !== 'terminal' && (
@@ -557,10 +560,11 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   setOpTabMenu(null);
                   void handleRestart(targetOp.id, { fresh: true });
                 }}
+                title="清空当前 Session ID 并重启终端新建会话"
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5 text-amber-500" />
-                <span>全新重启（新建会话）</span>
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span className="whitespace-nowrap">重启并新建会话</span>
               </button>
             )}
             <button
@@ -572,8 +576,8 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>调整当前会话配置</span>
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">会话配置</span>
             </button>
             <div className="my-1 h-px bg-[var(--border-hairline)]" />
             <button
@@ -584,8 +588,8 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>关闭并移除会话</span>
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">关闭会话</span>
             </button>
           </div>
         );

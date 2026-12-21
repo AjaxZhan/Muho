@@ -24,6 +24,9 @@ import {
   Bot,
   Cpu,
   ArrowUpCircle,
+  ArrowLeftRight,
+  ChevronDown,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
@@ -53,6 +56,7 @@ interface NodeTerminalPanelProps {
   onEditNode?: () => void;
   onToggleWindowClose: () => void;
   onRestartNode?: (options?: { fresh?: boolean }) => void;
+  onSwitchHarness?: (nextClient: HarnessClient) => void;
   onEnsureNodeAlive?: () => Promise<{
     ok: boolean;
     status: string;
@@ -87,6 +91,15 @@ function isNewerVersion(candidate: string, current: string): boolean {
   if (a.pre && !b.pre) return false;
   return a.pre.localeCompare(b.pre) > 0;
 }
+
+const HARNESS_ORDER: HarnessClient[] = [
+  'codex',
+  'claude',
+  'agy',
+  'pi',
+  'opencode',
+  'kimi',
+];
 
 const HARNESS_META: Record<
   HarnessClient,
@@ -139,6 +152,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   onEditNode,
   onToggleWindowClose,
   onRestartNode,
+  onSwitchHarness,
   onEnsureNodeAlive,
   restarting = false,
   onDeleteNode,
@@ -161,6 +175,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showHarnessMenu, setShowHarnessMenu] = useState(false);
   const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
   const [autoRecovering, setAutoRecovering] = useState(false);
   const [autoRecoverIssue, setAutoRecoverIssue] = useState<{
@@ -169,6 +184,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   } | null>(null);
 
   const moreRef = useRef<HTMLDivElement>(null);
+  const harnessRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XtermCanvasHandle>(null);
   const wasVisibleRef = useRef(false);
   const ensureFnRef = useRef(onEnsureNodeAlive);
@@ -237,6 +253,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setLiveTail(false);
     setShowMeta(false);
     setShowMoreMenu(false);
+    setShowHarnessMenu(false);
     setAutoRecovering(false);
     setAutoRecoverIssue(null);
     wasVisibleRef.current = false;
@@ -344,15 +361,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   };
 
   useEffect(() => {
-    if (!showMoreMenu) return;
+    if (!showMoreMenu && !showHarnessMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+      if (showMoreMenu && moreRef.current && !moreRef.current.contains(e.target as Node)) {
         setShowMoreMenu(false);
+      }
+      if (showHarnessMenu && harnessRef.current && !harnessRef.current.contains(e.target as Node)) {
+        setShowHarnessMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowMoreMenu(false);
+        setShowHarnessMenu(false);
       }
     };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [showMoreMenu]);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMoreMenu, showHarnessMenu]);
 
   useEffect(() => {
     if (!isTerminal || !liveTail || isDisconnected || isOffline) return;
@@ -620,6 +650,95 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
+            {node.agent && harness && onSwitchHarness && (
+              <div ref={harnessRef} className="relative">
+                <button
+                  type="button"
+                  disabled={restarting}
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setShowHarnessMenu((v) => !v);
+                  }}
+                  title={`切换 Harness（当前：${harness.label}）`}
+                  aria-label={`切换 Harness（当前：${harness.label}）`}
+                  aria-expanded={showHarnessMenu}
+                  className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                    showHarnessMenu
+                      ? 'border-strong bg-elevated text-primary'
+                      : 'border-hairline bg-elevated/45 text-secondary hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <span className={`inline-flex shrink-0 ${harness.color}`}>{harness.icon}</span>
+                  <span className="hidden @[520px]/term-bar:inline text-primary">
+                    {harness.label}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
+                </button>
+
+                {showHarnessMenu && (
+                  <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted">
+                      切换 Harness
+                    </div>
+                    {HARNESS_ORDER.map((client) => {
+                      const meta = HARNESS_META[client];
+                      const active = node.agent?.client === client;
+                      return (
+                        <button
+                          key={client}
+                          type="button"
+                          disabled={active || restarting}
+                          onClick={() => {
+                            setShowHarnessMenu(false);
+                            if (!active) onSwitchHarness(client);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            active
+                              ? 'bg-elevated/75 text-primary font-medium cursor-default'
+                              : 'text-primary hover:bg-elevated cursor-pointer disabled:opacity-50'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                            <span className={`inline-flex shrink-0 ${meta.color}`}>{meta.icon}</span>
+                            <span>{meta.label}</span>
+                          </span>
+                          {active && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                              <Check className="h-3 w-3" />
+                              <span>当前</span>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <div className="mt-1 px-2.5 py-1 text-[10.5px] leading-snug text-muted">
+                      {liveMode
+                        ? isOffline
+                          ? '机器离线，切换将先保存配置'
+                          : '切换后清空原会话并重启终端'
+                        : '切换将重置当前演示会话'}
+                    </div>
+                    {onEditNode && (
+                      <>
+                        <div className="my-1 h-px bg-[var(--border-hairline)]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHarnessMenu(false);
+                            onEditNode();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                          <span className="whitespace-nowrap">自定义模型 / Effort…</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               onClick={() => setShowMeta((v) => !v)}
               title="节点元数据与工作区信息"
@@ -634,7 +753,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
             <div ref={moreRef} className="relative">
               <button
-                onClick={() => setShowMoreMenu((v) => !v)}
+                onClick={() => {
+                  setShowHarnessMenu(false);
+                  setShowMoreMenu((v) => !v);
+                }}
                 title="更多节点操作"
                 className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
@@ -642,7 +764,27 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
 
               {showMoreMenu && (
-                <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                <div className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                  {node.agent && harness && onSwitchHarness && (
+                    <button
+                      type="button"
+                      disabled={restarting}
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        setShowHarnessMenu(true);
+                      }}
+                      title={`当前：${harness.label}，点击切换 Harness`}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
+                        <ArrowLeftRight className="h-3.5 w-3.5 text-accent shrink-0" />
+                        <span>切换 Harness</span>
+                      </span>
+                      <span className="text-[11px] text-muted truncate max-w-[82px]">
+                        {harness.label}
+                      </span>
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setShowMoreMenu(false);
@@ -650,8 +792,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                   >
-                    <GitBranch className="h-3.5 w-3.5 text-accent" />
-                    派生子节点
+                    <GitBranch className="h-3.5 w-3.5 text-accent shrink-0" />
+                    <span className="whitespace-nowrap">派生子节点</span>
                   </button>
                   {node.agent && (
                     <>
@@ -659,27 +801,27 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         type="button"
                         disabled={copiedSessionState === 'probing'}
                         onClick={() => void handleCopySessionId()}
-                        title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制 Session ID'}
+                        title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制会话 ID'}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-60 cursor-pointer"
                       >
-                        <span className="inline-flex items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
                           {copiedSessionState === 'copied' ? (
                             <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                           ) : (
                             <Copy className="h-3.5 w-3.5 text-sky-500 shrink-0" />
                           )}
-                          <span className="truncate">
+                          <span>
                             {copiedSessionState === 'probing'
-                              ? '正在探测 Session ID…'
+                              ? '探测中…'
                               : copiedSessionState === 'copied'
-                                ? '已复制 Session ID'
+                                ? '已复制 ID'
                                 : copiedSessionState === 'missing'
-                                  ? '暂未生成 Session ID'
-                                  : '复制 Session ID'}
+                                  ? '暂无会话'
+                                  : '复制会话 ID'}
                           </span>
                         </span>
                         {effectiveSessionId && copiedSessionState === 'idle' && (
-                          <span className="font-mono-code text-[10px] text-muted truncate max-w-[74px]">
+                          <span className="min-w-0 font-mono-code text-[10px] text-muted truncate max-w-[78px]">
                             {effectiveSessionId}
                           </span>
                         )}
@@ -689,10 +831,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           setShowMoreMenu(false);
                           onOpenSessionMirror();
                         }}
+                        title="查看 sessions/*.jsonl 镜像"
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                       >
-                        <FileJson className="h-3.5 w-3.5 text-violet-500" />
-                        sessions/*.jsonl 镜像
+                        <FileJson className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+                        <span className="whitespace-nowrap">会话镜像</span>
                       </button>
                     </>
                   )}
@@ -704,8 +847,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      模拟完成回合 → done
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                      <span className="whitespace-nowrap">模拟完成回合</span>
                     </button>
                   )}
                   {liveMode && !isOffline && onRestartNode && (
@@ -716,16 +859,23 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           setShowMoreMenu(false);
                           onRestartNode({ fresh: false });
                         }}
+                        title={
+                          node.agent
+                            ? '重启终端并重载环境，自动恢复当前会话'
+                            : '重启终端并重载环境'
+                        }
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                       >
                         <RotateCcw
-                          className={`h-3.5 w-3.5 text-emerald-500 ${restarting ? 'animate-spin' : ''}`}
+                          className={`h-3.5 w-3.5 text-emerald-500 shrink-0 ${restarting ? 'animate-spin' : ''}`}
                         />
-                        {restarting
-                          ? '重启中…'
-                          : node.agent
-                            ? '重启终端并重载环境（恢复会话）'
-                            : '重启终端 (PTY)'}
+                        <span className="whitespace-nowrap">
+                          {restarting
+                            ? '重启中…'
+                            : node.agent
+                              ? '重启并恢复会话'
+                              : '重启终端'}
+                        </span>
                       </button>
                       {node.agent && (
                         <button
@@ -734,10 +884,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                             setShowMoreMenu(false);
                             onRestartNode({ fresh: true });
                           }}
+                          title="清空当前 Session ID 并重启终端新建会话"
                           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                         >
-                          <PowerOff className="h-3.5 w-3.5 text-amber-500" />
-                          全新重启（新建会话）
+                          <PowerOff className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                          <span className="whitespace-nowrap">重启并新建会话</span>
                         </button>
                       )}
                     </>
@@ -752,13 +903,15 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     >
                       {isDisconnected ? (
                         <>
-                          <RotateCcw className="h-3.5 w-3.5 text-emerald-500" />
-                          {node.agent ? '一键恢复 (--resume)' : '重建纯终端窗口'}
+                          <RotateCcw className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                          <span className="whitespace-nowrap">
+                            {node.agent ? '恢复会话' : '重建终端'}
+                          </span>
                         </>
                       ) : (
                         <>
-                          <PowerOff className="h-3.5 w-3.5 text-rose-500" />
-                          模拟窗口关闭
+                          <PowerOff className="h-3.5 w-3.5 text-rose-500 shrink-0" />
+                          <span className="whitespace-nowrap">模拟关闭</span>
                         </>
                       )}
                     </button>
@@ -771,8 +924,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                     >
-                      <Pencil className="h-3.5 w-3.5 text-secondary" />
-                      编辑节点
+                      <Pencil className="h-3.5 w-3.5 text-secondary shrink-0" />
+                      <span className="whitespace-nowrap">编辑节点</span>
                     </button>
                   )}
                   {onDeleteNode && (
@@ -785,8 +938,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除节点
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="whitespace-nowrap">删除节点</span>
                       </button>
                     </>
                   )}
@@ -920,14 +1073,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-herdr-pane/92 backdrop-blur-[1px] px-6 text-center">
               <RotateCcw className="h-5 w-5 animate-spin text-emerald-500" />
               <div className="text-[13px] font-medium text-primary">
-                正在自动恢复 {harness?.label ?? node.agent?.client} 会话…
+                {restarting
+                  ? '正在重启终端…'
+                  : `正在自动恢复 ${harness?.label ?? node.agent?.client} 会话…`}
               </div>
               <p className="max-w-md text-[11.5px] text-secondary">
-                {node.agentLostReason === 'shell_fallback'
-                  ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
-                  : hasRealSession
-                    ? `正在按原会话 ${effectiveSessionId} 恢复进程并同步环境`
-                    : '正在重新拉起 Agent 进程并同步环境'}
+                {restarting
+                  ? '正在应用最新 Harness 与环境配置，请稍候'
+                  : node.agentLostReason === 'shell_fallback'
+                    ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
+                    : hasRealSession
+                      ? `正在按原会话 ${effectiveSessionId} 恢复进程并同步环境`
+                      : '正在重新拉起 Agent 进程并同步环境'}
               </p>
             </div>
           )}

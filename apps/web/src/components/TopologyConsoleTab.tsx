@@ -355,6 +355,7 @@ export interface TopologyConsoleTabProps {
   onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
   onRestartNode?: (nodeId: string, options?: { fresh?: boolean }) => void;
+  onSwitchNodeHarness?: (nodeId: string, nextClient: HarnessClient) => void;
   onEnsureNodeAlive?: (
     nodeId: string,
   ) => Promise<{ ok: boolean; status: string; error?: string }>;
@@ -675,6 +676,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onDeleteNode,
   onToggleWindowClose,
   onRestartNode,
+  onSwitchNodeHarness,
   onEnsureNodeAlive,
   restartingNodeIds,
   onOpenSessionMirror,
@@ -974,14 +976,14 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                   >
                     <RotateCcw
-                      className={`h-3.5 w-3.5 text-emerald-500 ${isRestarting ? 'animate-spin' : ''}`}
+                      className={`h-3.5 w-3.5 shrink-0 text-emerald-500 ${isRestarting ? 'animate-spin' : ''}`}
                     />
-                    <span>
+                    <span className="whitespace-nowrap">
                       {isRestarting
                         ? '重启中…'
                         : targetNode.agent
-                          ? '重启终端并重载环境'
-                          : '重启终端 (PTY)'}
+                          ? '重启并恢复会话'
+                          : '重启终端'}
                     </span>
                   </button>
                   {targetNode.agent && (
@@ -992,10 +994,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                         setTabMenu(null);
                         onRestartNode(targetNode.id, { fresh: true });
                       }}
+                      title="清空当前 Session ID 并重启终端新建会话"
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                     >
-                      <PowerOff className="h-3.5 w-3.5 text-amber-500" />
-                      <span>全新重启（新建会话）</span>
+                      <PowerOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <span className="whitespace-nowrap">重启并新建会话</span>
                     </button>
                   )}
                 </>
@@ -1008,8 +1011,8 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>编辑节点 / 切换 Harness</span>
+                <Pencil className="h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-nowrap">编辑节点</span>
               </button>
               <div className="my-1 h-px bg-[var(--border-hairline)]" />
               <button
@@ -1018,10 +1021,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                   setTabMenu(null);
                   onCloseNodeTab(targetNode.id);
                 }}
+                title="关闭标签页（不停止后台终端）"
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" />
-                <span>关闭标签（不停止终端）</span>
+                <X className="h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-nowrap">关闭标签页</span>
               </button>
             </div>
           );
@@ -1112,6 +1116,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onRestartNode={
                   onRestartNode
                     ? (opts) => onRestartNode(tabNode.id, opts)
+                    : undefined
+                }
+                onSwitchHarness={
+                  onSwitchNodeHarness
+                    ? (client) => onSwitchNodeHarness(tabNode.id, client)
                     : undefined
                 }
                 onEnsureNodeAlive={

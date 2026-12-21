@@ -9,6 +9,7 @@ import {
   GlobalLiveAttentionItem,
   GlossaryDefaults,
   GlossaryItem,
+  HarnessClient,
   InboxItem,
   KanbanCard,
   KanbanField,
@@ -2616,6 +2617,84 @@ export const App: React.FC<AppProps> = ({
 
   const [restartingNodeIds, setRestartingNodeIds] = useState<Set<string>>(() => new Set());
 
+  // Quick Harness switch from NodeTerminalPanel top-right dropdown
+  const handleSwitchNodeHarness = (nodeId: string, nextClient: HarnessClient) => {
+    if (!activeMission) return;
+    const missionId = activeMission.id;
+    const node = activeMission.nodes.find((n) => n.id === nodeId);
+    if (!node || !node.agent || node.agent.client === nextClient) return;
+    const HARNESS_LABELS: Record<HarnessClient, string> = {
+      codex: 'Codex',
+      claude: 'Claude',
+      agy: 'Antigravity',
+      pi: 'Pi',
+      opencode: 'OpenCode',
+      kimi: 'Kimi Code',
+    };
+    const nextLabel = HARNESS_LABELS[nextClient] ?? nextClient;
+    if (!daemonConnected) {
+      updateMissionById(missionId, (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) =>
+          n.id === nodeId && n.agent
+            ? {
+                ...n,
+                agent: {
+                  ...n.agent,
+                  client: nextClient,
+                  sessionId: '',
+                  config: undefined,
+                },
+              }
+            : n,
+        ),
+      }));
+      pushToast({
+        tone: 'success',
+        title: `已切换节点 ${nodeId} 至 ${nextLabel}`,
+      });
+      return;
+    }
+
+    setRestartingNodeIds((prev) => {
+      const next = new Set(prev);
+      next.add(nodeId);
+      return next;
+    });
+    const shouldRestart = node.reconcileState !== 'machine_offline';
+    void (async () => {
+      try {
+        const res = await daemonApi.updateNode(missionId, nodeId, {
+          agent: {
+            client: nextClient,
+            config: { model: '', effort: '' },
+          },
+          restart: shouldRestart,
+        });
+        await refreshActiveMissionFromDaemon(missionId);
+        pushToast({
+          tone: 'success',
+          title: `已切换节点 ${nodeId} 至 ${nextLabel}`,
+          description: res.restarted
+            ? '已清空原会话并以新 Harness 启动'
+            : '已写入 mission.yaml；机器上线或重启后生效',
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: `切换节点 ${nodeId} Harness 失败`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setRestartingNodeIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nodeId);
+          return next;
+        });
+      }
+    })();
+  };
+
   // Restart / Resume managed node (live or disconnected)
   const handleRestartNode = (nodeId: string, options?: { fresh?: boolean }) => {
     if (!activeMission) return;
@@ -4940,6 +5019,7 @@ export const App: React.FC<AppProps> = ({
                   onDeleteNode={requestDeleteNode}
                   onToggleWindowClose={handleToggleWindowClose}
                   onRestartNode={handleRestartNode}
+                  onSwitchNodeHarness={handleSwitchNodeHarness}
                   onEnsureNodeAlive={handleEnsureNodeAlive}
                   restartingNodeIds={restartingNodeIds}
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}

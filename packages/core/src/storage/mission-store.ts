@@ -780,6 +780,7 @@ export class MissionStore {
         ? (node.agent?.session_id ?? null)
         : (node.agent?.session_id ?? prev?.sessionId ?? null);
       const rolloutPath = clientChanged ? null : (prev?.rolloutPath ?? null);
+      const harnessVersion = clientChanged ? null : (prev?.harnessVersion ?? null);
       const nodeName = node.name?.trim() || null;
       this.db
         .insert(schema.nodes)
@@ -801,6 +802,7 @@ export class MissionStore {
           configJson: node.agent ? JSON.stringify(node.agent) : null,
           sessionId,
           rolloutPath,
+          harnessVersion,
           reconcileState: prev?.reconcileState ?? 'missing',
           hcStatus: prev?.hcStatus ?? null,
           lastTurn: prev?.lastTurn ?? 0,
@@ -830,6 +832,7 @@ export class MissionStore {
             configJson: node.agent ? JSON.stringify(node.agent) : null,
             sessionId,
             rolloutPath,
+            harnessVersion,
             nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
             lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
             ownership: node.ownership ?? prev?.ownership ?? 'managed',

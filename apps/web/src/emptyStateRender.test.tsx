@@ -1455,6 +1455,102 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(termHtml).not.toContain('新开会话');
   });
 
+  test('NodeTerminalPanel renders top-right Harness switcher for Agent nodes, hides it for Pure Terminals, and tolerates unknown Harness clients', () => {
+    const noop = () => {};
+    const agyNode: Mission['nodes'][number] = {
+      ...makeMinimalNode('dev-agy', null),
+      agent: {
+        client: 'agy',
+        sessionId: 'sess-agy-1',
+        role: 'dev',
+        config: {},
+      },
+    };
+    const termNode: Mission['nodes'][number] = {
+      ...makeMinimalNode('dev-pty', null),
+      agent: null,
+    };
+    const unknownClientNode: Mission['nodes'][number] = {
+      ...makeMinimalNode('dev-future', null),
+      agent: {
+        client: 'future_harness_v9' as unknown as 'codex',
+        sessionId: 'sess-future',
+        role: 'dev',
+        config: {},
+      },
+    };
+
+    const agyHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-switch',
+        node: agyNode,
+        theme: 'porcelain',
+        visible: true,
+        liveMode: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onSwitchHarness: noop,
+        onDeleteNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(agyHtml).toContain('切换 Harness（当前：Antigravity）');
+
+    const termHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-switch',
+        node: termNode,
+        theme: 'porcelain',
+        visible: true,
+        liveMode: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onSwitchHarness: noop,
+        onDeleteNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(termHtml).not.toContain('切换 Harness');
+
+    const unknownHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-switch',
+        node: unknownClientNode,
+        theme: 'porcelain',
+        visible: true,
+        liveMode: true,
+        restarting: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onSwitchHarness: noop,
+        onDeleteNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(unknownHtml).toContain('正在重启终端…');
+  });
+
   test('mergeSuperAgentEntries & SuperAgentStream keep strict chronological order and never hide user messages', () => {
     const u1: SuperAgentEntry = {
       id: 'e-u1',
