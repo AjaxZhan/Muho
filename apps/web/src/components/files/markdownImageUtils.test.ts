@@ -40,12 +40,25 @@ describe('markdownImageUtils', () => {
   test('builds sandbox-safe fallback candidates for bare image filenames', () => {
     const sandbox = buildImageCandidatePaths('02-deepseek-vs-ovsa.png', 'notes/report.md', false);
     expect(sandbox[0]).toBe('notes/02-deepseek-vs-ovsa.png');
+    expect(sandbox[1]).toBe('notes/assets/report/02-deepseek-vs-ovsa.png');
+    expect(sandbox).toContain('notes/report.assets/02-deepseek-vs-ovsa.png');
     expect(sandbox).toContain('notes/assets/02-deepseek-vs-ovsa.png');
     expect(sandbox).toContain('assets/02-deepseek-vs-ovsa.png');
+
+    // Matches Obsidian per-note subfolder layout with Unicode names
+    const ov = buildImageCandidatePaths(
+      '05-prompt-layers-prefix-cache.png',
+      '专题/OpenViking/OpenViking-SuperAgent-架构解读.md',
+      false,
+    );
+    expect(ov[1]).toBe(
+      '专题/OpenViking/assets/OpenViking-SuperAgent-架构解读/05-prompt-layers-prefix-cache.png',
+    );
 
     // Root-level file must not escape sandbox via `../assets`
     const atRoot = buildImageCandidatePaths('img.png', 'report.md', false);
     expect(atRoot[0]).toBe('img.png');
+    expect(atRoot).toContain('assets/report/img.png');
     expect(atRoot).toContain('assets/img.png');
     expect(atRoot.some((p) => p.includes('..'))).toBe(false);
 

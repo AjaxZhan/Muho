@@ -141,10 +141,22 @@ export function parseMarkdownImageWidthTitle(title?: string): number | undefined
   return width;
 }
 
+function extractNoteStem(filePath: string): string | null {
+  const normalized = filePath.replace(/\\/g, '/');
+  const slashIdx = normalized.lastIndexOf('/');
+  const filename = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  if (!filename) return null;
+  const dotIdx = filename.lastIndexOf('.');
+  const stem = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+  const trimmed = stem.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * Builds ordered candidate paths for a relative Markdown image. For bare filenames
- * (typical of Obsidian embeds like `![[diagram.png]]`), appends common attachment
- * folders (`assets/`, `images/`, `attachments/`, etc.) while respecting sandbox bounds.
+ * (typical of Obsidian embeds like `![[diagram.png]]`), appends per-note and common
+ * attachment folders (`assets/<note>/`, `<note>.assets/`, `assets/`, `images/`,
+ * `attachments/`, etc.) while strictly respecting sandbox bounds.
  */
 export function buildImageCandidatePaths(
   src: string,
@@ -167,6 +179,18 @@ export function buildImageCandidatePaths(
   const isBareFilename =
     !trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.startsWith('.');
   if (isBareFilename) {
+    const noteStem = extractNoteStem(currentRelPath);
+    if (noteStem) {
+      for (const dir of [
+        `assets/${noteStem}`,
+        `${noteStem}.assets`,
+        `images/${noteStem}`,
+        `attachments/${noteStem}`,
+        noteStem,
+      ]) {
+        push(resolveFn(currentRelPath, `${dir}/${trimmed}`));
+      }
+    }
     for (const dir of COMMON_IMAGE_FALLBACK_DIRS) {
       push(resolveFn(currentRelPath, `${dir}/${trimmed}`));
     }
