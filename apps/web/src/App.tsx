@@ -161,6 +161,7 @@ export const App: React.FC<AppProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [diffNodeId, setDiffNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [filesJumpTarget, setFilesJumpTarget] = useState<MissionFileJumpTarget | null>(null);
+  const [filesTabMounted, setFilesTabMounted] = useState(false);
   const filesJumpNonceRef = useRef(0);
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -1613,6 +1614,12 @@ export const App: React.FC<AppProps> = ({
   useEffect(() => {
     setFilesJumpTarget((prev) => (prev && prev.missionId !== activeMissionId ? null : prev));
   }, [activeMissionId]);
+
+  useEffect(() => {
+    if (activeTab === 'files') {
+      setFilesTabMounted(true);
+    }
+  }, [activeTab]);
 
   // Execute Reconcile (Live Daemon REST API when connected, Demo fallback otherwise)
   const executeReconcileForMission = useCallback(
@@ -4930,23 +4937,32 @@ export const App: React.FC<AppProps> = ({
                 />
               )}
 
-              {displayActiveTab === 'files' && (
-                <React.Suspense
-                  fallback={
-                    <div className="flex h-full items-center justify-center bg-canvas text-[13px] text-muted">
-                      正在加载文件浏览器…
-                    </div>
+              {(displayActiveTab === 'files' || filesTabMounted) && (
+                <div
+                  aria-hidden={displayActiveTab !== 'files'}
+                  className={
+                    displayActiveTab === 'files'
+                      ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                      : 'hidden'
                   }
                 >
-                  <LazyFilesTab
-                    mission={displayActiveMission}
-                    selectedNodeId={displaySelectedNodeId}
-                    liveMode={displayLiveMode}
-                    jumpTarget={isTourActive ? null : filesJumpTarget}
-                    onConsumeJumpTarget={handleConsumeFilesJumpTarget}
-                    onJumpToNode={handleJumpToNode}
-                  />
-                </React.Suspense>
+                  <React.Suspense
+                    fallback={
+                      <div className="flex h-full items-center justify-center bg-canvas text-[13px] text-muted">
+                        正在加载文件浏览器…
+                      </div>
+                    }
+                  >
+                    <LazyFilesTab
+                      mission={displayActiveMission}
+                      selectedNodeId={displaySelectedNodeId}
+                      liveMode={displayLiveMode}
+                      jumpTarget={isTourActive ? null : filesJumpTarget}
+                      onConsumeJumpTarget={handleConsumeFilesJumpTarget}
+                      onJumpToNode={handleJumpToNode}
+                    />
+                  </React.Suspense>
+                </div>
               )}
 
               {displayActiveTab === 'audit' && (
