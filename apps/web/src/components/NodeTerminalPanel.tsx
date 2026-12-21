@@ -540,7 +540,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setObserveOnly(false);
+                  xtermRef.current?.takeControl();
                   xtermRef.current?.focus();
                 }}
                 title="另一个标签页正在控制终端，直接打字或点击即可接管"

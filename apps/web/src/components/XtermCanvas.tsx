@@ -138,6 +138,7 @@ async function copyTextToClipboard(
 export interface XtermCanvasHandle {
   /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
   sendRaw: (data: string) => boolean;
+  takeControl: () => void;
   focus: () => void;
 }
 
@@ -916,24 +917,28 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     return true;
   };
 
+  // Server mode updates are acknowledgements. Only explicit user actions change control.
+  const takeControl = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !serverObserveRef.current) return;
+    // The observer grid can be much narrower than the local window.
+    const local = fitRef.current?.proposeDimensions();
+    const term = termRef.current;
+    const cols = local && local.cols >= 20 ? local.cols : term?.cols;
+    const rows = local && local.rows >= 6 ? local.rows : term?.rows;
+    serverObserveRef.current = false;
+    ws.send(JSON.stringify({ type: 'takeover', cols, rows }));
+    latestRef.current.onModeSync?.(false);
+  };
+
   useImperativeHandle(
     ref,
     () => ({
+      takeControl,
       sendRaw: (data: string) => {
         const ws = wsRef.current;
-        const term = termRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        if (serverObserveRef.current) {
-          serverObserveRef.current = false;
-          ws.send(
-            JSON.stringify({
-              type: 'takeover',
-              cols: term?.cols,
-              rows: term?.rows,
-            })
-          );
-          latestRef.current.onModeSync?.(false);
-        }
+        takeControl();
         // Daemon serializes per-socket WS messages so `input` runs cleanly after `takeover` re-attach finishes
         ws.send(JSON.stringify({ type: 'input', data }));
         return true;
@@ -1154,18 +1159,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const sendLiveBytes = (seq: string): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      if (serverObserveRef.current) {
-        serverObserveRef.current = false;
-        lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
-        ws.send(
-          JSON.stringify({
-            type: 'takeover',
-            cols: term.cols,
-            rows: term.rows,
-          })
-        );
-        latestRef.current.onModeSync?.(false);
-      }
+      takeControl();
       ws.send(UTF8_ENCODER.encode(seq));
       return true;
     };
@@ -1944,7 +1938,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
     el.addEventListener('copy', onContainerCopy, true);
 
+    // xterm emits focus reports and terminal query replies through onData too. Replaying
+    // history on two observers must never start a takeover -> reattach -> replay loop.
+    // xterm 6 fires onUserInput synchronously just before onData for keys, paste and IME.
+    const core = (term as unknown as {
+      _core?: { coreService?: { onUserInput?: (fn: () => void) => { dispose(): void } } };
+    })._core;
+    let userInput = false;
+    const markUserInput = () => { userInput = true; };
+    const inputSource = core?.coreService?.onUserInput?.(markUserInput) ?? term.onKey(markUserInput);
     const dataDisposable = term.onData((data) => {
+      const fromUser = userInput;
+      userInput = false;
+      if (serverObserveRef.current && latestRef.current.liveMode && !fromUser) return;
       recordXtermEmitted(data);
       const {
         disabled: isDis,
@@ -2054,6 +2060,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       term.textarea?.removeEventListener('compositionend', onTextareaCompEnd);
       term.textarea?.removeEventListener('beforeinput', onTextareaBeforeInput);
       term.textarea?.removeEventListener('input', onTextareaInput);
+      inputSource.dispose();
       dataDisposable.dispose();
       kittyGfx.dispose();
       kittyGfxRef.current = null;
@@ -2404,27 +2411,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (wsRef.current === currentWs) wsRef.current = null;
     };
   }, [liveWsUrl, node.hc.machine, node.hc.paneId, node.id]);
-
-  // Synchronize readOnly <-> takeover/release control frames on live PTY WebSocket
-  useEffect(() => {
-    const ws = wsRef.current;
-    const term = termRef.current;
-    if (!liveWsUrl || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (readOnly === serverObserveRef.current) return;
-    serverObserveRef.current = readOnly;
-    if (readOnly) {
-      ws.send(JSON.stringify({ type: 'release' }));
-    } else {
-      ws.send(
-        JSON.stringify({
-          type: 'takeover',
-          cols: term?.cols,
-          rows: term?.rows,
-        })
-      );
-      term?.focus();
-    }
-  }, [readOnly, liveWsUrl]);
 
   // Render node TUI content & incremental updates (Demo / offline mode only)
   useEffect(() => {
