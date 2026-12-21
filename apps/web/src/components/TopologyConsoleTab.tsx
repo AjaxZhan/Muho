@@ -390,11 +390,14 @@ const TopologyCanvasInner: React.FC<
     previousColumns.current = columns;
     previousStructure.current = structure;
     setFlowNodes((existing) => {
-      const previous = new Map(existing.map((node) => [node.id, node.position]));
+      // React Flow hides unmeasured nodes. Keep measurements and drag state across live updates.
+      const previous = new Map(existing.map((node) => [node.id, node]));
       return mission.nodes.map((node) => ({
+        ...previous.get(node.id),
         id: node.id,
         type: 'muhoNode',
-        position: (!relayout && previous.get(node.id)) || positions.get(node.id) || { x: 0, y: 0 },
+        ...(compact ? compactCard : regularCard),
+        position: (!relayout && previous.get(node.id)?.position) || positions.get(node.id) || { x: 0, y: 0 },
         data: {
           muhoNode: node,
           compact,
