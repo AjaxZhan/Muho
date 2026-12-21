@@ -1309,13 +1309,49 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(paletteHtml).toContain('Ajaxwork · 1 节点');
   });
 
-  test('LeftRail auto-collapses large sibling groups behind [...] while ConstellationView & FlightDeckView handle 0-node, swarm, and cyclic missions safely', () => {
+  test('LeftRail keeps normal-sized sibling groups expanded and smartly folds large swarms by priority & recency while ConstellationView & FlightDeckView handle 0-node, swarm, and cyclic missions safely', () => {
     const noop = () => {};
+
+    // Normal 6-node mission should NOT collapse prematurely
+    const normalNodes = Array.from({ length: 6 }, (_, i) => ({
+      ...makeMinimalNode(`agent-${i + 1}`, null),
+      status: (i === 4 ? 'working' : 'done') as Mission['nodes'][number]['status'],
+    }));
+    const normalMission = makeEmptyMission('m-normal', normalNodes);
+    const normalRailHtml = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [normalMission],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'm-normal',
+        activePane: 'topology',
+        collapsed: false,
+        forceExpandedMissionId: 'm-normal',
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onReorderNodes: noop,
+        onOpenSettings: noop,
+        onOpenWizard: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(normalRailHtml).not.toContain('展开其余');
+    for (const n of normalNodes) {
+      expect(normalRailHtml).toContain(n.id);
+    }
+
+    // Large 10-worker swarm folds low-priority older siblings while pinning blocked, working, and most-recent nodes
     const swarmNodes = [
       makeMinimalNode('commander', null),
-      ...Array.from({ length: 8 }, (_, i) => ({
+      ...Array.from({ length: 10 }, (_, i) => ({
         ...makeMinimalNode(`worker-${i + 1}`, 'commander'),
+        agent: { client: 'codex' as const, sessionId: `sess-${i + 1}`, role: 'worker' },
         status: (i === 5 ? 'blocked' : i === 6 ? 'working' : 'done') as Mission['nodes'][number]['status'],
+        lastActiveAt: i === 9 ? 9_000_000 : (i + 1) * 1000,
       })),
     ];
     const swarmMission = makeEmptyMission('m-swarm', swarmNodes);
@@ -1341,9 +1377,11 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onOpenCommandPalette: noop,
       }),
     );
-    expect(railHtml).toContain('还有 6 个');
-    // Blocked worker-6 stays pinned visible even while collapsed
+    expect(railHtml).toContain('展开其余 5 个节点');
+    // Blocked worker-6, working worker-7, and most-recent worker-10 stay pinned visible even while collapsed
     expect(railHtml).toContain('worker-6');
+    expect(railHtml).toContain('worker-7');
+    expect(railHtml).toContain('worker-10');
 
     const emptyMission = makeEmptyMission('m-zero', []);
     const cyclicMission = makeEmptyMission('m-cyc', [

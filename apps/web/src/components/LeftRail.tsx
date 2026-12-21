@@ -14,12 +14,12 @@ import {
   Server,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   ChevronsUpDown,
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
   GripVertical,
-  MoreHorizontal,
 } from 'lucide-react';
 import {
   ConsoleTab,
@@ -76,8 +76,12 @@ interface LeftRailProps {
   onNotify?: (title: string, message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
-const AUTO_COLLAPSE_LEAF_THRESHOLD = 5;
-const AUTO_COLLAPSE_VISIBLE_HEAD = 2;
+// Only auto-collapse genuinely large sibling leaf groups (e.g. swarm fan-out of 9+ siblings)
+// and never fold away fewer than 3 nodes (avoiding a toggle row that saves negligible height).
+const AUTO_COLLAPSE_LEAF_THRESHOLD = 9;
+const AUTO_COLLAPSE_VISIBLE_HEAD = 5;
+const AUTO_COLLAPSE_MIN_HIDDEN = 3;
+const AUTO_COLLAPSE_MAX_PINNED_WORKING = 6;
 
 type TreeEntry =
   | { kind: 'node'; node: MuhoNode; depth: number; normalizedParent: string | null; nodeType: 'agent' | 'pty' }
@@ -160,55 +164,80 @@ function buildTreeEntries(
       return;
     }
 
-    // Keep active node and urgent attention nodes visible while collapsing the rest behind [...]
-    const pinned: MuhoNode[] = [];
-    const rest: MuhoNode[] = [];
-    for (const leaf of group) {
+    // Smart priority pinning:
+    // 1) Always pin active node and urgent attention nodes (blocked / need_human)
+    // 2) Pin actively working nodes (up to cap) so live work is never tucked away prematurely
+    // 3) Fill remaining visible head slots with the most recently active siblings
+    const urgentPinned: MuhoNode[] = [];
+    const workingNodes: MuhoNode[] = [];
+    const rest: Array<{ node: MuhoNode; idx: number }> = [];
+    group.forEach((leaf, idx) => {
       if (
         leaf.id === activeNodeId ||
         leaf.status === 'blocked' ||
         leaf.status === 'need_human'
       ) {
-        pinned.push(leaf);
+        urgentPinned.push(leaf);
+      } else if (leaf.status === 'working') {
+        workingNodes.push(leaf);
       } else {
-        rest.push(leaf);
+        rest.push({ node: leaf, idx });
+      }
+    });
+
+    const pinnedWorking = workingNodes.slice(0, AUTO_COLLAPSE_MAX_PINNED_WORKING);
+    const overflowWorking = workingNodes.slice(AUTO_COLLAPSE_MAX_PINNED_WORKING);
+
+    const visibleSet = new Set<string>([
+      ...urgentPinned.map((n) => n.id),
+      ...pinnedWorking.map((n) => n.id),
+    ]);
+
+    const remainingSlots = Math.max(0, AUTO_COLLAPSE_VISIBLE_HEAD - visibleSet.size);
+    if (remainingSlots > 0 && rest.length > 0) {
+      const byRecency = [...rest].sort((a, b) => {
+        const dt = (b.node.lastActiveAt ?? 0) - (a.node.lastActiveAt ?? 0);
+        return dt !== 0 ? dt : a.idx - b.idx;
+      });
+      for (const item of byRecency.slice(0, remainingSlots)) {
+        visibleSet.add(item.node.id);
       }
     }
-    const headCount = Math.max(0, AUTO_COLLAPSE_VISIBLE_HEAD - pinned.length);
-    const visibleSet = new Set<string>([
-      ...pinned.map((n) => n.id),
-      ...rest.slice(0, headCount).map((n) => n.id),
-    ]);
+
     const hidden = group.filter((n) => !visibleSet.has(n.id));
+    // Never replace 1-2 nodes with a collapse toggle row; just show them directly
+    if (hidden.length < AUTO_COLLAPSE_MIN_HIDDEN) {
+      for (const leaf of group) emitNode(leaf, depth);
+      return;
+    }
+
     for (const leaf of group) {
       if (visibleSet.has(leaf.id)) emitNode(leaf, depth);
     }
-    if (hidden.length > 0) {
-      let working = 0;
-      let done = 0;
-      let blocked = 0;
-      let needHuman = 0;
-      for (const h of hidden) {
-        visited.add(h.id);
-        if (h.status === 'working') working += 1;
-        else if (h.status === 'done') done += 1;
-        else if (h.status === 'blocked') blocked += 1;
-        else if (h.status === 'need_human') needHuman += 1;
-      }
-      result.push({
-        kind: 'ellipsis',
-        groupKey,
-        depth,
-        hiddenCount: hidden.length,
-        totalCount: group.length,
-        nodeType,
-        working,
-        done,
-        blocked,
-        needHuman,
-        expanded: false,
-      });
+
+    let working = overflowWorking.length;
+    let done = 0;
+    let blocked = 0;
+    let needHuman = 0;
+    for (const h of hidden) {
+      visited.add(h.id);
+      if (h.status === 'done') done += 1;
+      else if (h.status === 'blocked') blocked += 1;
+      else if (h.status === 'need_human') needHuman += 1;
     }
+    result.push({
+      kind: 'ellipsis',
+      groupKey,
+      depth,
+      hiddenCount: hidden.length,
+      totalCount: group.length,
+      nodeType,
+      working,
+      done,
+      blocked,
+      needHuman,
+      expanded: false,
+    });
   };
 
   const walk = (parentId: string | null, depth: number) => {
@@ -885,43 +914,38 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       ) : (
                         treeEntries.map((entry) => {
                           if (entry.kind === 'ellipsis') {
+                            const alignOffset = onReorderNodes ? 14 : 0;
                             return (
                               <button
                                 key={entry.groupKey + (entry.expanded ? ':collapse' : ':expand')}
                                 type="button"
                                 onClick={() => toggleGroupExpanded(entry.groupKey)}
-                                style={{ paddingLeft: `${12 + Math.min(entry.depth, 4) * 12}px` }}
+                                style={{
+                                  paddingLeft: `${12 + Math.min(entry.depth, 4) * 12 + alignOffset}px`,
+                                }}
                                 title={
                                   entry.expanded
-                                    ? `收起 ${entry.totalCount} 个${entry.nodeType === 'pty' ? '终端' : ' Agent '}节点`
-                                    : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : ' Agent '}节点`
+                                    ? `收起多余的${entry.nodeType === 'pty' ? '终端' : '节点'}（共 ${entry.totalCount} 个）`
+                                    : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : '节点'}`
                                 }
-                                className="flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1 text-[11.5px] text-muted hover:bg-elevated/70 hover:text-primary transition-colors cursor-pointer"
+                                className="group flex w-full items-center justify-between gap-1.5 rounded-md pr-2 py-1 text-[11.5px] text-muted/80 hover:bg-elevated/50 hover:text-secondary transition-colors cursor-pointer"
                               >
                                 <span className="inline-flex items-center gap-1.5 min-w-0">
-                                  <span className="inline-flex h-4 items-center justify-center rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">
-                                    <MoreHorizontal className="h-3 w-3" />
-                                  </span>
+                                  {entry.expanded ? (
+                                    <ChevronUp className="h-3 w-3 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity" />
+                                  ) : (
+                                    <ChevronDown className="h-3 w-3 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity" />
+                                  )}
                                   <span className="truncate">
                                     {entry.expanded
-                                      ? `收起 (${entry.totalCount})`
-                                      : `还有 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : ''}`}
+                                      ? '收起'
+                                      : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : '节点'}`}
                                   </span>
                                 </span>
-                                {!entry.expanded && (entry.working > 0 || entry.done > 0) && (
-                                  <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-code text-[10.5px]">
-                                    {entry.working > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 text-yellow-600 dark:text-yellow-400">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-yellow-500" />
-                                        {entry.working}
-                                      </span>
-                                    )}
-                                    {entry.done > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                        {entry.done}
-                                      </span>
-                                    )}
+                                {!entry.expanded && entry.working > 0 && (
+                                  <span className="inline-flex shrink-0 items-center gap-1 font-mono-code text-[10.5px] text-amber-600/90 dark:text-amber-400/90">
+                                    <WorkingSpinner className="h-2.5 w-2.5" />
+                                    <span>{entry.working}</span>
                                   </span>
                                 )}
                               </button>
