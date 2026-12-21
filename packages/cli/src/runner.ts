@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
+  buildSelfRelayArgs,
+  buildSelfRelayEnv,
   type DaemonRuntimeInfo,
   detectRuntimeMode,
   getMuhoBuildInfo,
+  hasLiveDesktopSupervisor,
   isValidMachineName,
   loadOrCreateServerIdentity,
   MUHO_RESTART_EXIT_CODE,
@@ -1217,7 +1220,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       onRestartRequested: async () => {
         await daemon.stop().catch(() => {});
         await hc.close().catch(() => {});
-        if (runtimeMode === 'desktop_sidecar') {
+        const hasSupervisor =
+          runtimeMode === 'desktop_sidecar' && hasLiveDesktopSupervisor(io.env, process.ppid);
+        if (hasSupervisor) {
           restartExitCode = MUHO_RESTART_EXIT_CODE;
           resolveServeStop?.();
           return;
@@ -1227,30 +1232,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           resolveServeStop?.();
           return;
         }
-        // standalone_binary or dev_source: spawn a detached relay process waiting on current PID.
-        // In compiled Bun binaries, process.argv[1] is the virtual "/$bunfs/root/..." script path,
-        // which MUST be stripped so the respawned binary receives real CLI subcommands!
-        const nextArgs: string[] = [];
-        const rawSlice = process.argv.slice(1);
-        const origArgs =
-          rawSlice[0]?.startsWith('/$bunfs/') || rawSlice[0]?.startsWith('B:/~BUN/')
-            ? rawSlice.slice(1)
-            : runtimeMode === 'standalone_binary'
-              ? process.argv.slice(2)
-              : rawSlice;
-        for (let i = 0; i < origArgs.length; i += 1) {
-          const arg = origArgs[i];
-          if (arg === '--wait-pid') {
-            i += 1;
-            continue;
-          }
-          if (arg.startsWith('--wait-pid=')) continue;
-          nextArgs.push(arg);
+        // standalone_binary, dev_source, or orphaned desktop_sidecar:
+        // spawn a detached relay process waiting on current PID so restart always
+        // brings up the latest binary/source instead of leaving the server dead.
+        const detachedFromSupervisor = runtimeMode === 'desktop_sidecar';
+        if (detachedFromSupervisor) {
+          io.stderr(
+            '[muho] Orphaned desktop_sidecar detected (supervisor missing); falling back to self-relay restart.\n',
+          );
         }
-        nextArgs.push('--wait-pid', String(process.pid));
+        const nextArgs = buildSelfRelayArgs(process.argv, runtimeMode, process.execPath, process.pid);
+        const relayEnv = buildSelfRelayEnv(io.env, detachedFromSupervisor);
         const child = spawn(process.execPath, nextArgs, {
           cwd: io.cwd,
-          env: io.env as NodeJS.ProcessEnv,
+          env: relayEnv as NodeJS.ProcessEnv,
           detached: true,
           stdio: 'ignore',
         });

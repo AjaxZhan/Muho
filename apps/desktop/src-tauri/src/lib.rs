@@ -66,6 +66,7 @@ struct StartupErrorPayload {
 
 struct ManagedDaemon {
     child: Arc<Mutex<Option<Child>>>,
+    reused_daemon: Arc<Mutex<Option<DaemonRuntimeInfo>>>,
     stderr_tail: Arc<Mutex<String>>,
     last_errors: Arc<Mutex<HashMap<String, StartupErrorPayload>>>,
     shutting_down: Arc<AtomicBool>,
@@ -78,12 +79,19 @@ impl ManagedDaemon {
     fn new() -> Self {
         Self {
             child: Arc::new(Mutex::new(None)),
+            reused_daemon: Arc::new(Mutex::new(None)),
             stderr_tail: Arc::new(Mutex::new(String::new())),
             last_errors: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             supervisor_started: Arc::new(AtomicBool::new(false)),
             boot_in_progress: Arc::new(AtomicBool::new(false)),
             local_boot_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn set_reused_daemon(&self, info: Option<DaemonRuntimeInfo>) {
+        if let Ok(mut guard) = self.reused_daemon.lock() {
+            *guard = info;
         }
     }
 
@@ -405,6 +413,28 @@ fn is_local_port_in_use(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 fn terminate_pid_gracefully(pid: u32) {
     #[cfg(unix)]
     {
@@ -459,7 +489,41 @@ fn loopback_http_request(
     Some((status_code, body))
 }
 
-fn check_daemon_alive(info: &DaemonRuntimeInfo) -> bool {
+#[derive(Debug, Clone, Default)]
+struct DaemonProbe {
+    version: Option<String>,
+    runtime_mode: Option<String>,
+}
+
+fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    fn parse(raw: &str) -> (u64, u64, u64, String) {
+        let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+        let (core, pre) = match cleaned.split_once('-') {
+            Some((c, p)) => (c, p.to_string()),
+            None => (cleaned, String::new()),
+        };
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            pre,
+        )
+    }
+    let (a0, a1, a2, apre) = parse(candidate);
+    let (b0, b1, b2, bpre) = parse(current);
+    if (a0, a1, a2) != (b0, b1, b2) {
+        return (a0, a1, a2) > (b0, b1, b2);
+    }
+    match (apre.is_empty(), bpre.is_empty()) {
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => apre > bpre,
+        (true, true) => false,
+    }
+}
+
+fn probe_daemon_info(info: &DaemonRuntimeInfo) -> Option<DaemonProbe> {
     // Use lightweight in-memory `/api/ui/system/info` (~2ms) instead of `/api/ui/health`,
     // because `/api/ui/health` fans out to remote `hc` machines and can legitimately take >3s.
     match loopback_http_request(
@@ -470,20 +534,40 @@ fn check_daemon_alive(info: &DaemonRuntimeInfo) -> bool {
         &info.token,
         3000,
     ) {
-        Some((200, _)) => true,
-        Some((404, _)) => matches!(
-            loopback_http_request(
-                &info.host,
-                info.port,
-                "GET",
-                "/api/ui/health",
-                &info.token,
-                6000,
-            ),
-            Some((200, _))
-        ),
-        _ => false,
+        Some((200, body)) => {
+            let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+            let version = parsed
+                .as_ref()
+                .and_then(|v| v.get("version"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let runtime_mode = parsed
+                .as_ref()
+                .and_then(|v| v.get("runtimeMode"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            Some(DaemonProbe {
+                version,
+                runtime_mode,
+            })
+        }
+        Some((404, _)) => match loopback_http_request(
+            &info.host,
+            info.port,
+            "GET",
+            "/api/ui/health",
+            &info.token,
+            6000,
+        ) {
+            Some((200, _)) => Some(DaemonProbe::default()),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+fn check_daemon_alive(info: &DaemonRuntimeInfo) -> bool {
+    probe_daemon_info(info).is_some()
 }
 
 fn detect_desktop_app_path() -> Option<PathBuf> {
@@ -685,6 +769,7 @@ fn spawn_local_daemon(
         cmd.current_dir(&repo_root)
             .env("PATH", &path_env)
             .env("MUHO_MANAGED_BY", "tauri")
+            .env("MUHO_SUPERVISOR_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -709,6 +794,7 @@ fn spawn_local_daemon(
         }
         cmd.env("PATH", &path_env)
             .env("MUHO_MANAGED_BY", "tauri")
+            .env("MUHO_SUPERVISOR_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -785,6 +871,7 @@ fn ensure_local_daemon_running(
 
     if force_restart_daemon {
         emit_splash_status(app, "正在重启本机 Muho Server…");
+        managed.set_reused_daemon(None);
         managed.kill_owned_child();
         if let Some(existing) = read_daemon_json() {
             // Only send SIGTERM if daemon.json still points to a live Muho Server (prevents PID-reuse kill)
@@ -798,17 +885,48 @@ fn ensure_local_daemon_running(
         }
     } else {
         emit_splash_status(app, "正在连接本机 Server…");
-        // Reuse already-running local daemon if healthy
+        // Reuse already-running local daemon if healthy and not older than this Desktop build
         if let Some(existing) = read_daemon_json() {
-            if check_daemon_alive(&existing) {
-                diag_log::log_line(
-                    "daemon",
-                    &format!(
-                        "Reusing live local daemon pid={} port={}",
-                        existing.pid, existing.port
-                    ),
-                );
-                return Ok(existing);
+            if let Some(probe) = probe_daemon_info(&existing) {
+                let desktop_ver = env!("CARGO_PKG_VERSION");
+                let is_outdated = probe
+                    .version
+                    .as_deref()
+                    .map(|v| is_newer_semver(desktop_ver, v))
+                    .unwrap_or(false);
+                if is_outdated {
+                    let old_ver = probe.version.as_deref().unwrap_or("unknown");
+                    diag_log::log_line(
+                        "daemon",
+                        &format!(
+                            "Upgrading outdated local daemon pid={} port={} from v{} to v{}",
+                            existing.pid, existing.port, old_ver, desktop_ver
+                        ),
+                    );
+                    emit_splash_status(
+                        app,
+                        &format!("检测到旧版本 Server (v{old_ver})，正在切换至最新版本 (v{desktop_ver})…"),
+                    );
+                    managed.set_reused_daemon(None);
+                    terminate_pid_gracefully(existing.pid);
+                    let wait_deadline = Instant::now() + Duration::from_millis(1800);
+                    while Instant::now() < wait_deadline && is_local_port_in_use(existing.port) {
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                } else {
+                    managed.set_reused_daemon(Some(existing.clone()));
+                    diag_log::log_line(
+                        "daemon",
+                        &format!(
+                            "Reusing live local daemon pid={} port={} version={} mode={}",
+                            existing.pid,
+                            existing.port,
+                            probe.version.as_deref().unwrap_or("unknown"),
+                            probe.runtime_mode.as_deref().unwrap_or("unknown")
+                        ),
+                    );
+                    return Ok(existing);
+                }
             }
         }
     }
@@ -850,6 +968,7 @@ fn ensure_local_daemon_running(
     if let Ok(mut guard) = managed.child.lock() {
         *guard = Some(child);
     }
+    managed.set_reused_daemon(None);
 
     // Wait up to 15s for daemon.json & lightweight /api/ui/system/info readiness
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -963,6 +1082,7 @@ fn ensure_local_daemon_running(
 
 fn spawn_daemon_supervisor(
     managed: Arc<Mutex<Option<Child>>>,
+    reused_daemon: Arc<Mutex<Option<DaemonRuntimeInfo>>>,
     stderr_tail: Arc<Mutex<String>>,
     shutting_down: Arc<AtomicBool>,
     supervisor_started: Arc<AtomicBool>,
@@ -975,6 +1095,7 @@ fn spawn_daemon_supervisor(
     thread::spawn(move || {
         let mut crash_window_start = Instant::now();
         let mut crash_count: u32 = 0;
+        let mut reused_check_ticks: u32 = 0;
 
         loop {
             if shutting_down.load(Ordering::SeqCst) {
@@ -985,7 +1106,7 @@ fn spawn_daemon_supervisor(
                 continue;
             }
 
-            let exited_code = {
+            let (has_owned_child, exited_code) = {
                 let mut guard = match managed.lock() {
                     Ok(g) => g,
                     Err(_) => break,
@@ -994,23 +1115,99 @@ fn spawn_daemon_supervisor(
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             *guard = None;
-                            Some(status.code())
+                            (false, Some(status.code()))
                         }
-                        _ => None,
+                        _ => (true, None),
                     }
                 } else {
-                    None
+                    (false, None)
                 }
             };
 
-            let Some(code_opt) = exited_code else {
-                continue;
-            };
-            if shutting_down.load(Ordering::SeqCst) {
-                break;
+            let mut need_respawn = false;
+            let mut is_intentional_restart = false;
+
+            if let Some(code_opt) = exited_code {
+                is_intentional_restart = code_opt == Some(MUHO_RESTART_EXIT_CODE);
+                diag_log::log_line(
+                    "daemon",
+                    &format!(
+                        "Owned local daemon exited code={:?} intentional_restart={}",
+                        code_opt, is_intentional_restart
+                    ),
+                );
+                if let Ok(mut rg) = reused_daemon.lock() {
+                    *rg = None;
+                }
+                need_respawn = true;
+            } else if !has_owned_child {
+                reused_check_ticks = reused_check_ticks.wrapping_add(1);
+                if reused_check_ticks % 8 == 0 {
+                    let tracked = reused_daemon.lock().ok().and_then(|g| g.clone());
+                    if let Some(reused) = tracked {
+                        if !is_pid_alive(reused.pid) {
+                            // Give any external self-relay (`--wait-pid`) a short window to start
+                            // and publish a fresh daemon.json before we respawn a new sidecar.
+                            let mut adopted: Option<DaemonRuntimeInfo> = None;
+                            let grace_deadline = Instant::now() + Duration::from_millis(1600);
+                            while Instant::now() < grace_deadline {
+                                if shutting_down.load(Ordering::SeqCst)
+                                    || boot_in_progress.load(Ordering::SeqCst)
+                                {
+                                    break;
+                                }
+                                if let Some(latest) = read_daemon_json() {
+                                    if latest.pid != reused.pid && check_daemon_alive(&latest) {
+                                        adopted = Some(latest);
+                                        break;
+                                    }
+                                }
+                                thread::sleep(Duration::from_millis(250));
+                            }
+                            if shutting_down.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if boot_in_progress.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            if let Some(new_info) = adopted {
+                                diag_log::log_line(
+                                    "daemon",
+                                    &format!(
+                                        "Reused local daemon pid={} replaced by live pid={}; adopting tracking",
+                                        reused.pid, new_info.pid
+                                    ),
+                                );
+                                if let Ok(mut rg) = reused_daemon.lock() {
+                                    *rg = Some(new_info);
+                                }
+                                crash_count = 0;
+                            } else {
+                                diag_log::log_line(
+                                    "daemon",
+                                    &format!(
+                                        "Reused local daemon pid={} exited without replacement; spawning latest muho-daemon",
+                                        reused.pid
+                                    ),
+                                );
+                                if let Ok(mut rg) = reused_daemon.lock() {
+                                    *rg = None;
+                                }
+                                is_intentional_restart = false;
+                                need_respawn = true;
+                            }
+                        }
+                    }
+                }
             }
 
-            let is_intentional_restart = code_opt == Some(MUHO_RESTART_EXIT_CODE);
+            if !need_respawn || shutting_down.load(Ordering::SeqCst) {
+                if shutting_down.load(Ordering::SeqCst) {
+                    break;
+                }
+                continue;
+            }
+
             if !is_intentional_restart {
                 if crash_window_start.elapsed() > Duration::from_secs(60) {
                     crash_window_start = Instant::now();
@@ -1019,6 +1216,7 @@ fn spawn_daemon_supervisor(
                 crash_count += 1;
                 if crash_count > 5 {
                     eprintln!("[muho-desktop] Daemon crashed repeatedly; halting auto-respawn");
+                    diag_log::log_line("daemon", "Daemon crashed repeatedly; halting auto-respawn");
                     break;
                 }
                 thread::sleep(Duration::from_millis(500 * u64::from(crash_count)));
@@ -1031,14 +1229,26 @@ fn spawn_daemon_supervisor(
             if shutting_down.load(Ordering::SeqCst) {
                 break;
             }
+            if boot_in_progress.load(Ordering::SeqCst) {
+                continue;
+            }
             match spawn_local_daemon(resource_dir.as_deref(), stderr_tail.clone()) {
                 Ok(new_child) => {
+                    let new_pid = new_child.id();
+                    diag_log::log_line(
+                        "daemon",
+                        &format!("Supervisor respawned latest muho-daemon pid={new_pid} port={DEFAULT_DAEMON_PORT}"),
+                    );
                     if let Ok(mut guard) = managed.lock() {
                         *guard = Some(new_child);
+                    }
+                    if let Ok(mut rg) = reused_daemon.lock() {
+                        *rg = None;
                     }
                 }
                 Err(err) => {
                     eprintln!("[muho-desktop] Failed to respawn daemon: {err}");
+                    diag_log::log_line("daemon", &format!("Failed to respawn daemon: {err}"));
                 }
             }
         }
@@ -1488,6 +1698,7 @@ fn connect_window_to_server_blocking(
             Ok(info) => {
                 spawn_daemon_supervisor(
                     state.child.clone(),
+                    state.reused_daemon.clone(),
                     state.stderr_tail.clone(),
                     state.shutting_down.clone(),
                     state.supervisor_started.clone(),
@@ -2987,6 +3198,50 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].starts_with("GET /api/ui/system/info"));
         assert!(seen[1].starts_with("GET /api/ui/health"));
+    }
+
+    #[test]
+    fn probe_daemon_info_parses_version_and_runtime_mode() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).unwrap();
+            let body = r#"{"version":"1.1.4","runtimeMode":"desktop_sidecar"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let info = DaemonRuntimeInfo {
+            pid: 12345,
+            host: "127.0.0.1".to_string(),
+            port,
+            url: format!("http://127.0.0.1:{port}"),
+            token: "test-token".to_string(),
+        };
+        let probe = probe_daemon_info(&info).expect("expected probe");
+        handle.join().unwrap();
+        assert_eq!(probe.version.as_deref(), Some("1.1.4"));
+        assert_eq!(probe.runtime_mode.as_deref(), Some("desktop_sidecar"));
+    }
+
+    #[test]
+    fn semver_and_pid_alive_helpers_work() {
+        assert!(is_newer_semver("1.1.5", "1.1.4"));
+        assert!(is_newer_semver("v1.2.0", "1.1.9"));
+        assert!(!is_newer_semver("1.1.5", "1.1.5"));
+        assert!(!is_newer_semver("1.1.4", "1.1.5"));
+        assert!(is_newer_semver("1.2.0", "1.2.0-beta.1"));
+        assert!(!is_newer_semver("1.2.0-beta.1", "1.2.0"));
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
     }
 
     #[test]

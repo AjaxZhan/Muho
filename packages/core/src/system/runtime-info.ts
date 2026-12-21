@@ -145,6 +145,97 @@ export function canSelfUpdateForMode(mode: MuhoRuntimeMode): boolean {
   return mode === 'standalone_binary' || mode === 'supervised' || mode === 'desktop_sidecar';
 }
 
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists under another user
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Determines whether a `desktop_sidecar` daemon still has its owning Tauri
+ * supervisor attached as its parent process. Only when true is it safe to exit
+ * with `MUHO_RESTART_EXIT_CODE` (42) and rely on the parent to respawn.
+ */
+export function hasLiveDesktopSupervisor(
+  env: Record<string, string | undefined> = process.env,
+  ppid: number = process.ppid,
+  isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+): boolean {
+  if (env.MUHO_MANAGED_BY !== 'tauri') {
+    return false;
+  }
+  const raw = env.MUHO_SUPERVISOR_PID?.trim();
+  if (raw) {
+    const supervisorPid = Number.parseInt(raw, 10);
+    if (!Number.isInteger(supervisorPid) || supervisorPid <= 0) {
+      return false;
+    }
+    return ppid === supervisorPid && isPidAlive(supervisorPid);
+  }
+  // Legacy Desktop spawn without MUHO_SUPERVISOR_PID: treat reparenting to PID 1
+  // (init/launchd) as orphaned so restart falls back to self-relay instead of dying.
+  return Number.isInteger(ppid) && ppid > 1;
+}
+
+/**
+ * Builds argv for a detached self-relay restart process, stripping Bun virtual
+ * entry paths (`/$bunfs/`, `B:/~BUN/`) and any previous `--wait-pid` flag.
+ */
+export function buildSelfRelayArgs(
+  argv: string[],
+  runtimeMode: MuhoRuntimeMode,
+  execPath: string,
+  currentPid: number,
+): string[] {
+  const rawSlice = argv.slice(1);
+  const exeBase = basename(execPath).toLowerCase();
+  const isBunInterpreter = exeBase === 'bun' || exeBase === 'bun.exe';
+  const isVirtualBunEntry =
+    rawSlice[0]?.startsWith('/$bunfs/') || rawSlice[0]?.startsWith('B:/~BUN/');
+  const origArgs = isVirtualBunEntry
+    ? rawSlice.slice(1)
+    : runtimeMode === 'standalone_binary' || !isBunInterpreter
+      ? argv.slice(2)
+      : rawSlice;
+
+  const nextArgs: string[] = [];
+  for (let i = 0; i < origArgs.length; i += 1) {
+    const arg = origArgs[i];
+    if (arg === undefined) continue;
+    if (arg === '--wait-pid') {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--wait-pid=')) continue;
+    nextArgs.push(arg);
+  }
+  nextArgs.push('--wait-pid', String(currentPid));
+  return nextArgs;
+}
+
+/**
+ * Builds the environment for a detached self-relay restart process. When an
+ * orphaned `desktop_sidecar` falls back to self-relay, clears supervisor ownership
+ * flags while preserving `MUHO_DESKTOP_APP_PATH` so updates remain bundle-safe.
+ */
+export function buildSelfRelayEnv(
+  env: Record<string, string | undefined>,
+  detachedFromSupervisor: boolean,
+): Record<string, string | undefined> {
+  if (!detachedFromSupervisor) {
+    return { ...env };
+  }
+  const next: Record<string, string | undefined> = { ...env };
+  delete next.MUHO_MANAGED_BY;
+  delete next.MUHO_SUPERVISOR_PID;
+  return next;
+}
+
 export function isNewerSemver(candidate: string, current: string): boolean {
   const parse = (raw: string) => {
     const cleaned = raw.trim().replace(/^v/i, '');

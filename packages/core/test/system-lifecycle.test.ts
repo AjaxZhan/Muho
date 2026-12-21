@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import {
+  buildSelfRelayArgs,
+  buildSelfRelayEnv,
   detectRuntimeMode,
   getPlatformTarget,
+  hasLiveDesktopSupervisor,
   isNewerSemver,
   MuhoDaemon,
   MuhoUpdateService,
@@ -59,6 +62,81 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     expect(isNewerSemver('1.0.0', '1.0.0-beta.1')).toBe(true);
     expect(isNewerSemver('1.0.0-beta.1', '1.0.0')).toBe(false);
     expect(isNewerSemver('1.0.0-beta.2', '1.0.0-beta.1')).toBe(true);
+  });
+
+  test('detects orphaned desktop_sidecar supervisors and builds safe self-relay args/env', () => {
+    // Live matching supervisor PID -> safe to exit with code 42
+    expect(
+      hasLiveDesktopSupervisor(
+        { MUHO_MANAGED_BY: 'tauri', MUHO_SUPERVISOR_PID: '4321' },
+        4321,
+        (pid) => pid === 4321,
+      ),
+    ).toBe(true);
+
+    // Reparented / mismatched or dead supervisor PID -> must self-relay instead of exiting 42
+    expect(
+      hasLiveDesktopSupervisor(
+        { MUHO_MANAGED_BY: 'tauri', MUHO_SUPERVISOR_PID: '4321' },
+        1,
+        (pid) => pid === 4321,
+      ),
+    ).toBe(false);
+    expect(
+      hasLiveDesktopSupervisor(
+        { MUHO_MANAGED_BY: 'tauri', MUHO_SUPERVISOR_PID: '4321' },
+        4321,
+        () => false,
+      ),
+    ).toBe(false);
+
+    // Legacy Desktop spawn without MUHO_SUPERVISOR_PID: ppid=1 is orphaned
+    expect(hasLiveDesktopSupervisor({ MUHO_MANAGED_BY: 'tauri' }, 1)).toBe(false);
+    expect(hasLiveDesktopSupervisor({ MUHO_MANAGED_BY: 'tauri' }, 9876)).toBe(true);
+    expect(hasLiveDesktopSupervisor({}, 9876)).toBe(false);
+
+    // Self-relay argv stripping: dev source, compiled /$bunfs/, and compiled non-bun
+    expect(
+      buildSelfRelayArgs(
+        ['bun', '/repo/packages/cli/src/bin.ts', 'serve', '--port', '3721', '--wait-pid', '111'],
+        'dev_source',
+        '/opt/homebrew/bin/bun',
+        999,
+      ),
+    ).toEqual(['/repo/packages/cli/src/bin.ts', 'serve', '--port', '3721', '--wait-pid', '999']);
+
+    expect(
+      buildSelfRelayArgs(
+        ['/Applications/Muho.app/Contents/MacOS/muho-daemon', '/$bunfs/root/muho', 'serve', '--wait-pid=222'],
+        'desktop_sidecar',
+        '/Applications/Muho.app/Contents/MacOS/muho-daemon',
+        888,
+      ),
+    ).toEqual(['serve', '--wait-pid', '888']);
+
+    expect(
+      buildSelfRelayArgs(
+        ['/usr/local/bin/muho', 'muho', 'serve', '--port', '3721'],
+        'desktop_sidecar',
+        '/usr/local/bin/muho',
+        777,
+      ),
+    ).toEqual(['serve', '--port', '3721', '--wait-pid', '777']);
+
+    // Env cleanup preserves MUHO_DESKTOP_APP_PATH for bundle-safe updates
+    const detachedEnv = buildSelfRelayEnv(
+      {
+        PATH: '/usr/bin',
+        MUHO_MANAGED_BY: 'tauri',
+        MUHO_SUPERVISOR_PID: '4321',
+        MUHO_DESKTOP_APP_PATH: '/Applications/Muho.app',
+      },
+      true,
+    );
+    expect(detachedEnv.MUHO_MANAGED_BY).toBeUndefined();
+    expect(detachedEnv.MUHO_SUPERVISOR_PID).toBeUndefined();
+    expect(detachedEnv.MUHO_DESKTOP_APP_PATH).toBe('/Applications/Muho.app');
+    expect(detachedEnv.PATH).toBe('/usr/bin');
   });
 
   test('exposes /api/ui/system/info and /api/ui/system/daemon/restart with strict operator auth', async () => {
