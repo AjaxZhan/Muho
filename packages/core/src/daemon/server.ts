@@ -527,17 +527,26 @@ export function detectNodeRunningApp(options: {
 
 export interface GitWorkspaceSyncStatus {
   isGit: boolean;
+  repoRoot: string | null;
   branch: string | null;
   upstream: string | null;
   ahead: number;
   behind: number;
   fetchedAt: number | null;
+  fetchFailed: boolean;
   checkedAt: number;
 }
 
+interface GitFetchState {
+  attemptedAt: number;
+  fetchedAt: number | null;
+  failed: boolean;
+}
+
 const GIT_STATUS_CHECK_SCRIPT = [
-  'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
+  'if ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then',
   '  printf "GIT=1\\n"',
+  '  printf "ROOT=%s\\n" "$ROOT"',
   '  printf "BRANCH=%s\\n" "$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"',
   '  UP="$(git rev-parse --abbrev-ref --symbolic-full-name \'@{u}\' 2>/dev/null || true)"',
   '  printf "UPSTREAM=%s\\n" "$UP"',
@@ -551,10 +560,11 @@ const GIT_STATUS_CHECK_SCRIPT = [
 
 function parseGitStatusScriptOutput(
   output: string,
-  fetchedAt: number | null,
+  fetchState: GitFetchState | undefined,
   checkedAt: number,
 ): GitWorkspaceSyncStatus {
   let isGit = false;
+  let repoRoot: string | null = null;
   let branch: string | null = null;
   let upstream: string | null = null;
   let ahead = 0;
@@ -564,6 +574,8 @@ function parseGitStatusScriptOutput(
     const line = rawLine.trim();
     if (line === 'GIT=1') {
       isGit = true;
+    } else if (line.startsWith('ROOT=')) {
+      repoRoot = line.slice('ROOT='.length).trim() || null;
     } else if (line.startsWith('BRANCH=')) {
       const val = line.slice('BRANCH='.length).trim();
       branch = val || null;
@@ -581,11 +593,13 @@ function parseGitStatusScriptOutput(
 
   return {
     isGit,
+    repoRoot,
     branch,
     upstream,
     ahead,
     behind,
-    fetchedAt,
+    fetchedAt: fetchState?.fetchedAt ?? null,
+    fetchFailed: fetchState?.failed ?? false,
     checkedAt,
   };
 }
@@ -712,7 +726,7 @@ export class MuhoDaemon {
   private readonly hcEventLocks = new Map<string, Promise<void>>();
   /** Cached git branch behind/ahead status per unique `(machine, cwd)` workspace. */
   private readonly gitStatusCache = new Map<string, GitWorkspaceSyncStatus>();
-  private readonly gitFetchTimestamps = new Map<string, number>();
+  private readonly gitFetchStates = new Map<string, GitFetchState>();
   private readonly gitFetchInflight = new Map<string, Promise<void>>();
   private static readonly GIT_STATUS_CACHE_TTL_MS = 25_000;
   private static readonly GIT_FETCH_COOLDOWN_MS = 5 * 60_000;
@@ -1478,23 +1492,30 @@ export class MuhoDaemon {
     if (existing) return existing;
 
     const promise = (async () => {
+      let succeeded = false;
       try {
         if (machine === 'local') {
-          await this.runLocalShellWithTimeout('git fetch --no-tags --quiet', cwd, 10_000);
+          const result = await this.runLocalShellWithTimeout('git fetch --no-tags --quiet', cwd, 10_000);
+          succeeded = result.exitCode === 0;
         } else {
-          await this.hc.machineExec({
+          const result = await this.hc.machineExec({
             on: machine,
             cwd,
             argv: ['/bin/sh', '-c', 'GIT_TERMINAL_PROMPT=0 git fetch --no-tags --quiet'],
             timeout: 10,
           });
+          succeeded = result.code === 0 && !result.timed_out && !result.signal;
         }
-        this.gitFetchTimestamps.set(key, Date.now());
-        this.gitStatusCache.delete(key);
       } catch {
-        // Ignore offline / auth-required fetch errors; still record timestamp to avoid tight retry loops
-        this.gitFetchTimestamps.set(key, Date.now());
+        // Transport failures use the same cooldown as a non-zero git exit.
       } finally {
+        const attemptedAt = Date.now();
+        this.gitFetchStates.set(key, {
+          attemptedAt,
+          fetchedAt: succeeded ? attemptedAt : (this.gitFetchStates.get(key)?.fetchedAt ?? null),
+          failed: !succeeded,
+        });
+        this.gitStatusCache.delete(key);
         this.gitFetchInflight.delete(key);
       }
     })();
@@ -1511,17 +1532,8 @@ export class MuhoDaemon {
     const now = Date.now();
     const key = `${machine}\0${cwd}`;
     if (machine !== 'local' && !options.connectedMachines.has(machine)) {
-      const cached = this.gitStatusCache.get(key);
-      if (cached) return cached;
-      return {
-        isGit: false,
-        branch: null,
-        upstream: null,
-        ahead: 0,
-        behind: 0,
-        fetchedAt: null,
-        checkedAt: now,
-      };
+      this.gitStatusCache.delete(key);
+      return parseGitStatusScriptOutput('', undefined, now);
     }
 
     if (options.forceFetch) {
@@ -1533,6 +1545,7 @@ export class MuhoDaemon {
       }
     }
 
+    const fetchState = this.gitFetchStates.get(key);
     let output = '';
     try {
       if (machine === 'local') {
@@ -1551,9 +1564,10 @@ export class MuhoDaemon {
       output = '';
     }
 
-    const fetchedAt = this.gitFetchTimestamps.get(key) ?? null;
-    const status = parseGitStatusScriptOutput(output, fetchedAt, Date.now());
-    this.gitStatusCache.set(key, status);
+    const status = parseGitStatusScriptOutput(output, fetchState, Date.now());
+    if (this.gitFetchStates.get(key) === fetchState) {
+      this.gitStatusCache.set(key, status);
+    }
 
     // Opportunistically refresh remote tracking refs in the background (non-blocking, 5-min cooldown)
     if (
@@ -1561,7 +1575,7 @@ export class MuhoDaemon {
       this.enableBackgroundLoops &&
       status.isGit &&
       status.upstream &&
-      now - (fetchedAt ?? 0) > MuhoDaemon.GIT_FETCH_COOLDOWN_MS
+      now - (this.gitFetchStates.get(key)?.attemptedAt ?? 0) > MuhoDaemon.GIT_FETCH_COOLDOWN_MS
     ) {
       void this.triggerWorkspaceGitFetch(machine, cwd);
     }

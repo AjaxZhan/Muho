@@ -225,4 +225,78 @@ describe('Sidebar enhancements: running app detection & git sync status', () => 
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test('remote deploy counts distinguish cached refs, successful fetches and offline machines', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'muho-deploy-sync-'));
+    const hc = new MockHcClient({ machines: [{ name: 'prod', state: 'connected' }] });
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    try {
+      const info = await daemon.start(0);
+      const headers = { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' };
+      const created = await fetch(`${info.url}/api/ui/missions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mission: {
+            version: 1,
+            mission: { id: 'release', name: 'Release', background: '' },
+            nodes: ['prod', 'local'].map((machine) => ({
+              id: machine === 'prod' ? 'deploy' : 'dev',
+              parent: null,
+              hc: { machine, space: 'release', tag: machine, address: null },
+              workspace: { path: home, isolation: 'none' },
+              agent: null,
+            })),
+          },
+        }),
+      });
+      expect(created.status).toBe(201);
+      let fetchCode = 128;
+      hc.execHandler = ({ argv }) => {
+        const fetching = argv?.[2]?.includes('git fetch');
+        const output = fetching
+          ? ''
+          : 'GIT=1\nROOT=/srv/app\nBRANCH=release\nUPSTREAM=origin/main\nAB=0\t649\n';
+        return {
+          code: fetching ? fetchCode : 0,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          stdout: Buffer.from(output).toString('base64'),
+          stderr: '',
+          ms: 1,
+        };
+      };
+      const refresh = async () => {
+        const res = await fetch(`${info.url}/api/ui/git/sync-status?mission=release&fetch=1`, {
+          headers,
+        });
+        const data = (await res.json()) as {
+          byNode: Record<
+            string,
+            { fetchedAt: number | null; behind: number; fetchFailed: boolean }
+          >;
+        };
+        expect(data.byNode['release:dev']).toBeUndefined();
+        return data.byNode['release:deploy'];
+      };
+      expect(await refresh()).toMatchObject({
+        repoRoot: '/srv/app',
+        behind: 649,
+        fetchedAt: null,
+        fetchFailed: true,
+      });
+      fetchCode = 0;
+      const fresh = await refresh();
+      expect(fresh?.fetchedAt).toBeGreaterThan(0);
+      expect(fresh?.fetchFailed).toBe(false);
+      fetchCode = 128;
+      expect(await refresh()).toMatchObject({ fetchedAt: fresh?.fetchedAt, fetchFailed: true });
+      await hc.machineRm('prod');
+      expect(await refresh()).toBeUndefined();
+    } finally {
+      await daemon.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

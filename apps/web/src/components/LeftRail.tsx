@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronsUpDown,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
@@ -26,6 +27,7 @@ import {
   GitSyncStatusMap,
   Mission,
   MuhoNode,
+  NodeGitSyncStatus,
   nodeDisplayName,
 } from '../types/muho';
 import { shortHost, StatusDot, WorkingSpinner } from './StatusBadge';
@@ -34,6 +36,21 @@ import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
 import { Activity24hWidget } from './Activity24hWidget';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
+
+function gitSyncTitle(git: NodeGitSyncStatus) {
+  const counts = [
+    git.ahead > 0 && `领先 ${git.ahead} 个提交`,
+    git.behind > 0 && `落后 ${git.behind} 个提交`,
+  ].filter(Boolean).join('，');
+  return [
+    `Git · ${git.machine} · ${git.repoRoot || git.workspacePath}`,
+    git.repoRoot && git.repoRoot !== git.workspacePath && `工作目录 ${git.workspacePath}`,
+    `${git.branch || 'HEAD'} 相对 ${git.upstream || '上游'} ${counts}`,
+    git.fetchFailed && '上次获取上游失败，当前数字来自本地记录',
+    git.fetchedAt ? `上次成功获取上游 ${new Date(git.fetchedAt).toLocaleString()}` : '尚未确认最新上游',
+    '点击刷新此 Mission 的 Git 状态',
+  ].filter(Boolean).join('\n');
+}
 
 interface LeftRailProps {
   missions: Mission[];
@@ -958,9 +975,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const displayName = nodeDisplayName(node);
                           const idHint = displayName !== node.id ? ` (${node.id})` : '';
                           const nodeGit = gitSyncStatus?.byNode?.[`${mission.id}:${node.id}`];
-                          const hasGitSync = Boolean(
-                            nodeGit && (nodeGit.behind > 0 || nodeGit.ahead > 0),
-                          );
+                          const workspace = node.workspace.effectivePath || node.workspace.path;
+                          const gitTitle = nodeGit && nodeGit.machine === node.hc.machine &&
+                            (!workspace.startsWith('/') || workspace === nodeGit.workspacePath) &&
+                            node.reconcileState !== 'machine_offline' &&
+                            (nodeGit.behind > 0 || nodeGit.ahead > 0)
+                            ? gitSyncTitle(nodeGit)
+                            : null;
                           const isRemoteMachine = node.hc.machine !== 'local';
                           const hostDisplay = shortHost(node.hc.machine);
                           const isStaleHarness = Boolean(
@@ -1068,14 +1089,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                   ? ` · 旧版 v${node.harnessVersion} → 本机已更新至 v${node.installedHarnessVersion}（可刷新会话）`
                                   : ''
                               }${
-                                hasGitSync && nodeGit
-                                  ? ` · ${[
-                                      nodeGit.ahead > 0 ? `领先 ${nodeGit.ahead}` : null,
-                                      nodeGit.behind > 0 ? `落后 ${nodeGit.behind}` : null,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' / ')} (${nodeGit.upstream ?? '远程'})`
-                                  : ''
+                                gitTitle ? `\n${gitTitle}` : ''
                               }`}
                               className={`group relative flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                                 activeNode
@@ -1099,7 +1113,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                               </span>
-                              {(isStaleHarness || hasGitSync || isRemoteMachine || nodeLastActive) && (
+                              {(isStaleHarness || isRemoteMachine || nodeLastActive) && (
                                 <span
                                   className={`flex items-center gap-1.5 shrink-0 ${
                                     hasHoverActions ? 'group-hover:hidden' : ''
@@ -1113,39 +1127,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                       <ArrowUpCircle className="h-2.5 w-2.5 shrink-0" />
                                       <span>旧版</span>
                                     </span>
-                                  )}
-                                  {hasGitSync && nodeGit && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onRefreshGitSync?.(mission.id);
-                                      }}
-                                      title={`分支 ${nodeGit.branch ?? 'HEAD'} 相对 ${nodeGit.upstream ?? '远程'}：${[
-                                        nodeGit.ahead > 0 ? `领先 ${nodeGit.ahead}` : null,
-                                        nodeGit.behind > 0 ? `落后 ${nodeGit.behind}` : null,
-                                      ]
-                                        .filter(Boolean)
-                                        .join('，')} 个提交 · 点击刷新`}
-                                      className="inline-flex h-[18px] items-center gap-1 rounded border border-hairline bg-surface/80 px-1 font-mono-code text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary transition-colors cursor-pointer"
-                                    >
-                                      {nodeGit.ahead > 0 && (
-                                        <span className="inline-flex items-center gap-0.5">
-                                          <ArrowUp
-                                            className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
-                                          />
-                                          <span>{nodeGit.ahead}</span>
-                                        </span>
-                                      )}
-                                      {nodeGit.behind > 0 && (
-                                        <span className="inline-flex items-center gap-0.5">
-                                          <ArrowDown
-                                            className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
-                                          />
-                                          <span>{nodeGit.behind}</span>
-                                        </span>
-                                      )}
-                                    </button>
                                   )}
                                   {isRemoteMachine && (
                                     <span
@@ -1209,6 +1190,41 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     </button>
                                   )}
                                 </span>
+                              )}
+                              {gitTitle && nodeGit && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRefreshGitSync?.(mission.id);
+                                  }}
+                                  title={gitTitle}
+                                  aria-label={gitTitle}
+                                  disabled={Boolean(gitSyncRefreshingMissionId)}
+                                  className={`inline-flex h-[18px] shrink-0 items-center gap-1 rounded border bg-surface/80 px-1 font-mono-code text-[10.5px] font-medium hover:border-strong hover:text-primary cursor-pointer disabled:cursor-wait ${
+                                    nodeGit.fetchFailed
+                                      ? 'border-amber-500/30 text-amber-700 dark:text-amber-300'
+                                      : 'border-hairline text-secondary'
+                                  }`}
+                                >
+                                  {nodeGit.fetchFailed && <AlertTriangle className="size-3" />}
+                                  {nodeGit.ahead > 0 && (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <ArrowUp
+                                        className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                                      />
+                                      <span>{nodeGit.ahead}</span>
+                                    </span>
+                                  )}
+                                  {nodeGit.behind > 0 && (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <ArrowDown
+                                        className={`h-2.5 w-2.5 ${isRefreshingGit ? 'animate-pulse text-accent' : ''}`}
+                                      />
+                                      <span>{nodeGit.behind}</span>
+                                    </span>
+                                  )}
+                                </button>
                               )}
                             </div>
                           );

@@ -316,6 +316,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const remoteNode: MuhoNode = {
       ...makeMinimalNode('gpu-trainer', 'lead'),
       hc: { machine: 'gpu-01', space: 's', tag: 't', paneId: null },
+      workspace: { path: '/srv/app/deploy', isolation: 'none', description: '' },
     };
     const mission = makeEmptyMission('m-rail-width', [
       makeMinimalNode('developer-1', null),
@@ -328,6 +329,16 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         activeTab: 'topology',
         activeMissionId: 'm-rail-width',
         activePane: 'topology',
+        gitSyncStatus: {
+          byNode: {
+            'm-rail-width:gpu-trainer': {
+              isGit: true, branch: 'release', upstream: 'origin/main', ahead: 0, behind: 649,
+              machine: 'gpu-01', workspacePath: '/srv/app/deploy', repoRoot: '/srv/app',
+              fetchedAt: null, checkedAt: 1000, fetchFailed: true,
+            },
+          },
+          byMission: {},
+        },
         width: 340,
         collapsed: false,
         onToggleCollapse: noop,
@@ -346,6 +357,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(html).toContain('developer-1');
     expect(html).toContain('gpu-trainer');
     expect(html).toContain('gpu-01');
+    expect(html).toContain('Git · gpu-01 · /srv/app');
+    expect(html).toContain('release 相对 origin/main 落后 649 个提交');
+    expect(html).toContain('上次获取上游失败');
     expect(html).not.toContain('>local<');
   });
 

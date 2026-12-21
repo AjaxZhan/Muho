@@ -777,6 +777,8 @@ export interface TerminalTermCapture {
 }
 
 export interface NodeGitSyncStatus {
+  repoRoot?: string | null;
+  fetchFailed?: boolean;
   isGit: boolean;
   branch: string | null;
   upstream: string | null;

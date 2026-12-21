@@ -763,12 +763,13 @@ export const App: React.FC<AppProps> = ({
   }, [daemonConnected, activeMissionId]);
 
   // Poll git behind-remote status across Mission workspaces for sidebar indicators
-  const missionNodeFingerprint = missions
-    .map((m) => `${m.id}:${m.nodes.length}`)
-    .join(',');
+  const missionNodeFingerprint = JSON.stringify(missions.map((mission) => [
+    mission.id,
+    mission.nodes.map((node) => [node.id, node.hc.machine, node.workspace.effectivePath || node.workspace.path]),
+  ]));
 
   useEffect(() => {
-    if (!daemonConnected) return;
+    if (!daemonConnected || gitSyncRefreshingMissionId) return;
     let cancelled = false;
     const pollGit = async () => {
       if (document.visibilityState === 'hidden') return;
@@ -790,10 +791,10 @@ export const App: React.FC<AppProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [daemonConnected, missionNodeFingerprint]);
+  }, [daemonConnected, missionNodeFingerprint, gitSyncRefreshingMissionId]);
 
   const handleRefreshGitSync = useCallback(async (missionId: string) => {
-    if (!daemonConnected) return;
+    if (!daemonConnected || gitSyncRefreshingMissionId) return;
     setGitSyncRefreshingMissionId(missionId);
     try {
       const res = await daemonApi.getGitSyncStatus({ missionId, fetch: true });
@@ -813,11 +814,11 @@ export const App: React.FC<AppProps> = ({
         return { byNode: nextByNode, byMission: nextByMission };
       });
     } catch {
-      // Ignore transient fetch errors
+      pushToast({ tone: 'warning', title: 'Git 状态刷新失败，仍显示上次结果' });
     } finally {
       setGitSyncRefreshingMissionId((cur) => (cur === missionId ? null : cur));
     }
-  }, [daemonConnected]);
+  }, [daemonConnected, gitSyncRefreshingMissionId, pushToast]);
 
   // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
