@@ -2268,9 +2268,11 @@ export class MuhoDaemon {
     }
 
     const rawEffectiveWorkspace = nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path;
+    // Prefer SQLite runtime sessionId (latest from hooks/discovery) over a potentially stale
+    // mission.yaml pin, and keep both stores synchronized below.
     let effectiveSessionId = options?.forceFresh
       ? null
-      : (nodeCfg.agent?.session_id ?? nodeRow.sessionId ?? null);
+      : (nodeRow.sessionId ?? nodeCfg.agent?.session_id ?? null);
 
     // Fallback session discovery (e.g. Codex state_db / Claude jsonl) when hook hasn't bound session_id yet.
     // Skip for brand-new managed hook-enabled OSC-7501 nodes that never ran a turn (prevents hijacking
@@ -2393,6 +2395,11 @@ export class MuhoDaemon {
       nodeCfg.hc.machine === 'local' && nodeCfg.agent
         ? await this.harnessUpdater.getInstalledVersion(nodeCfg.agent.client).catch(() => null)
         : null;
+    const shouldSyncSessionId =
+      !options?.forceFresh &&
+      Boolean(nodeCfg.agent) &&
+      effectiveSessionId !== null &&
+      (effectiveSessionId !== nodeCfg.agent?.session_id || effectiveSessionId !== nodeRow.sessionId);
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
       reconcileState: 'synced',
@@ -2403,7 +2410,9 @@ export class MuhoDaemon {
       ...(launchedHarnessVersion ? { harnessVersion: launchedHarnessVersion } : {}),
       ...(options?.forceFresh
         ? { ...(nodeCfg.agent ? { sessionId: null, rolloutPath: null } : {}), lastTurn: 0 }
-        : {}),
+        : shouldSyncSessionId
+          ? { sessionId: effectiveSessionId }
+          : {}),
       ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
     });
     this.intentionallyKilledAddresses.delete(spawned.address);
@@ -2735,7 +2744,24 @@ export class MuhoDaemon {
 
     const client = nodeRow.client as HarnessClient;
     const adapter = getHarnessAdapter(client);
-    const needsDiscovery = !nodeRow.sessionId || !nodeRow.rolloutPath || client === 'codex';
+    const rawCwdForPeers = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
+    const hasSameWorkspacePeers = this.store
+      .listAllNodeRows()
+      .some(
+        (n) =>
+          !(n.missionId === missionId && n.id === nodeId) &&
+          n.client === client &&
+          n.hcMachine === nodeRow.hcMachine &&
+          (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwdForPeers &&
+          n.reconcileState !== 'stopped',
+      );
+    // Allow session-shift discovery (e.g. after `/new`) for sole-workspace resume-capable nodes
+    // across all harnesses, including Pi/OpenCode or CLIs that skip SessionStart on `/new`.
+    const needsDiscovery =
+      !nodeRow.sessionId ||
+      !nodeRow.rolloutPath ||
+      client === 'codex' ||
+      (adapter.capabilities.supportsResume && !hasSameWorkspacePeers);
 
     if (needsDiscovery) {
       try {
@@ -10402,7 +10428,11 @@ export class MuhoDaemon {
           });
           this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
         } else if (sessionId) {
-          this.store.patchNodeRuntime(missionId, nodeId, { sessionId });
+          const sessionChanged = sessionId !== nodeRow?.sessionId;
+          this.store.patchNodeRuntime(missionId, nodeId, {
+            sessionId,
+            ...(sessionChanged ? { rolloutPath: null } : {}),
+          });
           this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
         }
 
