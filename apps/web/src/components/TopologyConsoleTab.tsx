@@ -44,6 +44,7 @@ import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
 import { MissionLogPanel } from './MissionLogPanel';
 import { ConstellationView } from './topology/ConstellationView';
+import { SwarmView } from './topology/SwarmView';
 import { FlightDeckView } from './topology/FlightDeckView';
 
 import { NodeAppIcon } from './NodeAppIcon';
@@ -354,6 +355,7 @@ const TopologyCanvasInner: React.FC<
   selectedNodeId,
   openNodeTabSet,
   onChangeView,
+  onOverview,
   onOpenNodeTab,
   onOpenSpawnModal,
   onOpenOperatorDrawer,
@@ -529,7 +531,12 @@ const TopologyCanvasInner: React.FC<
 
   return (
     <>
-      <TopologyToolbar view="tree" onChangeView={onChangeView} onOpenSpawnModal={onOpenSpawnModal}>
+      <TopologyToolbar
+        onOverview={onOverview}
+        view="tree"
+        onChangeView={onChangeView}
+        onOpenSpawnModal={onOpenSpawnModal}
+      >
         <ToolButton
           icon={Share2}
           label="横向通信流"
@@ -610,7 +617,12 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   const topologyView: TopologyViewMode =
     topologyViewOverride ?? (mission.nodes.length > 15 ? 'constellation' : 'tree');
 
+  const [expandedMission, setExpandedMission] = useState<string | null>(null);
+  const large = mission.nodes.length >= 40;
+  const onOverview = large ? () => setExpandedMission(null) : undefined;
+
   const handleChangeTopologyView = useCallback((mode: TopologyViewMode) => {
+    setExpandedMission(null);
     setTopologyViewOverride(mode);
     try {
       window.localStorage.setItem(TOPOLOGY_VIEW_STORAGE_KEY, mode);
@@ -942,8 +954,21 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
         {!activeNode && (
           <div data-tour="topology-canvas" className="relative flex flex-1 min-h-0 flex-col">
-            {mission.nodes.length > 0 && topologyView === 'constellation' ? (
+            {large && expandedMission !== mission.id ? (
+              <SwarmView
+                width={containerWidth - (logPanelOpen ? effectiveRightWidth + 4 : 0)}
+                key={mission.id}
+                view={topologyView}
+                mission={mission}
+                selectedNodeId={selectedNodeId}
+                onChangeView={handleChangeTopologyView}
+                onOpenNodeTab={onOpenNodeTab}
+                onOpenSpawnModal={onOpenSpawnModal}
+                onFullView={() => setExpandedMission(mission.id)}
+              />
+            ) : mission.nodes.length > 0 && topologyView === 'constellation' ? (
               <ConstellationView
+                onOverview={onOverview}
                 onChangeView={handleChangeTopologyView}
                 mission={mission}
                 selectedNodeId={selectedNodeId}
@@ -952,6 +977,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               />
             ) : mission.nodes.length > 0 && topologyView === 'deck' ? (
               <FlightDeckView
+                onOverview={onOverview}
                 onChangeView={handleChangeTopologyView}
                 mission={mission}
                 selectedNodeId={selectedNodeId}
@@ -961,6 +987,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             ) : (
               <ReactFlowProvider>
                 <TopologyCanvasInner
+                  onOverview={onOverview}
                   onChangeView={handleChangeTopologyView}
                   mission={mission}
                   selectedNodeId={selectedNodeId}

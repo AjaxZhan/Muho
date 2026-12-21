@@ -1,5 +1,6 @@
 import {
   CircleDot,
+  Layers,
   GitFork,
   LayoutGrid,
   Maximize,
@@ -20,6 +21,7 @@ export interface TopologyViewProps {
   onOpenNodeTab: (nodeId: string) => void;
   onOpenSpawnModal: (parentId: string | null) => void;
   onChangeView: (view: TopologyViewMode) => void;
+  onOverview?: () => void;
 }
 
 const views = [
@@ -60,10 +62,11 @@ export function ToolButton({
 
 export function TopologyToolbar({
   view,
+  onOverview,
   onChangeView,
   onOpenSpawnModal,
   children,
-}: Pick<TopologyViewProps, 'onChangeView' | 'onOpenSpawnModal'> & {
+}: Pick<TopologyViewProps, 'onChangeView' | 'onOpenSpawnModal' | 'onOverview'> & {
   view: TopologyViewMode;
   children: ReactNode;
 }) {
@@ -82,7 +85,12 @@ export function TopologyToolbar({
           </ToolButton>
         ))}
       </div>
-      <div className="flex items-center gap-0.5">{children}</div>
+      {onOverview && (
+        <ToolButton icon={Layers} label="返回总览" onClick={onOverview}>
+          总览
+        </ToolButton>
+      )}
+      <div className="flex flex-wrap items-center gap-0.5">{children}</div>
       {children && <span className="hidden h-4 w-px bg-subtle @[380px]:block" />}
       <button
         type="button"
@@ -98,7 +106,7 @@ export function TopologyToolbar({
   );
 }
 
-const statusLabels: Record<NodeStatus, string> = {
+export const statusLabels: Record<NodeStatus, string> = {
   working: '运行中',
   need_human: '待人工',
   blocked: '受阻',
@@ -106,6 +114,23 @@ const statusLabels: Record<NodeStatus, string> = {
   done: '已完成',
   idle: '空闲',
 };
+
+export const stateFill: Record<NodeStatus, string> = {
+  working: 'bg-[#dba238] dark:bg-[#e2b558]',
+  done: 'bg-[#48a88b] dark:bg-[#5bb99f]',
+  idle: 'bg-subtle',
+  blocked: 'bg-orange-600 dark:bg-orange-400',
+  need_human: 'bg-sky-500 dark:bg-sky-400',
+  disconnected: 'bg-rose-500 dark:bg-rose-400',
+};
+
+export const orderedStatuses = Object.keys(statusLabels) as NodeStatus[];
+
+export function statusCounts(nodes: MuhoNode[]) {
+  const counts = new Map<NodeStatus, number>();
+  for (const { status } of nodes) counts.set(status, (counts.get(status) ?? 0) + 1);
+  return counts;
+}
 
 export function needsAttention(node: MuhoNode) {
   return (
@@ -145,13 +170,11 @@ export function NodeState({ status, count }: { status: NodeStatus; count?: numbe
 }
 
 export function TopologyFooter({ nodes, children }: { nodes: MuhoNode[]; children?: ReactNode }) {
-  const counts = new Map<NodeStatus, number>();
-  for (const { status } of nodes) counts.set(status, (counts.get(status) ?? 0) + 1);
-  const ordered = Object.keys(statusLabels) as NodeStatus[];
+  const counts = statusCounts(nodes);
   return (
     <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface px-4 py-1">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {ordered.map(
+        {orderedStatuses.map(
           (status) =>
             counts.has(status) && (
               <NodeState key={status} status={status} count={counts.get(status)} />

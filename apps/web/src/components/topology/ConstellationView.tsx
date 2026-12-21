@@ -127,6 +127,7 @@ export function ConstellationView({
   onOpenNodeTab,
   onOpenSpawnModal,
   onChangeView,
+  onOverview,
 }: TopologyViewProps) {
   const stage = useRef<HTMLDivElement>(null);
   const drag = useRef<Point | null>(null);
@@ -258,6 +259,7 @@ export function ConstellationView({
   return (
     <>
       <TopologyToolbar
+        onOverview={onOverview}
         view="constellation"
         onChangeView={onChangeView}
         onOpenSpawnModal={onOpenSpawnModal}

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConstellationView } from './components/topology/ConstellationView';
+import { SwarmView } from './components/topology/SwarmView';
 import { FlightDeckView } from './components/topology/FlightDeckView';
 import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
@@ -1416,6 +1417,44 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(flatHtml).toContain('已完成 50%');
     expect(flatHtml).toContain('已完成');
     expect(flatHtml).toContain('离线');
+  });
+
+  test('large topology overviews keep every node reachable exactly once across grouping strategies', () => {
+    const noop = () => {};
+    const peers = Array.from({ length: 120 }, (_, index) => ({
+      ...makeMinimalNode(`agent-${index}`, null),
+      status: index === 119 ? 'disconnected' as const : 'idle' as const,
+    }));
+    const root = makeMinimalNode('root', null);
+    const branches = peers.map((node, index) => ({
+      ...node,
+      parent: index < 8 ? root.id : `agent-${index % 8}`,
+    }));
+    for (const nodes of [
+      peers,
+      [root, ...peers.map(node => ({ ...node, parent: root.id }))],
+      [root, ...branches],
+      [...branches, makeMinimalNode('cycle-a', 'cycle-b'), makeMinimalNode('cycle-b', 'cycle-a')],
+    ]) {
+      for (const view of ['constellation', 'deck'] as const) {
+        const html = renderToStaticMarkup(
+          <SwarmView
+            view={view}
+            width={840}
+            mission={makeEmptyMission('large', nodes)}
+            selectedNodeId="agent-119"
+            onChangeView={noop}
+            onOpenNodeTab={noop}
+            onOpenSpawnModal={noop}
+            onFullView={noop}
+          />,
+        );
+        const labels = Array.from(html.matchAll(/aria-label="([^"\n]+)\n/g), match => match[1]);
+        expect(labels.sort()).toEqual(nodes.map(node => node.id).sort());
+        expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+        expect(html).toContain('异常聚焦');
+      }
+    }
   });
 
   test('NodeTerminalPanel shows direct 新开会话 button for live Agent nodes and hides it for Pure Terminals', () => {

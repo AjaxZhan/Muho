@@ -56,6 +56,7 @@ export function FlightDeckView({
   onOpenNodeTab,
   onOpenSpawnModal,
   onChangeView,
+  onOverview,
 }: TopologyViewProps) {
   const [byMachine, setByMachine] = useState(false);
   const [matrix, setMatrix] = useState(false);
@@ -63,7 +64,12 @@ export function FlightDeckView({
 
   return (
     <>
-      <TopologyToolbar view="deck" onChangeView={onChangeView} onOpenSpawnModal={onOpenSpawnModal}>
+      <TopologyToolbar
+        onOverview={onOverview}
+        view="deck"
+        onChangeView={onChangeView}
+        onOpenSpawnModal={onOpenSpawnModal}
+      >
         <ToolButton
           label="按层级"
           icon={Layers}
