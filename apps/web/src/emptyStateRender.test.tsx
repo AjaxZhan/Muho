@@ -1366,4 +1366,65 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       expect(dHtml).toContain('指挥与小队 Lead');
     }
   });
+
+  test('NodeTerminalPanel shows direct 新开会话 button for live Agent nodes and hides it for Pure Terminals', () => {
+    const noop = () => {};
+    const agentNode: Mission['nodes'][number] = {
+      ...makeMinimalNode('dev-agent', null),
+      agent: {
+        client: 'codex',
+        sessionId: 'sess-123',
+        role: 'dev',
+        config: {},
+      },
+    };
+    const termNode: Mission['nodes'][number] = {
+      ...makeMinimalNode('dev-pty', null),
+      agent: null,
+    };
+
+    const agentHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-new-sess',
+        node: agentNode,
+        theme: 'porcelain',
+        visible: true,
+        liveMode: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onDeleteNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(agentHtml).toContain('新开会话');
+
+    const termHtml = renderToStaticMarkup(
+      React.createElement(NodeTerminalPanel, {
+        missionId: 'm-new-sess',
+        node: termNode,
+        theme: 'porcelain',
+        visible: true,
+        liveMode: true,
+        onSendMessage: noop,
+        onCompleteTurnFlush: noop,
+        onFlushQueuedSteer: noop,
+        onTerminalQuickCommand: noop,
+        onAppendTerminalLine: noop,
+        onOpenSpawnModal: noop,
+        onToggleWindowClose: noop,
+        onRestartNode: noop,
+        onDeleteNode: noop,
+        onOpenSessionMirror: noop,
+        onJumpToDiff: noop,
+      }),
+    );
+    expect(termHtml).not.toContain('新开会话');
+  });
 });

@@ -16,6 +16,7 @@ import {
   Clock,
   Info,
   MoreHorizontal,
+  MessageSquarePlus,
   Pencil,
   Trash2,
   Terminal as TerminalIcon,
@@ -601,6 +602,21 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               >
                 <FileJson className="h-3.5 w-3.5" />
                 <span className="hidden @[600px]/term-bar:inline">Session</span>
+              </button>
+            )}
+
+            {liveMode && !isOffline && node.agent && onRestartNode && (
+              <button
+                type="button"
+                disabled={restarting}
+                onClick={() => onRestartNode({ fresh: true })}
+                title={`重启终端并新开 ${harness?.label ?? node.agent.client} 会话（清空当前 Session ID）`}
+                className="hidden @[460px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span className="hidden @[680px]/term-bar:inline">
+                  {restarting ? '重启中…' : '新开会话'}
+                </span>
               </button>
             )}
 
