@@ -597,7 +597,11 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
             disabled={!canSend}
             onClick={() => void handleSubmit()}
             title="发送给 Muho Bot (Enter · Shift+Enter 换行)"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent hover:opacity-90 disabled:opacity-25 transition-opacity cursor-pointer"
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+              canSend
+                ? 'bg-accent hover:opacity-90 cursor-pointer'
+                : 'bg-zinc-200 text-zinc-400 dark:bg-zinc-700 dark:text-zinc-500 cursor-default'
+            }`}
           >
             {sending ? (
               <Loader2 className="h-4 w-4 animate-spin" />

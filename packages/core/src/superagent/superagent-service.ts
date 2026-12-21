@@ -121,6 +121,7 @@ export class SuperAgentService {
 
   private transcriptTimer: ReturnType<typeof setInterval> | null = null;
   private callbackBatchTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncInFlight: Promise<SuperAgentEntry[]> | null = null;
   private readonly pendingCallbacks = new Map<string, PendingSettledCallback>();
   private stopped = false;
 
@@ -149,6 +150,39 @@ export class SuperAgentService {
     this.onBroadcast = options.onBroadcast;
     this.getHarnessVersionInfo = options.getHarnessVersionInfo;
     this.ensureWorkspaceFiles();
+    this.hydratePersistedCursors();
+  }
+
+  /**
+   * Restores monotonic timestamp & latest user entry pointer from SQLite on startup
+   * so entries created after a daemon restart never collide with or jump ahead of history.
+   */
+  private hydratePersistedCursors(): void {
+    try {
+      const latest = this.store.db
+        .select({
+          createdAt: schema.superagentEntries.createdAt,
+        })
+        .from(schema.superagentEntries)
+        .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
+        .limit(1)
+        .get();
+      if (latest && typeof latest.createdAt === 'number') {
+        this.lastCreatedAt = Math.max(this.lastCreatedAt, latest.createdAt);
+      }
+      const latestUser = this.store.db
+        .select({ id: schema.superagentEntries.id })
+        .from(schema.superagentEntries)
+        .where(eq(schema.superagentEntries.role, 'user'))
+        .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
+        .limit(1)
+        .get();
+      if (latestUser?.id) {
+        this.latestUserEntryId = latestUser.id;
+      }
+    } catch {
+      // Ignore if table is not yet initialized in minimal unit fixtures
+    }
   }
 
   setLaunchDelegate(delegate: SuperAgentLaunchDelegate): void {
@@ -498,14 +532,14 @@ export class SuperAgentService {
       ? this.store.db
           .select()
           .from(schema.superagentEntries)
-          .orderBy(desc(schema.superagentEntries.createdAt))
+          .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
           .limit(limit)
           .all()
       : this.store.db
           .select()
           .from(schema.superagentEntries)
           .where(eq(schema.superagentEntries.visibility, 'visible'))
-          .orderBy(desc(schema.superagentEntries.createdAt))
+          .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
           .limit(limit)
           .all();
     return rows.reverse().map((r) => this.rowToEntry(r));
@@ -527,7 +561,7 @@ export class SuperAgentService {
       const all = this.store.db
         .select()
         .from(schema.superagentEntries)
-        .orderBy(asc(schema.superagentEntries.createdAt))
+        .orderBy(asc(schema.superagentEntries.createdAt), asc(schema.superagentEntries.id))
         .all();
       const idx = all.findIndex((r) => r.id === targetId);
       if (idx === -1) {
@@ -556,7 +590,7 @@ export class SuperAgentService {
       const all = this.store.db
         .select()
         .from(schema.superagentEntries)
-        .orderBy(desc(schema.superagentEntries.createdAt))
+        .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
         .all();
       const matched = all
         .filter(
@@ -965,11 +999,70 @@ export class SuperAgentService {
     this.syncedTurnCount = 0;
   }
 
+  private restoreTranscriptCursorFromDb(
+    sessionId: string,
+    turns?: ReturnType<ReturnType<typeof getHarnessAdapter>['normalizeSessionTurns']>,
+  ): void {
+    try {
+      const existing = this.store.db
+        .select()
+        .from(schema.superagentEntries)
+        .where(
+          and(
+            eq(schema.superagentEntries.epochSessionId, sessionId),
+            eq(schema.superagentEntries.role, 'assistant'),
+          ),
+        )
+        .orderBy(asc(schema.superagentEntries.createdAt), asc(schema.superagentEntries.id))
+        .all();
+      if (existing.length === 0) return;
+
+      let maxIndexedCursor = -1;
+      for (const row of existing) {
+        const entry = this.rowToEntry(row);
+        const turnIdx = entry.meta.transcript_turn_index;
+        if (typeof turnIdx === 'number' && Number.isFinite(turnIdx) && turnIdx >= 0) {
+          maxIndexedCursor = Math.max(maxIndexedCursor, Math.floor(turnIdx));
+        }
+      }
+      if (maxIndexedCursor >= 0) {
+        this.syncedTurnCount = Math.max(this.syncedTurnCount, maxIndexedCursor + 1);
+        return;
+      }
+
+      // Legacy rows written before `transcript_turn_index` metadata existed:
+      // advance past already-persisted assistant turns matching the session transcript prefix
+      // so daemon restarts never replay old replies after the user's latest prompt.
+      if (turns && turns.length > 0 && this.syncedTurnCount === 0) {
+        const persistedContents = existing.map((r) => redactSecrets(r.content).trim());
+        let matchIdx = 0;
+        let lastMatchedTurnIdx = -1;
+        for (let i = 0; i < turns.length && matchIdx < persistedContents.length; i += 1) {
+          const t = turns[i];
+          if (!t || t.role !== 'assistant') continue;
+          const txt = t.text.trim();
+          if (!txt) continue;
+          const norm = isSilentAckText(txt) ? SILENT_ACK_TOKEN : redactSecrets(txt).trim();
+          if (norm === persistedContents[matchIdx]) {
+            lastMatchedTurnIdx = i;
+            matchIdx += 1;
+          }
+        }
+        if (lastMatchedTurnIdx >= 0) {
+          this.syncedTurnCount = lastMatchedTurnIdx + 1;
+        }
+      }
+    } catch {
+      // Ignore restore errors on minimal fixtures
+    }
+  }
+
   /** Binds a deterministic local transcript file path for `_superagent` (used by discovery & tests). */
   bindSessionTranscript(sessionId: string, logPath: string): void {
     if (this.syncedSessionId !== sessionId) {
       this.syncedSessionId = sessionId;
       this.syncedTurnCount = 0;
+      this.restoreTranscriptCursorFromDb(sessionId);
     }
     this.activeLogPath = logPath;
     this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { sessionId });
@@ -977,9 +1070,23 @@ export class SuperAgentService {
 
   /**
    * Incrementally parses new assistant turns from the active local Harness JSONL file.
+   * Coalesces concurrent callers so polling & status transitions never duplicate turns.
    * Folds `[SILENT_ACK]` responses automatically so unneeded background callbacks never spam the user.
    */
-  async syncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+  syncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+    if (this.syncInFlight) {
+      return this.syncInFlight;
+    }
+    const run = this.doSyncTranscriptFromHarness().finally(() => {
+      if (this.syncInFlight === run) {
+        this.syncInFlight = null;
+      }
+    });
+    this.syncInFlight = run;
+    return run;
+  }
+
+  private async doSyncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
     const row = this.ensureOperatorRow();
     const client = (row.client === 'terminal' ? this.getConfig().client : row.client) as HarnessClient;
     const adapter = getHarnessAdapter(client);
@@ -1041,15 +1148,22 @@ export class SuperAgentService {
   ): SuperAgentEntry[] {
     const adapter = getHarnessAdapter(client);
     const turns = adapter.normalizeSessionTurns(rawJsonl, 0);
+    if (epochSessionId && this.syncedTurnCount === 0) {
+      this.restoreTranscriptCursorFromDb(epochSessionId, turns);
+    }
     if (turns.length <= this.syncedTurnCount) {
       return [];
     }
 
-    const newSlice = turns.slice(this.syncedTurnCount);
+    const startIdx = this.syncedTurnCount;
+    const newSlice = turns.slice(startIdx);
     this.syncedTurnCount = turns.length;
     const appended: SuperAgentEntry[] = [];
 
-    for (const turn of newSlice) {
+    for (let offset = 0; offset < newSlice.length; offset += 1) {
+      const turn = newSlice[offset];
+      if (!turn) continue;
+      const turnIndex = startIdx + offset;
       if (turn.role === 'tool') {
         // Tool calls via `muho` CLI are already captured deterministically with rich metadata;
         // only record non-empty generic tool summaries if needed as folded capsules.
@@ -1071,6 +1185,7 @@ export class SuperAgentService {
             epochSessionId,
             replyToId: this.latestUserEntryId,
             content: SILENT_ACK_TOKEN,
+            meta: { transcript_turn_index: turnIndex },
           }),
         );
       } else {
@@ -1082,6 +1197,7 @@ export class SuperAgentService {
             epochSessionId,
             replyToId: this.latestUserEntryId,
             content: text,
+            meta: { transcript_turn_index: turnIndex },
           }),
         );
       }

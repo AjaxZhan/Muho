@@ -88,6 +88,7 @@ import {
   buildWebSocketUrl,
   daemonApi,
   DaemonHealthResult,
+  mergeSuperAgentEntries,
   normalizeSuperAgentEntry,
   normalizeSuperAgentState,
 } from './api/daemonClient';
@@ -189,6 +190,7 @@ export const App: React.FC<AppProps> = ({
     agent_lost_reason: null,
   });
   const [superAgentEntries, setSuperAgentEntries] = useState<SuperAgentEntry[]>([]);
+  const superAgentFetchSeqRef = useRef(0);
   const [liveGlobalAttention, setLiveGlobalAttention] = useState<GlobalLiveAttentionItem[]>([]);
   const [superAgentSending, setSuperAgentSending] = useState(false);
   const [cancellingMessageId, setCancellingMessageId] = useState<string | null>(null);
@@ -3474,16 +3476,24 @@ export const App: React.FC<AppProps> = ({
 
   const refreshSuperAgentData = useCallback(async () => {
     if (!daemonConnected) return;
+    const seq = ++superAgentFetchSeqRef.current;
     try {
       const saRes = await daemonApi.getSuperAgentState();
+      if (seq !== superAgentFetchSeqRef.current) return;
       setSuperAgentBackendMissing(false);
       setSuperAgentState(saRes.state);
       const [entriesRes, attRes] = await Promise.all([
-        daemonApi.listSuperAgentEntries({ limit: 140 }).catch(() => [] as SuperAgentEntry[]),
-        daemonApi.listGlobalAttention().catch(() => [] as GlobalLiveAttentionItem[]),
+        daemonApi.listSuperAgentEntries({ limit: 140 }).catch(() => null),
+        daemonApi.listGlobalAttention().catch(() => null),
       ]);
-      setSuperAgentEntries(entriesRes);
-      setLiveGlobalAttention(attRes);
+      if (seq !== superAgentFetchSeqRef.current) return;
+      if (entriesRes !== null) {
+        // Merge instead of overwriting so messages sent/streamed mid-fetch are never dropped
+        setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, entriesRes));
+      }
+      if (attRes !== null) {
+        setLiveGlobalAttention(attRes);
+      }
     } catch (err) {
       if ((err as { status?: number } | null)?.status === 404) {
         setSuperAgentBackendMissing(true);
@@ -3522,24 +3532,13 @@ export const App: React.FC<AppProps> = ({
           };
           if (parsed.type === 'superagent.state' && parsed.state) {
             setSuperAgentState(normalizeSuperAgentState(parsed.state));
-          } else if (parsed.type === 'superagent.entry' && parsed.entry) {
+          } else if (
+            (parsed.type === 'superagent.entry' || parsed.type === 'superagent.entry_updated') &&
+            parsed.entry
+          ) {
             const norm = normalizeSuperAgentEntry(parsed.entry);
             if (norm) {
-              setSuperAgentEntries((prev) => {
-                if (prev.some((e) => e.id === norm.id)) {
-                  return prev.map((e) => (e.id === norm.id ? norm : e));
-                }
-                return [...prev, norm];
-              });
-            }
-          } else if (parsed.type === 'superagent.entry_updated' && parsed.entry) {
-            const norm = normalizeSuperAgentEntry(parsed.entry);
-            if (norm) {
-              setSuperAgentEntries((prev) =>
-                prev.some((e) => e.id === norm.id)
-                  ? prev.map((e) => (e.id === norm.id ? norm : e))
-                  : [...prev, norm],
-              );
+              setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, [norm]));
             }
           }
         } catch {
@@ -4045,9 +4044,7 @@ export const App: React.FC<AppProps> = ({
           setSuperAgentBackendMissing(false);
           const created = res.entry;
           if (created) {
-            setSuperAgentEntries((prev) =>
-              prev.some((e) => e.id === created.id) ? prev : [...prev, created],
-            );
+            setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, [created]));
           }
           void daemonApi
             .getSuperAgentState()
@@ -4251,7 +4248,7 @@ export const App: React.FC<AppProps> = ({
       const res = await daemonApi.rotateSuperAgent();
       setSuperAgentState(res.state);
       const entries = await daemonApi.listSuperAgentEntries({ limit: 140 });
-      setSuperAgentEntries(entries);
+      setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, entries));
       pushToast({
         tone: 'success',
         title: '已完成 SuperAgent 记忆提炼与 Epoch 轮转',

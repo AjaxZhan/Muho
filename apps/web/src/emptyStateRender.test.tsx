@@ -22,6 +22,8 @@ import { PortsPopover } from './components/PortsPopover';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
 import { SystemSettingsPanel } from './components/SystemSettingsPanel';
 import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
+import { mergeSuperAgentEntries } from './api/daemonClient';
+import { SuperAgentStream } from './components/superagent/SuperAgentStream';
 import { FilesTab } from './components/files/FilesTab';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
@@ -1446,5 +1448,53 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(termHtml).not.toContain('新开会话');
+  });
+
+  test('mergeSuperAgentEntries & SuperAgentStream keep strict chronological order and never hide user messages', () => {
+    const u1: SuperAgentEntry = {
+      id: 'e-u1',
+      reply_to_id: null,
+      epoch_session_id: 'ep-ord',
+      role: 'user',
+      kind: 'chat',
+      visibility: 'folded', // Even if malformed as folded, user messages MUST stay visible
+      content: 'USER_PROMPT_FIRST',
+      focus_mission_id: null,
+      focus_node_id: null,
+      linked_message_id: null,
+      meta: {},
+      created_at: 1000,
+    };
+    const a1: SuperAgentEntry = {
+      id: 'e-a1',
+      reply_to_id: 'e-u1',
+      epoch_session_id: 'ep-ord',
+      role: 'assistant',
+      kind: 'chat',
+      visibility: 'visible',
+      content: 'BOT_REPLY_SECOND',
+      focus_mission_id: null,
+      focus_node_id: null,
+      linked_message_id: null,
+      meta: {},
+      created_at: 2000,
+    };
+    const merged = mergeSuperAgentEntries([a1], [u1, { ...a1, content: 'BOT_REPLY_SECOND_UPDATED' }]);
+    expect(merged.map((e) => e.id)).toEqual(['e-u1', 'e-a1']);
+    expect(merged[1]?.content).toBe('BOT_REPLY_SECOND_UPDATED');
+
+    const streamHtml = renderToStaticMarkup(
+      React.createElement(SuperAgentStream, {
+        entries: [a1, u1],
+        hcStatus: 'idle',
+        missions: [],
+        focusMission: null,
+        focusNode: null,
+      }),
+    );
+    const userPos = streamHtml.indexOf('USER_PROMPT_FIRST');
+    const botPos = streamHtml.indexOf('BOT_REPLY_SECOND');
+    expect(userPos).toBeGreaterThan(-1);
+    expect(botPos).toBeGreaterThan(userPos);
   });
 });

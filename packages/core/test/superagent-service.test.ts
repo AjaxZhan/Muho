@@ -320,4 +320,120 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     });
     expect(nodeBlockedCode).toBe(4);
   });
+
+  test('Daemon restart restores transcript cursor (indexed & legacy), prevents replaying old bot turns after a new user message, and coalesces concurrent sync calls', async () => {
+    const home = makeTmpDir('muho-sa-restart-');
+    const hc = new MockHcClient();
+    const daemon1 = new MuhoDaemon({
+      muhoHome: home,
+      hc,
+      enableBackgroundLoops: false,
+      superagentCallbackBatchMs: 0,
+    });
+    daemons.push(daemon1);
+    await daemon1.start(0);
+
+    const transcriptFile = join(home, 'superagent', 'persist-rollout.jsonl');
+    const turnLine = (role: 'user' | 'assistant', text: string) =>
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          role,
+          content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+        },
+      });
+
+    // Turn 1: user asks, bot replies (with indexed transcript_turn_index)
+    const u1 = await daemon1.superagent.sendUserMessage({ text: '第一条问题' });
+    writeFileSync(
+      transcriptFile,
+      [turnLine('user', '第一条问题'), turnLine('assistant', '第一条回复'), turnLine('assistant', '[SILENT_ACK]')].join('\n') + '\n',
+      'utf8',
+    );
+    daemon1.superagent.bindSessionTranscript('ses-persist-1', transcriptFile);
+
+    // Concurrent sync calls coalesce cleanly -> each assistant turn appended exactly once
+    const [syncA, syncB] = await Promise.all([
+      daemon1.superagent.syncTranscriptFromHarness(),
+      daemon1.superagent.syncTranscriptFromHarness(),
+    ]);
+    expect(syncA).toBeDefined();
+    expect(syncB).toBeDefined();
+    const afterFirst = daemon1.superagent.listEntries({ includeFolded: true });
+    expect(afterFirst.filter((e) => e.content === '第一条回复')).toHaveLength(1);
+    expect(afterFirst.filter((e) => e.kind === 'silent_ack')).toHaveLength(1);
+
+    // Stop daemon 1 and start daemon 2 against the SAME muhoHome / SQLite DB
+    await daemon1.stop();
+    daemons.pop();
+
+    const daemon2 = new MuhoDaemon({
+      muhoHome: home,
+      hc,
+      enableBackgroundLoops: false,
+      superagentCallbackBatchMs: 0,
+    });
+    daemons.push(daemon2);
+    await daemon2.start(0);
+
+    // User sends message 2 AFTER restart; old transcript turns MUST NOT replay after u2!
+    const u2 = await daemon2.superagent.sendUserMessage({ text: '第二条问题' });
+    expect(u2.entry.created_at).toBeGreaterThan(afterFirst[afterFirst.length - 1]!.created_at);
+    daemon2.superagent.bindSessionTranscript('ses-persist-1', transcriptFile);
+    const replay = await daemon2.superagent.syncTranscriptFromHarness();
+    expect(replay).toHaveLength(0);
+
+    // Append new assistant turn 2 -> ingested cleanly AFTER u2 with reply_to_id = u2.id
+    writeFileSync(
+      transcriptFile,
+      readFileSync(transcriptFile, 'utf8') + turnLine('assistant', '第二条回复') + '\n',
+      'utf8',
+    );
+    const nextTurns = await daemon2.superagent.syncTranscriptFromHarness();
+    expect(nextTurns).toHaveLength(1);
+    expect(nextTurns[0]?.content).toBe('第二条回复');
+    expect(nextTurns[0]?.reply_to_id).toBe(u2.entry.id);
+
+    const finalEntries = daemon2.superagent.listEntries({ includeFolded: true });
+    expect(finalEntries.map((e) => e.id)).toEqual([
+      u1.entry.id,
+      afterFirst[1]!.id,
+      afterFirst[2]!.id,
+      u2.entry.id,
+      nextTurns[0]!.id,
+    ]);
+    for (let i = 1; i < finalEntries.length; i += 1) {
+      expect(finalEntries[i]!.created_at).toBeGreaterThan(finalEntries[i - 1]!.created_at);
+    }
+
+    // Legacy DB rows (no transcript_turn_index metadata) also skip already-persisted prefix on re-bind
+    const legacyTranscript = join(home, 'superagent', 'legacy-rollout.jsonl');
+    writeFileSync(
+      legacyTranscript,
+      [turnLine('user', '旧问题'), turnLine('assistant', '旧回复')].join('\n') + '\n',
+      'utf8',
+    );
+    daemon2.superagent.appendEntry({
+      role: 'assistant',
+      kind: 'chat',
+      visibility: 'visible',
+      epochSessionId: 'ses-legacy-1',
+      content: '旧回复',
+    });
+    const uLegacy = await daemon2.superagent.sendUserMessage({ text: '重启后新问题' });
+    daemon2.superagent.bindSessionTranscript('ses-legacy-1', legacyTranscript);
+    const legacyReplay = await daemon2.superagent.syncTranscriptFromHarness();
+    expect(legacyReplay).toHaveLength(0);
+
+    // Append a genuinely new reply to legacy session -> only the new reply arrives after uLegacy
+    writeFileSync(
+      legacyTranscript,
+      readFileSync(legacyTranscript, 'utf8') + turnLine('assistant', '新回复') + '\n',
+      'utf8',
+    );
+    const legacyNew = await daemon2.superagent.syncTranscriptFromHarness();
+    expect(legacyNew).toHaveLength(1);
+    expect(legacyNew[0]?.content).toBe('新回复');
+    expect(legacyNew[0]?.created_at).toBeGreaterThan(uLegacy.entry.created_at);
+  });
 });

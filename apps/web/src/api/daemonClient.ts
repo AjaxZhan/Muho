@@ -2952,6 +2952,23 @@ export function normalizeSuperAgentState(raw: unknown): SuperAgentRuntimeState {
   };
 }
 
+export function mergeSuperAgentEntries(
+  prev: SuperAgentEntry[],
+  incoming: SuperAgentEntry[],
+): SuperAgentEntry[] {
+  if (incoming.length === 0) return prev;
+  const byId = new Map<string, SuperAgentEntry>();
+  for (const item of prev) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+  );
+}
+
 export function normalizeSuperAgentEntry(raw: unknown): SuperAgentEntry | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;

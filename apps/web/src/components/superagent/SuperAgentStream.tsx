@@ -80,7 +80,7 @@ function groupStreamEntries(entries: SuperAgentEntry[]): StreamSegment[] {
   };
 
   for (const entry of entries) {
-    if (entry.visibility === 'folded') {
+    if (entry.visibility === 'folded' && entry.role !== 'user') {
       flushAssistantChats();
       foldedBuffer.push(entry);
     } else if (isAssistantChatEntry(entry)) {
@@ -484,15 +484,40 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [stickToBottom, setStickToBottom] = useState(true);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastUserEntryIdRef = useRef<string | null>(null);
 
-  const segments = useMemo(() => groupStreamEntries(entries), [entries]);
+  // Always enforce chronological (created_at, id) order defensively before grouping
+  const orderedEntries = useMemo(
+    () =>
+      [...entries].sort(
+        (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+      ),
+    [entries],
+  );
+  const segments = useMemo(() => groupStreamEntries(orderedEntries), [orderedEntries]);
+
+  const latestUserEntryId = useMemo(() => {
+    for (let i = orderedEntries.length - 1; i >= 0; i -= 1) {
+      const e = orderedEntries[i];
+      if (e && e.role === 'user') return e.id;
+    }
+    return null;
+  }, [orderedEntries]);
 
   useEffect(() => {
-    if (!stickToBottom) return;
     const el = scrollContainerRef.current;
     if (!el) return;
+    const isNewUserMessage =
+      latestUserEntryId !== null && latestUserEntryId !== lastUserEntryIdRef.current;
+    lastUserEntryIdRef.current = latestUserEntryId;
+    if (isNewUserMessage) {
+      setStickToBottom(true);
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (!stickToBottom) return;
     el.scrollTop = el.scrollHeight;
-  }, [entries.length, hcStatus, stickToBottom]);
+  }, [orderedEntries.length, latestUserEntryId, hcStatus, stickToBottom]);
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
@@ -784,7 +809,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                   <div key={entry.id} className={`${spacingCls} flex justify-end`}>
                     <div
                       title={hoverTitle || undefined}
-                      className="max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug"
+                      className="max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug text-[var(--accent-fg)]"
                     >
                       <p className="whitespace-pre-wrap break-words">
                         {renderInlineTokens(
