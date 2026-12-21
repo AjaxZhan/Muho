@@ -102,9 +102,13 @@ function flattenTreeWithDepth(nodes: MuhoNode[]): { node: MuhoNode; depth: numbe
   return result;
 }
 
-function missionInitials(id: string): string {
-  const clean = id.replace(/[^a-zA-Z0-9]/g, '');
-  return (clean.slice(0, 2) || 'MU').toUpperCase();
+function missionInitials(label: string, fallbackId?: string): string {
+  const clean = label.replace(/[^a-zA-Z0-9]/g, '');
+  if (clean) return clean.slice(0, 2).toUpperCase();
+  const trimmed = label.trim();
+  if (trimmed) return trimmed.slice(0, 1);
+  const fb = (fallbackId ?? '').replace(/[^a-zA-Z0-9]/g, '');
+  return (fb.slice(0, 2) || 'MU').toUpperCase();
 }
 
 const EXPANDED_MISSIONS_STORAGE_KEY = 'muho_expanded_missions_v1';
@@ -494,6 +498,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 missionLastActiveTitle ?? null,
               ].filter(Boolean);
 
+              const missionLabel = mission.name?.trim() || mission.id;
+              const missionTitle =
+                missionLabel !== mission.id ? `${missionLabel} (${mission.id})` : mission.id;
               return (
                 <div key={mission.id} className="space-y-0.5">
                   <div
@@ -506,7 +513,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         onSelectMission(mission.id);
                       }
                     }}
-                    title={`${mission.name || mission.id} · ${statusTooltipParts.join(' · ')}`}
+                    title={`${missionTitle} · ${statusTooltipParts.join(' · ')}`}
                     className={`group flex w-full items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-elevated text-primary font-medium'
@@ -530,7 +537,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         )}
                       </button>
                       <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary">
-                        {missionInitials(mission.id)}
+                        {missionInitials(missionLabel, mission.id)}
                         {summary.working > 0 && (
                           <span
                             title={`运行中 ${summary.working}`}
@@ -540,7 +547,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           </span>
                         )}
                       </span>
-                      <span className="truncate text-[13.5px]">{mission.id}</span>
+                      <span className="truncate text-[13.5px]">{missionLabel}</span>
                       {isOnboardingSample && (
                         <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.2 text-[10px] font-medium text-accent">
                           示例

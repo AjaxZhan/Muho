@@ -44,12 +44,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const list: PaletteItem[] = [];
 
     for (const m of missions) {
-      const displayName = m.name && m.name.trim() && m.name.trim() !== m.id ? m.name.trim() : undefined;
+      const missionLabel = m.name?.trim() || m.id;
       list.push({
         id: `mission-${m.id}`,
         group: 'Mission',
-        title: m.id,
-        subtitle: displayName ?? `${m.nodes.length} 节点`,
+        title: missionLabel,
+        subtitle:
+          missionLabel !== m.id
+            ? `${m.id} · ${m.nodes.length} 节点`
+            : `${m.nodes.length} 节点`,
         meta: formatCompactRelativeTime(m.lastActiveAt, nowMs) ?? undefined,
         keywords: `${m.id} ${m.name} ${m.background} mission`,
         icon: <Layers className="h-3.5 w-3.5 text-secondary" />,

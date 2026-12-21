@@ -1245,4 +1245,58 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(narrHtml).toContain('已纳管设备并创建 deploy 节点。');
     expect(narrHtml).not.toContain('我先查阅文档。');
   });
+
+  test('LeftRail, ConsoleHeader, and CommandPaletteModal render renamed mission.name instead of immutable mission.id', () => {
+    const renamed: Mission = {
+      ...makeEmptyMission('Ajaxwork', [makeMinimalNode('dev-1', null)]),
+      name: 'Orbit',
+    };
+    const noop = () => {};
+
+    const railHtml = renderToStaticMarkup(
+      React.createElement(LeftRail, {
+        missions: [renamed],
+        activeView: 'console',
+        activeTab: 'topology',
+        activeMissionId: 'Ajaxwork',
+        activePane: 'topology',
+        collapsed: false,
+        onToggleCollapse: noop,
+        onSelectOverview: noop,
+        onSelectOperator: noop,
+        onSelectMachines: noop,
+        onSelectMission: noop,
+        onSelectNode: noop,
+        onOpenSettings: noop,
+        onOpenWizard: noop,
+        onOpenCommandPalette: noop,
+      }),
+    );
+    expect(railHtml).toContain('Orbit');
+    expect(railHtml).toContain('title="Orbit (Ajaxwork)');
+
+    const headerHtml = renderToStaticMarkup(
+      React.createElement(ConsoleHeader, {
+        mission: renamed,
+        activeTab: 'topology',
+        onChangeTab: noop,
+        onSimulateDrift: noop,
+        onOpenReconcileModal: noop,
+      }),
+    );
+    expect(headerHtml).toContain('Orbit');
+    expect(headerHtml).toContain('title="Orbit (Ajaxwork)"');
+
+    const paletteHtml = renderToStaticMarkup(
+      React.createElement(CommandPaletteModal, {
+        missions: [renamed],
+        activeMissionId: 'Ajaxwork',
+        onClose: noop,
+        onSelectMission: noop,
+        onJumpToNode: noop,
+      }),
+    );
+    expect(paletteHtml).toContain('Orbit');
+    expect(paletteHtml).toContain('Ajaxwork · 1 节点');
+  });
 });

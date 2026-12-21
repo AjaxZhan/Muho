@@ -134,10 +134,14 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
       <div className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
         <div className="flex items-center gap-1 @[820px]/header:gap-1.5 min-w-0 shrink-0">
           <span
-            title={mission.name}
+            title={
+              mission.name?.trim() && mission.name.trim() !== mission.id
+                ? `${mission.name.trim()} (${mission.id})`
+                : mission.id
+            }
             className="hidden @[520px]/header:inline truncate text-[15px] font-semibold text-primary max-w-[96px] @[780px]/header:max-w-[150px] @[1040px]/header:max-w-[220px]"
           >
-            {mission.id}
+            {mission.name?.trim() || mission.id}
           </span>
           {onEditMission && (
             <button

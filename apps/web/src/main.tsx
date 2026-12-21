@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App';
 import { getCachedDesktopBridge, isTauriDesktop } from './utils/desktopBridge';
+import { tryReloadOnceForStaleChunk } from './utils/chunkReload';
 
 declare global {
   interface Window {
@@ -244,6 +245,13 @@ if (
 }
 
 window.__MUHO_APP_MOUNTED__ = true;
+
+// Auto-reload once if a Vite dynamic preload hits a stale hashed asset after a Server rebuild.
+window.addEventListener('vite:preloadError', (event) => {
+  if (tryReloadOnceForStaleChunk()) {
+    event.preventDefault();
+  }
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

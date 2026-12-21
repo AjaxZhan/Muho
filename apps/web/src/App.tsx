@@ -49,7 +49,9 @@ import { KanbanTab } from './components/KanbanTab';
 import { DiffReviewTab } from './components/DiffReviewTab';
 import { AuditTab } from './components/AuditTab';
 
-const LazyFilesTab = React.lazy(() => import('./components/files/FilesTab'));
+import { lazyWithChunkReload } from './utils/chunkReload';
+
+const LazyFilesTab = lazyWithChunkReload(() => import('./components/files/FilesTab'));
 import { MissionTreeDrawer } from './components/MissionTreeDrawer';
 import { PriorityInboxDrawer } from './components/PriorityInboxDrawer';
 import { SpawnNodeModal } from './components/SpawnNodeModal';

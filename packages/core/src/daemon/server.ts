@@ -10472,6 +10472,26 @@ export class MuhoDaemon {
       const distRoot = resolve(this.webDistDir);
       const gzipCache = new Map<string, { mtimeMs: number; gz: Uint8Array }>();
       const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
+      const staticAssetExts = new Set([
+        '.js',
+        '.mjs',
+        '.cjs',
+        '.css',
+        '.map',
+        '.svg',
+        '.png',
+        '.jpg',
+        '.jpeg',
+        '.gif',
+        '.webp',
+        '.ico',
+        '.woff',
+        '.woff2',
+        '.ttf',
+        '.otf',
+        '.json',
+        '.wasm',
+      ]);
       app.get('*', (c) => {
         if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/ws/')) {
           return c.json({ error: { kind: 'not_found', message: 'Endpoint not found' } }, 404);
@@ -10479,16 +10499,27 @@ export class MuhoDaemon {
         const rel = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
         const candidate = resolve(distRoot, rel);
         const insideDist = candidate === distRoot || candidate.startsWith(`${distRoot}${sep}`);
-        const filePath =
-          insideDist && existsSync(candidate) && statSync(candidate).isFile()
-            ? candidate
-            : join(distRoot, 'index.html');
+        const candidateExists =
+          insideDist && existsSync(candidate) && statSync(candidate).isFile();
+        const isHashedAsset = c.req.path.startsWith('/assets/');
+        const reqExt = extname(c.req.path).toLowerCase();
+        // Never serve SPA `index.html` fallback for missing hashed chunks or static assets,
+        // otherwise browsers/WKWebView throw "'text/html' is not a valid JavaScript MIME type".
+        if (!candidateExists && (isHashedAsset || staticAssetExts.has(reqExt))) {
+          return new Response('Not Found', {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        const filePath = candidateExists ? candidate : join(distRoot, 'index.html');
         if (!existsSync(filePath)) {
           return c.text('Web Workbench not built. Run `bun run build:web`.', 404);
         }
         const ext = extname(filePath);
         const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
-        const isHashedAsset = c.req.path.startsWith('/assets/');
         const headers: Record<string, string> = {
           'Content-Type': mime,
           'Cache-Control': isHashedAsset
