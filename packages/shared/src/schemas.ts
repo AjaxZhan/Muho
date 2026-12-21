@@ -648,8 +648,9 @@ export type MessageDeliveryStatus = z.infer<typeof MessageDeliveryStatusSchema>;
 
 export const SuperAgentMentionSchema = z.object({
   raw: z.string().min(1),
+  kind: z.enum(['mission', 'node']).optional(),
   mission_id: z.string().min(1),
-  node_id: z.string().min(1),
+  node_id: z.string().min(1).nullable().optional(),
 });
 export type SuperAgentMention = z.infer<typeof SuperAgentMentionSchema>;
 

@@ -31,7 +31,7 @@ export const SILENT_ACK_TOKEN = '[SILENT_ACK]';
 export const DEFAULT_SUPERAGENT_AGENTS_MD = `# Muho Global SuperAgent Router Protocol
 
 1. **Role & Responsiveness Boundary**: You are the single persistent Global SuperAgent Router above all Muho Missions. Answer 1–2 step lightweight read-only checks directly (\`muho status\`, \`muho session read\`, \`muho terminal read\`, \`muho kanban ls\`, \`muho shared read\`). Delegate all business repo code edits, multi-file debugging, builds/tests, and long-running work asynchronously to Mission \`Agent Nodes\` (\`muho send\` / \`muho node add\`) so this console always stays responsive.
-2. **Focus Pointer & \`@mention\` Resolution**: User messages carry \`[ui_focus: mission=<id> active_node=<nid> entry_id=<eid>]\`. Resolve unqualified \`@<node>\` against \`mission=<id>\` and \`@<mission>/<node>\` across Missions without redundant guesswork.
+2. **Focus Pointer & \`@mention\` Resolution**: User messages carry \`[ui_focus: mission=<id> active_node=<nid> entry_id=<eid>]\`. Resolve unqualified \`@<node>\` against \`mission=<id>\`, \`@<mission>/<node>\` across Missions, and \`@<mission>\` (serialized as \`mentions=@<id>->mission:<id>\`) as a Mission-level reference (inspect or coordinate that Mission as a whole) without redundant guesswork.
 3. **Pull Before Push (Silence by Default)**: When asked about progress or state, inspect silently first via \`muho status\` / \`muho session read <node> --tail 5\` / \`muho terminal read <node>\` instead of interrupting nodes with \`muho send\`. When dispatching instructions, keep \`expects-reply\` off (\`reply="none"\`) unless an explicit answer is required; pass \`--urgent\` only when the user explicitly asks to interrupt/steer an active node.
 4. **Chained Context Recall**: Keep your own working context lean. Recall Worker details on demand via \`muho session read\` and recall your own past conversations across session rotations via \`muho superagent history --search <query> | --around <entry_id> | --recent <n>\`.
 5. **Proactive Settlement & \`[SILENT_ACK]\`**: When woken by \`<muho_event kind="delegation_settled" ...>\`, verify outputs silently if needed. If the user's delegated goal is complete or blocked on a human decision, output a concise delivery summary; if no user interruption is warranted, reply with \`[SILENT_ACK]\` and nothing else.
@@ -656,7 +656,11 @@ export class SuperAgentService {
     if (input.focusNodeId) focusParts.splice(1, 0, `active_node=${input.focusNodeId}`);
     if (input.mentions && input.mentions.length > 0) {
       const resolvedMentions = input.mentions
-        .map((m) => `${m.raw}->${m.mission_id}/${m.node_id}`)
+        .map((m) =>
+          m.node_id
+            ? `${m.raw}->${m.mission_id}/${m.node_id}`
+            : `${m.raw}->mission:${m.mission_id}`,
+        )
         .join(',');
       focusParts.push(`mentions=${resolvedMentions}`);
     }

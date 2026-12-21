@@ -761,8 +761,9 @@ export interface SuperAgentRuntimeState {
 
 export interface SuperAgentMention {
   raw: string;
+  kind?: 'mission' | 'node';
   mission_id: string;
-  node_id: string;
+  node_id: string | null;
 }
 
 export type SuperAgentEntryRole = 'user' | 'assistant' | 'action' | 'event';

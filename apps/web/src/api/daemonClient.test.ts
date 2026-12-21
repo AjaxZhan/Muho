@@ -233,14 +233,16 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     ];
 
     const parsed = extractMentionsFromText(
-      '请先看看 @worker 的进展，再通知 @alpha/worker 与 @reviewer，谢谢！',
+      '请先看看 @worker 和 @alpha 的进展，再通知 @alpha/worker、@beta 与 @reviewer，谢谢！',
       missions,
       'beta',
     );
     expect(parsed).toEqual([
-      { raw: '@worker', mission_id: 'beta', node_id: 'worker' },
-      { raw: '@alpha/worker', mission_id: 'alpha', node_id: 'worker' },
-      { raw: '@reviewer', mission_id: 'beta', node_id: 'reviewer' },
+      { raw: '@worker', kind: 'node', mission_id: 'beta', node_id: 'worker' },
+      { raw: '@alpha', kind: 'mission', mission_id: 'alpha', node_id: null },
+      { raw: '@alpha/worker', kind: 'node', mission_id: 'alpha', node_id: 'worker' },
+      { raw: '@beta', kind: 'mission', mission_id: 'beta', node_id: null },
+      { raw: '@reviewer', kind: 'node', mission_id: 'beta', node_id: 'reviewer' },
     ]);
   });
 

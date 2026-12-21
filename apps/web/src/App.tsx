@@ -4172,7 +4172,7 @@ export const App: React.FC<AppProps> = ({
         const demoAdditions: SuperAgentEntry[] = [userEntry];
         if (params.mentions.length > 0) {
           const firstMention = params.mentions[0];
-          if (firstMention) {
+          if (firstMention && firstMention.node_id) {
             const msgId = `msg-demo-${now.toString(36)}`;
             demoAdditions.push({
               id: `sae-demo-t-${now.toString(36)}`,

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, AtSign, Loader2 } from 'lucide-react';
+import { ArrowUp, AtSign, Layers, Loader2 } from 'lucide-react';
 import {
   Mission,
   MuhoNode,
@@ -9,15 +9,27 @@ import {
 import { StatusDot } from '../StatusBadge';
 import { isImeComposingKeyEvent } from '../../utils/ime';
 
-export interface MentionCandidate {
-  key: string;
-  missionId: string;
-  missionName: string;
-  node: MuhoNode;
-  displayName: string;
-  token: string;
-  isFocusedMission: boolean;
-}
+export type MentionCandidate =
+  | {
+      kind: 'mission';
+      key: string;
+      missionId: string;
+      missionName: string;
+      nodeCount: number;
+      workingCount: number;
+      token: string;
+      isFocusedMission: boolean;
+    }
+  | {
+      kind: 'node';
+      key: string;
+      missionId: string;
+      missionName: string;
+      node: MuhoNode;
+      displayName: string;
+      token: string;
+      isFocusedMission: boolean;
+    };
 
 interface DraftSnapshot {
   text: string;
@@ -50,7 +62,8 @@ export function extractMentionsFromText(
 ): SuperAgentMention[] {
   const results: SuperAgentMention[] = [];
   const seen = new Set<string>();
-  const regex = /(?:^|\s)(@([A-Za-z0-9._-]+)(?:\/([A-Za-z0-9._-]+))?)(?=\s|$|[，。！？、,.;:!?)])/g;
+  const regex =
+    /(?:^|[\s，。！？、,.;:!?(\[（【])(@([A-Za-z0-9._-]+)(?:\/([A-Za-z0-9._-]+))?)(?=\s|$|[，。！？、,.;:!?)\]）】])/g;
 
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
@@ -59,6 +72,7 @@ export function extractMentionsFromText(
     const partB = match[3];
     if (!raw || !partA) continue;
 
+    let resolvedKind: 'mission' | 'node' | null = null;
     let resolvedMissionId: string | null = null;
     let resolvedNodeId: string | null = null;
 
@@ -70,6 +84,7 @@ export function extractMentionsFromText(
         (n) => n.id === partB || n.id.toLowerCase() === partB.toLowerCase(),
       );
       if (targetMission && targetNode) {
+        resolvedKind = 'node';
         resolvedMissionId = targetMission.id;
         resolvedNodeId = targetNode.id;
       }
@@ -80,15 +95,24 @@ export function extractMentionsFromText(
       const inFocused = focusedMission?.nodes.find(
         (n) => n.id === partA || n.id.toLowerCase() === partA.toLowerCase(),
       );
+      const missionHit = missions.find(
+        (m) => m.id === partA || m.id.toLowerCase() === partA.toLowerCase(),
+      );
       if (focusedMission && inFocused) {
+        resolvedKind = 'node';
         resolvedMissionId = focusedMission.id;
         resolvedNodeId = inFocused.id;
+      } else if (missionHit) {
+        resolvedKind = 'mission';
+        resolvedMissionId = missionHit.id;
+        resolvedNodeId = null;
       } else {
         for (const m of missions) {
           const hit = m.nodes.find(
             (n) => n.id === partA || n.id.toLowerCase() === partA.toLowerCase(),
           );
           if (hit) {
+            resolvedKind = 'node';
             resolvedMissionId = m.id;
             resolvedNodeId = hit.id;
             break;
@@ -97,14 +121,26 @@ export function extractMentionsFromText(
       }
     }
 
-    if (resolvedMissionId && resolvedNodeId) {
-      const dedupeKey = `${resolvedMissionId}/${resolvedNodeId}`;
+    if (resolvedKind === 'node' && resolvedMissionId && resolvedNodeId) {
+      const dedupeKey = `node:${resolvedMissionId}/${resolvedNodeId}`;
       if (!seen.has(dedupeKey)) {
         seen.add(dedupeKey);
         results.push({
           raw,
+          kind: 'node',
           mission_id: resolvedMissionId,
           node_id: resolvedNodeId,
+        });
+      }
+    } else if (resolvedKind === 'mission' && resolvedMissionId) {
+      const dedupeKey = `mission:${resolvedMissionId}`;
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        results.push({
+          raw,
+          kind: 'mission',
+          mission_id: resolvedMissionId,
+          node_id: null,
         });
       }
     }
@@ -118,7 +154,7 @@ function detectActiveMentionTrigger(
   cursor: number,
 ): { start: number; end: number; query: string } | null {
   const before = value.slice(0, cursor);
-  const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+  const match = /(?:^|[\s，。！？、,.;:!?(\[（【])@([^\s@]*)$/.exec(before);
   if (!match) return null;
   const query = match[1] ?? '';
   const atIndex = before.lastIndexOf('@');
@@ -295,15 +331,19 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     el.style.height = `${nextHeight}px`;
   }, [draft]);
 
-  const allCandidates = useMemo<MentionCandidate[]>(() => {
-    const list: MentionCandidate[] = [];
+  const { missionCandidates, nodeCandidates } = useMemo(() => {
+    const mList: Array<Extract<MentionCandidate, { kind: 'mission' }>> = [];
+    const nList: Array<Extract<MentionCandidate, { kind: 'node' }>> = [];
     const focusMissionId = focusMission?.id ?? null;
 
     for (const m of missions) {
       const isFocusedMission = m.id === focusMissionId;
+      let workingCount = 0;
       for (const n of m.nodes) {
-        list.push({
-          key: `${m.id}/${n.id}`,
+        if (n.status === 'working') workingCount += 1;
+        nList.push({
+          kind: 'node',
+          key: `node:${m.id}/${n.id}`,
           missionId: m.id,
           missionName: m.name,
           node: n,
@@ -312,9 +352,26 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           isFocusedMission,
         });
       }
+      mList.push({
+        kind: 'mission',
+        key: `mission:${m.id}`,
+        missionId: m.id,
+        missionName: m.name,
+        nodeCount: m.nodes.length,
+        workingCount,
+        token: `@${m.id}`,
+        isFocusedMission,
+      });
     }
 
-    list.sort((a, b) => {
+    mList.sort((a, b) => {
+      if (a.isFocusedMission !== b.isFocusedMission) {
+        return a.isFocusedMission ? -1 : 1;
+      }
+      return a.missionName.localeCompare(b.missionName);
+    });
+
+    nList.sort((a, b) => {
       if (a.isFocusedMission !== b.isFocusedMission) {
         return a.isFocusedMission ? -1 : 1;
       }
@@ -324,8 +381,11 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
       }
       return a.key.localeCompare(b.key);
     });
-    return list;
+
+    return { missionCandidates: mList, nodeCandidates: nList };
   }, [missions, focusMission?.id, focusNode?.id]);
+
+  const totalCandidatesCount = missionCandidates.length + nodeCandidates.length;
 
   const activeTrigger = useMemo(() => {
     const trig = detectActiveMentionTrigger(draft, cursorPos);
@@ -336,11 +396,23 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     return trig;
   }, [draft, cursorPos, dismissedTriggerPos]);
 
-  const filteredCandidates = useMemo(() => {
+  const filteredCandidates = useMemo<MentionCandidate[]>(() => {
     if (!activeTrigger) return [];
     const q = activeTrigger.query.trim().toLowerCase();
-    if (!q) return allCandidates.slice(0, 10);
-    return allCandidates
+    if (!q) {
+      return [
+        ...missionCandidates.slice(0, 5),
+        ...nodeCandidates.slice(0, 8),
+      ];
+    }
+    const matchedMissions = missionCandidates
+      .filter(
+        (c) =>
+          c.missionId.toLowerCase().includes(q) ||
+          c.missionName.toLowerCase().includes(q),
+      )
+      .slice(0, 5);
+    const matchedNodes = nodeCandidates
       .filter(
         (c) =>
           c.node.id.toLowerCase().includes(q) ||
@@ -350,8 +422,9 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           `${c.missionId}/${c.node.id}`.toLowerCase().includes(q) ||
           (c.node.agent?.client ?? 'shell').toLowerCase().includes(q),
       )
-      .slice(0, 10);
-  }, [activeTrigger, allCandidates]);
+      .slice(0, 8);
+    return [...matchedMissions, ...matchedNodes];
+  }, [activeTrigger, missionCandidates, nodeCandidates]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -442,49 +515,103 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
         {pickerOpen && (
           <div
             role="listbox"
-            aria-label="选择要提及的节点"
-            className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-60 overflow-y-auto rounded-2xl border border-hairline bg-surface p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.08)]"
+            aria-label="选择要提及的 Mission 或节点"
+            className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-hairline bg-surface p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.08)]"
           >
             <div className="flex items-center justify-between px-3 py-1 text-[11px] text-muted">
-              <span>提及节点</span>
+              <span>提及 Mission 或节点</span>
               <span className="font-mono-code">↑↓ · Enter</span>
             </div>
             {filteredCandidates.map((cand, idx) => {
               const active = idx === selectedIndex;
+              const prev = idx > 0 ? filteredCandidates[idx - 1] : null;
+              const showGroupHeader =
+                (idx === 0 || (prev && prev.kind !== cand.kind)) &&
+                filteredCandidates.some((c) => c.kind !== cand.kind);
+
+              if (cand.kind === 'mission') {
+                return (
+                  <React.Fragment key={cand.key}>
+                    {showGroupHeader && (
+                      <div className="px-3 pb-0.5 pt-1 text-[10.5px] font-medium uppercase tracking-wider text-muted/80">
+                        Mission
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        insertCandidate(cand);
+                      }}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                        active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-violet-400" />
+                        <span className="truncate font-mono-code font-medium text-violet-600 dark:text-violet-400">
+                          {cand.token}
+                        </span>
+                        {cand.missionName !== cand.missionId && (
+                          <span className="truncate text-[12px] text-secondary">
+                            {cand.missionName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
+                        <span className="rounded-full bg-violet-500/10 px-2 py-0.5 font-mono-code text-violet-700 dark:text-violet-300">
+                          Mission
+                        </span>
+                        <span>{cand.nodeCount} 节点</span>
+                      </div>
+                    </button>
+                  </React.Fragment>
+                );
+              }
+
               const roleLabel = cand.node.agent ? cand.node.agent.client : 'terminal';
               return (
-                <button
-                  key={cand.key}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    insertCandidate(cand);
-                  }}
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
-                    active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <StatusDot status={cand.node.status} size="sm" />
-                    <span className="truncate font-mono-code font-medium text-sky-600 dark:text-sky-400">
-                      {cand.token}
-                    </span>
-                    {cand.displayName !== cand.node.id && (
-                      <span className="truncate text-[12px] text-secondary">
-                        {cand.displayName}
+                <React.Fragment key={cand.key}>
+                  {showGroupHeader && (
+                    <div className="mt-1 border-t border-hairline/70 px-3 pb-0.5 pt-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted/80">
+                      节点
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertCandidate(cand);
+                    }}
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                      active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-rail'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <StatusDot status={cand.node.status} size="sm" />
+                      <span className="truncate font-mono-code font-medium text-sky-600 dark:text-sky-400">
+                        {cand.token}
                       </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
-                    <span className="rounded-full bg-rail px-2 py-0.5 font-mono-code">
-                      {roleLabel}
-                    </span>
-                    <span className="max-w-[110px] truncate">{cand.missionName}</span>
-                  </div>
-                </button>
+                      {cand.displayName !== cand.node.id && (
+                        <span className="truncate text-[12px] text-secondary">
+                          {cand.displayName}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
+                      <span className="rounded-full bg-rail px-2 py-0.5 font-mono-code">
+                        {roleLabel}
+                      </span>
+                      <span className="max-w-[110px] truncate">{cand.missionName}</span>
+                    </div>
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
@@ -498,16 +625,16 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
         >
           <button
             type="button"
-            disabled={disabled || sending || allCandidates.length === 0}
+            disabled={disabled || sending || totalCandidatesCount === 0}
             onClick={handleTriggerAtButton}
             title={
               focusMission
-                ? `插入 @ 提及节点（当前焦点：${focusMission.name}${
+                ? `插入 @ 提及 Mission 或节点（当前焦点：${focusMission.name}${
                     focusNode ? ` / ${nodeDisplayName(focusNode)}` : ''
                   }）`
-                : allCandidates.length > 0
-                  ? '插入 @ 选择节点'
-                  : '当前尚无节点可提及'
+                : totalCandidatesCount > 0
+                  ? '插入 @ 选择 Mission 或节点'
+                  : '当前尚无 Mission 或节点可提及'
             }
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 transition-colors cursor-pointer"
           >

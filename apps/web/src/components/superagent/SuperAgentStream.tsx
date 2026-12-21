@@ -166,30 +166,49 @@ function renderInlineTokens(
       const clean = token.slice(1);
       const slashIdx = clean.indexOf('/');
       let resolvedMission: string | null = null;
+      let resolvedMissionName: string | null = null;
       let resolvedNode: string | null = null;
 
       if (slashIdx > 0) {
         const mPart = clean.slice(0, slashIdx);
         const nPart = clean.slice(slashIdx + 1);
-        const mHit = missions.find((m) => m.id === mPart);
-        const nHit = mHit?.nodes.find((n) => n.id === nPart);
+        const mHit = missions.find(
+          (m) => m.id === mPart || m.id.toLowerCase() === mPart.toLowerCase(),
+        );
+        const nHit = mHit?.nodes.find(
+          (n) => n.id === nPart || n.id.toLowerCase() === nPart.toLowerCase(),
+        );
         if (mHit && nHit) {
           resolvedMission = mHit.id;
+          resolvedMissionName = mHit.name;
           resolvedNode = nHit.id;
         }
       } else {
         const preferred = defaultMissionId
           ? missions.find((m) => m.id === defaultMissionId)
           : undefined;
-        const pHit = preferred?.nodes.find((n) => n.id === clean);
+        const pHit = preferred?.nodes.find(
+          (n) => n.id === clean || n.id.toLowerCase() === clean.toLowerCase(),
+        );
+        const missionHit = missions.find(
+          (m) => m.id === clean || m.id.toLowerCase() === clean.toLowerCase(),
+        );
         if (preferred && pHit) {
           resolvedMission = preferred.id;
+          resolvedMissionName = preferred.name;
           resolvedNode = pHit.id;
+        } else if (missionHit) {
+          resolvedMission = missionHit.id;
+          resolvedMissionName = missionHit.name;
+          resolvedNode = null;
         } else {
           for (const m of missions) {
-            const nHit = m.nodes.find((n) => n.id === clean);
+            const nHit = m.nodes.find(
+              (n) => n.id === clean || n.id.toLowerCase() === clean.toLowerCase(),
+            );
             if (nHit) {
               resolvedMission = m.id;
+              resolvedMissionName = m.name;
               resolvedNode = nHit.id;
               break;
             }
@@ -197,11 +216,14 @@ function renderInlineTokens(
         }
       }
 
+      const isMissionMention = Boolean(resolvedMission && !resolvedNode);
       const mentionCls = onDarkBubble
         ? 'font-medium underline underline-offset-2 decoration-current/60 hover:opacity-85 cursor-pointer'
-        : 'font-medium text-sky-600 dark:text-sky-400 hover:underline underline-offset-2 cursor-pointer';
+        : isMissionMention
+          ? 'font-medium text-violet-600 dark:text-violet-400 hover:underline underline-offset-2 cursor-pointer'
+          : 'font-medium text-sky-600 dark:text-sky-400 hover:underline underline-offset-2 cursor-pointer';
 
-      if (resolvedMission && resolvedNode && onJumpToNode) {
+      if (resolvedMission && onJumpToNode) {
         const targetMissionId = resolvedMission;
         const targetNodeId = resolvedNode;
         nodes.push(
@@ -209,7 +231,11 @@ function renderInlineTokens(
             key={tokenKey}
             type="button"
             onClick={() => onJumpToNode(targetMissionId, targetNodeId)}
-            title={`跳转到节点 ${targetMissionId}/${targetNodeId}`}
+            title={
+              targetNodeId
+                ? `跳转到节点 ${targetMissionId}/${targetNodeId}`
+                : `跳转到 Mission ${resolvedMissionName ?? targetMissionId}`
+            }
             className={mentionCls}
           >
             {token}
@@ -222,7 +248,9 @@ function renderInlineTokens(
             className={
               onDarkBubble
                 ? 'font-medium opacity-90'
-                : 'font-medium text-sky-600 dark:text-sky-400'
+                : isMissionMention
+                  ? 'font-medium text-violet-600 dark:text-violet-400'
+                  : 'font-medium text-sky-600 dark:text-sky-400'
             }
           >
             {token}

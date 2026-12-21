@@ -5808,7 +5808,12 @@ export class MuhoDaemon {
           text?: string;
           focus_mission_id?: string | null;
           focus_node_id?: string | null;
-          mentions?: Array<{ raw: string; mission_id: string; node_id: string }>;
+          mentions?: Array<{
+            raw: string;
+            kind?: 'mission' | 'node';
+            mission_id: string;
+            node_id?: string | null;
+          }>;
           reply_to_id?: string | null;
         };
         const text = typeof body.text === 'string' ? body.text.trim() : '';

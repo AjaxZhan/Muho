@@ -58,10 +58,13 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
-        text: '@developer 检查一下登录超时配置',
+        text: '@developer 检查一下 @Muho-Dev 的登录超时配置',
         focus_mission_id: 'Muho-Dev',
         focus_node_id: 'developer',
-        mentions: [{ raw: '@developer', mission_id: 'Muho-Dev', node_id: 'developer' }],
+        mentions: [
+          { raw: '@developer', kind: 'node', mission_id: 'Muho-Dev', node_id: 'developer' },
+          { raw: '@Muho-Dev', kind: 'mission', mission_id: 'Muho-Dev', node_id: null },
+        ],
       }),
     });
     expect(sendRes.status).toBe(201);
@@ -85,7 +88,7 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(saLaunch?.env?.MUHO_NODE_TOKEN).toBeUndefined();
     expect(saLaunch?.cwd).toContain('superagent');
     expect(hc.sentMessages[0]?.text).toContain(
-      `[ui_focus: mission=Muho-Dev active_node=developer entry_id=${sendJson.entry.id} mentions=@developer->Muho-Dev/developer]`,
+      `[ui_focus: mission=Muho-Dev active_node=developer entry_id=${sendJson.entry.id} mentions=@developer->Muho-Dev/developer,@Muho-Dev->mission:Muho-Dev]`,
     );
 
     // Legacy /api/ui/operators list stays clean (does NOT expose internal `_superagent` singleton)
