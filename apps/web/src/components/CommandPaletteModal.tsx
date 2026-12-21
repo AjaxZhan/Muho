@@ -5,6 +5,8 @@ import {
   Terminal,
   Layers,
   CornerDownLeft,
+  FolderKanban,
+  FileDiff,
 } from 'lucide-react';
 import { Mission, nodeDisplayName } from '../types/muho';
 import { StatusDot } from './StatusBadge';
@@ -27,6 +29,8 @@ interface CommandPaletteModalProps {
   onClose: () => void;
   onSelectMission: (missionId: string) => void;
   onJumpToNode: (nodeId: string, missionId: string) => void;
+  onOpenShared?: () => void;
+  onOpenGitChanges?: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -35,6 +39,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onClose,
   onSelectMission,
   onJumpToNode,
+  onOpenShared,
+  onOpenGitChanges,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -42,6 +48,34 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const items = useMemo<PaletteItem[]>(() => {
     const nowMs = Date.now();
     const list: PaletteItem[] = [];
+
+    const activeMission = activeMissionId
+      ? missions.find((m) => m.id === activeMissionId) ?? null
+      : null;
+
+    if (activeMission && onOpenShared) {
+      list.push({
+        id: `action-shared-${activeMission.id}`,
+        group: `快捷入口 · ${activeMission.name?.trim() || activeMission.id}`,
+        title: '打开 shared/ 共享空间',
+        subtitle: `missions/${activeMission.id}/shared/`,
+        keywords: `shared 共享 公共 文件 html 报告 ${activeMission.id} ${activeMission.name}`,
+        icon: <FolderKanban className="h-3.5 w-3.5 text-sky-500" />,
+        run: () => onOpenShared(),
+      });
+    }
+
+    if (activeMission && activeMission.nodes.length > 0 && onOpenGitChanges) {
+      list.push({
+        id: `action-git-${activeMission.id}`,
+        group: `快捷入口 · ${activeMission.name?.trim() || activeMission.id}`,
+        title: '查看 Git 变更与提交记录',
+        subtitle: '未提交 / Commits / 分支对比',
+        keywords: `git diff changes 改动 提交 commit branch ${activeMission.id} ${activeMission.name}`,
+        icon: <FileDiff className="h-3.5 w-3.5 text-amber-500" />,
+        run: () => onOpenGitChanges(),
+      });
+    }
 
     for (const m of missions) {
       const missionLabel = m.name?.trim() || m.id;
@@ -93,7 +127,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     return list;
-  }, [missions, activeMissionId, onJumpToNode, onSelectMission]);
+  }, [missions, activeMissionId, onJumpToNode, onSelectMission, onOpenShared, onOpenGitChanges]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

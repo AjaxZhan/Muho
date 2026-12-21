@@ -18,7 +18,7 @@ export type ReconcileState =
 
 export type HarnessClient = 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi';
 
-export type ConsoleTab = 'topology' | 'kanban' | 'diff' | 'files' | 'audit';
+export type ConsoleTab = 'topology' | 'kanban' | 'files' | 'audit';
 
 export type MissionFileScope = 'shared' | `node:${string}`;
 
@@ -64,8 +64,12 @@ export interface MissionFileReadResponse {
 export interface MissionFileJumpTarget {
   missionId: string;
   scope: MissionFileScope;
+  /** Optional FilesTab left-pane mode: `'browse'` (directory tree) or `'git'` (Git changes & commits). */
+  mode?: 'browse' | 'git';
   /** Relative POSIX path inside the scope root; omit or empty to just open the root tree. */
   path?: string;
+  /** Optional fallback relative path in Mission `shared/` when a terminal relative `shared/...` path is missing in the node workspace. */
+  fallbackSharedPath?: string;
   /** Optional explicit external absolute/`~/` path referenced in terminal output (single-file read-only). */
   externalPath?: string;
   /** Optional 1-based line number to scroll into view and highlight. */
@@ -74,6 +78,81 @@ export interface MissionFileJumpTarget {
   anchor?: string;
   /** Monotonic nonce so repeated jumps to the same file/line still re-trigger focus. */
   nonce: number;
+}
+
+export type GitChangeStatus =
+  | 'modified'
+  | 'added'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflicted';
+
+export interface GitChangedFileItem {
+  path: string;
+  origPath?: string;
+  status: GitChangeStatus;
+  staged?: boolean;
+  unstaged?: boolean;
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+}
+
+export interface GitCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  timestampMs: number;
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitBranchComparison {
+  baseBranch: string;
+  commitCount: number;
+  files: GitChangedFileItem[];
+}
+
+export interface GitWorkspaceOverview {
+  isGit: boolean;
+  machine: string;
+  workspacePath: string;
+  repoRoot: string | null;
+  branch: string | null;
+  headSha: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  workingFiles: GitChangedFileItem[];
+  commits: GitCommitSummary[];
+  branchComparison: GitBranchComparison | null;
+  fetchedAt: number;
+}
+
+export interface GitCommitDetail {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  body: string;
+  author: string;
+  timestampMs: number;
+  files: GitChangedFileItem[];
+}
+
+export interface GitFileDiffResponse {
+  mode: 'working' | 'commit' | 'branch';
+  path: string;
+  sha?: string;
+  baseBranch?: string;
+  status: GitChangeStatus;
+  binary: boolean;
+  truncated: boolean;
+  diff: string;
+  additions: number;
+  deletions: number;
 }
 
 export interface TerminalLine {

@@ -17,6 +17,7 @@ import {
 } from '@xyflow/react';
 import {
   ArrowUpRight,
+  FolderKanban,
   GitBranch,
   Plus,
   AlertTriangle,
@@ -334,6 +335,7 @@ export interface TopologyConsoleTabProps {
   onOpenSessionMirror: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
   onJumpToFiles?: (nodeId: string) => void;
+  onOpenShared?: (relPath?: string) => void;
   onOpenPathInFiles?: (nodeId: string, target: string, fallbackTarget?: string) => boolean;
   glossaryEnabled?: boolean;
   glossaryTrigger?: GlossaryTriggerModifier;
@@ -601,6 +603,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onOpenSessionMirror,
   onJumpToDiff,
   onJumpToFiles,
+  onOpenShared,
   onOpenPathInFiles,
   glossaryEnabled = true,
   glossaryTrigger = 'meta',
@@ -850,8 +853,19 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             </button>
           </div>
 
-          {/* Right side: Toggle right Live Activity Stream panel */}
+          {/* Right side: Quick shared/ space jump + Toggle right Live Activity Stream panel */}
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenShared && (
+              <button
+                type="button"
+                onClick={() => onOpenShared()}
+                title="快速打开当前 Mission 的公共 shared/ 共享空间"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                <span className="hidden @[380px]/tab-strip:inline font-mono-code">shared/</span>
+              </button>
+            )}
             <button
               onClick={handleToggleLogPanel}
               title={logPanelOpen ? '收起右侧动态流' : '展开右侧动态流'}
@@ -1083,6 +1097,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               activeNodeId={activeNode?.id ?? null}
               onSelectNode={onOpenNodeTab}
               onJumpToDiff={onJumpToDiff}
+              onOpenSharedFile={onOpenShared}
             />
           </div>
         </>

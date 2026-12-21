@@ -34,6 +34,7 @@ interface MissionLogPanelProps {
   activeNodeId: string | null;
   onSelectNode: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
+  onOpenSharedFile?: (relPath?: string) => void;
 }
 
 interface DiffChip {
@@ -100,6 +101,7 @@ interface TraceTimelineItem {
   actionText: string;
   detailText?: string;
   details?: DetailRow[];
+  sharedRelPath?: string;
 }
 
 type RawTimelineItem = FocusTimelineItem | TraceTimelineItem;
@@ -255,6 +257,7 @@ function buildTracePresentation(
   actionText: string;
   detailText?: string;
   details: DetailRow[];
+  sharedRelPath?: string;
 } {
   const action = ev.hcTrace?.action ?? '';
   const p = ev.payload ?? {};
@@ -298,6 +301,7 @@ function buildTracePresentation(
       actorKind: actor.kind,
       actionText: action === 'shared.stage' ? `分发 ${fileName}` : `写入 ${fileName}`,
       details,
+      sharedRelPath: relPath || undefined,
     };
   }
 
@@ -607,6 +611,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
   activeNodeId,
   onSelectNode,
   onJumpToDiff,
+  onOpenSharedFile,
 }) => {
   const [filter, setFilter] = useState<StreamFilter>('all');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -908,6 +913,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         actionText: trace.actionText,
         detailText: trace.detailText,
         details: trace.details.length > 0 ? trace.details : undefined,
+        sharedRelPath: trace.sharedRelPath,
       });
     }
 
@@ -1032,6 +1038,27 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {trace.sharedRelPath && onOpenSharedFile && (
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSharedFile(trace.sharedRelPath);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenSharedFile(trace.sharedRelPath);
+                  }
+                }}
+                title={`在文件中打开 shared/${trace.sharedRelPath}`}
+                className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+              >
+                打开
+              </span>
+            )}
             <span className="font-mono-code text-[10px] text-muted">{trace.time}</span>
             {hasDetails && (
               <span className="text-muted group-hover:text-secondary">
@@ -1070,19 +1097,34 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               </p>
             )}
 
-            {jumpNode && (
-              <div className="pt-0.5 flex justify-end">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectNode(jumpNode);
-                  }}
-                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-primary cursor-pointer"
-                >
-                  <span>打开 {jumpNode}</span>
-                  <ExternalLink className="h-2.5 w-2.5" />
-                </button>
+            {(jumpNode || (trace.sharedRelPath && onOpenSharedFile)) && (
+              <div className="pt-0.5 flex items-center justify-end gap-3">
+                {trace.sharedRelPath && onOpenSharedFile && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSharedFile(trace.sharedRelPath);
+                    }}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                  >
+                    <span>在文件中预览</span>
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </button>
+                )}
+                {jumpNode && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectNode(jumpNode);
+                    }}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-primary cursor-pointer"
+                  >
+                    <span>打开 {jumpNode}</span>
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </div>
             )}
           </div>

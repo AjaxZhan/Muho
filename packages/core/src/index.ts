@@ -6,6 +6,7 @@ export * from './daemon/server.ts';
 export * from './db/index.ts';
 export * as dbSchema from './db/schema.ts';
 export * from './files/mission-files.ts';
+export * from './git/git-changes.ts';
 export * from './git/turn-diff.ts';
 export * from './glossary/glossary-service.ts';
 export * from './harnesses/codex-assets.ts';

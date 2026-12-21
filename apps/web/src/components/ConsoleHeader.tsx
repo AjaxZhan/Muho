@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   GitFork,
   Kanban,
-  FileDiff,
   FolderTree,
   ScrollText,
   ChevronDown,
@@ -73,10 +72,6 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [simMenuOpen]);
 
-  const totalDiffFiles = mission.nodes.reduce(
-    (sum, n) => sum + (n.diffs?.lastTurn.length ?? 0),
-    0
-  );
   const reconcileIssues = computeMissionReconcileIssues(mission.nodes);
   const hasOffline = reconcileIssues.some((i) => i.state === 'machine_offline');
   const openInboxCount = mission.inboxItems.filter((i) => !i.resolved).length;
@@ -103,23 +98,16 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
       count: mission.kanbanCards.length,
     },
     {
-      id: 'diff',
-      label: '改动',
-      shortcut: '3',
-      icon: <FileDiff className="h-4 w-4" />,
-      count: totalDiffFiles,
-    },
-    {
       id: 'files',
       label: '文件',
-      shortcut: '4',
+      shortcut: '3',
       icon: <FolderTree className="h-4 w-4" />,
       count: 0,
     },
     {
       id: 'audit',
       label: '通信',
-      shortcut: '5',
+      shortcut: '4',
       icon: <ScrollText className="h-4 w-4" />,
       count: mission.auditEvents.length,
     },

@@ -8,8 +8,15 @@ import {
   DiffFile,
   DiffLine,
   DispatcherDefaults,
+  GitBranchComparison,
+  GitChangedFileItem,
+  GitChangeStatus,
+  GitCommitDetail,
+  GitCommitSummary,
+  GitFileDiffResponse,
   GitInspectResponse,
   GitSyncStatusMap,
+  GitWorkspaceOverview,
   GlossaryDefaults,
   GlossaryItem,
   GlobalLiveAttentionItem,
@@ -594,9 +601,210 @@ function inferLang(filePath: string): string {
   return map[ext] ?? 'text';
 }
 
+export function parseUnifiedDiffPatchLines(rawPatch: string): DiffLine[] {
+  if (!rawPatch || !rawPatch.trim()) return [];
+  const rawLines = rawPatch.split('\n');
+  const lines: DiffLine[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (line === undefined) continue;
+    if (
+      line.startsWith('diff --git ') ||
+      line.startsWith('index ') ||
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ') ||
+      line.startsWith('new file mode') ||
+      line.startsWith('deleted file mode') ||
+      line.startsWith('old mode') ||
+      line.startsWith('new mode') ||
+      line.startsWith('similarity index') ||
+      line.startsWith('rename from') ||
+      line.startsWith('rename to') ||
+      line.startsWith('Binary files ')
+    ) {
+      continue;
+    }
+    if (line.startsWith('@@')) {
+      inHunk = true;
+      const hunk = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (hunk?.[1] && hunk[2]) {
+        oldLine = Number.parseInt(hunk[1], 10);
+        newLine = Number.parseInt(hunk[2], 10);
+      }
+      lines.push({ lineNumOld: null, lineNumNew: null, type: 'hunk', content: line });
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith('+')) {
+      lines.push({
+        lineNumOld: null,
+        lineNumNew: newLine++,
+        type: 'add',
+        content: line.slice(1),
+      });
+    } else if (line.startsWith('-')) {
+      lines.push({
+        lineNumOld: oldLine++,
+        lineNumNew: null,
+        type: 'del',
+        content: line.slice(1),
+      });
+    } else if (line.startsWith('\\ No newline at end of file')) {
+      continue;
+    } else if (line.startsWith(' ') || line === '') {
+      // Skip trailing empty line after final newline
+      if (i === rawLines.length - 1 && line === '') continue;
+      lines.push({
+        lineNumOld: oldLine++,
+        lineNumNew: newLine++,
+        type: 'context',
+        content: line.startsWith(' ') ? line.slice(1) : line,
+      });
+    }
+  }
+  return lines;
+}
+
+const VALID_GIT_STATUSES = new Set<GitChangeStatus>([
+  'modified',
+  'added',
+  'deleted',
+  'renamed',
+  'untracked',
+  'conflicted',
+]);
+
+function normalizeGitChangedFile(raw: unknown): GitChangedFileItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const path = typeof obj.path === 'string' ? obj.path : '';
+  if (!path) return null;
+  const rawStatus = typeof obj.status === 'string' ? obj.status : 'modified';
+  const status: GitChangeStatus = VALID_GIT_STATUSES.has(rawStatus as GitChangeStatus)
+    ? (rawStatus as GitChangeStatus)
+    : 'modified';
+  return {
+    path,
+    ...(typeof obj.origPath === 'string' && obj.origPath ? { origPath: obj.origPath } : {}),
+    status,
+    ...(typeof obj.staged === 'boolean' ? { staged: obj.staged } : {}),
+    ...(typeof obj.unstaged === 'boolean' ? { unstaged: obj.unstaged } : {}),
+    additions: typeof obj.additions === 'number' && Number.isFinite(obj.additions) ? obj.additions : 0,
+    deletions: typeof obj.deletions === 'number' && Number.isFinite(obj.deletions) ? obj.deletions : 0,
+    ...(obj.binary === true ? { binary: true } : {}),
+  };
+}
+
+function normalizeGitCommitSummary(raw: unknown): GitCommitSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const sha = typeof obj.sha === 'string' ? obj.sha : '';
+  if (!sha) return null;
+  return {
+    sha,
+    shortSha: typeof obj.shortSha === 'string' && obj.shortSha ? obj.shortSha : sha.slice(0, 7),
+    subject: typeof obj.subject === 'string' ? obj.subject : '',
+    author: typeof obj.author === 'string' ? obj.author : '',
+    timestampMs: typeof obj.timestampMs === 'number' && Number.isFinite(obj.timestampMs) ? obj.timestampMs : 0,
+    filesChanged:
+      typeof obj.filesChanged === 'number' && Number.isFinite(obj.filesChanged) ? obj.filesChanged : 0,
+    additions: typeof obj.additions === 'number' && Number.isFinite(obj.additions) ? obj.additions : 0,
+    deletions: typeof obj.deletions === 'number' && Number.isFinite(obj.deletions) ? obj.deletions : 0,
+  };
+}
+
+export function normalizeGitWorkspaceOverview(raw: unknown): GitWorkspaceOverview {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const workingRaw = Array.isArray(obj.workingFiles) ? obj.workingFiles : [];
+  const commitsRaw = Array.isArray(obj.commits) ? obj.commits : [];
+  let branchComparison: GitBranchComparison | null = null;
+  if (obj.branchComparison && typeof obj.branchComparison === 'object') {
+    const bc = obj.branchComparison as Record<string, unknown>;
+    const baseBranch = typeof bc.baseBranch === 'string' ? bc.baseBranch : '';
+    const bcFilesRaw = Array.isArray(bc.files) ? bc.files : [];
+    if (baseBranch) {
+      branchComparison = {
+        baseBranch,
+        commitCount: typeof bc.commitCount === 'number' && Number.isFinite(bc.commitCount) ? bc.commitCount : 0,
+        files: bcFilesRaw
+          .map(normalizeGitChangedFile)
+          .filter((x): x is GitChangedFileItem => x !== null),
+      };
+    }
+  }
+  return {
+    isGit: Boolean(obj.isGit),
+    machine: typeof obj.machine === 'string' && obj.machine ? obj.machine : 'local',
+    workspacePath: typeof obj.workspacePath === 'string' ? obj.workspacePath : '',
+    repoRoot: typeof obj.repoRoot === 'string' && obj.repoRoot ? obj.repoRoot : null,
+    branch: typeof obj.branch === 'string' && obj.branch ? obj.branch : null,
+    headSha: typeof obj.headSha === 'string' && obj.headSha ? obj.headSha : null,
+    upstream: typeof obj.upstream === 'string' && obj.upstream ? obj.upstream : null,
+    ahead: typeof obj.ahead === 'number' && Number.isFinite(obj.ahead) ? obj.ahead : 0,
+    behind: typeof obj.behind === 'number' && Number.isFinite(obj.behind) ? obj.behind : 0,
+    workingFiles: workingRaw
+      .map(normalizeGitChangedFile)
+      .filter((x): x is GitChangedFileItem => x !== null),
+    commits: commitsRaw
+      .map(normalizeGitCommitSummary)
+      .filter((x): x is GitCommitSummary => x !== null),
+    branchComparison,
+    fetchedAt: typeof obj.fetchedAt === 'number' && Number.isFinite(obj.fetchedAt) ? obj.fetchedAt : Date.now(),
+  };
+}
+
+export function normalizeGitCommitDetail(raw: unknown, fallbackSha: string): GitCommitDetail {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const sha = typeof obj.sha === 'string' && obj.sha ? obj.sha : fallbackSha;
+  const filesRaw = Array.isArray(obj.files) ? obj.files : [];
+  return {
+    sha,
+    shortSha: typeof obj.shortSha === 'string' && obj.shortSha ? obj.shortSha : sha.slice(0, 7),
+    subject: typeof obj.subject === 'string' ? obj.subject : '',
+    body: typeof obj.body === 'string' ? obj.body : '',
+    author: typeof obj.author === 'string' ? obj.author : '',
+    timestampMs: typeof obj.timestampMs === 'number' && Number.isFinite(obj.timestampMs) ? obj.timestampMs : 0,
+    files: filesRaw
+      .map(normalizeGitChangedFile)
+      .filter((x): x is GitChangedFileItem => x !== null),
+  };
+}
+
+export function normalizeGitFileDiff(
+  raw: unknown,
+  fallbackMode: 'working' | 'commit' | 'branch',
+  fallbackPath: string,
+): GitFileDiffResponse {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawStatus = typeof obj.status === 'string' ? obj.status : 'modified';
+  const status: GitChangeStatus = VALID_GIT_STATUSES.has(rawStatus as GitChangeStatus)
+    ? (rawStatus as GitChangeStatus)
+    : 'modified';
+  const mode =
+    obj.mode === 'commit' || obj.mode === 'branch' || obj.mode === 'working'
+      ? obj.mode
+      : fallbackMode;
+  return {
+    mode,
+    path: typeof obj.path === 'string' && obj.path ? obj.path : fallbackPath,
+    ...(typeof obj.sha === 'string' && obj.sha ? { sha: obj.sha } : {}),
+    ...(typeof obj.baseBranch === 'string' && obj.baseBranch ? { baseBranch: obj.baseBranch } : {}),
+    status,
+    binary: Boolean(obj.binary),
+    truncated: Boolean(obj.truncated),
+    diff: typeof obj.diff === 'string' ? obj.diff : '',
+    additions: typeof obj.additions === 'number' && Number.isFinite(obj.additions) ? obj.additions : 0,
+    deletions: typeof obj.deletions === 'number' && Number.isFinite(obj.deletions) ? obj.deletions : 0,
+  };
+}
+
 /**
  * Parses unified `git diff` output returned by `/api/ui/missions/:id/nodes/:nid/diff`
- * into structured `DiffFile[]` consumed by `DiffReviewTab`.
+ * into structured `DiffFile[]` consumed by legacy callers.
  */
 export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[] {
   const statusByPath = new Map((resp.files ?? []).map((f) => [f.path, f.status]));
@@ -1631,6 +1839,59 @@ export const daemonApi = {
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-html?${qs.toString()}`,
       { signal: options?.signal },
     );
+  },
+
+  async fetchMissionGitOverview(
+    missionId: string,
+    scope: MissionFileScope,
+    options?: { commits?: number; signal?: AbortSignal },
+  ): Promise<GitWorkspaceOverview> {
+    const qs = new URLSearchParams({ scope });
+    if (options?.commits) qs.set('commits', String(options.commits));
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/git/overview?${qs.toString()}`,
+      { signal: options?.signal },
+    );
+    return normalizeGitWorkspaceOverview(raw);
+  },
+
+  async fetchMissionGitCommit(
+    missionId: string,
+    scope: MissionFileScope,
+    sha: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<GitCommitDetail> {
+    const qs = new URLSearchParams({ scope, sha });
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/git/commit?${qs.toString()}`,
+      { signal: options?.signal },
+    );
+    return normalizeGitCommitDetail(raw, sha);
+  },
+
+  async fetchMissionGitDiff(
+    missionId: string,
+    scope: MissionFileScope,
+    params: {
+      mode: 'working' | 'commit' | 'branch';
+      path: string;
+      sha?: string;
+      baseBranch?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<GitFileDiffResponse> {
+    const qs = new URLSearchParams({
+      scope,
+      mode: params.mode,
+      path: params.path,
+    });
+    if (params.sha) qs.set('sha', params.sha);
+    if (params.baseBranch) qs.set('base', params.baseBranch);
+    const raw = await daemonFetch<unknown>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/git/diff?${qs.toString()}`,
+      { signal: params.signal },
+    );
+    return normalizeGitFileDiff(raw, params.mode, params.path);
   },
 
   async uploadNodePasteImage(

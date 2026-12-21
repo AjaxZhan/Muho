@@ -60,6 +60,7 @@ import {
   MissionFilesService,
   type ResolvedScopeRoot,
 } from '../files/mission-files.ts';
+import { GitChangesError, GitChangesService } from '../git/git-changes.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { type GlossaryExplainRunner, GlossaryService } from '../glossary/glossary-service.ts';
 import {
@@ -606,6 +607,7 @@ export class MuhoDaemon {
   readonly subs: SubscriptionAndInboxService;
   readonly mirror: SessionMirrorService;
   readonly turnDiff: TurnDiffService;
+  readonly gitChanges: GitChangesService;
   readonly missionFiles: MissionFilesService;
   readonly tunnelManager: TunnelManager;
   readonly auth: DaemonAuthManager;
@@ -841,6 +843,7 @@ export class MuhoDaemon {
     });
     this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
     this.turnDiff = new TurnDiffService(this.hc);
+    this.gitChanges = new GitChangesService(this.hc);
     this.missionFiles = new MissionFilesService(this.hc);
     this.herdrSync = new HerdrSpaceSyncService(this.hc);
     this.tunnelManager = new TunnelManager({
@@ -6912,7 +6915,7 @@ export class MuhoDaemon {
             this.recovery.triggerRecovery(id, 'machine.reconnected');
           }
 
-          // Capture base turn-diff snapshots & local harness version for newly spawned nodes
+          // Record local harness version for newly spawned nodes
           for (const act of result.applied) {
             if (act.action === 'spawn') {
               const node = result.updatedNodes.find((n) => n.id === act.nodeId);
@@ -6923,18 +6926,9 @@ export class MuhoDaemon {
                         .getInstalledVersion(node.agent.client)
                         .catch(() => null)
                     : null;
-                const snap = await this.turnDiff
-                  .captureBaseSnapshot({
-                    machine: node.hc.machine,
-                    workspacePath: act.effectiveWorkspacePath,
-                    missionId: id,
-                    nodeId: node.id,
-                  })
-                  .catch(() => null);
-                if (snap || spawnedHarnessVersion) {
+                if (spawnedHarnessVersion) {
                   this.store.patchNodeRuntime(id, node.id, {
-                    ...(snap ? { baseTreeRef: snap.ref } : {}),
-                    ...(spawnedHarnessVersion ? { harnessVersion: spawnedHarnessVersion } : {}),
+                    harnessVersion: spawnedHarnessVersion,
                   });
                 }
               }
@@ -7653,18 +7647,9 @@ export class MuhoDaemon {
                           .getInstalledVersion(spawnedCfg.agent.client)
                           .catch(() => null)
                       : null;
-                  const snap = await this.turnDiff
-                    .captureBaseSnapshot({
-                      machine: spawnedCfg.hc.machine,
-                      workspacePath: act.effectiveWorkspacePath,
-                      missionId: id,
-                      nodeId: spawnedCfg.id,
-                    })
-                    .catch(() => null);
-                  if (snap || spawnedHarnessVersion) {
+                  if (spawnedHarnessVersion) {
                     this.store.patchNodeRuntime(id, spawnedCfg.id, {
-                      ...(snap ? { baseTreeRef: snap.ref } : {}),
-                      ...(spawnedHarnessVersion ? { harnessVersion: spawnedHarnessVersion } : {}),
+                      harnessVersion: spawnedHarnessVersion,
                     });
                   }
                 }
@@ -8426,6 +8411,161 @@ export class MuhoDaemon {
             return c.json(
               { error: { kind: err.kind, message: err.message } },
               err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/git/overview`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const rawCommits = Number.parseInt(c.req.query('commits') ?? '20', 10);
+        const commitLimit = Number.isFinite(rawCommits) ? rawCommits : 20;
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          if (resolvedRoot.scope === 'shared') {
+            return c.json({
+              isGit: false,
+              machine: resolvedRoot.machine,
+              workspacePath: resolvedRoot.rootPath,
+              repoRoot: null,
+              branch: null,
+              headSha: null,
+              upstream: null,
+              ahead: 0,
+              behind: 0,
+              workingFiles: [],
+              commits: [],
+              branchComparison: null,
+              fetchedAt: Date.now(),
+            });
+          }
+          const result = await this.gitChanges.inspectWorkspace({
+            machine: resolvedRoot.machine,
+            workspacePath: resolvedRoot.rootPath,
+            commitLimit,
+          });
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
+            'Cache-Control': 'private, no-cache',
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          if (err instanceof GitChangesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 404 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/git/commit`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const sha = (c.req.query('sha') ?? '').trim();
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          if (resolvedRoot.scope === 'shared') {
+            return c.json(
+              { error: { kind: 'not_git', message: 'Shared space is not a Git repository' } },
+              404,
+            );
+          }
+          const result = await this.gitChanges.getCommitDetail({
+            machine: resolvedRoot.machine,
+            workspacePath: resolvedRoot.rootPath,
+            sha,
+          });
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
+            'Cache-Control': 'private, max-age=300',
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          if (err instanceof GitChangesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 404 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.get(`${prefix}/missions/:id/git/diff`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const rawMode = (c.req.query('mode') ?? 'working').trim();
+        const mode: 'working' | 'commit' | 'branch' =
+          rawMode === 'commit' ? 'commit' : rawMode === 'branch' ? 'branch' : 'working';
+        const relPath = (c.req.query('path') ?? '').trim();
+        const sha = (c.req.query('sha') ?? '').trim() || undefined;
+        const baseBranch = (c.req.query('base') ?? '').trim() || undefined;
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          if (resolvedRoot.scope === 'shared') {
+            return c.json(
+              { error: { kind: 'not_git', message: 'Shared space is not a Git repository' } },
+              404,
+            );
+          }
+          const result = await this.gitChanges.getFileDiff({
+            machine: resolvedRoot.machine,
+            workspacePath: resolvedRoot.rootPath,
+            mode,
+            path: relPath,
+            sha,
+            baseBranch,
+          });
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
+            'Cache-Control': mode === 'commit' ? 'private, max-age=300' : 'private, no-cache',
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          if (err instanceof GitChangesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 404 | 500 | 503 | 504,
             );
           }
           return c.json(
@@ -11264,21 +11404,9 @@ export class MuhoDaemon {
       this.recovery.triggerRecovery(missionId, 'system.wake');
     }
 
-    // Trigger turn diff snapshot + session mirror (with active session/rollout refresh) on turn increment
+    // Sync session mirror (with active session/rollout refresh) on turn increment
     if (term.turn > prevTurn) {
       void this.refreshAndSyncNodeSession(missionId, nodeId).catch(() => {});
-      void this.turnDiff
-        .captureTurnSnapshot({
-          machine: prevNode.hcMachine,
-          workspacePath: prevNode.effectiveWorkspacePath ?? prevNode.workspacePath,
-          missionId,
-          nodeId,
-          turn: term.turn,
-        })
-        .then((snap) => {
-          if (snap) this.store.patchNodeRuntime(missionId, nodeId, { lastTurnTreeRef: snap.ref });
-        })
-        .catch(() => {});
     }
 
     // ADR-0011 Tier-2 Event Gate: notify SuperAgent only when a tracked delegation settles

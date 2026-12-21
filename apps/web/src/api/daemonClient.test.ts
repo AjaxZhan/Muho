@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   DaemonTurnDiffResponse,
   mapDaemonSnapshotToMission,
+  normalizeGitCommitDetail,
+  normalizeGitFileDiff,
+  normalizeGitWorkspaceOverview,
   normalizeGlobalAttentionItem,
   normalizeListeningPortsResponse,
   normalizeMissionFileList,
@@ -9,6 +12,7 @@ import {
   normalizeSuperAgentConfig,
   normalizeSuperAgentEntry,
   normalizeSuperAgentState,
+  parseUnifiedDiffPatchLines,
   parseUnifiedDiffToFiles,
   RawDaemonSnapshot,
 } from './daemonClient';
@@ -290,6 +294,47 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     );
     expect(unknownStatusRead.status).toBe('binary');
     expect(unknownStatusRead.size).toBe(9999999);
+  });
+
+  test('normalizeGitWorkspaceOverview, normalizeGitCommitDetail, normalizeGitFileDiff, and parseUnifiedDiffPatchLines tolerate malformed payloads', () => {
+    const emptyOverview = normalizeGitWorkspaceOverview(null);
+    expect(emptyOverview.isGit).toBe(false);
+    expect(emptyOverview.workingFiles).toEqual([]);
+    expect(emptyOverview.commits).toEqual([]);
+    expect(emptyOverview.branchComparison).toBeNull();
+
+    const partialOverview = normalizeGitWorkspaceOverview({
+      isGit: true,
+      branch: 'feat/x',
+      workingFiles: [null, { path: '' }, { path: 'a.ts', status: 'future_status', additions: 'bad' }],
+      commits: [null, { sha: 'abc12345', subject: 'fix: test' }],
+      branchComparison: { baseBranch: 'main', commitCount: 2, files: [{ path: 'b.ts', status: 'added', additions: 5 }] },
+    });
+    expect(partialOverview.isGit).toBe(true);
+    expect(partialOverview.workingFiles).toHaveLength(1);
+    expect(partialOverview.workingFiles[0]?.status).toBe('modified');
+    expect(partialOverview.workingFiles[0]?.additions).toBe(0);
+    expect(partialOverview.commits[0]?.shortSha).toBe('abc1234');
+    expect(partialOverview.branchComparison?.files[0]?.status).toBe('added');
+
+    const malformedCommit = normalizeGitCommitDetail(null, 'deadbeef');
+    expect(malformedCommit.sha).toBe('deadbeef');
+    expect(malformedCommit.files).toEqual([]);
+
+    const malformedDiff = normalizeGitFileDiff({ status: 'unknown', mode: 'weird' }, 'commit', 'src/x.ts');
+    expect(malformedDiff.mode).toBe('commit');
+    expect(malformedDiff.status).toBe('modified');
+    expect(malformedDiff.path).toBe('src/x.ts');
+
+    const lines = parseUnifiedDiffPatchLines(
+      'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -10,2 +10,2 @@\n ctx\n-old\n+new\n',
+    );
+    expect(lines.map((l) => [l.type, l.lineNumOld, l.lineNumNew, l.content])).toEqual([
+      ['hunk', null, null, '@@ -10,2 +10,2 @@'],
+      ['context', 10, 10, 'ctx'],
+      ['del', 11, null, 'old'],
+      ['add', null, 11, 'new'],
+    ]);
   });
 
   test('normalizeListeningPortsResponse and loopback URL rewrite helpers handle malformed input and isolate cookies via localhost (ADR-0014)', () => {

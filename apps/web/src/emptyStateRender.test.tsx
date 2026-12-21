@@ -31,6 +31,7 @@ import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
 import { mergeSuperAgentEntries } from './api/daemonClient';
 import { SuperAgentStream } from './components/superagent/SuperAgentStream';
 import { FilesTab } from './components/files/FilesTab';
+import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
@@ -680,7 +681,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
   test('FilesTab, ConsoleHeader, MarkdownFileViewer, and CodeTextViewer render safely across 0-node Mission and XSS payloads (ADR-0012)', () => {
     const noop = () => {};
 
-    // 1. ConsoleHeader exposes the Files tab alongside Diff & Audit
+    // 1. ConsoleHeader exposes streamlined 4 tabs (工作台 / 看板 / 文件 / 通信) without legacy standalone 改动 tab
     const emptyMission = makeEmptyMission('m-empty', []);
     const headerHtml = renderToStaticMarkup(
       React.createElement(ConsoleHeader, {
@@ -691,7 +692,11 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onOpenReconcileModal: noop,
       }),
     );
+    expect(headerHtml).toContain('工作台');
+    expect(headerHtml).toContain('看板');
     expect(headerHtml).toContain('文件');
+    expect(headerHtml).toContain('通信');
+    expect(headerHtml).not.toContain('>改动<');
 
     // 2. FilesTab with 0 nodes gracefully falls back to shared/ without throwing
     const zeroNodeFilesHtml = renderToStaticMarkup(
@@ -705,7 +710,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(zeroNodeFilesHtml).toContain('shared/');
     expect(zeroNodeFilesHtml).toContain('只读文件浏览器');
 
-    // 3. FilesTab with local + remote nodes renders node switcher & sandbox lock hint
+    // 3. FilesTab with local + remote nodes renders top-level shared/ switch, Git 变更 toggle & sandbox lock hint
     const remoteNode: MuhoNode = {
       ...makeMinimalNode('gpu-trainer', null),
       hc: { machine: 'gpu-box.lab.internal', space: 's', tag: 't', paneId: null },
@@ -720,8 +725,51 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onJumpToNode: noop,
       }),
     );
+    expect(multiFilesHtml).toContain('shared/');
+    expect(multiFilesHtml).toContain('Git 变更');
     expect(multiFilesHtml).toContain('gpu-trainer');
     expect(multiFilesHtml).toContain('只读 · 锁定在当前根目录');
+
+    // 3b. GitDiffViewer renders cleanly across empty, binary, and unified diff states
+    const gitDiffEmptyHtml = renderToStaticMarkup(
+      React.createElement(GitDiffViewer, {
+        missionId: 'm-multi',
+        diffData: null,
+        loading: false,
+        error: null,
+        softWrap: false,
+        targetNodes: multiMission.nodes,
+        defaultTargetNodeId: 'dev',
+        comments: [],
+        onJumpToNode: noop,
+      }),
+    );
+    expect(gitDiffEmptyHtml).toContain('在左侧选择变更文件或提交记录查看 Diff');
+
+    const gitDiffPatchHtml = renderToStaticMarkup(
+      React.createElement(GitDiffViewer, {
+        missionId: 'm-multi',
+        diffData: {
+          mode: 'working',
+          path: 'src/app.ts',
+          status: 'modified',
+          binary: false,
+          truncated: false,
+          diff: 'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,1 +1,2 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;',
+          additions: 2,
+          deletions: 1,
+        },
+        loading: false,
+        error: null,
+        softWrap: false,
+        targetNodes: multiMission.nodes,
+        defaultTargetNodeId: 'dev',
+        comments: [],
+        onJumpToNode: noop,
+      }),
+    );
+    expect(gitDiffPatchHtml).toContain('const a = 2;');
+    expect(gitDiffPatchHtml).toContain('const b = 3;');
 
     // 4. MarkdownFileViewer renders GFM tables/code/mermaid and blocks raw HTML/script XSS & javascript: links
     const mdHtml = renderToStaticMarkup(

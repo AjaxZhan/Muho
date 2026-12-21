@@ -96,14 +96,14 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     icon: <Kanban className="h-4 w-4 text-accent" />,
   },
   {
-    id: 'diff',
+    id: 'files',
     target: 'console-main-content',
-    title: '改动：集中审查 Agent 代码变更',
+    title: '文件与 Git 变更：共享区与实时提交一站查看',
     badge: '协作视图 6/8',
     description:
-      '「改动」页签自动汇总各个节点的 Git Diff。你可以逐文件核对 Agent 的修改，还可以直接添加行级批注，Muho 会按节点状态智能排队投递回对应 Agent 终端。',
+      '「文件」页签整合了公共 shared/ 共享区、各节点只读目录与实时 Git 变更（未提交、近期 Commits 与分支对比）。HTML、Markdown 与代码改动都可以直接在线预览并发送行级批注。',
     placement: 'bottom-right',
-    tab: 'diff',
+    tab: 'files',
     icon: <FileDiff className="h-4 w-4 text-accent" />,
   },
   {

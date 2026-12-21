@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -10,11 +11,14 @@ import {
   EyeOff,
   ExternalLink,
   FileCode2,
+  FileDiff,
   FileImage,
   FileText,
   Folder,
   FolderOpen,
   FolderKanban as FolderIconAlt,
+  GitBranch,
+  GitCommitHorizontal,
   Globe,
   HardDrive,
   Link2,
@@ -30,12 +34,18 @@ import {
 } from 'lucide-react';
 import { daemonApi } from '../../api/daemonClient';
 import {
+  DiffComment,
+  GitChangedFileItem,
+  GitCommitDetail,
+  GitFileDiffResponse,
+  GitWorkspaceOverview,
   Mission,
   MissionFileEntry,
   MissionFileJumpTarget,
   MissionFileListResponse,
   MissionFileReadResponse,
   MissionFileScope,
+  MuhoNode,
   nodeDisplayName,
 } from '../../types/muho';
 import {
@@ -45,8 +55,10 @@ import {
   getAncestorDirPaths,
   isSensitiveFilename,
 } from '../../utils/fileSandbox';
+import { formatCompactRelativeTime } from '../../utils/relativeTime';
 import { shortHost, StatusDot } from '../StatusBadge';
 import { CodeTextViewer } from './CodeTextViewer';
+import { GitDiffViewer, gitStatusBadgeMeta } from './GitDiffViewer';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer } from './MarkdownFileViewer';
 import {
@@ -63,6 +75,123 @@ interface FilesTabProps {
   jumpTarget?: MissionFileJumpTarget | null;
   onConsumeJumpTarget?: (nonce: number) => void;
   onJumpToNode: (nodeId: string) => void;
+  diffComments?: DiffComment[];
+  onAddDiffComment?: (
+    nodeId: string,
+    filePath: string,
+    side: 'old' | 'new',
+    lineNumber: number,
+    content: string,
+    forceSteer: boolean,
+  ) => void;
+}
+
+type FilesViewMode = 'browse' | 'git';
+type GitSubView = 'working' | 'commits' | 'branch';
+
+interface GitSelectedDiffTarget {
+  mode: 'working' | 'commit' | 'branch';
+  path: string;
+  sha?: string;
+  baseBranch?: string;
+}
+
+interface WorkspaceRepoGroup {
+  key: string;
+  machine: string;
+  workspacePath: string;
+  representativeNode: MuhoNode;
+  nodes: MuhoNode[];
+}
+
+function buildDemoGitOverview(node: MuhoNode | null): GitWorkspaceOverview {
+  if (!node) {
+    return {
+      isGit: false,
+      machine: 'local',
+      workspacePath: '',
+      repoRoot: null,
+      branch: null,
+      headSha: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      workingFiles: [],
+      commits: [],
+      branchComparison: null,
+      fetchedAt: Date.now(),
+    };
+  }
+  const wsPath = node.workspace.effectivePath ?? node.workspace.path;
+  const demoFiles: GitChangedFileItem[] = (node.diffs?.lastTurn ?? []).map((f) => ({
+    path: f.path,
+    status: f.fileStatus === 'untracked' ? 'untracked' : f.fileStatus === 'added' ? 'added' : 'modified',
+    unstaged: true,
+    additions: f.additions,
+    deletions: f.deletions,
+  }));
+  return {
+    isGit: true,
+    machine: node.hc.machine,
+    workspacePath: wsPath,
+    repoRoot: wsPath,
+    branch: 'main',
+    headSha: 'a1b2c3d',
+    upstream: 'origin/main',
+    ahead: 1,
+    behind: 0,
+    workingFiles: demoFiles,
+    commits: [
+      {
+        sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+        shortSha: 'a1b2c3d',
+        subject: 'chore: demo workspace snapshot',
+        author: nodeDisplayName(node),
+        timestampMs: Date.now() - 12 * 60_000,
+        filesChanged: Math.max(1, demoFiles.length),
+        additions: demoFiles.reduce((s, f) => s + f.additions, 0) || 12,
+        deletions: demoFiles.reduce((s, f) => s + f.deletions, 0) || 2,
+      },
+    ],
+    branchComparison: null,
+    fetchedAt: Date.now(),
+  };
+}
+
+function buildDemoGitDiff(node: MuhoNode | null, target: GitSelectedDiffTarget): GitFileDiffResponse {
+  const hit = node?.diffs?.lastTurn.find((f) => f.path === target.path) ?? node?.diffs?.taskAll.find((f) => f.path === target.path);
+  if (hit) {
+    const rawLines = hit.lines.map((l) => {
+      if (l.type === 'hunk') return l.content;
+      if (l.type === 'add') return `+${l.content}`;
+      if (l.type === 'del') return `-${l.content}`;
+      return ` ${l.content}`;
+    });
+    return {
+      mode: target.mode,
+      path: target.path,
+      sha: target.sha,
+      baseBranch: target.baseBranch,
+      status: hit.fileStatus === 'untracked' ? 'untracked' : hit.fileStatus === 'added' ? 'added' : 'modified',
+      binary: false,
+      truncated: false,
+      diff: `diff --git a/${target.path} b/${target.path}\n--- a/${target.path}\n+++ b/${target.path}\n${rawLines.join('\n')}`,
+      additions: hit.additions,
+      deletions: hit.deletions,
+    };
+  }
+  return {
+    mode: target.mode,
+    path: target.path,
+    sha: target.sha,
+    baseBranch: target.baseBranch,
+    status: 'modified',
+    binary: false,
+    truncated: false,
+    diff: `diff --git a/${target.path} b/${target.path}\n--- a/${target.path}\n+++ b/${target.path}\n@@ -1,2 +1,3 @@\n // Demo Git diff preview\n-export const mode = 'old';\n+export const mode = 'git';\n+export const live = true;`,
+    additions: 2,
+    deletions: 1,
+  };
 }
 
 interface DirCacheRecord {
@@ -314,10 +443,30 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   jumpTarget = null,
   onConsumeJumpTarget,
   onJumpToNode,
+  diffComments = [],
+  onAddDiffComment,
 }) => {
   const [scope, setScope] = useState<MissionFileScope>(() =>
     defaultScopeForMission(mission, selectedNodeId),
   );
+  const [lastNodeScope, setLastNodeScope] = useState<MissionFileScope | null>(() => {
+    const initial = defaultScopeForMission(mission, selectedNodeId);
+    return initial.startsWith('node:') ? initial : null;
+  });
+  const [viewMode, setViewMode] = useState<FilesViewMode>('browse');
+  const [gitSubView, setGitSubView] = useState<GitSubView>('working');
+  const [gitOverview, setGitOverview] = useState<GitWorkspaceOverview | null>(null);
+  const [gitOverviewLoading, setGitOverviewLoading] = useState(false);
+  const [gitOverviewError, setGitOverviewError] = useState<string | null>(null);
+  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
+  const [commitDetail, setCommitDetail] = useState<GitCommitDetail | null>(null);
+  const [commitDetailLoading, setCommitDetailLoading] = useState(false);
+  const [commitDetailError, setCommitDetailError] = useState<string | null>(null);
+  const [selectedDiffTarget, setSelectedDiffTarget] = useState<GitSelectedDiffTarget | null>(null);
+  const [diffData, setDiffData] = useState<GitFileDiffResponse | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [treeFilter, setTreeFilter] = useState('');
@@ -353,6 +502,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
   const fileControllerRef = useRef<AbortController | null>(null);
   const htmlControllerRef = useRef<AbortController | null>(null);
+  const gitOverviewCtrlRef = useRef<AbortController | null>(null);
+  const gitCommitCtrlRef = useRef<AbortController | null>(null);
+  const gitDiffCtrlRef = useRef<AbortController | null>(null);
+  const gitCommitCacheRef = useRef<Map<string, GitCommitDetail>>(new Map());
+  const gitOverviewCacheRef = useRef<Map<string, { data: GitWorkspaceOverview; fetchedAt: number }>>(
+    new Map(),
+  );
   const jumpDirTimerRef = useRef<number | null>(null);
   const fileReqSeqRef = useRef(0);
   const lastJumpNonceRef = useRef<number>(0);
@@ -457,6 +613,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       dirControllersRef.current.clear();
       fileControllerRef.current?.abort();
       htmlControllerRef.current?.abort();
+      gitOverviewCtrlRef.current?.abort();
+      gitCommitCtrlRef.current?.abort();
+      gitDiffCtrlRef.current?.abort();
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
@@ -483,12 +642,37 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     fileControllerRef.current = null;
     htmlControllerRef.current?.abort();
     htmlControllerRef.current = null;
+    gitOverviewCtrlRef.current?.abort();
+    gitOverviewCtrlRef.current = null;
+    gitCommitCtrlRef.current?.abort();
+    gitCommitCtrlRef.current = null;
+    gitDiffCtrlRef.current?.abort();
+    gitDiffCtrlRef.current = null;
   }, [clearPendingDirLoading]);
 
+  const resetGitSelection = useCallback(() => {
+    setSelectedCommitSha(null);
+    setCommitDetail(null);
+    setCommitDetailError(null);
+    setCommitDetailLoading(false);
+    setSelectedDiffTarget(null);
+    setDiffData(null);
+    setDiffError(null);
+    setDiffLoading(false);
+  }, []);
+
   const resetScopeSelection = useCallback(
-    (nextScope: MissionFileScope) => {
+    (nextScope: MissionFileScope, nextMode?: FilesViewMode) => {
       cancelAllInFlight();
       setScope(nextScope);
+      if (nextScope.startsWith('node:')) {
+        setLastNodeScope(nextScope);
+      }
+      if (nextScope === 'shared') {
+        setViewMode('browse');
+      } else if (nextMode) {
+        setViewMode(nextMode);
+      }
       setExpandedDirs(new Set(['']));
       setSelectedFilePath(null);
       setSelectedFileIsExternal(false);
@@ -499,8 +683,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setTargetAnchor(null);
       setRevealedSensitivePath(null);
       setTreeFilter('');
+      setGitOverview(null);
+      setGitOverviewError(null);
+      setGitOverviewLoading(false);
+      resetGitSelection();
     },
-    [cancelAllInFlight],
+    [cancelAllInFlight, resetGitSelection],
   );
 
   // Reset selection state whenever Mission changes while retaining mission-keyed LRU caches (LESSONS_LEARNED.md §1.1)
@@ -508,6 +696,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     cancelAllInFlight();
     const nextScope = defaultScopeForMission(missionRef.current, selectedNodeId);
     setScope(nextScope);
+    setLastNodeScope(nextScope.startsWith('node:') ? nextScope : null);
+    setViewMode('browse');
+    setGitSubView('working');
+    setGitOverview(null);
+    setGitOverviewError(null);
+    setGitOverviewLoading(false);
+    resetGitSelection();
     setScopeMenuOpen(false);
     setTreeFilter('');
     setExpandedDirs(new Set(['']));
@@ -624,6 +819,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         anchor?: string;
         forceSource?: boolean;
         externalPath?: string;
+        fallbackSharedPath?: string;
         force?: boolean;
       },
     ) => {
@@ -739,6 +935,30 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           return;
         }
         if (
+          kind === 'not_found' &&
+          !isExt &&
+          targetScope.startsWith('node:') &&
+          options?.fallbackSharedPath
+        ) {
+          // Terminal printed a relative `shared/...` path that does not exist inside the node workspace:
+          // transparently fall back to the Mission's `shared/` root!
+          fileCacheRef.current.delete(fileCacheKey);
+          const sharedRel = options.fallbackSharedPath;
+          const sharedAncestors = getAncestorDirPaths(sharedRel);
+          setScope('shared');
+          setViewMode('browse');
+          setExpandedDirs(new Set(sharedAncestors));
+          void openFile('shared', sharedRel, {
+            line: options.line,
+            anchor: options.anchor,
+            forceSource: options.forceSource,
+          });
+          for (const a of sharedAncestors) {
+            void fetchDirectory('shared', a, showHiddenRef.current, false);
+          }
+          return;
+        }
+        if (
           kind === 'not_found' ||
           kind === 'permission_denied' ||
           kind === 'symlink_outside_root' ||
@@ -759,6 +979,213 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     [fetchDirectory, getCachedFileEntry, liveMode, mission.id, setCachedFileEntry],
   );
 
+  // Deduplicated Git repository groups across Mission nodes (nodes sharing the same machine + workspacePath)
+  const workspaceRepoGroups = useMemo<WorkspaceRepoGroup[]>(() => {
+    const map = new Map<string, WorkspaceRepoGroup>();
+    for (const node of mission.nodes) {
+      const wsPath = (node.workspace.effectivePath ?? node.workspace.path ?? '').replace(/\/+$/, '');
+      const key = `${node.hc.machine}\0${wsPath}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.nodes.push(node);
+      } else {
+        map.set(key, {
+          key,
+          machine: node.hc.machine,
+          workspacePath: wsPath || node.workspace.path,
+          representativeNode: node,
+          nodes: [node],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [mission.nodes]);
+
+  const activeRepoGroup = useMemo<WorkspaceRepoGroup | null>(() => {
+    if (!activeScopeNode) return null;
+    const wsPath = (activeScopeNode.workspace.effectivePath ?? activeScopeNode.workspace.path ?? '').replace(/\/+$/, '');
+    const key = `${activeScopeNode.hc.machine}\0${wsPath}`;
+    return workspaceRepoGroups.find((g) => g.key === key) ?? null;
+  }, [activeScopeNode, workspaceRepoGroups]);
+
+  const workingStatusByPath = useMemo(() => {
+    const map = new Map<string, GitChangedFileItem>();
+    for (const f of gitOverview?.workingFiles ?? []) {
+      map.set(f.path, f);
+    }
+    return map;
+  }, [gitOverview?.workingFiles]);
+
+  const fetchGitOverview = useCallback(
+    async (targetScope: MissionFileScope, force = false) => {
+      if (!targetScope.startsWith('node:')) {
+        setGitOverview(null);
+        setGitOverviewError(null);
+        setGitOverviewLoading(false);
+        return;
+      }
+      if (!liveMode) {
+        const nid = targetScope.slice(5);
+        const node = missionRef.current.nodes.find((n) => n.id === nid) ?? null;
+        setGitOverview(buildDemoGitOverview(node));
+        setGitOverviewError(null);
+        setGitOverviewLoading(false);
+        return;
+      }
+
+      const nid = targetScope.slice(5);
+      const node = missionRef.current.nodes.find((n) => n.id === nid);
+      const wsKey = `${mission.id}::${node?.hc.machine ?? 'local'}::${(node?.workspace.effectivePath ?? node?.workspace.path ?? '').replace(/\/+$/, '')}`;
+      const cached = gitOverviewCacheRef.current.get(wsKey);
+      const now = Date.now();
+      if (cached) {
+        setGitOverview(cached.data);
+        setGitOverviewError(null);
+        if (!force && now - cached.fetchedAt < 5_000) {
+          setGitOverviewLoading(false);
+          return;
+        }
+      }
+
+      gitOverviewCtrlRef.current?.abort();
+      const ctrl = new AbortController();
+      gitOverviewCtrlRef.current = ctrl;
+      setGitOverviewLoading(true);
+      setGitOverviewError(null);
+      try {
+        const res = await daemonApi.fetchMissionGitOverview(mission.id, targetScope, {
+          commits: 20,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        gitOverviewCacheRef.current.set(wsKey, { data: res, fetchedAt: Date.now() });
+        setGitOverview(res);
+        setGitOverviewLoading(false);
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!cached || force) {
+          setGitOverviewError(msg);
+        }
+        setGitOverviewLoading(false);
+      }
+    },
+    [liveMode, mission.id],
+  );
+
+  const openGitFileDiff = useCallback(
+    async (targetScope: MissionFileScope, target: GitSelectedDiffTarget) => {
+      if (!targetScope.startsWith('node:')) return;
+      setSelectedDiffTarget(target);
+      setDiffError(null);
+
+      if (!liveMode) {
+        const nid = targetScope.slice(5);
+        const node = missionRef.current.nodes.find((n) => n.id === nid) ?? null;
+        setDiffData(buildDemoGitDiff(node, target));
+        setDiffLoading(false);
+        return;
+      }
+
+      gitDiffCtrlRef.current?.abort();
+      const ctrl = new AbortController();
+      gitDiffCtrlRef.current = ctrl;
+      setDiffLoading(true);
+      try {
+        const res = await daemonApi.fetchMissionGitDiff(mission.id, targetScope, {
+          mode: target.mode,
+          path: target.path,
+          sha: target.sha,
+          baseBranch: target.baseBranch,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        setDiffData(res);
+        setDiffLoading(false);
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        setDiffData(null);
+        setDiffError(err instanceof Error ? err.message : String(err));
+        setDiffLoading(false);
+      }
+    },
+    [liveMode, mission.id],
+  );
+
+  const openGitCommit = useCallback(
+    async (targetScope: MissionFileScope, sha: string) => {
+      if (!targetScope.startsWith('node:')) return;
+      setSelectedCommitSha(sha);
+      setCommitDetailError(null);
+
+      if (!liveMode) {
+        const nid = targetScope.slice(5);
+        const node = missionRef.current.nodes.find((n) => n.id === nid) ?? null;
+        const demoOverview = buildDemoGitOverview(node);
+        const c = demoOverview.commits.find((item) => item.sha === sha) ?? demoOverview.commits[0];
+        const detail: GitCommitDetail = {
+          sha: c?.sha ?? sha,
+          shortSha: c?.shortSha ?? sha.slice(0, 7),
+          subject: c?.subject ?? 'chore: demo commit',
+          body: '',
+          author: c?.author ?? 'demo',
+          timestampMs: c?.timestampMs ?? Date.now(),
+          files:
+            demoOverview.workingFiles.length > 0
+              ? demoOverview.workingFiles
+              : [{ path: 'README.md', status: 'modified', additions: 4, deletions: 1 }],
+        };
+        setCommitDetail(detail);
+        setCommitDetailLoading(false);
+        const first = detail.files[0];
+        if (first) {
+          void openGitFileDiff(targetScope, { mode: 'commit', path: first.path, sha: detail.sha });
+        }
+        return;
+      }
+
+      const cacheKey = `${mission.id}::${targetScope}::${sha}`;
+      const hit = gitCommitCacheRef.current.get(cacheKey);
+      if (hit) {
+        setCommitDetail(hit);
+        setCommitDetailLoading(false);
+        const first = hit.files[0];
+        if (first) {
+          void openGitFileDiff(targetScope, { mode: 'commit', path: first.path, sha: hit.sha });
+        }
+        return;
+      }
+
+      gitCommitCtrlRef.current?.abort();
+      const ctrl = new AbortController();
+      gitCommitCtrlRef.current = ctrl;
+      setCommitDetail(null);
+      setCommitDetailLoading(true);
+      try {
+        const detail = await daemonApi.fetchMissionGitCommit(mission.id, targetScope, sha, {
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        gitCommitCacheRef.current.set(cacheKey, detail);
+        setCommitDetail(detail);
+        setCommitDetailLoading(false);
+        const first = detail.files[0];
+        if (first) {
+          void openGitFileDiff(targetScope, { mode: 'commit', path: first.path, sha: detail.sha });
+        } else {
+          setSelectedDiffTarget(null);
+          setDiffData(null);
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        setCommitDetail(null);
+        setCommitDetailError(err instanceof Error ? err.message : String(err));
+        setCommitDetailLoading(false);
+      }
+    },
+    [liveMode, mission.id, openGitFileDiff],
+  );
+
   // Load root + all currently expanded directories whenever scope or showHidden changes (P1-3)
   useEffect(() => {
     const dirs = Array.from(expandedDirsRef.current);
@@ -768,7 +1195,39 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
   }, [scope, showHidden, fetchDirectory]);
 
-  // Handle external jumps (Node header "Files" button or terminal Cmd+Click path) (P1-2)
+  // Keep lightweight Git overview synced for node scopes (powers both Git mode & passive tree badges)
+  useEffect(() => {
+    if (!scope.startsWith('node:')) {
+      setGitOverview(null);
+      setGitOverviewError(null);
+      setGitOverviewLoading(false);
+      return;
+    }
+    void fetchGitOverview(scope, viewMode === 'git');
+  }, [scope, viewMode, fetchGitOverview]);
+
+  // Auto-select the first uncommitted file (or first commit) when entering Git mode with nothing selected
+  useEffect(() => {
+    if (viewMode !== 'git' || !scope.startsWith('node:') || !gitOverview?.isGit) return;
+    if (selectedDiffTarget) return;
+    if (gitSubView === 'working') {
+      const firstFile = gitOverview.workingFiles[0];
+      if (firstFile) {
+        void openGitFileDiff(scope, { mode: 'working', path: firstFile.path });
+      }
+    } else if (gitSubView === 'branch' && gitOverview.branchComparison) {
+      const firstFile = gitOverview.branchComparison.files[0];
+      if (firstFile) {
+        void openGitFileDiff(scope, {
+          mode: 'branch',
+          path: firstFile.path,
+          baseBranch: gitOverview.branchComparison.baseBranch,
+        });
+      }
+    }
+  }, [viewMode, scope, gitOverview, gitSubView, selectedDiffTarget, openGitFileDiff]);
+
+  // Handle external jumps (Node header "Files" button, shared/ button, Git jump, or terminal Cmd+Click path) (P1-2)
   useEffect(() => {
     if (!jumpTarget || jumpTarget.nonce === lastJumpNonceRef.current) return;
     if (jumpTarget.missionId !== mission.id) return;
@@ -782,14 +1241,34 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         missionRef.current.nodes.some((n) => n.id === targetScope.slice(5)));
     if (!isScopeValid) return;
 
+    const targetMode: FilesViewMode =
+      targetScope === 'shared' ? 'browse' : jumpTarget.mode ?? 'browse';
+
     const scopeChanged = targetScope !== scope;
     if (scopeChanged) {
       cancelAllInFlight();
       setScope(targetScope);
+      if (targetScope.startsWith('node:')) {
+        setLastNodeScope(targetScope);
+      }
       setSelectedFilePath(null);
       setSelectedFileIsExternal(false);
       setFileData(null);
       setFileError(null);
+      setGitOverview(null);
+      setGitOverviewError(null);
+      resetGitSelection();
+    }
+
+    setViewMode(targetMode);
+    if (targetMode === 'git') {
+      setGitSubView('working');
+      resetGitSelection();
+      void fetchGitOverview(targetScope, true);
+      if (jumpTarget.path) {
+        void openGitFileDiff(targetScope, { mode: 'working', path: jumpTarget.path });
+      }
+      return;
     }
 
     if (jumpTarget.externalPath) {
@@ -822,6 +1301,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         line: jumpTarget.line,
         anchor: jumpTarget.anchor,
         forceSource: Boolean(jumpTarget.line),
+        fallbackSharedPath: jumpTarget.fallbackSharedPath,
       });
       setExpandedDirs((prev) => {
         const next = scopeChanged ? new Set<string>() : new Set(prev);
@@ -846,15 +1326,43 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     showHidden,
     cancelAllInFlight,
     fetchDirectory,
+    fetchGitOverview,
     openFile,
+    openGitFileDiff,
     onConsumeJumpTarget,
+    resetGitSelection,
   ]);
 
-  const handleSwitchScope = (nextScope: MissionFileScope) => {
+  const handleSwitchScope = (nextScope: MissionFileScope, nextMode?: FilesViewMode) => {
     setScopeMenuOpen(false);
-    if (nextScope === scope) return;
-    resetScopeSelection(nextScope);
+    if (nextScope === scope && (!nextMode || nextMode === viewMode)) return;
+    if (nextScope === scope && nextMode) {
+      setViewMode(nextMode);
+      return;
+    }
+    resetScopeSelection(nextScope, nextMode);
   };
+
+  const handleOpenFileFromGit = useCallback(
+    (relPath: string) => {
+      if (!scope.startsWith('node:')) return;
+      setViewMode('browse');
+      const ancestors = getAncestorDirPaths(relPath);
+      const needsHidden = relPath.split('/').some((seg) => seg.startsWith('.') && seg.length > 1);
+      const effectiveHidden = needsHidden ? true : showHidden;
+      if (needsHidden && !showHidden) setShowHidden(true);
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        for (const a of ancestors) next.add(a);
+        return next;
+      });
+      void openFile(scope, relPath);
+      for (const a of ancestors) {
+        void fetchDirectory(scope, a, effectiveHidden, false);
+      }
+    },
+    [fetchDirectory, openFile, scope, showHidden],
+  );
 
   const handleToggleDir = (dirPath: string) => {
     const isOpen = expandedDirs.has(dirPath);
@@ -875,10 +1383,20 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   };
 
   const handleRefreshAll = () => {
+    if (viewMode === 'git' && scope.startsWith('node:')) {
+      void fetchGitOverview(scope, true);
+      if (selectedDiffTarget) {
+        void openGitFileDiff(scope, selectedDiffTarget);
+      }
+      return;
+    }
     const dirsToRefresh = Array.from(expandedDirs);
     if (!dirsToRefresh.includes('')) dirsToRefresh.unshift('');
     for (const d of dirsToRefresh) {
       void fetchDirectory(scope, d, showHidden, true);
+    }
+    if (scope.startsWith('node:')) {
+      void fetchGitOverview(scope, true);
     }
     if (selectedFilePath) {
       void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
@@ -1127,11 +1645,30 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </span>
                 )}
 
-                {!isDir && !isBlockedSymlink && entry.size > 0 && (
-                  <span className="hidden group-hover:inline font-mono-code text-[10px] text-muted shrink-0">
-                    {formatByteSize(entry.size)}
-                  </span>
-                )}
+                {!isDir && !isBlockedSymlink && (() => {
+                  const gitSt = scope.startsWith('node:')
+                    ? workingStatusByPath.get(entry.path)
+                    : undefined;
+                  if (gitSt) {
+                    const meta = gitStatusBadgeMeta(gitSt.status);
+                    return (
+                      <span
+                        title={`Git ${meta.label} (+${gitSt.additions} -${gitSt.deletions})`}
+                        className={`rounded px-1 py-0.2 font-mono-code text-[9.5px] font-semibold leading-tight shrink-0 ${meta.cls}`}
+                      >
+                        {meta.short}
+                      </span>
+                    );
+                  }
+                  if (entry.size > 0) {
+                    return (
+                      <span className="hidden group-hover:inline font-mono-code text-[10px] text-muted shrink-0">
+                        {formatByteSize(entry.size)}
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
               </button>
 
               {isDir && isExpanded && !cycleDetected &&
@@ -1330,184 +1867,713 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   ]);
 
   const breadcrumbs = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];
+  const isGitMode = viewMode === 'git' && scope.startsWith('node:');
+  const activeWorkingCount = gitOverview?.workingFiles.length ?? 0;
+  const activeFileGitStatus =
+    !selectedFileIsExternal && scope.startsWith('node:') && selectedFilePath
+      ? workingStatusByPath.get(selectedFilePath) ?? null
+      : null;
+
+  const fallbackNodeScope = useMemo<MissionFileScope | null>(() => {
+    if (lastNodeScope && mission.nodes.some((n) => `node:${n.id}` === lastNodeScope)) {
+      return lastNodeScope;
+    }
+    const preferred = mission.nodes.find((n) => n.id === selectedNodeId) ?? mission.nodes[0];
+    return preferred ? `node:${preferred.id}` : null;
+  }, [lastNodeScope, mission.nodes, selectedNodeId]);
+
+  const gitTargetNodes = activeRepoGroup?.nodes ?? (activeScopeNode ? [activeScopeNode] : []);
 
   return (
     <div className="flex h-full min-h-0 bg-canvas">
-      {/* Left Pane: Scope Switcher + Lazy File Tree */}
+      {/* Left Pane: Top-level shared/ vs Node Switcher + Directory / Git Changes */}
       {!treeCollapsed && (
         <>
           <aside
             style={{ width: treeWidth }}
             className="shrink-0 flex flex-col min-h-0 bg-surface border-r border-hairline"
           >
-            {/* Scope Root Selector */}
-            <div ref={scopeMenuRef} className="relative shrink-0 border-b border-hairline p-2">
-              <button
-                type="button"
-                onClick={() => setScopeMenuOpen((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-hairline bg-elevated/55 px-2.5 py-1.5 text-left hover:bg-elevated transition-colors cursor-pointer"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    {scope === 'shared' ? (
-                      <FolderIconAlt className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                    ) : activeScopeNode ? (
-                      <StatusDot status={activeScopeNode.status} size="sm" />
-                    ) : (
-                      <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
-                    )}
-                    <span className="truncate font-mono-code text-[12px] font-semibold text-primary">
-                      {scope === 'shared'
-                        ? 'shared/ 共享区'
-                        : activeScopeNode
-                          ? nodeDisplayName(activeScopeNode)
-                          : scope}
-                    </span>
-                    {activeMachine !== 'local' && (
-                      <span className="rounded bg-surface border border-hairline px-1 py-0.2 font-mono-code text-[10px] text-muted shrink-0">
-                        {shortHost(activeMachine)}
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    title={rootDisplayPath}
-                    className="mt-0.5 truncate font-mono-code text-[10.5px] text-muted"
-                  >
-                    {rootDisplayPath || '根目录'}
-                  </div>
-                </div>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
-              </button>
-
-              {scopeMenuOpen && (
-                <div className="absolute left-2 right-2 top-full mt-1 z-40 max-h-72 overflow-y-auto rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
-                  <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
-                    Mission 节点目录 ({mission.nodes.length})
-                  </div>
-                  {mission.nodes.length === 0 ? (
-                    <div className="px-2 py-1.5 text-[11.5px] text-muted">
-                      当前 Mission 暂无节点
-                    </div>
-                  ) : (
-                    mission.nodes.map((node) => {
-                      const itemScope: MissionFileScope = `node:${node.id}`;
-                      const active = scope === itemScope;
-                      const nodePath = node.workspace.effectivePath ?? node.workspace.path;
-                      return (
-                        <button
-                          key={node.id}
-                          type="button"
-                          onClick={() => handleSwitchScope(itemScope)}
-                          className={`flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-accent-soft text-primary'
-                              : 'text-secondary hover:bg-elevated hover:text-primary'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5 w-full">
-                            <span className="flex items-center gap-1.5 min-w-0 font-mono-code font-medium truncate">
-                              <StatusDot status={node.status} size="sm" />
-                              <span className="truncate">{nodeDisplayName(node)}</span>
-                            </span>
-                            <span className="font-mono-code text-[10px] text-muted shrink-0">
-                              {shortHost(node.hc.machine)}
-                            </span>
-                          </div>
-                          <span className="mt-0.5 truncate pl-3 font-mono-code text-[10.5px] text-muted w-full">
-                            {nodePath}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-
-                  <div className="my-1.5 h-px bg-[var(--border-hairline)]" />
-
-                  <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
-                    Mission 共享空间
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchScope('shared')}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                      scope === 'shared'
-                        ? 'bg-accent-soft text-primary font-medium'
-                        : 'text-secondary hover:bg-elevated hover:text-primary'
-                    }`}
-                  >
-                    <FolderIconAlt className="h-3.5 w-3.5 text-sky-500 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-mono-code text-[12px]">shared/</div>
-                      <div className="text-[10.5px] text-muted">跨节点协作文件、报告与看板数据</div>
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Tree Filter + Hidden Toggle + Refresh */}
-            <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
-              <div className="relative flex-1 min-w-0">
-                <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-                <input
-                  type="text"
-                  value={treeFilter}
-                  onChange={(e) => setTreeFilter(e.target.value)}
-                  placeholder="过滤已展开文件…"
-                  className="h-7 w-full rounded-md border border-hairline bg-canvas pl-7 pr-6 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
-                />
-                {treeFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setTreeFilter('')}
-                    title="清空过滤"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
+            {/* First-class Root Space Switch: shared/ is always 1 click away */}
+            <div className="shrink-0 border-b border-hairline px-2 pt-2 pb-1.5 space-y-1.5">
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-elevated/70 p-0.5 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchScope('shared', 'browse')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                    scope === 'shared'
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <FolderIconAlt className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                  <span className="truncate font-mono-code">shared/</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!fallbackNodeScope}
+                  onClick={() => {
+                    if (fallbackNodeScope) {
+                      handleSwitchScope(fallbackNodeScope);
+                    }
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    scope.startsWith('node:')
+                      ? 'bg-surface text-primary shadow-2xs'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
+                  <span className="truncate">工作区</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowHidden((v) => !v)}
-                title={showHidden ? '当前显示隐藏文件（点击隐藏）' : '显示隐藏文件（.开头）'}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
-                  showHidden
-                    ? 'border-accent bg-accent-soft text-primary'
-                    : 'border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary'
-                }`}
-              >
-                {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              </button>
+              {/* Node / Repo Selector when in Workspace scope */}
+              {scope.startsWith('node:') && (
+                <div ref={scopeMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setScopeMenuOpen((v) => !v)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-hairline bg-elevated/45 px-2.5 py-1.5 text-left hover:bg-elevated transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {isGitMode ? (
+                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
+                        ) : activeScopeNode ? (
+                          <StatusDot status={activeScopeNode.status} size="sm" />
+                        ) : (
+                          <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
+                        )}
+                        <span className="truncate font-mono-code text-[12px] font-semibold text-primary">
+                          {isGitMode && activeRepoGroup
+                            ? activeRepoGroup.workspacePath.split('/').filter(Boolean).pop() ||
+                              activeRepoGroup.workspacePath
+                            : activeScopeNode
+                              ? nodeDisplayName(activeScopeNode)
+                              : scope}
+                        </span>
+                        {isGitMode && activeRepoGroup && activeRepoGroup.nodes.length > 1 && (
+                          <span className="rounded bg-surface border border-hairline px-1 py-0.2 font-mono-code text-[9.5px] text-muted shrink-0">
+                            {activeRepoGroup.nodes.length} 节点共用
+                          </span>
+                        )}
+                        {activeMachine !== 'local' && (
+                          <span className="rounded bg-surface border border-hairline px-1 py-0.2 font-mono-code text-[10px] text-muted shrink-0">
+                            {shortHost(activeMachine)}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        title={rootDisplayPath}
+                        className="mt-0.5 truncate font-mono-code text-[10.5px] text-muted"
+                      >
+                        {rootDisplayPath || '根目录'}
+                      </div>
+                    </div>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleRefreshAll}
-                title="刷新目录与当前文件"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${rootRecord?.loading ? 'animate-spin' : ''}`}
-                />
-              </button>
-            </div>
+                  {scopeMenuOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-72 overflow-y-auto rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                      <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
+                        {isGitMode
+                          ? `工作区仓库（已去重 · ${workspaceRepoGroups.length}）`
+                          : `Mission 节点目录 (${mission.nodes.length})`}
+                      </div>
+                      {mission.nodes.length === 0 ? (
+                        <div className="px-2 py-1.5 text-[11.5px] text-muted">
+                          当前 Mission 暂无节点
+                        </div>
+                      ) : isGitMode ? (
+                        workspaceRepoGroups.map((group) => {
+                          const itemScope: MissionFileScope = `node:${group.representativeNode.id}`;
+                          const active = activeRepoGroup?.key === group.key;
+                          const repoName =
+                            group.workspacePath.split('/').filter(Boolean).pop() ||
+                            group.workspacePath;
+                          return (
+                            <button
+                              key={group.key}
+                              type="button"
+                              onClick={() => handleSwitchScope(itemScope, 'git')}
+                              className={`flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-accent-soft text-primary'
+                                  : 'text-secondary hover:bg-elevated hover:text-primary'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5 w-full">
+                                <span className="flex items-center gap-1.5 min-w-0 font-mono-code font-medium truncate">
+                                  <GitBranch className="h-3 w-3 shrink-0 text-accent" />
+                                  <span className="truncate">{repoName}</span>
+                                </span>
+                                <span className="font-mono-code text-[10px] text-muted shrink-0">
+                                  {shortHost(group.machine)}
+                                </span>
+                              </div>
+                              <span className="mt-0.5 truncate pl-4 font-mono-code text-[10px] text-muted w-full">
+                                {group.nodes.map((n) => nodeDisplayName(n)).join(', ')}
+                              </span>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        mission.nodes.map((node) => {
+                          const itemScope: MissionFileScope = `node:${node.id}`;
+                          const active = scope === itemScope;
+                          const nodePath = node.workspace.effectivePath ?? node.workspace.path;
+                          return (
+                            <button
+                              key={node.id}
+                              type="button"
+                              onClick={() => handleSwitchScope(itemScope)}
+                              className={`flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-accent-soft text-primary'
+                                  : 'text-secondary hover:bg-elevated hover:text-primary'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5 w-full">
+                                <span className="flex items-center gap-1.5 min-w-0 font-mono-code font-medium truncate">
+                                  <StatusDot status={node.status} size="sm" />
+                                  <span className="truncate">{nodeDisplayName(node)}</span>
+                                </span>
+                                <span className="font-mono-code text-[10px] text-muted shrink-0">
+                                  {shortHost(node.hc.machine)}
+                                </span>
+                              </div>
+                              <span className="mt-0.5 truncate pl-3 font-mono-code text-[10.5px] text-muted w-full">
+                                {nodePath}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
-            {/* File Tree Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-1.5 select-none">
-              {renderDirectoryEntries('', 0, new Set(['']))}
-            </div>
+              {/* Directory vs Git Changes mode switch (Workspace scopes only) */}
+              {scope.startsWith('node:') && (
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-hairline bg-canvas p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('browse')}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                      viewMode === 'browse'
+                        ? 'bg-elevated text-primary shadow-2xs'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    <Folder className="h-3 w-3 shrink-0" />
+                    <span>目录</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('git')}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                      viewMode === 'git'
+                        ? 'bg-elevated text-primary shadow-2xs'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    <FileDiff className="h-3 w-3 shrink-0" />
+                    <span>Git 变更</span>
+                    {activeWorkingCount > 0 && (
+                      <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono-code text-[9.5px] leading-tight text-amber-700 dark:text-amber-300">
+                        {activeWorkingCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
 
-            {/* Footer Sandbox Hint */}
-            <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
-              <span className="inline-flex items-center gap-1">
-                <Lock className="h-3 w-3" />
-                只读 · 锁定在当前根目录
-              </span>
-              {rootRecord?.data && (
-                <span className="font-mono-code">{rootRecord.data.totalCount} 项</span>
+              {/* Shared space subtitle */}
+              {scope === 'shared' && (
+                <div
+                  title={rootDisplayPath}
+                  className="px-1 truncate font-mono-code text-[10.5px] text-muted"
+                >
+                  跨节点共享产出、报告与看板 · {rootDisplayPath || 'shared/'}
+                </div>
               )}
             </div>
+
+            {isGitMode ? (
+              <>
+                {/* Git Sub-Header: Branch + Sub-View Tabs + Refresh */}
+                <div className="shrink-0 border-b border-hairline px-2 py-1.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                    <div className="flex items-center gap-1.5 min-w-0 font-mono-code text-secondary">
+                      <GitBranch className="h-3 w-3 shrink-0 text-muted" />
+                      <span className="truncate font-medium text-primary">
+                        {gitOverview?.branch ?? gitOverview?.headSha ?? '—'}
+                      </span>
+                      {gitOverview && (gitOverview.ahead > 0 || gitOverview.behind > 0) && (
+                        <span className="text-[10px] text-muted shrink-0">
+                          {gitOverview.ahead > 0 ? `↑${gitOverview.ahead}` : ''}
+                          {gitOverview.behind > 0 ? `↓${gitOverview.behind}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRefreshAll}
+                      title="刷新 Git 状态与提交记录"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${gitOverviewLoading ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGitSubView('working');
+                        setSelectedCommitSha(null);
+                        setCommitDetail(null);
+                        setSelectedDiffTarget(null);
+                        setDiffData(null);
+                      }}
+                      className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 font-medium transition-colors cursor-pointer ${
+                        gitSubView === 'working'
+                          ? 'bg-accent-soft text-primary'
+                          : 'text-secondary hover:bg-elevated hover:text-primary'
+                      }`}
+                    >
+                      <span>未提交</span>
+                      <span className="font-mono-code text-[10px] opacity-75">
+                        {gitOverview?.workingFiles.length ?? 0}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGitSubView('commits');
+                        setSelectedDiffTarget(null);
+                        setDiffData(null);
+                      }}
+                      className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 font-medium transition-colors cursor-pointer ${
+                        gitSubView === 'commits'
+                          ? 'bg-accent-soft text-primary'
+                          : 'text-secondary hover:bg-elevated hover:text-primary'
+                      }`}
+                    >
+                      <span>提交</span>
+                      <span className="font-mono-code text-[10px] opacity-75">
+                        {gitOverview?.commits.length ?? 0}
+                      </span>
+                    </button>
+                    {gitOverview?.branchComparison && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGitSubView('branch');
+                          setSelectedCommitSha(null);
+                          setCommitDetail(null);
+                          setSelectedDiffTarget(null);
+                          setDiffData(null);
+                        }}
+                        title={`相对 ${gitOverview.branchComparison.baseBranch} 的分支差异 (${gitOverview.branchComparison.commitCount} commits)`}
+                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 font-medium transition-colors cursor-pointer ${
+                          gitSubView === 'branch'
+                            ? 'bg-accent-soft text-primary'
+                            : 'text-secondary hover:bg-elevated hover:text-primary'
+                        }`}
+                      >
+                        <span>分支</span>
+                        <span className="font-mono-code text-[10px] opacity-75">
+                          {gitOverview.branchComparison.files.length}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Git Changes Left List Body */}
+                <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 select-none">
+                  {gitOverviewLoading && !gitOverview ? (
+                    <div className="px-3 py-6 text-center text-[12px] text-muted">
+                      正在读取 Git 状态…
+                    </div>
+                  ) : gitOverviewError ? (
+                    <div className="m-1 rounded-lg border border-rose-500/25 bg-rose-500/8 p-2.5 text-[11.5px] text-rose-700 dark:text-rose-300">
+                      <div className="font-medium">读取 Git 状态失败</div>
+                      <div className="mt-0.5 text-[11px] opacity-85 break-words">
+                        {gitOverviewError}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void fetchGitOverview(scope, true)}
+                        className="mt-2 inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] text-primary hover:bg-elevated cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        重试
+                      </button>
+                    </div>
+                  ) : !gitOverview?.isGit ? (
+                    <div className="px-3 py-8 text-center text-[12px] text-muted">
+                      当前工作区不是 Git 仓库
+                    </div>
+                  ) : gitSubView === 'working' ? (
+                    gitOverview.workingFiles.length === 0 ? (
+                      <div className="px-3 py-8 text-center space-y-2">
+                        <div className="text-[12.5px] font-medium text-primary">工作区干净</div>
+                        <div className="text-[11.5px] text-muted">
+                          暂无未提交变更；可切换「提交」查看近期 commit。
+                        </div>
+                        {gitOverview.commits.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setGitSubView('commits')}
+                            className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-2.5 py-1 text-[11.5px] text-primary hover:bg-subtle cursor-pointer"
+                          >
+                            <GitCommitHorizontal className="h-3.5 w-3.5" />
+                            查看最近提交 ({gitOverview.commits.length})
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      gitOverview.workingFiles.map((file) => {
+                        const meta = gitStatusBadgeMeta(file.status);
+                        const active =
+                          selectedDiffTarget?.mode === 'working' &&
+                          selectedDiffTarget.path === file.path;
+                        const fileName = file.path.split('/').pop() ?? file.path;
+                        const dirPart = file.path.includes('/')
+                          ? file.path.slice(0, file.path.lastIndexOf('/'))
+                          : '';
+                        return (
+                          <button
+                            key={file.path}
+                            type="button"
+                            title={file.path}
+                            onClick={() =>
+                              void openGitFileDiff(scope, { mode: 'working', path: file.path })
+                            }
+                            className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-accent-soft text-primary font-medium'
+                                : 'text-secondary hover:bg-elevated/70 hover:text-primary'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono-code text-[10px] font-semibold ${meta.cls}`}
+                            >
+                              {meta.short}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-mono-code text-[12px] text-primary">
+                                {fileName}
+                              </div>
+                              {dirPart && (
+                                <div className="truncate font-mono-code text-[10px] text-muted">
+                                  {dirPart}
+                                </div>
+                              )}
+                            </div>
+                            {(file.additions > 0 || file.deletions > 0) && (
+                              <span className="font-mono-code text-[10px] shrink-0">
+                                {file.additions > 0 && (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    +{file.additions}
+                                  </span>
+                                )}{' '}
+                                {file.deletions > 0 && (
+                                  <span className="text-rose-600 dark:text-rose-400">
+                                    -{file.deletions}
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )
+                  ) : gitSubView === 'commits' ? (
+                    selectedCommitSha ? (
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCommitSha(null);
+                            setCommitDetail(null);
+                            setSelectedDiffTarget(null);
+                            setDiffData(null);
+                          }}
+                          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          <span>返回提交列表</span>
+                        </button>
+                        {commitDetailLoading ? (
+                          <div className="px-3 py-5 text-center text-[11.5px] text-muted">
+                            正在加载提交文件…
+                          </div>
+                        ) : commitDetailError ? (
+                          <div className="m-1 rounded-lg border border-rose-500/25 bg-rose-500/8 p-2 text-[11px] text-rose-700 dark:text-rose-300">
+                            {commitDetailError}
+                          </div>
+                        ) : commitDetail ? (
+                          <>
+                            <div className="mx-1 rounded-lg border border-hairline bg-elevated/45 p-2 space-y-1">
+                              <div className="flex items-center justify-between gap-1.5 text-[10.5px] font-mono-code text-muted">
+                                <span className="text-accent font-semibold">
+                                  {commitDetail.shortSha}
+                                </span>
+                                <span>{commitDetail.author}</span>
+                              </div>
+                              <div className="text-[12px] font-medium text-primary leading-snug break-words">
+                                {commitDetail.subject}
+                              </div>
+                              {commitDetail.body && (
+                                <div className="text-[11px] text-secondary whitespace-pre-wrap break-words max-h-24 overflow-y-auto pt-0.5">
+                                  {commitDetail.body}
+                                </div>
+                              )}
+                            </div>
+                            <div className="pt-0.5 space-y-0.5">
+                              {commitDetail.files.map((file) => {
+                                const meta = gitStatusBadgeMeta(file.status);
+                                const active =
+                                  selectedDiffTarget?.mode === 'commit' &&
+                                  selectedDiffTarget.sha === commitDetail.sha &&
+                                  selectedDiffTarget.path === file.path;
+                                const fileName = file.path.split('/').pop() ?? file.path;
+                                const dirPart = file.path.includes('/')
+                                  ? file.path.slice(0, file.path.lastIndexOf('/'))
+                                  : '';
+                                return (
+                                  <button
+                                    key={file.path}
+                                    type="button"
+                                    title={file.path}
+                                    onClick={() =>
+                                      void openGitFileDiff(scope, {
+                                        mode: 'commit',
+                                        path: file.path,
+                                        sha: commitDetail.sha,
+                                      })
+                                    }
+                                    className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-accent-soft text-primary font-medium'
+                                        : 'text-secondary hover:bg-elevated/70 hover:text-primary'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono-code text-[10px] font-semibold ${meta.cls}`}
+                                    >
+                                      {meta.short}
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate font-mono-code text-[12px] text-primary">
+                                        {fileName}
+                                      </div>
+                                      {dirPart && (
+                                        <div className="truncate font-mono-code text-[10px] text-muted">
+                                          {dirPart}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <span className="font-mono-code text-[10px] shrink-0">
+                                      <span className="text-emerald-600 dark:text-emerald-400">
+                                        +{file.additions}
+                                      </span>{' '}
+                                      <span className="text-rose-600 dark:text-rose-400">
+                                        -{file.deletions}
+                                      </span>
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : gitOverview.commits.length === 0 ? (
+                      <div className="px-3 py-8 text-center text-[12px] text-muted">
+                        暂无提交记录
+                      </div>
+                    ) : (
+                      gitOverview.commits.map((c) => (
+                        <button
+                          key={c.sha}
+                          type="button"
+                          onClick={() => void openGitCommit(scope, c.sha)}
+                          className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left text-secondary hover:bg-elevated/75 hover:text-primary transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-1.5 text-[10.5px] font-mono-code text-muted">
+                            <span className="inline-flex items-center gap-1 text-accent font-medium">
+                              <GitCommitHorizontal className="h-3 w-3 shrink-0" />
+                              {c.shortSha}
+                            </span>
+                            <span>
+                              {c.timestampMs > 0
+                                ? formatCompactRelativeTime(c.timestampMs) ?? ''
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="line-clamp-2 text-[12px] font-medium text-primary leading-snug">
+                            {c.subject || '(无提交说明)'}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono-code text-muted">
+                            <span className="truncate">{c.author}</span>
+                            <span className="shrink-0">
+                              {c.filesChanged}f{' '}
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                +{c.additions}
+                              </span>{' '}
+                              <span className="text-rose-600 dark:text-rose-400">
+                                -{c.deletions}
+                              </span>
+                            </span>
+                          </div>
+                        </button>
+                      ))
+                    )
+                  ) : gitOverview.branchComparison ? (
+                    <div className="space-y-1">
+                      <div className="mx-1 rounded-md bg-elevated/55 px-2 py-1 text-[10.5px] font-mono-code text-muted">
+                        {gitOverview.branchComparison.baseBranch}...HEAD ·{' '}
+                        {gitOverview.branchComparison.commitCount} commits
+                      </div>
+                      {gitOverview.branchComparison.files.map((file) => {
+                        const meta = gitStatusBadgeMeta(file.status);
+                        const active =
+                          selectedDiffTarget?.mode === 'branch' &&
+                          selectedDiffTarget.path === file.path;
+                        const fileName = file.path.split('/').pop() ?? file.path;
+                        const dirPart = file.path.includes('/')
+                          ? file.path.slice(0, file.path.lastIndexOf('/'))
+                          : '';
+                        return (
+                          <button
+                            key={file.path}
+                            type="button"
+                            title={file.path}
+                            onClick={() =>
+                              void openGitFileDiff(scope, {
+                                mode: 'branch',
+                                path: file.path,
+                                baseBranch: gitOverview.branchComparison?.baseBranch,
+                              })
+                            }
+                            className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-accent-soft text-primary font-medium'
+                                : 'text-secondary hover:bg-elevated/70 hover:text-primary'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono-code text-[10px] font-semibold ${meta.cls}`}
+                            >
+                              {meta.short}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-mono-code text-[12px] text-primary">
+                                {fileName}
+                              </div>
+                              {dirPart && (
+                                <div className="truncate font-mono-code text-[10px] text-muted">
+                                  {dirPart}
+                                </div>
+                              )}
+                            </div>
+                            <span className="font-mono-code text-[10px] shrink-0">
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                +{file.additions}
+                              </span>{' '}
+                              <span className="text-rose-600 dark:text-rose-400">
+                                -{file.deletions}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Git Footer Hint */}
+                <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <GitBranch className="h-3 w-3 shrink-0" />
+                    实时 Git · 点击代码行可批注
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Tree Filter + Hidden Toggle + Refresh */}
+                <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                    <input
+                      type="text"
+                      value={treeFilter}
+                      onChange={(e) => setTreeFilter(e.target.value)}
+                      placeholder="过滤已展开文件…"
+                      className="h-7 w-full rounded-md border border-hairline bg-canvas pl-7 pr-6 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
+                    />
+                    {treeFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setTreeFilter('')}
+                        title="清空过滤"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowHidden((v) => !v)}
+                    title={showHidden ? '当前显示隐藏文件（点击隐藏）' : '显示隐藏文件（.开头）'}
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                      showHidden
+                        ? 'border-accent bg-accent-soft text-primary'
+                        : 'border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary'
+                    }`}
+                  >
+                    {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRefreshAll}
+                    title="刷新目录与当前文件"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${rootRecord?.loading ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                </div>
+
+                {/* File Tree Body */}
+                <div className="flex-1 min-h-0 overflow-y-auto p-1.5 select-none">
+                  {renderDirectoryEntries('', 0, new Set(['']))}
+                </div>
+
+                {/* Footer Sandbox Hint */}
+                <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
+                  <span className="inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" />
+                    只读 · 锁定在当前根目录
+                  </span>
+                  {rootRecord?.data && (
+                    <span className="font-mono-code">{rootRecord.data.totalCount} 项</span>
+                  )}
+                </div>
+              </>
+            )}
           </aside>
 
           {/* Resizer */}
@@ -1520,7 +2586,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         </>
       )}
 
-      {/* Right Pane: Read-Only Previewer */}
+      {/* Right Pane: Read-Only Previewer or Git Diff Viewer */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
         {/* Clean 44px Toolbar */}
         <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3">
@@ -1528,7 +2594,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             <button
               type="button"
               onClick={() => setTreeCollapsed((v) => !v)}
-              title={treeCollapsed ? '展开左侧文件树' : '收起左侧文件树'}
+              title={treeCollapsed ? '展开左侧边栏' : '收起左侧边栏'}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               {treeCollapsed ? (
@@ -1538,74 +2604,183 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               )}
             </button>
 
-            <div className="flex items-center gap-1 min-w-0 overflow-hidden font-mono-code text-[12px]">
-              {selectedFileIsExternal ? (
-                <>
-                  <span
-                    title="通过终端链接打开的外部单文件（左侧目录树仍锁定在当前根目录）"
-                    className="shrink-0 rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
-                  >
-                    外部文件
-                  </span>
-                  {activeMachine !== 'local' && (
-                    <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
-                      {shortHost(activeMachine)}
-                    </span>
-                  )}
-                  <span
-                    title={fileData?.absPath ?? selectedFilePath ?? ''}
-                    className="truncate font-semibold text-primary ml-0.5"
-                  >
-                    {fileData?.absPath ?? selectedFilePath}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
-                    {scope === 'shared'
-                      ? 'shared'
-                      : activeScopeNode
-                        ? nodeDisplayName(activeScopeNode)
-                        : scope}
-                  </span>
-                  {breadcrumbs.length > 0 ? (
-                    breadcrumbs.map((seg, idx) => (
-                      <React.Fragment key={`${seg}-${idx}`}>
-                        <span className="text-muted shrink-0">/</span>
-                        <span
-                          className={
-                            idx === breadcrumbs.length - 1
-                              ? 'truncate font-semibold text-primary'
-                              : 'truncate text-muted'
-                          }
-                        >
-                          {seg}
-                        </span>
-                      </React.Fragment>
-                    ))
-                  ) : (
-                    <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
-                  )}
-                </>
-              )}
-            </div>
-
-            {fileData && (
-              <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[10.5px] text-muted">
-                <span>{formatByteSize(fileData.size)}</span>
-                {typeof fileData.lineCount === 'number' && fileData.status === 'ok' && (
+            {isGitMode ? (
+              <div className="flex items-center gap-2 min-w-0 overflow-hidden font-mono-code text-[12px]">
+                {selectedDiffTarget ? (
                   <>
-                    <span>·</span>
-                    <span>{fileData.lineCount} 行</span>
+                    {diffData && (
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${gitStatusBadgeMeta(diffData.status).cls}`}
+                      >
+                        {gitStatusBadgeMeta(diffData.status).label}
+                      </span>
+                    )}
+                    <span
+                      title={selectedDiffTarget.path}
+                      className="truncate font-semibold text-primary"
+                    >
+                      {selectedDiffTarget.path}
+                    </span>
+                    {selectedDiffTarget.mode === 'commit' && selectedDiffTarget.sha && (
+                      <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-accent">
+                        {selectedDiffTarget.sha.slice(0, 7)}
+                      </span>
+                    )}
+                    {selectedDiffTarget.mode === 'branch' && selectedDiffTarget.baseBranch && (
+                      <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                        vs {selectedDiffTarget.baseBranch}
+                      </span>
+                    )}
+                    {diffData && !diffData.binary && (
+                      <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[10.5px]">
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          +{diffData.additions}
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          -{diffData.deletions}
+                        </span>
+                      </span>
+                    )}
                   </>
+                ) : (
+                  <span className="truncate text-muted">
+                    Git 变更 · 请在左侧选择文件或提交记录
+                  </span>
                 )}
-              </span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1 min-w-0 overflow-hidden font-mono-code text-[12px]">
+                  {selectedFileIsExternal ? (
+                    <>
+                      <span
+                        title="通过终端链接打开的外部单文件（左侧目录树仍锁定在当前根目录）"
+                        className="shrink-0 rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
+                      >
+                        外部文件
+                      </span>
+                      {activeMachine !== 'local' && (
+                        <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                          {shortHost(activeMachine)}
+                        </span>
+                      )}
+                      <span
+                        title={fileData?.absPath ?? selectedFilePath ?? ''}
+                        className="truncate font-semibold text-primary ml-0.5"
+                      >
+                        {fileData?.absPath ?? selectedFilePath}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                        {scope === 'shared'
+                          ? 'shared'
+                          : activeScopeNode
+                            ? nodeDisplayName(activeScopeNode)
+                            : scope}
+                      </span>
+                      {breadcrumbs.length > 0 ? (
+                        breadcrumbs.map((seg, idx) => (
+                          <React.Fragment key={`${seg}-${idx}`}>
+                            <span className="text-muted shrink-0">/</span>
+                            <span
+                              className={
+                                idx === breadcrumbs.length - 1
+                                  ? 'truncate font-semibold text-primary'
+                                  : 'truncate text-muted'
+                              }
+                            >
+                              {seg}
+                            </span>
+                          </React.Fragment>
+                        ))
+                      ) : (
+                        <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {fileData && (
+                  <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[10.5px] text-muted">
+                    <span>{formatByteSize(fileData.size)}</span>
+                    {typeof fileData.lineCount === 'number' && fileData.status === 'ok' && (
+                      <>
+                        <span>·</span>
+                        <span>{fileData.lineCount} 行</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* HTML Preview vs Source toggle + Open in System Browser */}
-            {isHtmlFile && !isSensitiveLocked && (
+            {isGitMode ? (
+              <>
+                {selectedDiffTarget && diffData && !diffData.binary && (
+                  <button
+                    type="button"
+                    onClick={() => setSoftWrap((v) => !v)}
+                    title={softWrap ? '关闭自动换行' : '开启自动换行'}
+                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors cursor-pointer ${
+                      softWrap
+                        ? 'border-accent bg-accent-soft text-primary'
+                        : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                    }`}
+                  >
+                    <WrapText className="h-3 w-3" />
+                    <span className="hidden sm:inline">换行</span>
+                  </button>
+                )}
+
+                {selectedDiffTarget && diffData?.status !== 'deleted' && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFileFromGit(selectedDiffTarget.path)}
+                    title="在只读文件浏览器中打开完整文件（支持 HTML/Markdown 预览）"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    <FileText className="h-3 w-3" />
+                    <span className="hidden sm:inline">完整文件</span>
+                  </button>
+                )}
+
+                {activeScopeNode && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToNode(activeScopeNode.id)}
+                    title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span className="hidden sm:inline">终端</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {/* 1-click Diff jump when viewing a modified file in browse mode */}
+                {activeFileGitStatus && selectedFilePath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMode('git');
+                      setGitSubView('working');
+                      void openGitFileDiff(scope, { mode: 'working', path: selectedFilePath });
+                    }}
+                    title={`查看 ${selectedFilePath} 的 Git Diff`}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    <FileDiff className="h-3 w-3" />
+                    <span className="hidden sm:inline">查看 Diff</span>
+                  </button>
+                )}
+
+                {/* HTML Preview vs Source toggle + Open in System Browser */}
+                {isHtmlFile && !isSensitiveLocked && (
               <>
                 <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
                   <button
@@ -1738,23 +2913,25 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               </button>
             )}
 
-            {/* Jump back to Node terminal */}
-            {activeScopeNode && (
-              <button
-                type="button"
-                onClick={() => onJumpToNode(activeScopeNode.id)}
-                title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-              >
-                <ExternalLink className="h-3 w-3" />
-                <span className="hidden sm:inline">终端</span>
-              </button>
+                {/* Jump back to Node terminal */}
+                {activeScopeNode && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToNode(activeScopeNode.id)}
+                    title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span className="hidden sm:inline">终端</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
 
         {/* Subtle browser-open feedback bar */}
-        {browserNotice && (
+        {browserNotice && !isGitMode && (
           <div className="shrink-0 flex items-center justify-between gap-2 border-b border-hairline bg-elevated/70 px-3.5 py-1.5 text-[11.5px] text-secondary">
             <span className="truncate">{browserNotice}</span>
             <button
@@ -1769,7 +2946,25 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
         {/* Main Content Area */}
         <div className="flex-1 min-h-0 overflow-hidden bg-canvas">
-          {!selectedFilePath ? (
+          {isGitMode ? (
+            <GitDiffViewer
+              missionId={mission.id}
+              diffData={diffData}
+              loading={diffLoading}
+              error={diffError}
+              softWrap={softWrap}
+              targetNodes={gitTargetNodes}
+              defaultTargetNodeId={activeScopeNode?.id ?? gitTargetNodes[0]?.id ?? ''}
+              comments={diffComments}
+              onAddDiffComment={onAddDiffComment}
+              onJumpToNode={onJumpToNode}
+              onRetry={
+                selectedDiffTarget
+                  ? () => void openGitFileDiff(scope, selectedDiffTarget)
+                  : undefined
+              }
+            />
+          ) : !selectedFilePath ? (
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-hairline bg-surface text-muted shadow-2xs">
                 <FolderOpen className="h-5 w-5" />

@@ -47,7 +47,6 @@ import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { ConsoleHeader, DriftScenario } from './components/ConsoleHeader';
 import { TopologyConsoleTab } from './components/TopologyConsoleTab';
 import { KanbanTab } from './components/KanbanTab';
-import { DiffReviewTab } from './components/DiffReviewTab';
 import { AuditTab } from './components/AuditTab';
 
 import { lazyWithChunkReload } from './utils/chunkReload';
@@ -162,7 +161,6 @@ export const App: React.FC<AppProps> = ({
   const [activePane, setActivePane] = useState<'topology' | string>('topology');
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
-  const [diffNodeId, setDiffNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [filesJumpTarget, setFilesJumpTarget] = useState<MissionFileJumpTarget | null>(null);
   const [filesTabMounted, setFilesTabMounted] = useState(false);
   const filesJumpNonceRef = useRef(0);
@@ -248,8 +246,6 @@ export const App: React.FC<AppProps> = ({
   const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [hasSystemUpdate, setHasSystemUpdate] = useState(false);
   const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffRefreshTick, setDiffRefreshTick] = useState(0);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
   const missionsRef = useRef<Mission[]>(missions);
@@ -448,15 +444,10 @@ export const App: React.FC<AppProps> = ({
             const m = liveMissions.find((x) => x.id === activeMissionId) ?? firstMission;
             return m.nodes.some((n) => n.id === prevNode) ? prevNode : (m.nodes[0]?.id ?? '');
           });
-          setDiffNodeId((prevDiff) => {
-            const m = liveMissions.find((x) => x.id === activeMissionId) ?? firstMission;
-            return m.nodes.some((n) => n.id === prevDiff) ? prevDiff : (m.nodes[0]?.id ?? '');
-          });
         } else {
           setMissions([]);
           setActiveMissionId('');
           setSelectedNodeId('');
-          setDiffNodeId('');
           setFilesJumpTarget(null);
           setOpenNodeTabs([]);
           setActivePane('topology');
@@ -1158,45 +1149,6 @@ export const App: React.FC<AppProps> = ({
     };
   }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast]);
 
-  // Live Diff fetch when viewing Diff tab in Daemon mode — batch-scan all mission nodes in parallel!
-  const activeMissionNodeIdsKey = activeMission?.nodes.map((n) => n.id).join(',') ?? '';
-  useEffect(() => {
-    if (!daemonConnected || activeTab !== 'diff' || !activeMission?.id || !activeMissionNodeIdsKey) return;
-    let cancelled = false;
-    setDiffLoading(true);
-    const nodeIds = activeMissionNodeIdsKey.split(',').filter(Boolean);
-    void (async () => {
-      try {
-        const entries = await Promise.all(
-          nodeIds.map(async (nid): Promise<[string, NonNullable<MuhoNode['diffs']>]> => {
-            try {
-              const [lastTurn, taskAll] = await Promise.all([
-                daemonApi.fetchNodeDiff(activeMission.id, nid, 'last_turn'),
-                daemonApi.fetchNodeDiff(activeMission.id, nid, 'full'),
-              ]);
-              return [nid, { lastTurn, taskAll }];
-            } catch {
-              return [nid, { lastTurn: [], taskAll: [] }];
-            }
-          })
-        );
-        if (cancelled) return;
-        const diffMap = new Map(entries);
-        updateMissionById(activeMission.id, (m) => ({
-          ...m,
-          nodes: m.nodes.map((n) =>
-            diffMap.has(n.id) ? { ...n, diffs: diffMap.get(n.id) } : n
-          ),
-        }));
-      } finally {
-        if (!cancelled) setDiffLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [daemonConnected, activeTab, activeMission?.id, activeMissionNodeIdsKey, diffRefreshTick, updateMissionById]);
-
   // Live Session Mirror fetch when SessionMirrorDrawer opens (also refreshes on manual tick)
   useEffect(() => {
     if (!daemonConnected || !mirrorNodeId || !activeMission?.id) return;
@@ -1307,9 +1259,8 @@ export const App: React.FC<AppProps> = ({
 
       if (e.key === '1') setActiveTab('topology');
       else if (e.key === '2') setActiveTab('kanban');
-      else if (e.key === '3') setActiveTab('diff');
-      else if (e.key === '4') setActiveTab('files');
-      else if (e.key === '5') setActiveTab('audit');
+      else if (e.key === '3') setActiveTab('files');
+      else if (e.key === '4') setActiveTab('audit');
       else if (e.key.toLowerCase() === 'i') setShowInbox(true);
       else if (e.key.toLowerCase() === 'm') setShowMissionTree(true);
     };
@@ -1344,11 +1295,6 @@ export const App: React.FC<AppProps> = ({
       if (switchingMission) {
         setOpenNodeTabs([]);
         setSelectedNodeId(target.nodes[0]?.id ?? '');
-        const firstDiffNode =
-          target.nodes.find((n) => n.diffs && n.diffs.lastTurn.length > 0)?.id ??
-          target.nodes[0]?.id ??
-          '';
-        setDiffNodeId(firstDiffNode);
       }
     },
     [missions, activeMissionId, closeAllOverlays]
@@ -1372,7 +1318,6 @@ export const App: React.FC<AppProps> = ({
           setActivePane('topology');
           setOpenNodeTabs([]);
           setSelectedNodeId(synced.nodes[0]?.id ?? '');
-          setDiffNodeId(synced.nodes[0]?.id ?? '');
           pushToast({
             tone: 'success',
             title: `Mission ${synced.id} 已创建`,
@@ -1403,7 +1348,6 @@ export const App: React.FC<AppProps> = ({
     setActivePane('topology');
     setOpenNodeTabs([]);
     setSelectedNodeId(newMission.nodes[0]?.id ?? '');
-    setDiffNodeId(newMission.nodes[0]?.id ?? '');
     pushToast({
       tone: 'success',
       title: `Mission ${newMission.id} 已创建`,
@@ -1458,7 +1402,6 @@ export const App: React.FC<AppProps> = ({
           setOpenNodeTabs([nodeId]);
           setActivePane(nodeId);
           setSelectedNodeId(nodeId);
-          setDiffNodeId(nodeId);
           if (daemonConnected) {
             void refreshActiveMissionFromDaemon(missionId);
           }
@@ -1514,7 +1457,6 @@ export const App: React.FC<AppProps> = ({
             setOpenNodeTabs([nodeId]);
             setActivePane(nodeId);
             setSelectedNodeId(nodeId);
-            setDiffNodeId(nodeId);
             if (daemonConnected) {
               void refreshActiveMissionFromDaemon(missionId);
             }
@@ -1549,12 +1491,37 @@ export const App: React.FC<AppProps> = ({
 
   const handleJumpToDiff = useCallback(
     (nodeId: string) => {
+      if (!activeMission) return;
       closeAllOverlays();
       setActiveView('console');
-      setDiffNodeId(nodeId);
-      setActiveTab('diff');
+      filesJumpNonceRef.current += 1;
+      setFilesJumpTarget({
+        missionId: activeMission.id,
+        scope: `node:${nodeId}`,
+        mode: 'git',
+        nonce: filesJumpNonceRef.current,
+      });
+      setActiveTab('files');
     },
-    [closeAllOverlays]
+    [activeMission, closeAllOverlays]
+  );
+
+  const handleOpenShared = useCallback(
+    (relPath?: string) => {
+      if (!activeMission) return;
+      closeAllOverlays();
+      setActiveView('console');
+      filesJumpNonceRef.current += 1;
+      setFilesJumpTarget({
+        missionId: activeMission.id,
+        scope: 'shared',
+        mode: 'browse',
+        ...(relPath ? { path: relPath } : {}),
+        nonce: filesJumpNonceRef.current,
+      });
+      setActiveTab('files');
+    },
+    [activeMission, closeAllOverlays]
   );
 
   const handleJumpToFiles = useCallback(
@@ -1566,6 +1533,7 @@ export const App: React.FC<AppProps> = ({
       setFilesJumpTarget({
         missionId: activeMission.id,
         scope: `node:${nodeId}`,
+        mode: 'browse',
         nonce: filesJumpNonceRef.current,
       });
       setActiveTab('files');
@@ -1593,15 +1561,23 @@ export const App: React.FC<AppProps> = ({
             })
           : null);
       if (!matched) return false;
+      const fallbackSharedPath =
+        matched.kind === 'sandbox' &&
+        matched.scope.startsWith('node:') &&
+        matched.relPath.startsWith('shared/') &&
+        matched.relPath.length > 'shared/'.length
+          ? matched.relPath.slice('shared/'.length)
+          : undefined;
       closeAllOverlays();
       setActiveView('console');
       filesJumpNonceRef.current += 1;
       setFilesJumpTarget({
         missionId: missionObj.id,
         scope: matched.scope,
+        mode: 'browse',
         ...(matched.kind === 'external'
           ? { externalPath: matched.externalPath }
-          : { path: matched.relPath }),
+          : { path: matched.relPath, ...(fallbackSharedPath ? { fallbackSharedPath } : {}) }),
         line: matched.line,
         nonce: filesJumpNonceRef.current,
       });
@@ -4772,7 +4748,6 @@ export const App: React.FC<AppProps> = ({
   const displayActiveTab = isTourActive && currentTourStep ? currentTourStep.tab : activeTab;
   const displayActivePane = isTourActive ? 'topology' : activePane;
   const displaySelectedNodeId = isTourActive ? 'lead' : selectedNodeId;
-  const displayDiffNodeId = isTourActive ? 'worker-api' : diffNodeId;
   const displayLiveMode = isTourActive ? false : isLiveSession;
   const editMissionTarget = editMissionId
     ? missions.find((m) => m.id === editMissionId) ?? null
@@ -5046,6 +5021,7 @@ export const App: React.FC<AppProps> = ({
                   onOpenSessionMirror={(nid) => setMirrorNodeId(nid)}
                   onJumpToDiff={handleJumpToDiff}
                   onJumpToFiles={handleJumpToFiles}
+                  onOpenShared={handleOpenShared}
                   onOpenPathInFiles={handleOpenPathInFiles}
                   glossaryEnabled={glossaryDefaults.enabled}
                   glossaryTrigger={glossaryDefaults.trigger_modifier}
@@ -5066,20 +5042,6 @@ export const App: React.FC<AppProps> = ({
                   onJumpToNode={handleJumpToNode}
                   onEditMission={() => setEditMissionId(displayActiveMission.id)}
                   onTickScheduler={() => void handleTickScheduler(displayActiveMission.id)}
-                />
-              )}
-
-              {displayActiveTab === 'diff' && (
-                <DiffReviewTab
-                  mission={displayActiveMission}
-                  selectedNodeId={displayDiffNodeId}
-                  comments={diffComments}
-                  liveMode={displayLiveMode}
-                  loading={isTourActive ? false : diffLoading}
-                  onRefreshDiff={() => setDiffRefreshTick((v) => v + 1)}
-                  onSelectNode={setDiffNodeId}
-                  onAddDiffComment={handleAddDiffComment}
-                  onJumpToNode={handleJumpToNode}
                 />
               )}
 
@@ -5106,6 +5068,8 @@ export const App: React.FC<AppProps> = ({
                       jumpTarget={isTourActive ? null : filesJumpTarget}
                       onConsumeJumpTarget={handleConsumeFilesJumpTarget}
                       onJumpToNode={handleJumpToNode}
+                      diffComments={diffComments}
+                      onAddDiffComment={handleAddDiffComment}
                     />
                   </React.Suspense>
                 </div>
@@ -5341,6 +5305,23 @@ export const App: React.FC<AppProps> = ({
           onClose={() => setShowCommandPalette(false)}
           onSelectMission={handleSelectMission}
           onJumpToNode={handleJumpToNode}
+          onOpenShared={activeMission ? () => handleOpenShared() : undefined}
+          onOpenGitChanges={
+            activeMission && activeMission.nodes.length > 0
+              ? () => {
+                  const targetNid =
+                    (activePane !== 'topology' &&
+                      activeMission.nodes.some((n) => n.id === activePane)
+                      ? activePane
+                      : null) ??
+                    (activeMission.nodes.some((n) => n.id === selectedNodeId)
+                      ? selectedNodeId
+                      : null) ??
+                    activeMission.nodes[0]?.id;
+                  if (targetNid) handleJumpToDiff(targetNid);
+                }
+              : undefined
+          }
         />
       )}
 
