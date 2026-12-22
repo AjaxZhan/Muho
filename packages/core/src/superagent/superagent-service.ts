@@ -40,6 +40,7 @@ const ROUTER_TASKS = [
 ].join('\n');
 
 const ROUTER_ATTRIBUTION = [
+  'A settlement callback may verify and report work. Never issue a new muho send from a callback. If a user quotes an interrupted update, read the original request before classifying it.',
   'Reserve [reply_to=...] for final user-facing answers with concise evidence. Keep narration, terminal output, tool traces and secrets out of them. Answer different channels separately. For Feishu, use the quoted entry and matching source history, never another window’s focus. For native login or permission prompts direct the user to the terminal.',
   'Use --origin-entry-id <entry_id> on each muho action including send, repeating it for every covered user input. Use the original user IDs from callbacks. For a retried action reuse --idempotency-key <key>. Give distinct actions different keys.',
   'Prefix each answer with [reply_to=<entry_id>] using the current ui_focus ID or callback event_id. For one answer covering several inputs use [reply_to=<id>,<id>]. Give each callback a separate answer or tagged [SILENT_ACK]. Verify each result against its requirements. A blocked event only reports waiting. Check newer references before claiming completion.',
@@ -172,6 +173,43 @@ export class SuperAgentService {
   private callbackBatchTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight: Promise<SuperAgentEntry[]> | null = null;
   private stopped = false;
+  // Invalidates late terminal receipts and transcript reads after an explicit stop.
+  private generation = 0;
+
+  get paused(): boolean {
+    return Boolean(this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID)?.pauseId);
+  }
+
+  pause() {
+    const row = this.ensureOperatorRow();
+    if (row.pauseId) return;
+    this.store.db.transaction(() => {
+      this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, {
+        pauseId: randomBytes(12).toString('hex'),
+      });
+      // Do not send a partially executed turn through the normal retry path.
+      this.store.db.update(prompts)
+        .set({ status: 'interrupted', error: '操作员停止了当前回合' })
+        .where(inArray(prompts.status, ['sending', 'active'])).run();
+    });
+    this.generation++;
+    this.workingBatchId = null;
+    this.flushLock = Promise.resolve();
+    this.syncInFlight = null;
+    if (this.callbackBatchTimer) clearTimeout(this.callbackBatchTimer);
+    this.callbackBatchTimer = null;
+  }
+
+  resume(pauseId: string) {
+    const row = this.ensureOperatorRow();
+    if (!pauseId || row.pauseId !== pauseId || row.hcAddress) {
+      throw new RouterInputError('停止状态已变化或进程尚未退出，请刷新后重试', true);
+    }
+    this.epochTurns = 0;
+    this.resetTranscriptCursor(null);
+    this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { pauseId: null, sessionId: null });
+    void this.flushPromptQueue().catch(() => {});
+  }
 
   constructor(options: {
     muhoHome: string;
@@ -285,7 +323,7 @@ export class SuperAgentService {
         status: message.status,
       });
     }
-    if (!this.hasPrompts(['queued', 'active', 'unconfirmed'])) return;
+    if (this.paused || !this.hasPrompts(['queued', 'active', 'unconfirmed'])) return;
     if (this.hasPrompts(['active', 'unconfirmed'])) {
       await this.syncTranscriptFromHarness().catch(() => []);
       const row = this.ensureOperatorRow();
@@ -305,7 +343,7 @@ export class SuperAgentService {
     this.stopped = false;
     if (this.transcriptTimer || this.transcriptPollMs <= 0) return;
     this.transcriptTimer = setInterval(() => {
-      if (this.stopped) return;
+      if (this.stopped || this.paused) return;
       const op = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
       if (
         op?.hcAddress &&
@@ -387,7 +425,7 @@ export class SuperAgentService {
     const shouldRestart =
       patch.restart === true ||
       (runtimeChanged && patch.restart !== false && Boolean(row.hcAddress));
-    if (shouldRestart && this.launchDelegate) {
+    if (!row.pauseId && shouldRestart && this.launchDelegate) {
       await this.launchDelegate.launchSuperAgentTerminal({
         forceFresh: clientSwitched,
         resetCircuit: true,
@@ -452,9 +490,11 @@ export class SuperAgentService {
     let agentLost = false;
     let agentLostReason: string | null = null;
 
-    const liveTerms = await this.hc
+    const generation = this.generation;
+    const liveTerms = row.pauseId ? null : await this.hc
       .terminalList({ all: true, labels: { 'muho.operator_id': SUPERAGENT_OPERATOR_ID } })
       .catch(() => null);
+    if (generation !== this.generation) return this.getRuntimeState(recentLaunchAtMs);
     if (liveTerms) {
       const live =
         (row.hcAddress ? liveTerms.find((t) => t.address === row.hcAddress) : undefined) ??
@@ -463,6 +503,7 @@ export class SuperAgentService {
       const shellFallback = isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs });
       if (live && live.state === 'live' && !shellFallback) {
         const rawState = (await projectAgyArtifactStatus(this.hc, live)).status?.state ?? 'idle';
+        if (generation !== this.generation) return this.getRuntimeState(recentLaunchAtMs);
         hcStatus =
           rawState === 'working' ||
           rawState === 'done' ||
@@ -524,6 +565,9 @@ export class SuperAgentService {
     );
 
     return {
+      pause_id: row.pauseId,
+      queued_prompts: this.store.db.select({ count: sql<number>`count(*)` })
+        .from(prompts).where(eq(prompts.status, 'queued')).get()?.count ?? 0,
       client: effectiveClient,
       model: row.model ?? cfg.model ?? null,
       effort: row.effort ?? cfg.effort ?? null,
@@ -840,13 +884,21 @@ export class SuperAgentService {
         },
         false,
       );
-      if (Array.isArray(referencedOrigins) && referencedOrigins.length) {
+      if (reference && Array.isArray(referencedOrigins) && referencedOrigins.length) {
+        // Keep a pending update in force across a stop until the user explicitly
+        // quotes it. Transfer its hold to that follow-up in the same transaction.
+        const interrupted = this.store.db.delete(schema.pendingRefs)
+          .where(inArray(schema.pendingRefs.entryId, this.store.db
+            .select({ id: prompts.entryId }).from(prompts)
+            .where(and(eq(prompts.entryId, reference.id), eq(prompts.status, 'interrupted')))))
+          .returning().get();
         this.store.db
           .insert(schema.pendingRefs)
           .values({
             entryId: user.id,
             originIds: referencedOrigins.filter((id): id is string => typeof id === 'string'),
-            roundId: typeof reference?.meta.roundId === 'string' ? reference.meta.roundId : null,
+            roundId: interrupted?.roundId ??
+              (typeof reference.meta.roundId === 'string' ? reference.meta.roundId : null),
           })
           .run();
       }
@@ -927,7 +979,9 @@ export class SuperAgentService {
   }
 
   private flushPromptQueue(endedBatchId?: string | null): Promise<void> {
-    const run = () => this.sendNextBatch(endedBatchId);
+    if (this.paused) return Promise.resolve();
+    const generation = this.generation;
+    const run = () => this.sendNextBatch(generation, endedBatchId);
     this.flushLock = this.flushLock.then(run, run);
     return this.flushLock;
   }
@@ -969,8 +1023,9 @@ export class SuperAgentService {
     return result;
   }
 
-  private async sendNextBatch(endedBatchId?: string | null): Promise<void> {
-    if (this.stopped) return;
+  private async sendNextBatch(generation: number, endedBatchId?: string | null): Promise<void> {
+    const stale = () => this.stopped || generation !== this.generation;
+    if (stale()) return;
     const active = this.activeBatch();
     if (endedBatchId && active[0]?.batchId === endedBatchId) {
       this.finishBatch(active);
@@ -996,7 +1051,7 @@ export class SuperAgentService {
           missionId: this.getEntry(first.entryId)?.focus_mission_id ?? undefined,
         })
         .catch(() => null);
-      if (!ensured?.ok || this.stopped) return;
+      if (!ensured?.ok || stale()) return;
       row = this.ensureOperatorRow();
     }
     if (!row.hcAddress) return;
@@ -1008,7 +1063,7 @@ export class SuperAgentService {
     if (state === null && (emitsOsc || Date.now() - (term.created_ms ?? 0) < 3000)) return;
     const artifactReady = row.client === 'agy' && (await confirmAgyArtifactPrompt(this.hc, term));
     if (state === 'working' || (state === 'blocked' && !artifactReady)) return;
-    if (this.stopped || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
+    if (stale() || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
     const current = this.activeBatch();
     if (current.length) {
       if (!current.every((item) => item.covered)) return;
@@ -1062,13 +1117,13 @@ export class SuperAgentService {
         ...(artifactReady ? { force: true } : {}),
       });
     } catch (error) {
-      if (this.stopped) return;
+      if (stale()) return;
       const kind = (error as { kind?: string })?.kind;
       const rejected = kind === 'status_mismatch' || kind === 'blocked' || kind === 'finished';
       this.finishBatch(this.activeBatch(), rejected ? 'rejected' : 'unknown');
       return;
     }
-    if (this.stopped) return;
+    if (stale()) return;
     this.store.db
       .update(prompts)
       .set({ status: 'active', targetTurn: result.turn })
@@ -1131,6 +1186,9 @@ export class SuperAgentService {
         track_id: previous.id,
         entry_id: entry.id,
       };
+    }
+    if (batch.some((item) => item.source === 'callback')) {
+      throw new RouterInputError('回调只用于核验和汇报。再次派发需要新的用户委托。', true);
     }
     if (uniqueIds.some((id) => !available.includes(id) || this.getEntry(id)?.role !== 'user')) {
       throw new RouterInputError('origin_entry_ids must belong to the active Router batch');
@@ -1691,6 +1749,7 @@ export class SuperAgentService {
    * Folds `[SILENT_ACK]` responses automatically so unneeded background callbacks never spam the user.
    */
   syncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+    if (this.paused) return Promise.resolve([]);
     if (this.syncInFlight) {
       return this.syncInFlight;
     }
@@ -1704,6 +1763,7 @@ export class SuperAgentService {
   }
 
   private async doSyncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+    const generation = this.generation;
     const row = this.ensureOperatorRow();
     const client = (
       row.client === 'terminal' ? this.getConfig().client : row.client
@@ -1741,7 +1801,7 @@ export class SuperAgentService {
         )
         .catch(() => null);
 
-      if (this.stopped) return [];
+      if (this.stopped || generation !== this.generation) return [];
       if (discovered?.sessionId && discovered.logPath) {
         const ownedByMission = this.store.findSessionOwner(discovered.sessionId, {
           machine: 'local',
@@ -1811,6 +1871,7 @@ export class SuperAgentService {
         }
       }
       if (index < this.syncedTurnCount || turn.role !== 'assistant' || !turn.text.trim()) continue;
+      if (batch.some((item) => item.status === 'interrupted')) continue;
       const replies = this.store.db.transaction(() => {
         const entries: SuperAgentEntry[] = [];
         for (const part of turn.text.trim().split(/\n(?=\[reply_to=)/)) {
@@ -1885,6 +1946,8 @@ export class SuperAgentService {
     _term?: HcTerminal,
   ): Promise<{ newEntries: SuperAgentEntry[]; suppressNotification: boolean }> {
     let newEntries: SuperAgentEntry[] = [];
+    const generation = this.generation;
+    if (this.paused) return { newEntries, suppressNotification: true };
     const ready = nextStatus === 'idle' || nextStatus === 'done';
     const batchId = this.activeBatch()[0]?.batchId;
     if (nextStatus === 'working' || nextStatus === 'blocked') this.workingBatchId = batchId ?? null;
@@ -1900,13 +1963,14 @@ export class SuperAgentService {
       newEntries = await this.syncTranscriptFromHarness().catch(() => []);
     }
 
-    if (this.stopped) return { newEntries, suppressNotification: true };
+    if (this.stopped || generation !== this.generation) return { newEntries, suppressNotification: true };
     const state = await this.getRuntimeState();
     this.onBroadcast?.({ type: 'superagent.state', state });
 
     if (ready) {
       await this.flushPromptQueue(endedBatch);
       if (
+        generation === this.generation &&
         !this.hasPrompts(['queued', 'active', 'sending']) &&
         this.epochTurns >= this.getConfig().auto_rotate_turns
       ) {
@@ -1928,6 +1992,7 @@ export class SuperAgentService {
     reason?: 'manual' | 'auto_threshold';
   }): Promise<{ rotated: boolean; memoryPath: string; state: SuperAgentRuntimeState }> {
     const prevRow = this.ensureOperatorRow();
+    if (prevRow.pauseId) throw new RouterInputError('请先恢复 Muho Bot', true);
     const prevSessionId = prevRow.sessionId;
     const reason = options?.reason ?? 'manual';
 

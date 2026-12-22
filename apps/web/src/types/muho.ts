@@ -835,6 +835,8 @@ export interface SuperAgentConfig {
 export type SuperAgentHcStatus = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'stopped';
 
 export interface SuperAgentRuntimeState {
+  pause_id?: string | null;
+  queued_prompts?: number;
   client: HarnessClient;
   model: string | null;
   effort: string | null;

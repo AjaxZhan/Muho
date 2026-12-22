@@ -695,6 +695,7 @@ export class MuhoDaemon {
   private readonly recentNodeLaunchAt = new Map<string, number>();
   /** Timestamp (ms) of latest intentional launch/resume per Operator (`operatorId`). */
   private readonly recentOperatorLaunchAt = new Map<string, number>();
+  private botLifecycle: Promise<void> = Promise.resolve();
   /** In-flight auto-recovery promises deduplicated per Mission Node (`${missionId}:${nodeId}`). */
   private readonly nodeRecoveryInflight = new Map<
     string,
@@ -783,6 +784,7 @@ export class MuhoDaemon {
       sqlite: this.dbHandle.sqlite,
     });
     this.delivery = new DeliveryEngine({
+      isRouterPaused: () => this.superagent?.paused,
       store: this.store,
       sharedSpace: this.sharedSpace,
       hc: this.hc,
@@ -3169,6 +3171,7 @@ export class MuhoDaemon {
   }): Promise<string | null> {
     if (session.client === 'terminal') return null;
     if (session.sessionId) return session.sessionId;
+    const originalAddress = this.store.getOperatorSession(session.id)?.hcAddress;
     const client = session.client as HarnessClient;
     const adapter = getHarnessAdapter(client);
     if (!adapter.capabilities.supportsResume) return null;
@@ -3199,6 +3202,8 @@ export class MuhoDaemon {
       )
       .catch(() => null);
     if (!discovered?.sessionId) return null;
+    const current = this.store.getOperatorSession(session.id);
+    if (current?.pauseId || current?.hcAddress !== originalAddress) return null;
     const missionOwner = this.store.findSessionOwner(discovered.sessionId, { machine: 'local' });
     if (missionOwner) return null;
     const otherOpOwner = this.store
@@ -3209,7 +3214,62 @@ export class MuhoDaemon {
     return discovered.sessionId;
   }
 
-  private async launchOperatorTerminal(
+  // Serialize process changes only. Stop must never wait behind a Router prompt or turn.
+  private withBotLifecycle<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.botLifecycle.then(action);
+    this.botLifecycle = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private launchOperatorTerminal(
+    session: NonNullable<ReturnType<MissionStore['getOperatorSession']>>,
+    options?: { initialMissionId?: string; forceFresh?: boolean; resetCircuit?: boolean },
+  ) {
+    if (session.id !== SUPERAGENT_OPERATOR_ID) return this.startOperatorProcess(session, options);
+    return this.withBotLifecycle(async () => {
+      const current = this.superagent.ensureOperatorRow();
+      if (current.pauseId) throw new RouterInputError('请先恢复 Muho Bot', true);
+      return this.startOperatorProcess(current, options);
+    });
+  }
+
+  private async stopBot(expectedAddress?: string) {
+    const row = this.superagent.ensureOperatorRow();
+    const address = row.hcAddress;
+    if (address && expectedAddress && expectedAddress !== address) {
+      throw new RouterInputError('Bot 进程已变化，请刷新后重试', true);
+    }
+    this.superagent.pause();
+    if (address) {
+      // Never target a reused address or a Mission node. Keep the pause on
+      // transport failure so that the user can retry without another wakeup.
+      const terminal = (await this.hc.terminalList({ all: true })).find(t => t.address === address);
+      if (terminal?.state === 'live') {
+        if (terminal.labels['muho.operator_id'] !== SUPERAGENT_OPERATOR_ID ||
+            terminal.labels['muho.node']) {
+          throw new RouterInputError('终端身份已变化，已暂停 Bot 投递，请核对进程', true);
+        }
+        await this.hc.terminalKill(address);
+        const remaining = await this.hc.terminalList({ all: true });
+        const stopped = remaining.find(t => t.address === address);
+        if (stopped?.state === 'live') {
+          throw new RouterInputError('Bot 进程仍在运行，请重试停止', true);
+        }
+        this.markAddressIntentionallyKilled(address);
+        if (stopped?.labels['muho.operator_id'] === SUPERAGENT_OPERATOR_ID) {
+          await stripMuhoLabels(this.hc, address).catch(() => {});
+        }
+      }
+      this.terminalAddrToOperator.delete(address);
+    }
+    this.recentOperatorLaunchAt.delete(SUPERAGENT_OPERATOR_ID);
+    this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, {
+      hcAddress: null, hcStatus: 'stopped', sessionId: null,
+    });
+    this.superagent.resetTranscriptCursor(null);
+  }
+
+  private async startOperatorProcess(
     session: {
       id: string;
       client: string;
@@ -3471,6 +3531,9 @@ export class MuhoDaemon {
     if (!existing) {
       throw new Error(`Operator "${operatorId}" not found`);
     }
+    if (existing.pauseId) {
+      return { ok: false, status: 'failed', operator: existing, error: '请先恢复 Muho Bot' };
+    }
     if (existing.client === 'terminal') {
       return { ok: true, status: 'not_agent', operator: existing };
     }
@@ -3492,6 +3555,9 @@ export class MuhoDaemon {
         live = labeled.find((t) => t.state === 'live') ?? labeled[0] ?? null;
       }
 
+      if (operatorId === SUPERAGENT_OPERATOR_ID && this.superagent.paused) {
+        return { ok: false, status: 'failed' as const, operator: existing, error: '请先恢复 Muho Bot' };
+      }
       const recentLaunchAtMs = this.recentOperatorLaunchAt.get(operatorId);
       let reason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null = null;
       if (!live) {
@@ -3730,6 +3796,9 @@ export class MuhoDaemon {
           },
           403,
         );
+      }
+      if (isMutation && c.req.header('x-muho-actor') === 'operator:superagent' && this.superagent.paused) {
+        return c.json({ error: { kind: 'conflict', message: 'Muho Bot 已暂停' } }, 409);
       }
       const routerAction = c.req.header('x-muho-actor') === 'operator:superagent' &&
         !c.req.path.endsWith('/send') && !c.req.path.includes('/superagent');
@@ -6058,7 +6127,33 @@ export class MuhoDaemon {
         }
       });
 
+      const controlBot = async (c: Context, action: 'stop' | 'resume') => {
+        const body = await c.req.json().catch(() => null);
+        let failure: string | undefined;
+        try {
+          await this.withBotLifecycle(async () => {
+            if (action === 'stop') {
+              await this.stopBot(body?.hc_address);
+            } else {
+              this.superagent.resume(body?.pause_id);
+              void this.delivery.sweepAllPending().catch(() => {});
+            }
+          });
+        } catch (error) {
+          failure = error instanceof Error && error.message ? error.message : '无法确认 Bot 进程状态';
+        }
+        const state = await this.superagent.getRuntimeState();
+        this.broadcastSuperAgentEvent({ type: 'superagent.state', state });
+        if (failure) return c.json({ error: { kind: 'conflict', message: failure } }, 409);
+        return c.json({ ok: true, state });
+      };
+      app.post(`${prefix}/superagent/stop`, (c) => controlBot(c, 'stop'));
+      app.post(`${prefix}/superagent/resume`, (c) => controlBot(c, 'resume'));
+
       app.post(`${prefix}/superagent/restart`, async (c) => {
+        if (this.superagent.paused) {
+          return c.json({error: {kind: 'conflict', message: '请先恢复 Muho Bot'}}, 409);
+        }
         const body = (await c.req.json().catch(() => ({}))) as {
           mission_id?: string;
           fresh?: boolean;
@@ -11326,8 +11421,9 @@ export class MuhoDaemon {
     }
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
-      this.terminalAddrToOperator.set(term.address, operatorId);
       const prevOp = this.store.getOperatorSession(operatorId);
+      if (prevOp?.pauseId || (term.state !== 'live' && prevOp?.hcAddress !== term.address)) return;
+      this.terminalAddrToOperator.set(term.address, operatorId);
       if (prevOp) {
         const opShellFallback =
           prevOp.client !== 'terminal' &&
@@ -11510,6 +11606,7 @@ export class MuhoDaemon {
       const cachedOperatorId = this.terminalAddrToOperator.get(addr);
       if (cachedOperatorId) {
         const prevOp = this.store.getOperatorSession(cachedOperatorId);
+        if (prevOp?.pauseId || (prevOp?.hcAddress && prevOp.hcAddress !== addr)) return;
         const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
         const nextOpStatus = statusObj?.state ?? 'idle';
         this.recoveryCircuitState.delete(`op:${cachedOperatorId}`);
@@ -11667,8 +11764,9 @@ export class MuhoDaemon {
     }
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
-      this.terminalAddrToOperator.set(term.address, operatorId);
       const prevOp = this.store.getOperatorSession(operatorId);
+      if (prevOp?.pauseId || (term.state !== 'live' && prevOp?.hcAddress !== term.address)) return;
+      this.terminalAddrToOperator.set(term.address, operatorId);
       const opShellFallback =
         prevOp != null &&
         prevOp.client !== 'terminal' &&

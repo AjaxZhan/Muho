@@ -60,6 +60,10 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 
 ### 2.2 SuperAgent 收件与派发回执（ADR-0015）
 
+- `GET /api/ui/superagent/state` 的 `state` 提供 `pause_id` 和 `queued_prompts`（待处理输入和回调数）。旧版 Server 缺少 `pause_id` 时隐藏停止控件。
+- 工作台通过 `POST /api/ui/superagent/stop` 传入当前 `hc_address`。操作独立于对话队列。地址已变化或终端归属核验失败时返回 409。若进程退出尚未确认，保持暂停并允许重试。通过 `POST /api/ui/superagent/resume` 提交本次 `pause_id` 恢复，旧标识返回 409。两者都需要操作员权限，成功后广播最新状态。
+- 已经执行的任务从对应节点菜单「接管任务并暂停投递」进入手动控制。节点工作时可发送一次 Ctrl+C，是否中断以原生 Harness 的反馈为准。
+
 - `POST /api/ui/superagent/messages` 接受 `text`、`focus_mission_id`、`focus_node_id`、`mentions`、`reply_to_id` 和可选 `idempotency_key`（也接受 `Idempotency-Key` 请求头）。Server 按渠道和已认证 Operator 的客户端标识划分来源。响应 201 返回 `entry`、`entry_id`、`idempotency_key`、兼容字段 `delivery`、`prompt_status`、`target_turn` 和 `error`。重试复用同一键可读取原回执。同来源同键请求内容不同返回 409。
 - Router 通过 `POST /api/ui/missions/:id/nodes/:nid/send` 的 `origin_entry_ids: string[]` 表明覆盖的输入，可带 `idempotency_key`。只有当前批次仅含一项且来源唯一时可省略输入 ID。无效或歧义来源在投递前返回 400。响应 202 在原消息回执上增加 `entry_id`（投递卡）、`track_id` 与 `origin_entry_ids`。重复请求返回原回执及当前状态。其他 Router 工具通过 `X-Muho-Origin-Entry-Ids` 传递逗号分隔的来源列表。
 - 时间线的 `reply_to_id` 保留主引用，`meta.origin_entry_ids` 保存完整来源。引用回复的 `meta.referenced_origin_entry_ids`、回调的 `meta.items` 与结论的 `meta.event_ids` 可沿原条目检索关联信息。

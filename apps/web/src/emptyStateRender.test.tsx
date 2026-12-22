@@ -551,6 +551,24 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(populatedHtml).toContain('等待系统自动发送，无需重发');
     expect(populatedHtml).toContain('撤回');
 
+    const renderBotControl = (pauseId: string | null | undefined, live: boolean) =>
+      renderToStaticMarkup(<SuperAgentPanel
+        mode="sidebar" visible liveMode theme="porcelain"
+        state={{ ...baseState, pause_id: pauseId, queued_prompts: 2,
+          hc_status: live ? 'working' : 'stopped', hc_address: live ? 't1' : null }}
+        entries={sampleEntries} attentionItems={[]} missions={[]}
+        focusMission={null} focusNode={null} onSendMessage={noop} onUpdateConfig={noop}
+        onRotateMemory={noop} onRestart={noop} onResolveAttentionItem={noop}
+        onControl={async () => {}}
+      />);
+    expect(renderBotControl(undefined, true)).not.toContain('aria-label="停止 Bot"');
+    expect(renderBotControl(null, true)).toContain('aria-label="停止 Bot"');
+    expect(renderBotControl('hold', true)).toContain('重试停止');
+    const pausedBot = renderBotControl('hold', false);
+    expect(pausedBot).toContain('aria-label="恢复 Bot"');
+    expect(pausedBot).toContain('2 条排队消息和回调');
+    expect(pausedBot).toMatch(/<textarea[^>]*disabled/);
+
     const mixedAttention = renderToStaticMarkup(
       React.createElement(SuperAgentPanel, {
         mode: 'sidebar', visible: true, liveMode: true, theme: 'porcelain',
@@ -1630,6 +1648,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const held = renderQueue('idle', false, 'hold-1');
     expect(held).toContain('已核对，交回 Bot');
     expect(held).not.toContain('等待系统自动发送');
+    expect(renderQueue('working', false, 'hold-2')).toContain('发送 Ctrl+C');
+    expect(renderQueue('working')).not.toContain('发送 Ctrl+C');
     expect(renderQueue('working')).toContain('本轮结束后自动发送，无需操作');
     expect(renderQueue('blocked')).toContain('请先处理终端提示');
     expect(renderQueue('need_human')).toContain('查看收件箱');

@@ -115,6 +115,12 @@ async function setup(empty = false) {
     await daemon.stop();
     info = await start();
   };
+  const control = (action: string, body: object = {}, token = info.token) =>
+    fetch(`${info.url}/api/ui/superagent/${action}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
   const settle = (reason: 'blocked_confirmed' | 'turn_completed') =>
     daemon.superagent.onMissionNodeSettled({
       missionId: 'demo',
@@ -127,6 +133,7 @@ async function setup(empty = false) {
   const tracks = () => daemon.store.db.select().from(superagentTracks).all();
   const prompts = () => daemon.store.db.select().from(superagentPrompts).all();
   return {
+    control,
     task: (action: string, body: object, expected = 0) =>
       cli(['superagent', 'task', action, '-'], true, expected, JSON.stringify(body)),
     url: info.url,
@@ -144,6 +151,116 @@ async function setup(empty = false) {
     prompts,
   };
 }
+
+test('stop ends only the Router; queued user input and callbacks wait across restart', async () => {
+  const { hc, router, node, post, control, restart, prompts, input, send, settle } = await setup();
+  const a = await input('A');
+  await send('delegate A', [a.entry_id]);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  router.status = { state: 'working' };
+  expect(await (await post({ text: 'B' })).json()).toMatchObject({ delivery: 'queued' });
+  const stop = await control('stop', { hc_address: router.address });
+  expect(stop.status).toBe(200);
+  const { state } = await stop.json() as { state: { pause_id: string } };
+  expect(state.pause_id).toBeTruthy();
+  expect(state).toMatchObject({ hc_status: 'stopped', hc_address: null, queued_prompts: 1 });
+  expect(router.state).toBe('finished');
+  expect(node.state).toBe('live');
+  expect(settle('turn_completed')).toBe(true);
+  await restart();
+  expect((await daemon.superagent.getRuntimeState()).pause_id).toBe(state.pause_id);
+  expect((await control('restart')).status).toBe(409);
+  expect(await (await control('ensure-alive')).json()).toMatchObject({ ok: false });
+  expect((await control('resume', { pause_id: 'stale' })).status).toBe(409);
+  expect(prompts().map((p) => p.status)).toEqual(['interrupted', 'queued', 'queued']);
+  expect(hc.sentMessages).toHaveLength(2);
+  expect((await control('resume', { pause_id: state.pause_id })).status).toBe(200);
+  await daemon.superagent.onRuntimeTransition('idle', 'idle');
+  expect(hc.sentMessages).toHaveLength(3);
+  expect(hc.sentMessages.at(-1)?.text).toEndWith('B');
+  expect(hc.sentMessages.at(-1)?.terminal).not.toBe(router.address);
+});
+
+test('an interrupted follow-up keeps the original result on hold until explicitly revisited', async () => {
+  const { input, task, router, control } = await setup();
+  const first = await input('检查布局');
+  const round = await task('route', {
+    entryId: first.entry_id, missionId: 'demo', nodeId: 'dev',
+    goal: '检查布局', acceptance: '检查重叠',
+  });
+  router.status = { state: 'idle' };
+  const update = await input('补测窄窗口', '--reply-to', round.receipt);
+  const stop = await control('stop');
+  const { state } = await stop.json() as { state: { pause_id: string } };
+  expect(daemon.tasks.list().tasks[0].pending).toEqual([update.entry_id]);
+  expect((await control('resume', { pause_id: state.pause_id })).status).toBe(200);
+  const again = await input('继续核对这个要求', '--reply-to', update.entry_id);
+  expect(daemon.tasks.list().tasks[0].pending).toEqual([again.entry_id]);
+});
+
+test('a delayed terminal acknowledgement cannot restart an interrupted prompt', async () => {
+  const { hc, post, control, prompts, router } = await setup();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const send = hc.terminalSend.bind(hc);
+  hc.terminalSend = async (params) => {
+    const result = await send(params);
+    started.resolve();
+    await release.promise;
+    return result;
+  };
+  const pending = post({ text: 'loop' });
+  await started.promise;
+  try {
+    expect((await control('stop')).status).toBe(200);
+    expect(router.state).toBe('finished');
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  expect(prompts()[0].status).toBe('interrupted');
+  expect(hc.sentMessages).toHaveLength(1);
+});
+
+test('stop retries safely, refuses stale targets and freezes only pending Bot dispatches', async () => {
+  const { hc, router, node, control, input, send } = await setup();
+  const token = daemon.auth.issueNodeToken('demo', 'dev');
+  expect((await control('stop', {}, token)).status).toBe(403);
+  expect((await control('stop', { hc_address: node.address })).status).toBe(409);
+  expect(daemon.superagent.paused).toBe(false);
+  node.status = { state: 'working' };
+  const a = await input('A');
+  await send('hold this', [a.entry_id]);
+  const kill = hc.terminalKill.bind(hc);
+  hc.terminalKill = async () => { throw new Error('transport unavailable'); };
+  expect((await control('stop')).status).toBe(409);
+  expect(daemon.superagent.paused).toBe(true);
+  expect(router.state).toBe('live');
+  hc.terminalKill = kill;
+  expect((await control('stop')).status).toBe(200);
+  node.status = { state: 'idle' };
+  daemon.delivery.enqueueMessage({
+    missionId: 'demo', fromNode: 'user:web', toNode: 'dev', content: 'manual',
+  });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(hc.sentMessages.at(-1)?.text).toContain('manual');
+  expect(hc.sentMessages.at(-1)?.text).not.toContain('hold this');
+  expect(daemon.delivery.listMessages('demo').some((m) => m.status === 'queued')).toBe(true);
+});
+
+test('a settlement callback cannot dispatch another task to wake itself', async () => {
+  const { input, send, restart, settle } = await setup();
+  const a = await input('A');
+  await send('delegate A', [a.entry_id]);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(settle('turn_completed')).toBe(true);
+  await restart();
+  expect(() => daemon.superagent.dispatch(daemon.delivery, {
+    missionId: 'demo', fromNode: 'operator:superagent', toNode: 'dev', content: 'ask again',
+  }, [a.entry_id])).toThrow('再次派发');
+  expect(daemon.delivery.listMessages('demo')).toHaveLength(1);
+});
 
 test('A stays active while B queues, including CLI action, transcript, duplicate receipt and a later reference', async () => {
   const { cli, input, send, router, routerWrites, tracks } = await setup();

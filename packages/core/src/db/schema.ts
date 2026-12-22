@@ -224,6 +224,7 @@ export const operatorSessions = sqliteTable('operator_sessions', {
   hcStatus: text('hc_status').notNull().default('stopped'),
   sessionId: text('session_id'),
   harnessVersion: text('harness_version'),
+  pauseId: text('pause_id'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
@@ -266,7 +267,7 @@ export const superagentPrompts = sqliteTable('superagent_prompts', {
   originEntryIds: text('origin_entry_ids', { mode: 'json' }).$type<string[]>().notNull(),
   prompt: text('prompt').notNull(),
   status: text('status', {
-    enum: ['queued', 'sending', 'active', 'processed', 'unconfirmed', 'failed'],
+    enum: ['queued', 'sending', 'active', 'processed', 'unconfirmed', 'failed', 'interrupted'],
   }).notNull().default('queued'),
   attempts: integer('attempts').notNull().default(0),
   batchId: text('batch_id'),

@@ -1248,10 +1248,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         </div>
 
         {liveMode && node.agent && (node.deliveryHold || holdError) && (
-          <div className="flex shrink-0 items-center gap-3 border-t border-hairline bg-surface px-3 py-2 text-xs">
-            <span role="status" className="flex-1 text-secondary">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-surface px-3 py-2 text-xs">
+            <span role="status" className="flex-1 basis-48 text-secondary">
               {holdError || '任务已接管，消息暂停投递。请核对当前进度和待发指令。'}
             </span>
+            {node.deliveryHold && node.status === 'working' && (
+              <button
+                type="button"
+                disabled={!connected}
+                title="向当前节点终端发送一次 Ctrl+C，请查看终端确认是否中断"
+                className="shrink-0 rounded-md border border-hairline px-2 py-1 text-rose-600 disabled:opacity-50 dark:text-rose-400"
+                onClick={() => {
+                  if (!xtermRef.current?.sendRaw('\x03')) {
+                    setHoldError('终端未连接，无法发送中断键');
+                    return;
+                  }
+                  setHoldError('');
+                  xtermRef.current.focus({ scrollToBottom: true });
+                }}
+              >
+                发送 Ctrl+C
+              </button>
+            )}
             {node.deliveryHold && (
               <button
                 type="button"

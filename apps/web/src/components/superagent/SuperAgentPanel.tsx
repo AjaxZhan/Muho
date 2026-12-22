@@ -9,10 +9,12 @@ import {
   Maximize2,
   MessageSquareText,
   PanelRight,
+  Play,
   RotateCcw,
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
@@ -73,6 +75,7 @@ export interface SuperAgentPanelProps {
   ) => Promise<void> | void;
   onRotateMemory: () => Promise<void> | void;
   onRestart: (options?: { fresh?: boolean }) => Promise<void> | void;
+  onControl?: (action: 'stop' | 'resume') => Promise<void>;
   onEnsureAlive?: () => Promise<{ ok: boolean; status: string; error?: string }>;
   onResolveAttentionItem: (
     item: GlobalLiveAttentionItem,
@@ -213,6 +216,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   onUpdateConfig,
   onRotateMemory,
   onRestart,
+  onControl,
   onEnsureAlive,
   onResolveAttentionItem,
   onMarkAllAttentionRead,
@@ -237,6 +241,22 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   const [configOpen, setConfigOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [controlling, setControlling] = useState(false);
+  const paused = Boolean(state.pause_id);
+  const canResume = paused && !state.hc_address;
+  const controlBot = async () => {
+    if (controlling || !onControl) return;
+    setControlling(true);
+    try {
+      await onControl(canResume ? 'resume' : 'stop');
+    } finally {
+      setControlling(false);
+    }
+  };
+
+  useEffect(() => {
+    if (paused) setShowRawTerminal(false);
+  }, [paused]);
   const [savingConfig, setSavingConfig] = useState(false);
   const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
   const [prefillRequest, setPrefillRequest] = useState<{
@@ -253,11 +273,12 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
 
   // When switching into raw terminal mode while stopped in liveMode, ensure process is alive
   useEffect(() => {
-    if (!visible || !liveMode || !showRawTerminal || !onEnsureAlive) return;
+    if (paused || !visible || !liveMode || !showRawTerminal || !onEnsureAlive) return;
     if (state.hc_status === 'stopped' || state.agent_lost || !state.hc_address) {
       void onEnsureAlive();
     }
   }, [
+    paused,
     visible,
     liveMode,
     showRawTerminal,
@@ -399,9 +420,25 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {liveMode && onControl && state.pause_id !== undefined && (
+            <button
+              type="button"
+              disabled={controlling}
+              onClick={() => void controlBot()}
+              title={canResume ? '用新会话恢复 Bot，继续处理排队消息' : '停止 Bot 当前进程并暂停自动唤醒。独立执行节点继续运行。'}
+              aria-label={canResume ? '恢复 Bot' : '停止 Bot'}
+              className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium cursor-pointer disabled:opacity-50 ${canResume
+                ? 'text-primary hover:bg-elevated'
+                : 'text-rose-700 hover:bg-rose-500/10 dark:text-rose-300'}`}
+            >
+              {controlling ? <Loader2 className="size-3.5 animate-spin" />
+                : canResume ? <Play className="size-3.5" /> : <Square className="size-3 fill-current" />}
+              {canResume ? '恢复' : paused ? '重试停止' : '停止'}
+            </button>
+          )}
           <button
             type="button"
-            disabled={rotating}
+            disabled={rotating || paused}
             onClick={() => void handleRotate()}
             title={`提炼当前上下文归档至 MEMORY.md 并开启新 Epoch（当前轮次 ${state.epoch_turns}/${state.auto_rotate_turns}，对话历史完整保留）`}
             className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 transition-colors cursor-pointer"
@@ -416,6 +453,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
 
           <button
             type="button"
+            disabled={paused}
             onClick={() => setShowRawTerminal((v) => !v)}
             title={
               showRawTerminal
@@ -566,6 +604,13 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
         </div>
       )}
 
+      {paused && (
+        <div role="status" className="border-b border-hairline bg-rail px-4 py-2 text-xs text-secondary">
+          {canResume ? 'Bot 已停止。已派出的节点可在各自终端中断。' : '自动唤醒已暂停，进程退出待核实。'}
+          {Boolean(state.queued_prompts) && ` 恢复后处理 ${state.queued_prompts} 条排队消息和回调。`}
+        </div>
+      )}
+
       {/* Cross-Mission Live Attention Stack (auto-resolves transient blocked items) */}
       <LiveAttentionBar
         items={attentionItems}
@@ -657,6 +702,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           />
           <MentionComposer
             missions={missions}
+            disabled={paused}
             focusMission={composerMission}
             focusNode={composerNode}
             replyTo={replyTo}

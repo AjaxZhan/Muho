@@ -72,6 +72,7 @@ export interface SendMessageReceipt {
 }
 
 export interface DeliveryEngineOptions {
+  isRouterPaused?: () => boolean;
   store: MissionStore;
   sharedSpace: SharedSpaceService;
   hc: HcClient;
@@ -154,6 +155,7 @@ export function inferMessageKind(relation: MessageRelation, urgent?: boolean): M
  * - Spills messages > 2 KiB to `shared/.messages/<id>.md`.
  */
 export class DeliveryEngine {
+  private readonly isRouterPaused?: () => boolean;
   private readonly store: MissionStore;
   private readonly sharedSpace: SharedSpaceService;
   private readonly hc: HcClient;
@@ -181,6 +183,7 @@ export class DeliveryEngine {
   private lastCreatedAt = 0;
 
   constructor(options: DeliveryEngineOptions) {
+    this.isRouterPaused = options.isRouterPaused;
     this.store = options.store;
     this.sharedSpace = options.sharedSpace;
     this.hc = options.hc;
@@ -754,8 +757,8 @@ export class DeliveryEngine {
       if (this.stopped) {
         return { delivered: 0, status: 'deferred' };
       }
-      const readPending = () =>
-        this.store.db
+      const readPending = () => {
+        const rows = this.store.db
           .select()
           .from(schema.messages)
           .where(
@@ -767,6 +770,10 @@ export class DeliveryEngine {
           )
           .orderBy(asc(schema.messages.createdAt))
           .all();
+        return rows.length && this.isRouterPaused?.()
+          ? rows.filter((row) => row.fromNode !== 'operator:superagent')
+          : rows;
+      };
 
       const pendingRows = readPending();
       if (pendingRows.length === 0) {

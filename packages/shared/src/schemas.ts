@@ -705,6 +705,8 @@ export const SuperAgentTrackSchema = z.object({
 export type SuperAgentTrack = z.infer<typeof SuperAgentTrackSchema>;
 
 export const SuperAgentRuntimeStateSchema = z.object({
+  pause_id: z.string().nullable().optional(),
+  queued_prompts: z.number().int().nonnegative().optional(),
   client: HarnessClientSchema,
   model: z.string().nullable().default(null),
   effort: z.string().nullable().default(null),

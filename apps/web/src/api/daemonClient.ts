@@ -3152,6 +3152,14 @@ export const daemonApi = {
     };
   },
 
+  async controlSuperAgent(action: 'stop' | 'resume', state: SuperAgentRuntimeState) {
+    const response = await daemonFetch<{ state: unknown }>(`/api/ui/superagent/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ hc_address: state.hc_address, pause_id: state.pause_id }),
+    });
+    return normalizeSuperAgentState(response.state);
+  },
+
   async restartSuperAgent(options?: {
     fresh?: boolean;
     missionId?: string;
@@ -3311,6 +3319,8 @@ export function normalizeSuperAgentState(raw: unknown): SuperAgentRuntimeState {
       ? (obj.hc_status as SuperAgentHcStatus)
       : 'stopped';
   return {
+    pause_id: typeof obj.pause_id === 'string' ? obj.pause_id : obj.pause_id === null ? null : undefined,
+    queued_prompts: typeof obj.queued_prompts === 'number' ? obj.queued_prompts : 0,
     client,
     model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : null,
     effort: typeof obj.effort === 'string' && obj.effort.trim() ? obj.effort.trim() : null,

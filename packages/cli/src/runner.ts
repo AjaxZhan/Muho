@@ -484,6 +484,7 @@ Group B (Operator & Managed Node):
   muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
     Router only: [--idempotency-key <key>]
   Router actions accept --origin-entry-id <entry_id> once per covered input.
+  New Router sends require an active user request. Settlement callbacks are for verification.
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
@@ -520,7 +521,7 @@ Options:
   --expects-reply                        Mark message as expecting a reply (default: false -> reply="none")
   --kind task|report|request|review|steer|notice
                                          Override auto-inferred message kind
-${isNodeMode ? '' : '  --origin-entry-id <entry_id>           Router only, repeat for each covered input\n  --idempotency-key <key>                Router only, reuse when retrying the same action\n'}
+${isNodeMode ? '' : '  --origin-entry-id <entry_id>           Router only, repeat for each active user input (no new sends from callbacks)\n  --idempotency-key <key>                Router only, reuse when retrying the same action\n'}
 Tip: Pass \`-\` as <message> to read multi-line text from stdin.
 `;
   }

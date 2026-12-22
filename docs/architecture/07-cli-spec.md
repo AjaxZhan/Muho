@@ -135,7 +135,7 @@ muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮
 
 ### Router 关联参数（ADR-0015）
 
-Operator 使用 `muho superagent status --json` 可查看 `feishu.state`、待回传与待核实数量。绑定由 [Muho Server 本地配置](03-comm-mcp-and-tunnel.md#7-飞书私聊adr-0015-5) 管理。受管节点通过 `muho ask-human` 请求决定，标题、问题与选项可能回到原飞书私聊，应省略工具轨迹与凭据。Server 统一处理引用和单次决议。
+Operator 使用 `muho superagent status --json` 可查看 `feishu.state`、待回传与待核实数量。绑定由 [Muho Server 本地配置](03-comm-mcp-and-tunnel.md#8-飞书私聊adr-0015-5) 管理。受管节点通过 `muho ask-human` 请求决定，标题、问题与选项可能回到原飞书私聊，应省略工具轨迹与凭据。Server 统一处理引用和单次决议。
 
 `muho superagent send` 的 `--reply-to` 引用原条目，重试同一输入时复用 `--idempotency-key`。回执提供稳定的 `entry_id` 与 `prompt_status`。Router 在 `MUHO_SUPERAGENT=1` 的 Operator 环境下对每个动作重复传入 `--origin-entry-id <entry_id>`，例如：
 
@@ -272,6 +272,8 @@ muho delegate NODE --machine MACHINE --workspace PATH --role ROLE --card ID --re
 审核节点只能提交指定版本和请求。approved 要求范围与验收，needs_human 用 question 触发单次关联请示。用户核对本版后授权。Dispatcher 使用 dispatch 复用，或带版本 delegate 创建，Server 按核准内容投递。调度开启后禁止用普通 send 下发开发任务、由其他 Agent 派生开发节点或由 Dispatcher 经纯终端开工。允许 Dispatcher 创建空 review 节点。调度关闭时，普通受管节点仍可手动委派，Operator 可直接下达指令。
 
 ## 8. Bot 直接委托、续办与验收（ADR-0015）
+
+Router 仅能在活动用户请求内用 `muho send` 新派单。结算回调期间可以按原幂等键读取已有回执，新增派单会返回冲突。工作台显式停止 Bot 后，当前批次状态变为 `interrupted`，手动恢复时跳过该批次。引用已中断的补充要求可继续核对原任务。
 
 用户可继续使用原工作台对话或 `muho superagent send`。Router 使用下列 Operator 命令，作用域与当前用户 entryId 关联。list 和 cancel 也可由用户操作。
 

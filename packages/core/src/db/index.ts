@@ -378,6 +378,7 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'nodes', column: 'harness_version', definition: 'TEXT' },
   { table: 'nodes', column: 'delivery_hold', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'harness_version', definition: 'TEXT' },
+  { table: 'operator_sessions', column: 'pause_id', definition: 'TEXT' },
 ];
 
 function applyColumnMigrations(sqlite: Database): void {

@@ -4356,6 +4356,21 @@ export const App: React.FC<AppProps> = ({
     }
   }, [daemonConnected, pushToast]);
 
+  const handleBotControl = async (action: 'stop' | 'resume') => {
+    if (!daemonConnected) return;
+    try {
+      setSuperAgentState(await daemonApi.controlSuperAgent(action, superAgentState));
+    } catch (error) {
+      pushToast({
+        tone: 'warning',
+        title: action === 'stop' ? '未能确认 Bot 已停止' : '恢复 Bot 失败',
+        description: error instanceof Error ? error.message : String(error),
+      });
+      const latest = await daemonApi.getSuperAgentState().catch(() => null);
+      if (latest) setSuperAgentState(latest.state);
+    }
+  };
+
   const handleRestartSuperAgent = useCallback(
     async (options?: { fresh?: boolean }) => {
       if (!daemonConnected) return;
@@ -5175,6 +5190,7 @@ export const App: React.FC<AppProps> = ({
               onUpdateConfig={handleUpdateSuperAgentConfig}
               onRotateMemory={handleRotateSuperAgent}
               onRestart={handleRestartSuperAgent}
+              onControl={daemonConnected ? handleBotControl : undefined}
               onEnsureAlive={handleEnsureSuperAgentAlive}
               onResolveAttentionItem={handleResolveGlobalAttention}
               onMarkAllAttentionRead={handleMarkAllGlobalAttentionRead}
