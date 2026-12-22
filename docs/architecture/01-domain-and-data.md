@@ -51,6 +51,7 @@ $MUHO_HOME/
 ```
 
 ### 坐标与写回约束
+- ADR-0015 的显式接管保存在 SQLite `nodes.delivery_hold`。旧记录默认为空。接管标识绑定当前终端、会话和工作区，跨 Server 重启生效，节点移除时随行清理。
 - `hc.address` 为规范字段名（对应 `hc-core` 的 `t58` / `gpu-box/t1r`），YAML 解析器同时向后兼容 `hc.pane_id` 别名。
 - `mission.yaml` 写回（如回填 `address`、`session_id` 或新增委托子节点）必须采用 **`eemeli/yaml` `parseDocument`（保留用户注释与排版）+ 原子 `rename` + 内存 `lastWrittenHash` 防 `fs.watch` 自触发回环**。
 

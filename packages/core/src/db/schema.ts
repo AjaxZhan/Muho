@@ -75,6 +75,7 @@ export const nodes = sqliteTable(
     autoResumeAttempts: integer('auto_resume_attempts').notNull().default(0),
     /** Local Harness CLI version active when this node's terminal was launched/resumed. */
     harnessVersion: text('harness_version'),
+    deliveryHold: text('delivery_hold'),
   },
   (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
 );

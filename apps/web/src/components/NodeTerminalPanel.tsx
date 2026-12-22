@@ -186,6 +186,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [liveTail, setLiveTail] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [changingHold, setChangingHold] = useState(false);
+  const [holdError, setHoldError] = useState('');
   const [showHarnessMenu, setShowHarnessMenu] = useState(false);
   const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
   const [autoRecovering, setAutoRecovering] = useState(false);
@@ -449,6 +451,20 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const focusTerminal = () => {
     if (observeOnly) xtermRef.current?.takeControl();
     xtermRef.current?.focus({ scrollToBottom: true });
+  };
+
+  const toggleDeliveryHold = async () => {
+    setShowMoreMenu(false);
+    setChangingHold(true);
+    setHoldError('');
+    try {
+      const result = await daemonApi.setNodeDeliveryHold(missionId, node.id, node.deliveryHold ?? null);
+      if (result.delivery_hold) focusTerminal();
+    } catch (error) {
+      setHoldError(error instanceof Error ? error.message : '切换任务接管状态失败');
+    } finally {
+      setChangingHold(false);
+    }
   };
 
   const copyCoord = () => {
@@ -809,6 +825,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
               {showMoreMenu && (
                 <div className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                  {liveMode && node.agent && !node.deliveryHold && (
+                    <button
+                      type="button"
+                      disabled={changingHold}
+                      onClick={toggleDeliveryHold}
+                      title="接管期间暂停此节点的消息投递"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                    >
+                      <Keyboard className="h-3.5 w-3.5 text-accent" />
+                      接管任务并暂停投递
+                    </button>
+                  )}
                   {node.agent && harness && onSwitchHarness && (
                     <button
                       type="button"
@@ -1219,6 +1247,28 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           )}
         </div>
 
+        {liveMode && node.agent && (node.deliveryHold || holdError) && (
+          <div className="flex shrink-0 items-center gap-3 border-t border-hairline bg-surface px-3 py-2 text-xs">
+            <span role="status" className="flex-1 text-secondary">
+              {holdError || '任务已接管，消息暂停投递。请核对当前进度和待发指令。'}
+            </span>
+            {node.deliveryHold && (
+              <button
+                type="button"
+                onClick={toggleDeliveryHold}
+                disabled={changingHold}
+                className="shrink-0 rounded-md bg-accent px-2 py-1 text-[var(--accent-fg)] disabled:opacity-50"
+              >
+                已核对，交回 Bot
+              </button>
+            )}
+            {holdError && (
+              <button type="button" title="关闭提示" onClick={() => setHoldError('')}>
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )}
         {!isTerminal && node.queuedMessages.length > 0 && (
           <section aria-label="待发消息" className="shrink-0 border-t border-hairline bg-surface">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-[12px]">
@@ -1231,7 +1281,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 <span className="font-medium text-primary whitespace-nowrap">
                   {node.queuedMessages.length} 条{sending ? '发送中' : '待发'}
                 </span>
-                {!sending && <span className="text-secondary">{messageQueueHint(node)}</span>}
+                {!sending && !node.deliveryHold && <span className="text-secondary">{messageQueueHint(node)}</span>}
               </div>
               <div className="ml-auto flex items-center gap-2">
                 {needsAction && node.status === 'blocked' && connected && (

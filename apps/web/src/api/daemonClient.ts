@@ -511,6 +511,7 @@ export interface RawDaemonSnapshot {
     hc_live?: boolean;
     last_turn: number;
     queued_messages: number;
+    delivery_hold?: string | null;
     harness_version?: string | null;
     installed_harness_version?: string | null;
     latest_harness_version?: string | null;
@@ -1223,6 +1224,7 @@ export function mapDaemonSnapshotToMission(
       ...(lastActiveAt > 0 ? { lastActiveAt } : {}),
       reconcileState: n.reconcile_state,
       queuedMessages: queuedByNode.get(n.id) ?? [],
+      deliveryHold: typeof n.delivery_hold === 'string' ? n.delivery_hold : null,
       terminalLines: prev?.terminalLines ?? [],
       sessionMirror: prev?.sessionMirror ?? [],
       diffs: prev?.diffs,
@@ -2180,6 +2182,16 @@ export const daemonApi = {
       summary: t.text,
       rawJson: JSON.stringify(t),
     }));
+  },
+
+  setNodeDeliveryHold(missionId: string, nodeId: string, releaseId: string | null) {
+    return daemonFetch<{ delivery_hold: string | null }>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/delivery-hold`,
+      {
+        method: 'POST',
+        body: JSON.stringify(releaseId ? { action: 'release', hold_id: releaseId } : { action: 'take' }),
+      },
+    );
   },
 
   async getNodeSessionId(missionId: string, nodeId: string): Promise<string | null> {

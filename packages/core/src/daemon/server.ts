@@ -1346,6 +1346,7 @@ export class MuhoDaemon {
         hc_live: live?.state === 'live' && !shellFallback,
         last_turn: live?.turn ?? n.lastTurn,
         queued_messages: queuedCountByNode.get(n.id) ?? 0,
+        delivery_hold: n.deliveryHold,
         harness_version: nodeHarnessVersion,
         installed_harness_version: installedHarnessVersion,
         latest_harness_version: latestHarnessVersion,
@@ -7970,6 +7971,26 @@ export class MuhoDaemon {
             { error: { kind: 'io', message: err instanceof Error ? err.message : String(err) } },
             500,
           );
+        }
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/delivery-hold`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const body = await c.req.json().catch(() => null);
+        const taking = body?.action === 'take';
+        if (!taking && (body?.action !== 'release' || typeof body.hold_id !== 'string' || !body.hold_id)) {
+          return c.json({ error: { kind: 'invalid_params', message: '需要接管或指定回交凭据' } }, 400);
+        }
+        try {
+          const hold = await this.delivery.setDeliveryHold(id, nid, taking ? null : body.hold_id);
+          this.broadcastMissionEvent(id, { type: 'node.updated', nodeId: nid });
+          return c.json({ delivery_hold: hold });
+        } catch (err) {
+          if (err instanceof InvalidTargetError) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
+          throw err;
         }
       });
 

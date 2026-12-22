@@ -1599,12 +1599,13 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
 
   test('NodeTerminalPanel explains when to wait, handle a prompt, or open the inbox', () => {
     const noop = () => {};
-    const renderQueue = (status: MuhoNode['status'], sending = false) =>
+    const renderQueue = (status: MuhoNode['status'], sending = false, deliveryHold?: string) =>
       renderToStaticMarkup(React.createElement(NodeTerminalPanel, {
         missionId: 'queue',
         node: {
           ...makeMinimalNode('writer', null),
           agent: { client: 'agy', sessionId: 's1', role: 'writer' },
+          deliveryHold,
           status,
           queuedMessages: [{
             id: 'msg', from: 'operator:superagent', text: '排队任务', timestamp: '11:45:00',
@@ -1617,6 +1618,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onOpenSessionMirror: noop, onJumpToDiff: noop,
       }));
     expect(renderQueue('idle')).toContain('等待系统自动发送，无需重发');
+    const held = renderQueue('idle', false, 'hold-1');
+    expect(held).toContain('已核对，交回 Bot');
+    expect(held).not.toContain('等待系统自动发送');
     expect(renderQueue('working')).toContain('本轮结束后自动发送，无需操作');
     expect(renderQueue('blocked')).toContain('请先处理终端提示');
     expect(renderQueue('need_human')).toContain('查看收件箱');

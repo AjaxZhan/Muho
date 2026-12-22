@@ -14,7 +14,7 @@ import { confirmAgyArtifactPrompt } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
-import type { MissionStore } from '../storage/mission-store.ts';
+import { type MissionStore, sha256Hex } from '../storage/mission-store.ts';
 
 export class RateLimitedError extends Error {
   readonly kind = 'rate_limited' as const;
@@ -565,6 +565,41 @@ export class DeliveryEngine {
     }
   }
 
+  /** Explicit task takeover is independent of opening an interactive terminal tab. */
+  async setDeliveryHold(missionId: string, nodeId: string, releaseId: string | null) {
+    const result = await this.withTargetLock(`${missionId}:${nodeId}`, async () => {
+      const node = this.store.getNodeRow(missionId, nodeId);
+      if (!node?.client) throw new InvalidTargetError('请选择 Agent Node');
+      const identity = sha256Hex(JSON.stringify([
+        node.hcMachine, node.hcAddress, node.client, node.sessionId,
+        node.workspacePath, node.effectiveWorkspacePath,
+      ]));
+      if (releaseId === null && node.deliveryHold) return node.deliveryHold;
+      if (releaseId !== null && node.deliveryHold !== releaseId) {
+        throw new InvalidTargetError('接管状态已变化，请刷新后重试');
+      }
+      if (releaseId !== null && !releaseId.endsWith(':' + identity)) {
+        const pending = this.store.db.select({ id: schema.messages.id }).from(schema.messages)
+          .where(and(
+            eq(schema.messages.missionId, missionId), eq(schema.messages.toNode, nodeId),
+            inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+          )).get();
+        if (pending) throw new InvalidTargetError('会话或工作区已变化，请先核对并撤回待发消息');
+      }
+      const hold = releaseId === null ? randomBytes(12).toString('hex') + ':' + identity : null;
+      this.store.db.update(schema.nodes).set({ deliveryHold: hold })
+        .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId))).run();
+      this.store.appendEvent({
+        missionId, targetNode: nodeId, actorNode: 'user:web',
+        kind: hold ? 'node.delivery_held' : 'node.delivery_resumed',
+        payload: { sessionId: node.sessionId, turn: node.lastTurn },
+      });
+      return hold;
+    });
+    if (result === null) void this.flushTarget(missionId, nodeId);
+    return result;
+  }
+
   /**
    * Audits and enqueues a message immediately (non-blocking), kicking off an async flush
    * worker for the target node.
@@ -582,6 +617,9 @@ export class DeliveryEngine {
     }
 
     this.checkAntiPingPong(input.missionId, input.fromNode, input.toNode);
+    if (targetRow.deliveryHold && input.urgent) {
+      throw new InvalidTargetError('节点由用户接管，请交回后再发送紧急指令');
+    }
 
     const id = `M-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const relation =
@@ -703,6 +741,7 @@ export class DeliveryEngine {
           .run();
         return { delivered: 0, status: 'empty' };
       }
+      if (nodeRow.deliveryHold) return { delivered: 0, status: 'deferred' };
       if (!nodeRow?.hcAddress) {
         if (nodeRow && nodeRow.client !== null && nodeRow.reconcileState !== 'machine_offline') {
           void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});

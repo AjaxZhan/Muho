@@ -52,6 +52,8 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 
 ### 2.1 Bot 引用与人工决定（ADR-0015）
 
+操作员可从节点菜单显式接管任务。向 `POST /api/ui/missions/:id/nodes/:nid/delivery-hold` 提交 `{"action":"take"}`，节点快照返回 `delivery_hold` 标识。接管期间该节点的消息排队，紧急投递返回冲突。核对待发指令后提交 `{"action":"release","hold_id":"…"}` 回交。过期回交或会话、工作区发生变化且仍有待发消息时返回 409。单独打开终端或取得 PTY 输入权不触发任务接管。
+
 工作台可引用原始请求、派发回执或结果。发送时传递原消息的 `reply_to_id`，以引用目标的 Mission 和 Node 解析简写提及。引用可取消，发送失败保留草稿与引用。
 
 跨端答复同一 Inbox 条目时，Server 只接受第一次针对 `open` 条目的决定。决议和消息入队在同一 SQLite 事务内完成。重复提交、向原生 `blocked_dialog` 投递文本均返回 HTTP 409，客户端刷新当前待办，原生弹窗从对应终端处理。`read-all` 只关闭运行告警，保留 `need_human` 供单独答复或显式关闭。

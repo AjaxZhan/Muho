@@ -284,6 +284,39 @@ describe('@muho/core M2 engine', () => {
     }
   });
 
+  test('explicit takeover holds a ready node until handback and rejects stale releases', async () => {
+    const env = createTestEnv();
+    try {
+      env.store.createMission(env.sampleMission);
+      const term = await env.hc.terminalRun({ cwd: '/papers/icse27' });
+      term.status = { state: 'idle' };
+      env.store.patchNodeRuntime('icse27', 'writer', { address: term.address, sessionId: 'first' });
+      const hold = await env.delivery.setDeliveryHold('icse27', 'writer', null);
+      expect(hold).toBeTruthy();
+      const input = {
+        missionId: 'icse27', toNode: 'writer', fromNode: 'operator:superagent', content: 'update results',
+      };
+      env.delivery.enqueueMessage(input);
+      expect((await env.delivery.flushTarget('icse27', 'writer')).status).toBe('deferred');
+      expect(env.hc.sentMessages).toHaveLength(0);
+      await env.delivery.setDeliveryHold('icse27', 'writer', hold);
+      await env.delivery.flushTarget('icse27', 'writer');
+      expect(env.hc.sentMessages).toHaveLength(1);
+
+      const nextHold = await env.delivery.setDeliveryHold('icse27', 'writer', null);
+      await expect(env.delivery.setDeliveryHold('icse27', 'writer', hold)).rejects.toThrow('状态已变化');
+      const queued = env.delivery.enqueueMessage(input);
+      env.store.patchNodeRuntime('icse27', 'writer', { sessionId: 'replacement' });
+      await expect(env.delivery.setDeliveryHold('icse27', 'writer', nextHold)).rejects.toThrow('会话');
+      expect(env.delivery.cancelMessage(queued.message_id).cancelled).toBe(true);
+      await env.delivery.setDeliveryHold('icse27', 'writer', nextHold);
+      await env.delivery.flushTarget('icse27', 'writer');
+      expect(env.hc.sentMessages).toHaveLength(1);
+    } finally {
+      env.cleanup();
+    }
+  });
+
   test('DeliveryEngine handles idle/done dual-state delivery, working queue coalescing into <muho_inbox>, spillover, and anti-ping-pong', async () => {
     const env = createTestEnv();
     try {

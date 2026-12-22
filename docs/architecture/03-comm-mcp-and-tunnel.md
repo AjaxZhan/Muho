@@ -31,6 +31,8 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 | **轨迹** | `muho session read <node_or_session> [--tail N]` | 从 Hub `sessions/` 镜像读取最近 N 轮结构化轨迹 |
 
 ## 3. 异步状态感知投递引擎（修复 `done` 状态死锁）
+ADR-0015 的显式任务接管与投递共用每个目标的串行锁。接管成功后保留待发消息，暂停向该节点发起新写入，回交时重新核对目标及各条投递资格。
+
 实测 `hc 0.1.23` 中 `terminal.send` 的 `if` 参数仅支持 `idle | working`，而 Codex 回合结束常停在 **`status.state = "done"`**：
 1. **永不阻塞 CLI 调用**：`muho send` 写 SQLite 后立即返回 `{ message_id, status: "queued" | "delivering" }`，不阻塞等待 `hc` 的 `draft_wait=60s`。
 2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。

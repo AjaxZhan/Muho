@@ -275,6 +275,7 @@ export interface MuhoNode {
   reconcileState: ReconcileState;
   reconcileNote?: string;
   queuedMessages: QueuedMessage[];
+  deliveryHold?: string | null;
   terminalLines: TerminalLine[];
   sessionMirror: SessionMirrorEvent[];
   diffs?: {
