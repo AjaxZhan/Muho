@@ -135,12 +135,14 @@ const VALUE_FLAGS = new Set([
   'focus-mission',
   'focus-node',
   'reply-to',
+  'origin-entry-id',
+  'idempotency-key',
   'search',
   'around',
   'recent',
 ]);
 
-const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag']);
+const REPEATABLE_FLAGS = new Set(['option', 'field', 'artifact', 'tag', 'origin-entry-id']);
 
 export function parseArgv(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -298,6 +300,9 @@ async function apiRequest(
   if (ctx.token) headers.Authorization = `Bearer ${ctx.token}`;
   if (ctx.mode === 'operator' && ctx.isSuperAgent) {
     headers['X-Muho-Actor'] = 'operator:superagent';
+    if (ctx.originEntryIds && !path.endsWith('/send')) {
+      headers['X-Muho-Origin-Entry-Ids'] = ctx.originEntryIds.join(',');
+    }
   }
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -456,13 +461,15 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho status [-m <id>]
   muho inbox ls [-m <id>|--all-missions] [--all] | resolve <item_id> <reply|->
   muho message cancel <message_id> [-m <id>]
-  muho superagent status | send <msg|-> [--focus-mission <id>] [--focus-node <nid>] | history [--search <q>|--around <eid>|--recent <n>] | rotate [--summary <text|->]
+  muho superagent status | send <msg|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>] | history [--search <q>|--around <eid>|--recent <n>] | rotate [--summary <text|->]
 
 Group B (Operator & Managed Node):
   muho context [-m <id>]
   muho models ls
   muho glossary search <query> | ls | get <term>   (Operator also supports add | explain)
   muho send <to_node> <message|-> [--urgent] [--expects-reply] [--kind ...]
+    Router only: [--idempotency-key <key>]
+  Router actions accept --origin-entry-id <entry_id> once per covered input.
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
@@ -498,7 +505,7 @@ Options:
   --expects-reply                        Mark message as expecting a reply (default: false -> reply="none")
   --kind task|report|request|review|steer|notice
                                          Override auto-inferred message kind
-
+${isNodeMode ? '' : '  --origin-entry-id <entry_id>           Router only, repeat for each covered input\n  --idempotency-key <key>                Router only, reuse when retrying the same action\n'}
 Tip: Pass \`-\` as <message> to read multi-line text from stdin.
 `;
   }
@@ -787,7 +794,7 @@ Cancel a pending or queued message before it is written to the target node PTY.
   if (cmd === 'superagent' && !isNodeMode) {
     return `Usage:
   muho superagent status
-  muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]
+  muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
   muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]
   muho superagent rotate [--summary <text|->]
 
@@ -1149,6 +1156,23 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     daemonInfo,
     resolvedServer,
   });
+
+  if ('origin-entry-id' in parsed.flags) {
+    if (!ctx.isSuperAgent) {
+      emitError(io, 'forbidden', 'Only the SuperAgent Router may specify origins');
+      return CLI_EXIT_CODES.FORBIDDEN;
+    }
+    const origins = listFlag(parsed.flags, 'origin-entry-id');
+    if (!origins.length || origins.some((id) => !/^[a-zA-Z0-9_-]+$/.test(id))) {
+      emitError(io, 'invalid_args', 'Expected --origin-entry-id <entry_id> for each covered input');
+      return CLI_EXIT_CODES.INVALID_ARGS;
+    }
+    ctx.originEntryIds = origins;
+  }
+  if ('idempotency-key' in parsed.flags && !strFlag(parsed.flags, 'idempotency-key')?.trim()) {
+    emitError(io, 'invalid_args', 'Expected --idempotency-key <key>');
+    return CLI_EXIT_CODES.INVALID_ARGS;
+  }
 
   if (cmd === 'whoami') {
     io.stdout(`${JSON.stringify(ctx, null, 2)}\n`);
@@ -3279,7 +3303,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           emitError(
             io,
             'invalid_args',
-            'Usage: muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]',
+            'Usage: muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]',
           );
           return CLI_EXIT_CODES.INVALID_ARGS;
         }
@@ -3292,10 +3316,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           focus_mission_id: focusMission,
           focus_node_id: focusNode,
           reply_to_id: replyTo,
-        });
+          idempotency_key: strFlag(parsed.flags, 'idempotency-key'),
+        }, { 'X-Muho-Actor': 'operator:cli' });
         emitOutput(io, jsonMode, data, (d) => {
           const entry = (d.entry ?? {}) as { id?: string };
-          return `SuperAgent message ${entry.id ?? ''} (${String(d.delivery ?? 'queued')})`;
+          return `SuperAgent message ${entry.id ?? ''} (${String(d.prompt_status ?? d.delivery ?? 'queued')})`;
         });
         return CLI_EXIT_CODES.OK;
       }
@@ -3369,6 +3394,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
 
     if (cmd === 'send') {
+      const key = strFlag(parsed.flags, 'idempotency-key');
+      if (key && !ctx.isSuperAgent) {
+        emitError(io, 'forbidden', 'Only the SuperAgent Router may specify send action keys');
+        return CLI_EXIT_CODES.FORBIDDEN;
+      }
       const toNode = parsed.positionals[1];
       const msgArg = parsed.positionals[2];
       if (!toNode || !msgArg) {
@@ -3408,6 +3438,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         `/api/ui/missions/${encodeURIComponent(mid)}/nodes/${encodeURIComponent(toNode)}/send`,
         {
           from: ctx.isSuperAgent ? 'operator:superagent' : 'operator:cli',
+          origin_entry_ids: ctx.originEntryIds,
+          idempotency_key: key,
           content,
           urgent,
           expects_reply: expectsReply,

@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-05]
-related_adrs: [0001, 0005, 0009, 0010, 0011]
+related_adrs: [0001, 0005, 0009, 0010, 0011, 0015]
 ---
 
 # 06 · Web 工作台前后端契约、CLI 与安全鉴权（v1.0）
@@ -57,6 +57,12 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 工作台可引用原始请求、派发回执或结果。发送时传递原消息的 `reply_to_id`，以引用目标的 Mission 和 Node 解析简写提及。引用可取消，发送失败保留草稿与引用。
 
 跨端答复同一 Inbox 条目时，Server 只接受第一次针对 `open` 条目的决定。决议和消息入队在同一 SQLite 事务内完成。重复提交、向原生 `blocked_dialog` 投递文本均返回 HTTP 409，客户端刷新当前待办，原生弹窗从对应终端处理。`read-all` 只关闭运行告警，保留 `need_human` 供单独答复或显式关闭。
+
+### 2.2 SuperAgent 收件与派发回执（ADR-0015）
+
+- `POST /api/ui/superagent/messages` 接受 `text`、`focus_mission_id`、`focus_node_id`、`mentions`、`reply_to_id` 和可选 `idempotency_key`（也接受 `Idempotency-Key` 请求头）。Server 按渠道和已认证 Operator 的客户端标识划分来源。响应 201 返回 `entry`、`entry_id`、`idempotency_key`、兼容字段 `delivery`、`prompt_status`、`target_turn` 和 `error`。重试复用同一键可读取原回执。同来源同键请求内容不同返回 409。
+- Router 通过 `POST /api/ui/missions/:id/nodes/:nid/send` 的 `origin_entry_ids: string[]` 表明覆盖的输入，可带 `idempotency_key`。只有当前批次仅含一项且来源唯一时可省略输入 ID。无效或歧义来源在投递前返回 400。响应 202 在原消息回执上增加 `entry_id`（投递卡）、`track_id` 与 `origin_entry_ids`。重复请求返回原回执及当前状态。其他 Router 工具通过 `X-Muho-Origin-Entry-Ids` 传递逗号分隔的来源列表。
+- 时间线的 `reply_to_id` 保留主引用，`meta.origin_entry_ids` 保存完整来源。引用回复的 `meta.referenced_origin_entry_ids`、回调的 `meta.items` 与结论的 `meta.event_ids` 可沿原条目检索关联信息。
 
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

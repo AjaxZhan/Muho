@@ -12,6 +12,7 @@ export interface ResolvedCliContext {
   serverId: string | null;
   /** True when invoked from inside the Global SuperAgent Router terminal (`MUHO_SUPERAGENT=1` in Operator mode). */
   isSuperAgent?: boolean;
+  originEntryIds?: string[];
   transport:
     | { kind: 'unix'; socketPath: string }
     | { kind: 'http'; url: string }

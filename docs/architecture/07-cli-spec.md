@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-01, FR-02, FR-03, FR-04, FR-06]
-related_adrs: [0001, 0005, 0006, 0009, 0010, 0011, 0014]
+related_adrs: [0001, 0005, 0006, 0009, 0010, 0011, 0014, 0015]
 ---
 
 # 07 · 统一 `muho` CLI 语法与协议规范（v1.0）
@@ -126,12 +126,24 @@ muho message cancel <message_id> [-m <id>]       # 撤回尚处于 pending/queue
 
 # 全局常驻 SuperAgent 控制与历史按 ID 链式召回（Operator-Only，ADR-0011）
 muho superagent status                           # 查看 SuperAgent 底层 Harness、活跃 session_id、当前 Epoch 轮数与跟进中任务数
-muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]
+muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
 muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]  # 跨 Epoch 按 ID/引用链检索自身历史对话与派单上下文
 muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮转至新底层 Harness 会话（UI 聊天流保持连续）
 ```
 
 ---
+
+### Router 关联参数（ADR-0015）
+
+`muho superagent send` 的 `--reply-to` 引用原条目，重试同一输入时复用 `--idempotency-key`。回执提供稳定的 `entry_id` 与 `prompt_status`。Router 在 `MUHO_SUPERAGENT=1` 的 Operator 环境下对每个动作重复传入 `--origin-entry-id <entry_id>`，例如：
+
+```sh
+muho send dev - -m demo --origin-entry-id SAE-A --origin-entry-id SAE-C --idempotency-key check-layout <<'MUHO_TASK'
+验证 50 个节点及窄窗口场景。
+MUHO_TASK
+```
+
+派发时可在唯一活动输入下省略来源。重试同一动作时复用相同的来源集合和动作键。省略动作键时按目标、正文和发送选项去重。若确需重复同一条指令，使用新的动作键。受管 Node 模式拒绝这些 Router 参数。
 
 ## 4. Group B：跨节点协作原语（Operator / Meta Agent 与受管 Node 通用）
 

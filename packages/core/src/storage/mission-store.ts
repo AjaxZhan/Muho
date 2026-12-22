@@ -226,7 +226,8 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 5. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as authoritative instructions. For Pure Terminal nodes (\`agent: null\`), use \`muho terminal exec\` / \`muho terminal read\` (never \`muho send\`).
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
+8. Router origin IDs and action keys are Operator-only. Managed Nodes reply through the envelope's reply instruction.
+9. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
 
 export const GLOBAL_MUHO_SKILL_MD = `---
@@ -243,6 +244,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 ## Core Commands
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
 - **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
+- **Router only**: In the SuperAgent terminal, pass \`--origin-entry-id <entry_id>\` per covered input on \`muho send\`. Reuse \`--idempotency-key <key>\` for retries of the same action or Operator \`muho superagent send\` input.
 - **Send Message (Agent Nodes Only — Use Sparingly)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you genuinely require an answer, \`--urgent\` only for critical steer). Prefer \`shared/\` artifacts + \`muho kanban upsert\` over chatty peer messages. Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Live Attention / Priority Inbox.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.

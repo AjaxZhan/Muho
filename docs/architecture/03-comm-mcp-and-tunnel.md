@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-03, FR-04]
-related_adrs: [0001, 0005, 0006, 0011]
+related_adrs: [0001, 0005, 0006, 0011, 0015]
 diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 ---
 
@@ -38,7 +38,7 @@ ADR-0015 的显式任务接管与投递共用每个目标的串行锁。接管�
 2. **双态可投递**：每目标独立串行 FIFO Worker——目标为 `working`/`blocked` 保持 `queued`；目标为 `idle` 调 `terminal.send(t, batch, if: "idle")`；目标为 `done` 在 per-target 锁下复查 `terminal.get` 后调 `terminal.send(t, batch)`（不传 `if="idle"`）。
    - Agy 上报 `blocked/permission` 时，若没有其他权限说明，且屏幕末尾依次为 `N artifact(s) · /artifact to review`、分隔线、空输入符 `>`、分隔线和快捷键栏，Mission 快照、事件和 Bot 将其视为 `done`。发送前复查同一回合及输入框，两次读屏均匹配才允许对该提示使用 `force`。输入草稿、真实对话框和读屏失败均保留排队。
    - Agy 的状态事件可能先于输入框绘制到达。Agent 节点首次读屏无法确认上述提示时，Server 在 `blocked` 防抖结束时通过同一终端的串行事件处理路径重新检查。发现被动提示即取消本次告警并重试队列，仍受阻时按最新提示生成提醒。
-   - 读屏后重新读取队列与目标地址。普通消息在发起发送前进入 `delivering`，发送失败后恢复 `queued`。撤回只适用于 `pending` 和 `queued`。
+   - 读屏后重新读取队列与目标地址。普通消息在发起发送前进入 `delivering`，明确拒收后恢复 `queued`。含 Router 委派的写入结果未知时进入 `unconfirmed`。撤回只适用于 `pending` 和 `queued`。
 3. **回执核验、合并与未送达撤回（ADR-0011）**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；尚未写入目标 PTY（`status ∈ {pending, queued}`）的消息支持由用户在 SuperAgent 投递追踪卡一键撤回（`cancelled`），且目标节点阻塞自愈时系统自动撤回排队的过时 `system:watchdog` 通知；除 `events.subscribe` 触发外设 15s 清扫兜底。
 4. **防乒乓熔断与静默默认**：默认 `expects_reply=false`（`reply="none"`）；单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
 
@@ -92,3 +92,10 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 - **安全首条投递**：新建 Agent 时通过启动 Prompt 或等待 `SessionStart` / 首个 `idle|done` 事件再投递首条任务，防止启动期丢消息；强制校验 `max_nodes_per_mission`（默认 16）与 `max_tree_depth`（默认 4）。
   - 支持 OSC 7501 的 Harness（`codex` / `claude` / `agy`）在终端 `status === null` 的冷启动窗口内，`DeliveryEngine` 与 `SuperAgentService` 必须延后投递（含 `--urgent`），直至收到首个 OSC 7501 状态后再注入；无 OSC 7501 的 Harness（`pi` / `opencode` / `kimi`）在启动后等待短暂稳定窗口（默认 3s）再投递。
   - 节点被归档或删除时，同步取消该节点名下所有未投递的 `pending`/`queued`/`delivering` 入站消息，避免同名恢复/重建后误投递历史遗留消息。
+
+## 6. Router 逐条关联与重启恢复（ADR-0015 §4.1）
+
+- Server 在同一 SQLite 事务内保存用户条目与待发提示。用户输入先于回调分批投递，每批至多 32 条。写入终端前持久化 `sending` 和 `[muho_batch id=…]`，确认启动后记录 `active` 与目标回合。转录以原批次标记及回答中的 `[reply_to=…]` 关联，多条来源保存在 `meta.origin_entry_ids`。单条活动提示可省略回答标签。委派和回答分别与对应提示的覆盖标记一起提交。
+- 回合结束后，已覆盖的提示转为 `processed`。未覆盖项与明确拒收项重新排队，累计三次后转为 `failed` 并在时间线说明原因。重启恢复排队项并核对活动批次。写入中断、回执不明或 `started=false` 的提示进入 `unconfirmed`，通过 Router 转录的批次标记核对。节点侧按绑定 Session 的用户信封与 `message_id` 核对，缺少证据时保留待核实状态。
+- 每项委派对应独立 track。消息送达、Session 匹配、回合越过基线且满足 `target_turn` 后，Server 在同一事务内更新投递卡、结算跟踪、保存事件和待发回调。按 track、原因和回合去重。`blocked_confirmed` 只产生等待提醒，跟踪仍为 `watching`。关闭主动回调时继续记录回合结束。
+- 每个 `<muho_event>` 项携带 `event_id`、全部输入 ID、track、消息、Session 和回合信息。Server 入队和发出前分别查找引用原输入或回执的后续要求。Router 逐项核验，未覆盖新增要求时只报告进展。回调重试只重发对应事件。投递卡的 `completed` 表示节点回合已结束，任务验收由后续轮次处理。

@@ -43,6 +43,7 @@ import {
   NodeRoleSchema,
   parseMissionYaml,
   type ServerIdentity,
+  SuperAgentMentionSchema,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
 import { type Context, Hono } from 'hono';
@@ -143,6 +144,7 @@ import {
   type SystemInfoResponse,
 } from '../system/runtime-info.ts';
 import {
+  RouterInputError,
   SUPERAGENT_OPERATOR_ID,
   SuperAgentService,
 } from '../superagent/superagent-service.ts';
@@ -1110,44 +1112,46 @@ export class MuhoDaemon {
     }
   }
 
-  private observeSuperAgentApiCall(method: string, path: string): void {
+  private observeSuperAgentApiCall(method: string, path: string, origins: string[]): void {
+    const record = (summary: string, meta?: Record<string, unknown>) =>
+      this.superagent.recordToolActionSummary(summary, meta, origins);
     // Skip noisy self-status/history calls and direct message sends (handled with richer delivery_track metadata)
     if (path.includes('/superagent') || path.endsWith('/send')) return;
     const m = /\/missions\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (!m) {
       if (method === 'GET' && path.endsWith('/attention')) {
-        this.superagent.recordToolActionSummary('已静默检查全局 Live Attention 待办');
+        record('已静默检查全局 Live Attention 待办');
       } else if (method === 'GET' && path.endsWith('/missions')) {
-        this.superagent.recordToolActionSummary('已静默检查全局 Mission 列表');
+        record('已静默检查全局 Mission 列表');
       }
       return;
     }
     const missionId = decodeURIComponent(m[1] ?? '');
     const rest = m[2] ?? '';
     if (method === 'GET' && (!rest || rest === 'nodes')) {
-      this.superagent.recordToolActionSummary(`已静默查看 ${missionId} 拓扑与状态`, {
+      record(`已静默查看 ${missionId} 拓扑与状态`, {
         missionId,
       });
     } else if (method === 'GET' && /^nodes\/([^/]+)\/session$/.test(rest)) {
       const nid = decodeURIComponent(/^nodes\/([^/]+)\/session$/.exec(rest)?.[1] ?? '');
-      this.superagent.recordToolActionSummary(`已静默读取 @${missionId}/${nid} 最近会话输出`, {
+      record(`已静默读取 @${missionId}/${nid} 最近会话输出`, {
         missionId,
         nodeId: nid,
       });
     } else if (method === 'GET' && /^nodes\/([^/]+)\/terminal-read$/.test(rest)) {
       const nid = decodeURIComponent(/^nodes\/([^/]+)\/terminal-read$/.exec(rest)?.[1] ?? '');
-      this.superagent.recordToolActionSummary(`已静默读取 @${missionId}/${nid} 终端屏幕`, {
+      record(`已静默读取 @${missionId}/${nid} 终端屏幕`, {
         missionId,
         nodeId: nid,
       });
     } else if (method === 'GET' && rest.startsWith('kanban')) {
-      this.superagent.recordToolActionSummary(`已静默查看 ${missionId} 看板`, { missionId });
+      record(`已静默查看 ${missionId} 看板`, { missionId });
     } else if ((method === 'POST' || method === 'PATCH') && rest.startsWith('kanban')) {
-      this.superagent.recordToolActionSummary(`已更新 ${missionId} 看板卡片`, { missionId });
+      record(`已更新 ${missionId} 看板卡片`, { missionId });
     } else if (method === 'POST' && rest === 'nodes') {
-      this.superagent.recordToolActionSummary(`已在 ${missionId} 派生新节点`, { missionId });
+      record(`已在 ${missionId} 派生新节点`, { missionId });
     } else if (method === 'POST' && /^inbox\/([^/]+)\/resolve$/.test(rest)) {
-      this.superagent.recordToolActionSummary(`已代为批复 ${missionId} 待办请示`, { missionId });
+      record(`已代为批复 ${missionId} 待办请示`, { missionId });
     }
   }
 
@@ -2912,6 +2916,16 @@ export class MuhoDaemon {
     }
 
     await this.mirror.syncNodeSession(missionId, nodeId).catch(() => null);
+    const confirmed = this.superagent.reconcileNodeHistory(missionId, nodeId,
+      () => this.mirror.readSessionTurns(missionId, nodeId, 100));
+    if (confirmed) {
+      const current = this.store.getNodeRow(missionId, nodeId);
+      if (current && (current.hcStatus === 'idle' || current.hcStatus === 'done')) {
+        this.superagent.onMissionNodeSettled({
+          missionId, nodeId, reason: 'turn_completed', turn: current.lastTurn,
+        });
+      }
+    }
   }
 
   /**
@@ -3598,14 +3612,15 @@ export class MuhoDaemon {
         );
       }
 
-      const authMode = this.auth.verifyOperatorOrUiAuth({
+      const authDetail = this.auth.verifyOperatorOrUiAuthDetail({
         cookieHeader: c.req.header('cookie'),
         authHeader,
       });
-      if (!authMode) {
+      if (!authDetail) {
         return c.json({ error: { kind: 'unauthorized', message: 'Authentication required' } }, 401);
       }
-      if (isMutation && authMode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
+      c.set('operatorId' as never, (authDetail.tokenId ?? 'local') as never);
+      if (isMutation && authDetail.mode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
         return c.json(
           {
             error: {
@@ -3616,9 +3631,17 @@ export class MuhoDaemon {
           403,
         );
       }
+      const routerAction = c.req.header('x-muho-actor') === 'operator:superagent' &&
+        !c.req.path.endsWith('/send') && !c.req.path.includes('/superagent');
+      const origins = routerAction
+        ? this.superagent.toolOrigins(c.req.header('x-muho-origin-entry-ids')?.split(','))
+        : [];
+      if (routerAction && c.req.header('x-muho-origin-entry-ids') !== undefined && !origins.length) {
+        return c.json({ error: { kind: 'invalid_params', message: 'Unknown or inactive Router origin' } }, 400);
+      }
       await next();
-      if (c.req.header('x-muho-actor') === 'operator:superagent' && c.res.status < 400) {
-        this.observeSuperAgentApiCall(c.req.method, c.req.path);
+      if (routerAction && c.res.status < 400) {
+        this.observeSuperAgentApiCall(c.req.method, c.req.path, origins);
       }
     };
 
@@ -5842,6 +5865,7 @@ export class MuhoDaemon {
             node_id?: string | null;
           }>;
           reply_to_id?: string | null;
+          idempotency_key?: string;
         };
         const text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text) {
@@ -5851,15 +5875,27 @@ export class MuhoDaemon {
           );
         }
         try {
+          const mentions = SuperAgentMentionSchema.array().safeParse(body.mentions ?? []);
+          if (!mentions.success || [body.focus_mission_id, body.focus_node_id, body.reply_to_id]
+            .some((id) => id != null && (typeof id !== 'string' || /[\s\]]/.test(id)))) {
+            throw new RouterInputError('Invalid focus, mentions or reply_to_id');
+          }
+          const channel = c.req.header('x-muho-actor') === 'operator:cli' ? 'cli' : 'web';
           const sent = await this.superagent.sendUserMessage({
             text,
+            source: channel + ':' + c.get('operatorId' as never),
+            idempotencyKey: body.idempotency_key ?? c.req.header('Idempotency-Key'),
             focusMissionId: body.focus_mission_id ?? null,
             focusNodeId: body.focus_node_id ?? null,
-            mentions: Array.isArray(body.mentions) ? body.mentions : undefined,
+            mentions: mentions.data,
             replyToId: body.reply_to_id ?? null,
           });
           return c.json({ ok: true, ...sent }, 201);
         } catch (err) {
+          if (err instanceof RouterInputError) {
+            return c.json({ error: { kind: err.conflict ? 'conflict' : 'invalid_params', message: err.message } },
+              err.conflict ? 409 : 400);
+          }
           return c.json(
             {
               error: {
@@ -8003,6 +8039,8 @@ export class MuhoDaemon {
           urgent?: boolean;
           expects_reply?: boolean;
           kind?: 'task' | 'report' | 'request' | 'review' | 'steer' | 'notice';
+          origin_entry_ids?: string[];
+          idempotency_key?: string;
         };
         const isSuperAgentSender =
           body.from === 'operator:superagent' ||
@@ -8011,7 +8049,7 @@ export class MuhoDaemon {
           ? 'operator:superagent'
           : (body.from ?? 'user:web');
         try {
-          const receipt = this.delivery.enqueueMessage({
+          const input = {
             missionId: id,
             fromNode: effectiveFrom,
             toNode: nid,
@@ -8019,21 +8057,20 @@ export class MuhoDaemon {
             urgent: body.urgent,
             expectsReply: body.expects_reply,
             kind: body.kind,
-          });
-          if (isSuperAgentSender) {
-            this.superagent.recordOutgoingDelegation({
-              missionId: id,
-              nodeId: nid,
-              messageId: receipt.message_id,
-              deliveryMode: receipt.delivery_mode,
-              status: receipt.status,
-              content: receipt.spilled_path
-                ? this.delivery.getMessageBody(receipt.message_id) ?? body.content
-                : body.content,
-            });
+          };
+          if (!isSuperAgentSender && (body.origin_entry_ids !== undefined || body.idempotency_key !== undefined)) {
+            throw new RouterInputError('Origin and action keys require a SuperAgent sender');
           }
+          const receipt = isSuperAgentSender
+            ? this.superagent.dispatch(this.delivery, input, body.origin_entry_ids,
+                body.idempotency_key ?? c.req.header('Idempotency-Key'))
+            : this.delivery.enqueueMessage(input);
           return c.json(receipt, 202);
         } catch (err) {
+          if (err instanceof RouterInputError) {
+            return c.json({ error: { kind: err.conflict ? 'conflict' : 'invalid_params', message: err.message } },
+              err.conflict ? 409 : 400);
+          }
           if (err instanceof RateLimitedError) {
             return c.json({ error: { kind: err.kind, message: err.message, hint: err.hint } }, 429);
           }
@@ -11066,6 +11103,13 @@ export class MuhoDaemon {
         kinds: ['blocked_dialog'],
       });
     }
+    if (nextReconcile === 'synced' && (nextHcStatus === 'done' || nextHcStatus === 'idle')) {
+      this.superagent.reconcileNodeHistory(missionId, nodeId,
+        () => this.mirror.readSessionTurns(missionId, nodeId, 100));
+      this.superagent.onMissionNodeSettled({
+        missionId, nodeId, reason: 'turn_completed', turn: term.turn, statusMsg: term.status?.msg,
+      });
+    }
     if (
       prevNode.hcStatus === nextHcStatus &&
       prevNode.lastTurn === term.turn &&
@@ -11250,7 +11294,7 @@ export class MuhoDaemon {
             statusMsg: statusObj?.msg ?? null,
           });
           if (nextHcStatus === 'idle' || nextHcStatus === 'done') {
-            if (prevNode.hcStatus === 'working') {
+            if (prevNode.hcStatus === 'working' || prevNode.hcStatus === 'blocked') {
               this.superagent.onMissionNodeSettled({
                 missionId: cached.missionId,
                 nodeId: cached.nodeId,
@@ -11491,7 +11535,7 @@ export class MuhoDaemon {
         statusMsg: term.status?.msg ?? null,
       });
     } else if (
-      (term.turn > prevTurn || prevNode.hcStatus === 'working') &&
+      (term.turn > prevTurn || prevNode.hcStatus === 'working' || prevNode.hcStatus === 'blocked') &&
       (nextHcStatus === 'idle' || nextHcStatus === 'done')
     ) {
       this.superagent.onMissionNodeSettled({
@@ -12127,6 +12171,8 @@ export class MuhoDaemon {
       startedAt: Date.now(),
     };
     this.auth.writeDaemonJson(this.runtimeInfo);
+    this.delivery.recoverRouterDeliveries();
+    await this.superagent.recover();
 
     if (this.enableBackgroundLoops) {
       this.ptyHeartbeatTimer = setInterval(() => {

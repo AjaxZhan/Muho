@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HcClient, HcTerminal } from '@muho/hc-client';
+import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
 import {
   type HarnessClient,
   HarnessClientSchema,
@@ -14,12 +14,13 @@ import {
   type SuperAgentRuntimeState,
   type SuperAgentTrack,
 } from '@muho/shared';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import type { DeliveryEngine, SendMessageInput } from '../comm/delivery.ts';
 import * as schema from '../db/schema.ts';
 import { confirmAgyArtifactPrompt, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
-import { type MissionStore, writeAtomicFile } from '../storage/mission-store.ts';
+import { type MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { isNewerSemver } from '../system/runtime-info.ts';
@@ -29,13 +30,19 @@ export const SUPERAGENT_HC_SPACE = '_muho-superagent';
 export const SUPERAGENT_HC_TAG = 'superagent';
 export const SILENT_ACK_TOKEN = '[SILENT_ACK]';
 
+const ROUTER_ATTRIBUTION = [
+  'Use --origin-entry-id <entry_id> on each muho action including send, repeating it for every covered user input. Use the original user IDs from callbacks. For a retried action reuse --idempotency-key <key>. Give distinct actions different keys.',
+  'Prefix each answer with [reply_to=<entry_id>] using the current ui_focus ID or callback event_id. For one answer covering several inputs use [reply_to=<id>,<id>]. Give each callback a separate answer or tagged [SILENT_ACK]. Verify each result against its requirements. A blocked event only reports waiting. Check newer references before claiming completion.',
+].join(' ');
+
 export const DEFAULT_SUPERAGENT_AGENTS_MD = `# Muho Global SuperAgent Router Protocol
 
 1. **Role & Responsiveness Boundary**: You are the single persistent Global SuperAgent Router above all Muho Missions. Answer 1–2 step lightweight read-only checks directly (\`muho status\`, \`muho session read\`, \`muho terminal read\`, \`muho kanban ls\`, \`muho shared read\`). Delegate all business repo code edits, multi-file debugging, builds/tests, and long-running work asynchronously to Mission \`Agent Nodes\` (\`muho send\` / \`muho node add\`) so this console always stays responsive.
 2. **Focus Pointer & \`@mention\` Resolution**: User messages carry \`[ui_focus: mission=<id> active_node=<nid> entry_id=<eid>]\`. Resolve unqualified \`@<node>\` against \`mission=<id>\`, \`@<mission>/<node>\` across Missions, and \`@<mission>\` (serialized as \`mentions=@<id>->mission:<id>\`) as a Mission-level reference (inspect or coordinate that Mission as a whole) without redundant guesswork.
 3. **Pull Before Push (Silence by Default)**: When asked about progress or state, inspect silently first via \`muho status\` / \`muho session read <node> --tail 5\` / \`muho terminal read <node>\` instead of interrupting nodes with \`muho send\`. When dispatching instructions, keep \`expects-reply\` off (\`reply="none"\`) unless an explicit answer is required; pass \`--urgent\` only when the user explicitly asks to interrupt/steer an active node.
 4. **Chained Context Recall**: Keep your own working context lean. Recall Worker details on demand via \`muho session read\` and recall your own past conversations across session rotations via \`muho superagent history --search <query> | --around <entry_id> | --recent <n>\`.
-5. **Proactive Settlement & \`[SILENT_ACK]\`**: When woken by \`<muho_event kind="delegation_settled" ...>\`, verify outputs silently if needed. If the user's delegated goal is complete or blocked on a human decision, output a concise delivery summary; if no user interruption is warranted, reply with \`[SILENT_ACK]\` and nothing else.
+5. **Proactive Settlement & \`[SILENT_ACK]\`**: When woken by \`<muho_event kind="delegation_settled" ...>\`, verify outputs silently if needed. If the user's delegated goal is complete or blocked on a human decision, output a concise delivery summary; if no user interruption is warranted, reply with \`[SILENT_ACK]\`.
+6. **Input and callback attribution**: ${ROUTER_ATTRIBUTION}
 `;
 
 export const DEFAULT_SUPERAGENT_MEMORY_MD = `# SuperAgent Persistent Memory
@@ -60,21 +67,49 @@ export interface SendSuperAgentMessageInput {
   focusNodeId?: string | null;
   mentions?: SuperAgentMention[];
   replyToId?: string | null;
+  source?: string;
+  idempotencyKey?: string;
 }
 
-interface QueuedRouterPrompt {
-  entryId: string;
-  formattedText: string;
-  isEvent: boolean;
-  focusMissionId?: string | null;
+const prompts = schema.superagentPrompts;
+type Prompt = typeof prompts.$inferSelect;
+const MAX_ATTEMPTS = 3;
+
+export class RouterInputError extends Error {
+  constructor(
+    message: string,
+    readonly conflict = false,
+  ) {
+    super(message);
+  }
 }
 
-interface PendingSettledCallback {
+function validateKey(key?: string): void {
+  if (key !== undefined && (typeof key !== 'string' || !key.trim() || key.length > 256)) {
+    throw new RouterInputError('idempotency_key must be a non-empty string up to 256 characters');
+  }
+}
+
+function originIds(batch: Prompt[]): string[] {
+  return [...new Set(batch.flatMap((item) => item.originEntryIds))];
+}
+
+interface OutgoingDelegation {
+  missionId: string;
+  nodeId: string;
+  messageId: string;
+  deliveryMode: 'queued' | 'steer';
+  status: string;
+  content: string;
+  originEntryIds?: string[];
+  spilledPath?: string;
+}
+
+interface Settlement {
   missionId: string;
   nodeId: string;
   reason: 'turn_completed' | 'blocked_confirmed' | 'error' | 'finished';
   turn: number;
-  originEntryId: string | null;
   statusMsg?: string | null;
 }
 
@@ -109,9 +144,7 @@ export class SuperAgentService {
   };
   private launchDelegate?: SuperAgentLaunchDelegate;
 
-  private readonly promptQueue: QueuedRouterPrompt[] = [];
   private flushLock: Promise<void> = Promise.resolve();
-  private latestUserEntryId: string | null = null;
   private activeLogPath: string | null = null;
   private syncedSessionId: string | null = null;
   private syncedTurnCount = 0;
@@ -119,11 +152,11 @@ export class SuperAgentService {
   private lastCreatedAt = 0;
   private lastToolPillKey = '';
   private lastToolPillAt = 0;
+  private workingBatchId: string | null = null;
 
   private transcriptTimer: ReturnType<typeof setInterval> | null = null;
   private callbackBatchTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight: Promise<SuperAgentEntry[]> | null = null;
-  private readonly pendingCallbacks = new Map<string, PendingSettledCallback>();
   private stopped = false;
 
   constructor(options: {
@@ -152,10 +185,12 @@ export class SuperAgentService {
     this.getHarnessVersionInfo = options.getHarnessVersionInfo;
     this.ensureWorkspaceFiles();
     this.hydratePersistedCursors();
+    const interrupted = this.activeBatch().filter((item) => item.status === 'sending');
+    if (interrupted.length) this.finishBatch(interrupted, 'unknown');
   }
 
   /**
-   * Restores monotonic timestamp & latest user entry pointer from SQLite on startup
+   * Restores the monotonic timestamp from SQLite on startup
    * so entries created after a daemon restart never collide with or jump ahead of history.
    */
   private hydratePersistedCursors(): void {
@@ -170,16 +205,6 @@ export class SuperAgentService {
         .get();
       if (latest && typeof latest.createdAt === 'number') {
         this.lastCreatedAt = Math.max(this.lastCreatedAt, latest.createdAt);
-      }
-      const latestUser = this.store.db
-        .select({ id: schema.superagentEntries.id })
-        .from(schema.superagentEntries)
-        .where(eq(schema.superagentEntries.role, 'user'))
-        .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
-        .limit(1)
-        .get();
-      if (latestUser?.id) {
-        this.latestUserEntryId = latestUser.id;
       }
     } catch {
       // Ignore if table is not yet initialized in minimal unit fixtures
@@ -216,17 +241,64 @@ export class SuperAgentService {
     writeAtomicFile(this.memoryMdPath, content.endsWith('\n') ? content : `${content}\n`);
   }
 
+  async recover(): Promise<void> {
+    // A crash can separate the DeliveryEngine receipt from its projection onto the timeline.
+    const tracks = schema.superagentTracks;
+    const deliveries = this.store.db
+      .select({
+        message: schema.messages,
+        card: schema.superagentEntries,
+      })
+      .from(tracks)
+      .innerJoin(schema.messages, eq(tracks.linkedMessageId, schema.messages.id))
+      .innerJoin(
+        schema.superagentEntries,
+        eq(tracks.linkedMessageId, schema.superagentEntries.linkedMessageId),
+      )
+      .where(
+        and(eq(tracks.status, 'watching'), eq(schema.superagentEntries.kind, 'delivery_track')),
+      )
+      .all();
+    for (const { message, card } of deliveries) {
+      if (this.rowToEntry(card).meta.status === message.status && message.status !== 'cancelled')
+        continue;
+      this.onDeliveryStatusUpdate({
+        missionId: message.missionId,
+        toNode: message.toNode,
+        messageIds: [message.id],
+        status: message.status,
+      });
+    }
+    if (!this.hasPrompts(['queued', 'active', 'unconfirmed'])) return;
+    if (this.hasPrompts(['active', 'unconfirmed'])) {
+      await this.syncTranscriptFromHarness().catch(() => []);
+      const row = this.ensureOperatorRow();
+      const term = row.hcAddress
+        ? await this.hc.terminalGet(row.hcAddress).catch(() => null)
+        : null;
+      const active = this.activeBatch();
+      if (active.length && term?.status?.state !== 'working' && term?.status?.state !== 'blocked') {
+        // A missed turn boundary is not evidence that it is safe to repeat the work.
+        this.finishBatch(active, active.some((item) => item.covered) ? undefined : 'unknown');
+      }
+    }
+    await this.flushPromptQueue();
+  }
+
   startBackgroundPolling(): void {
     this.stopped = false;
     if (this.transcriptTimer || this.transcriptPollMs <= 0) return;
     this.transcriptTimer = setInterval(() => {
       if (this.stopped) return;
       const op = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
-      if (op?.hcAddress && (op.hcStatus === 'working' || this.promptQueue.length > 0)) {
+      if (
+        op?.hcAddress &&
+        (op.hcStatus === 'working' || this.hasPrompts(['active', 'unconfirmed']))
+      ) {
         void this.syncTranscriptFromHarness().catch(() => {});
       }
-      if (op?.hcAddress && (op.hcStatus === 'idle' || op.hcStatus === 'done') && this.promptQueue.length > 0) {
-        void this.flushPromptQueue();
+      if (this.hasPrompts(['queued', 'active'])) {
+        void this.flushPromptQueue().catch(() => {});
       }
     }, this.transcriptPollMs);
     this.transcriptTimer.unref?.();
@@ -242,7 +314,6 @@ export class SuperAgentService {
       clearTimeout(this.callbackBatchTimer);
       this.callbackBatchTimer = null;
     }
-    this.pendingCallbacks.clear();
   }
 
   /** Ensures the singleton `_superagent` row exists in `operator_sessions` synced with config. */
@@ -330,7 +401,9 @@ export class SuperAgentService {
               const nodes = this.store.listNodeRows(m.id);
               const nodeBrief =
                 nodes.length > 0
-                  ? nodes.map((n) => `${n.id}(${n.client ?? 'pty'}:${n.hcStatus ?? 'idle'})`).join(', ')
+                  ? nodes
+                      .map((n) => `${n.id}(${n.client ?? 'pty'}:${n.hcStatus ?? 'idle'})`)
+                      .join(', ')
                   : '0 nodes';
               return `- ${m.id} ("${m.name}"): [${nodeBrief}]`;
             })
@@ -343,7 +416,8 @@ export class SuperAgentService {
       'Core Operator & Router CLI commands:',
       '- Quiet inspection (Pull first): `muho mission ls`, `muho status -m <mission>`, `muho session read <node> -m <mission> --tail 5`, `muho terminal read <node> -m <mission> --lines 50`, `muho kanban ls -m <mission>`, `muho inbox ls --all-missions`',
       '- Recall your own past history across rotations: `muho superagent history --search "<q>" | --around <entry_id> | --recent 20`',
-      '- Dispatch & Topology: `muho send <node> - -m <mission> [--urgent] [--expects-reply]`, `muho message cancel <msg_id>`, `muho inbox resolve <item_id> "<reply>" -m <mission>`, `muho node add <id> -m <mission> --machine <m> --workspace <path> [--client codex|claude|agy|pi|opencode|kimi|none] [--role "..."]`, `muho kanban upsert [<card_id>] -m <mission> ...`',
+      routerRules.includes(ROUTER_ATTRIBUTION) ? '' : ROUTER_ATTRIBUTION,
+      '- Dispatch & Topology: `muho send <node> - -m <mission> --origin-entry-id <entry_id> [--urgent] [--expects-reply]`, `muho message cancel <msg_id>`, `muho inbox resolve <item_id> "<reply>" -m <mission>`, `muho node add <id> -m <mission> --machine <m> --workspace <path> [--client codex|claude|agy|pi|opencode|kimi|none] [--role "..."]`, `muho kanban upsert [<card_id>] -m <mission> ...`',
       "Pass task text on stdin with a single-quoted heredoc (<<'MUHO_TASK') to preserve Markdown, filenames, and shell literals. Include the requested outcome, constraints, and acceptance criteria. Check the receipt and distinguish queued, delivered, and verified completion.",
       `Current Missions Snapshot:\n${missionSummary}`,
       initialMissionId ? `Initial focused Mission: ${initialMissionId}` : '',
@@ -369,8 +443,7 @@ export class SuperAgentService {
         (row.hcAddress ? liveTerms.find((t) => t.address === row.hcAddress) : undefined) ??
         liveTerms.find((t) => t.state === 'live') ??
         liveTerms[0];
-      const shellFallback =
-        isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs });
+      const shellFallback = isAgentTerminalFallenBackToShell(live, { recentLaunchAtMs });
       if (live && live.state === 'live' && !shellFallback) {
         const rawState = (await projectAgyArtifactStatus(this.hc, live)).status?.state ?? 'idle';
         hcStatus =
@@ -490,19 +563,22 @@ export class SuperAgentService {
     };
   }
 
-  appendEntry(input: {
-    id?: string;
-    replyToId?: string | null;
-    epochSessionId?: string | null;
-    role: SuperAgentEntryRole;
-    kind?: SuperAgentEntryKind;
-    visibility?: SuperAgentEntryVisibility;
-    content: string;
-    focusMissionId?: string | null;
-    focusNodeId?: string | null;
-    linkedMessageId?: string | null;
-    meta?: Record<string, unknown>;
-  }): SuperAgentEntry {
+  appendEntry(
+    input: {
+      id?: string;
+      replyToId?: string | null;
+      epochSessionId?: string | null;
+      role: SuperAgentEntryRole;
+      kind?: SuperAgentEntryKind;
+      visibility?: SuperAgentEntryVisibility;
+      content: string;
+      focusMissionId?: string | null;
+      focusNodeId?: string | null;
+      linkedMessageId?: string | null;
+      meta?: Record<string, unknown>;
+    },
+    publish = true,
+  ): SuperAgentEntry {
     const op = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
     const id = input.id ?? `SAE-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const createdAt = this.nextTimestamp();
@@ -535,8 +611,12 @@ export class SuperAgentService {
       }
     }
     const entry = this.rowToEntry(row);
-    this.onBroadcast?.({ type: 'superagent.entry', entry });
+    if (publish) this.publishEntry(entry);
     return entry;
+  }
+
+  private publishEntry(entry: SuperAgentEntry): void {
+    this.onBroadcast?.({ type: 'superagent.entry', entry });
   }
 
   listEntries(options?: { includeFolded?: boolean; limit?: number }): SuperAgentEntry[] {
@@ -563,11 +643,10 @@ export class SuperAgentService {
    * ADR-0011 D2.4: Chained recall of SuperAgent's own historical messages & actions across Epoch rotations.
    * Supports `--around <entry_id>` (including `reply_to_id` ancestor chain), `--search <query>`, and `--recent <n>`.
    */
-  queryHistory(options?: {
-    search?: string;
-    aroundId?: string;
-    recent?: number;
-  }): { entries: SuperAgentEntry[]; replyChain: SuperAgentEntry[] } {
+  queryHistory(options?: { search?: string; aroundId?: string; recent?: number }): {
+    entries: SuperAgentEntry[];
+    replyChain: SuperAgentEntry[];
+  } {
     const limit = Math.min(Math.max(options?.recent ?? 20, 1), 200);
 
     if (options?.aroundId?.trim()) {
@@ -626,172 +705,472 @@ export class SuperAgentService {
     };
   }
 
-  /**
-   * Formats `[ui_focus: ...]` context orchestration header and queues/sends a user message
-   * to the underlying SuperAgent CLI Harness without blocking the caller.
-   */
-  async sendUserMessage(
-    input: SendSuperAgentMessageInput,
-  ): Promise<{ entry: SuperAgentEntry; delivery: 'sent' | 'queued' }> {
-    const trimmed = input.text.trim();
-    if (!trimmed) {
-      throw new Error('Message text cannot be empty');
-    }
-    this.ensureOperatorRow();
+  private hasPrompts(statuses: Prompt['status'][]): boolean {
+    return Boolean(
+      this.store.db
+        .select({ id: prompts.entryId })
+        .from(prompts)
+        .where(inArray(prompts.status, statuses))
+        .limit(1)
+        .get(),
+    );
+  }
 
-    const entry = this.appendEntry({
-      role: 'user',
-      kind: 'chat',
-      visibility: 'visible',
-      content: trimmed,
-      replyToId: input.replyToId ?? null,
-      focusMissionId: input.focusMissionId ?? null,
-      focusNodeId: input.focusNodeId ?? null,
-      meta: {
-        ...(input.mentions && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
-      },
-    });
-    this.latestUserEntryId = entry.id;
+  private activeBatch(): Prompt[] {
+    return this.store.db
+      .select()
+      .from(prompts)
+      .where(inArray(prompts.status, ['sending', 'active']))
+      .orderBy(asc(prompts.createdAt))
+      .all();
+  }
 
-    const focusParts = [`entry_id=${entry.id}`];
-    if (input.focusMissionId) focusParts.unshift(`mission=${input.focusMissionId}`);
-    if (input.focusNodeId) focusParts.splice(1, 0, `active_node=${input.focusNodeId}`);
-    if (input.mentions && input.mentions.length > 0) {
-      const resolvedMentions = input.mentions
-        .map((m) =>
-          m.node_id
-            ? `${m.raw}->${m.mission_id}/${m.node_id}`
-            : `${m.raw}->mission:${m.mission_id}`,
-        )
-        .join(',');
-      focusParts.push(`mentions=${resolvedMentions}`);
-    }
-    const formattedText = `[ui_focus: ${focusParts.join(' ')}]\n${trimmed}`;
+  private getEntry(id: string): SuperAgentEntry | null {
+    const row = this.store.db
+      .select()
+      .from(schema.superagentEntries)
+      .where(eq(schema.superagentEntries.id, id))
+      .get();
+    return row ? this.rowToEntry(row) : null;
+  }
 
-    this.promptQueue.push({
-      entryId: entry.id,
-      formattedText,
-      isEvent: false,
-      focusMissionId: input.focusMissionId,
-    });
-
-    const deliveredNow = await this.flushPromptQueue();
+  private receipt(entry: SuperAgentEntry) {
+    const prompt = this.store.db.select().from(prompts).where(eq(prompts.entryId, entry.id)).get();
+    if (!prompt) throw new Error(`Missing Router prompt for ${entry.id}`);
+    const sent = prompt.status === 'active' || prompt.status === 'processed';
     return {
       entry,
-      delivery: deliveredNow ? 'sent' : 'queued',
+      entry_id: entry.id,
+      idempotency_key: prompt.dedupeKey,
+      delivery: sent ? ('sent' as const) : ('queued' as const),
+      prompt_status: prompt.status,
+      target_turn: prompt.targetTurn,
+      error: prompt.error,
     };
   }
 
-  private async flushPromptQueue(): Promise<boolean> {
-    let delivered = false;
-    const run = async () => {
-      if (this.promptQueue.length === 0) return;
-
-      let row = this.ensureOperatorRow();
-      if ((!row.hcAddress || row.hcStatus === 'stopped') && this.launchDelegate) {
-        const focusMission = this.promptQueue.find((p) => p.focusMissionId)?.focusMissionId ?? undefined;
-        const ensured = await this.launchDelegate.ensureSuperAgentAlive({
-          missionId: focusMission,
-        });
-        if (!ensured.ok) return;
-        row = this.ensureOperatorRow();
-      }
-      if (!row.hcAddress) return;
-
-      const term = await this.hc.terminalGet(row.hcAddress).catch(() => null);
-      if (!term || term.state !== 'live') return;
-      if (isTerminalForegroundShell(term)) {
-        return;
-      }
-      const rawState = term.status?.state ?? null;
-      const parsedClient = HarnessClientSchema.safeParse(row.client);
-      const emitsOsc7501 = parsedClient.success
-        ? getHarnessAdapter(parsedClient.data as HarnessClient).capabilities.emitsOsc7501
-        : false;
-      if (rawState === null && emitsOsc7501) {
-        return;
-      }
-      const liveState = rawState ?? 'idle';
-      const artifactReady = row.client === 'agy' && await confirmAgyArtifactPrompt(this.hc, term);
-      if (liveState === 'working' || (liveState === 'blocked' && !artifactReady)) {
-        return;
-      }
-
-      const batch = this.promptQueue.splice(0, this.promptQueue.length);
-      const mergedText =
-        batch.length === 1
-          ? batch[0]!.formattedText
-          : batch.map((b) => b.formattedText).join('\n\n---\n\n');
-
-      try {
-        if (rawState === 'idle') {
-          await this.hc.terminalSend({
-            terminal: row.hcAddress,
-            text: mergedText,
-            if: 'idle',
-          });
-        } else {
-          // `done` state in hc 0.1.23 rejects `if: 'idle'`
-          await this.hc.terminalSend({
-            terminal: row.hcAddress,
-            text: mergedText,
-            ...(artifactReady ? { force: true } : {}),
-          });
+  async sendUserMessage(input: SendSuperAgentMessageInput) {
+    const trimmed = input.text.trim();
+    if (!trimmed) throw new RouterInputError('Message text cannot be empty');
+    validateKey(input.idempotencyKey);
+    const source = input.source ?? 'web';
+    const requestHash = sha256Hex(
+      JSON.stringify([
+        trimmed,
+        input.focusMissionId ?? null,
+        input.focusNodeId ?? null,
+        input.mentions ?? [],
+        input.replyToId ?? null,
+      ]),
+    );
+    if (input.idempotencyKey) {
+      const previous = this.store.db
+        .select()
+        .from(prompts)
+        .where(and(eq(prompts.source, source), eq(prompts.dedupeKey, input.idempotencyKey)))
+        .get();
+      if (previous) {
+        if (previous.requestHash !== requestHash) {
+          throw new RouterInputError('Input key already used for a different request', true);
         }
-        delivered = true;
-      } catch {
-        // Put batch back at the front if terminal transitioned to working mid-send
-        this.promptQueue.unshift(...batch);
+        const existing = this.getEntry(previous.entryId);
+        if (!existing) throw new Error(`Missing Router entry for ${previous.entryId}`);
+        return this.receipt(existing);
       }
-    };
-
-    const next = this.flushLock.then(run, run);
-    this.flushLock = next;
-    await next;
-    return delivered;
+    }
+    this.ensureOperatorRow();
+    const reference = input.replyToId ? this.getEntry(input.replyToId) : null;
+    const referencedOrigins =
+      reference?.role === 'user' ? [reference.id] : (reference?.meta.origin_entry_ids ?? []);
+    const entry = this.store.db.transaction(() => {
+      const user = this.appendEntry(
+        {
+          role: 'user',
+          content: trimmed,
+          replyToId: input.replyToId,
+          focusMissionId: input.focusMissionId,
+          focusNodeId: input.focusNodeId,
+          meta: {
+            source,
+            ...(input.replyToId ? { referenced_origin_entry_ids: referencedOrigins } : {}),
+            ...(input.mentions?.length ? { mentions: input.mentions } : {}),
+          },
+        },
+        false,
+      );
+      const parts = [];
+      if (user.focus_mission_id) parts.push(`mission=${user.focus_mission_id}`);
+      if (user.focus_node_id) parts.push(`active_node=${user.focus_node_id}`);
+      parts.push(`entry_id=${user.id}`);
+      if (user.reply_to_id) parts.push(`reply_to_id=${user.reply_to_id}`);
+      if (input.mentions?.length) {
+        const mentions = input.mentions.map(
+          (m) =>
+            `${m.raw}->${m.node_id ? `${m.mission_id}/${m.node_id}` : `mission:${m.mission_id}`}`,
+        );
+        parts.push(`mentions=${mentions.join(',')}`);
+      }
+      this.store.db
+        .insert(prompts)
+        .values({
+          entryId: user.id,
+          source,
+          dedupeKey: input.idempotencyKey ?? user.id,
+          requestHash,
+          originEntryIds: [user.id],
+          createdAt: user.created_at,
+          prompt: `[ui_focus: ${parts.join(' ')}]\n${user.content}`,
+        })
+        .run();
+      return user;
+    });
+    this.publishEntry(entry);
+    // Receipt of B must not block on a still-pending terminal RPC for A.
+    if (!this.hasPrompts(['sending'])) await this.flushPromptQueue();
+    return this.receipt(entry);
   }
 
-  /**
-   * Deterministic hook called when SuperAgent invokes `muho send` (`from = operator:superagent`):
-   * creates a live delivery tracking card in the SuperAgent stream AND registers a `superagent_tracks`
-   * watcher so Tier-2 settlement callbacks wake SuperAgent when the delegated work finishes.
-   */
-  recordOutgoingDelegation(input: {
-    missionId: string;
-    nodeId: string;
-    messageId: string;
-    deliveryMode: 'queued' | 'steer';
-    status: string;
-    content: string;
-  }): { entry: SuperAgentEntry; track: SuperAgentTrack } {
+  private updatePrompt(item: Prompt, status: Prompt['status'], error: string | null = null) {
+    this.store.db
+      .update(prompts)
+      .set({ status, error })
+      .where(eq(prompts.entryId, item.entryId))
+      .run();
+    if (status !== 'failed' && status !== 'unconfirmed') return;
+    const reason = status === 'failed' ? '已达重试上限' : '投递待核实';
+    return this.appendEntry(
+      {
+        role: 'event',
+        kind: 'system',
+        replyToId: item.entryId,
+        content: `${item.entryId} ${reason}，${error}`,
+        meta: {
+          prompt_status: status,
+          origin_entry_ids: item.originEntryIds,
+          batch_id: item.batchId,
+        },
+      },
+      false,
+    );
+  }
+
+  private finishBatch(batch: Prompt[], failure?: 'unknown' | 'rejected'): void {
+    const notices = this.store.db.transaction(() =>
+      batch.map((item) => {
+        if (item.covered) return this.updatePrompt(item, 'processed');
+        if (failure === 'unknown') {
+          return this.updatePrompt(item, 'unconfirmed', '请核对 Router 会话记录');
+        }
+        const reason = failure === 'rejected' ? '终端拒收' : 'Router 未声明处理此条输入';
+        return this.updatePrompt(item, item.attempts >= MAX_ATTEMPTS ? 'failed' : 'queued', reason);
+      }),
+    );
+    for (const notice of notices) if (notice) this.publishEntry(notice);
+  }
+
+  private flushPromptQueue(endedBatchId?: string | null): Promise<void> {
+    const run = () => this.sendNextBatch(endedBatchId);
+    this.flushLock = this.flushLock.then(run, run);
+    return this.flushLock;
+  }
+
+  /** References identify follow-up inputs. Task-level coverage is verified by the Router. */
+  private relatedInputs(ids: string[]): string[] {
+    if (!ids.length) return [];
+    const entries = schema.superagentEntries;
+    const earliest = this.store.db
+      .select({ createdAt: entries.createdAt })
+      .from(entries)
+      .where(inArray(entries.id, ids))
+      .orderBy(asc(entries.createdAt))
+      .limit(1)
+      .get();
+    if (!earliest) return [];
+    const related = new Set(ids);
+    const updates = this.store.db
+      .select()
+      .from(entries)
+      .where(
+        and(
+          eq(entries.role, 'user'),
+          gt(entries.createdAt, earliest.createdAt),
+          sql`${entries.replyToId} is not null`,
+        ),
+      )
+      .orderBy(asc(entries.createdAt))
+      .all();
+    const result: string[] = [];
+    for (const row of updates) {
+      if (related.has(row.id)) continue;
+      const refs = this.rowToEntry(row).meta.referenced_origin_entry_ids;
+      if (Array.isArray(refs) && refs.some((id) => related.has(id))) {
+        result.push(row.id);
+        related.add(row.id);
+      }
+    }
+    return result;
+  }
+
+  private async sendNextBatch(endedBatchId?: string | null): Promise<void> {
+    if (this.stopped) return;
+    const active = this.activeBatch();
+    if (endedBatchId && active[0]?.batchId === endedBatchId) {
+      this.finishBatch(active);
+    } else if (active.length && !active.every((item) => item.covered)) {
+      return;
+    }
+    const queued = this.store.db
+      .select()
+      .from(prompts)
+      .where(eq(prompts.status, 'queued'))
+      .orderBy(asc(eq(prompts.source, 'callback')), asc(prompts.createdAt))
+      .limit(32)
+      .all();
+    const first = queued[0];
+    if (!first) return;
+    const callbacks = first.source === 'callback';
+    if (callbacks && this.callbackBatchTimer) return;
+    const batch = queued.filter((item) => (item.source === 'callback') === callbacks);
+    let row = this.ensureOperatorRow();
+    if ((!row.hcAddress || row.hcStatus === 'stopped') && this.launchDelegate) {
+      const ensured = await this.launchDelegate
+        .ensureSuperAgentAlive({
+          missionId: this.getEntry(first.entryId)?.focus_mission_id ?? undefined,
+        })
+        .catch(() => null);
+      if (!ensured?.ok || this.stopped) return;
+      row = this.ensureOperatorRow();
+    }
+    if (!row.hcAddress) return;
+    const term = await this.hc.terminalGet(row.hcAddress).catch(() => null);
+    if (!term || term.state !== 'live' || isTerminalForegroundShell(term)) return;
+    const state = term.status?.state ?? null;
+    const client = HarnessClientSchema.safeParse(row.client);
+    const emitsOsc = client.success && getHarnessAdapter(client.data).capabilities.emitsOsc7501;
+    if (state === null && (emitsOsc || Date.now() - (term.created_ms ?? 0) < 3000)) return;
+    const artifactReady = row.client === 'agy' && (await confirmAgyArtifactPrompt(this.hc, term));
+    if (state === 'working' || (state === 'blocked' && !artifactReady)) return;
+    if (this.stopped || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
+    const current = this.activeBatch();
+    if (current.length) {
+      if (!current.every((item) => item.covered)) return;
+      this.finishBatch(current);
+    }
+
+    const batchId = `SAB-${randomBytes(12).toString('hex')}`;
+    const body = callbacks
+      ? [
+          `<muho_event kind="delegation_settled" count="${batch.length}">`,
+          ...batch.map((item) => {
+            const related = this.relatedInputs(item.originEntryIds);
+            return related.length
+              ? `${item.prompt} related_entry_ids=${related.join(',')}`
+              : item.prompt;
+          }),
+          '逐项核验节点输出。用 muho superagent history --around 查阅 related_entry_ids，未覆盖补充要求时只报进度，受阻仅提示等待。每项单独以 [reply_to=<event_id>] 开头回复结论或 [SILENT_ACK]。',
+          '</muho_event>',
+        ].join('\n')
+      : batch.map((item) => item.prompt).join('\n\n---\n\n');
+    const text = `[muho_batch id=${batchId}]\n${body}`;
+    this.store.db
+      .update(prompts)
+      .set({
+        status: 'sending',
+        batchId,
+        attempts: sql`${prompts.attempts} + 1`,
+        sessionId: row.sessionId,
+        targetTurn: null,
+        error: null,
+      })
+      .where(
+        inArray(
+          prompts.entryId,
+          batch.map((item) => item.entryId),
+        ),
+      )
+      .run();
+    let result: HcSendResult;
+    try {
+      result = await this.hc.terminalSend({
+        terminal: row.hcAddress,
+        text,
+        ...(state === 'idle' ? { if: 'idle' as const } : {}),
+        ...(artifactReady ? { force: true } : {}),
+      });
+    } catch (error) {
+      if (this.stopped) return;
+      const kind = (error as { kind?: string })?.kind;
+      const rejected = kind === 'status_mismatch' || kind === 'blocked' || kind === 'finished';
+      this.finishBatch(this.activeBatch(), rejected ? 'rejected' : 'unknown');
+      return;
+    }
+    if (this.stopped) return;
+    this.store.db
+      .update(prompts)
+      .set({ status: 'active', targetTurn: result.turn })
+      .where(eq(prompts.batchId, batchId))
+      .run();
+    if (result.started === false || (emitsOsc && result.started == null && result.status == null)) {
+      this.finishBatch(this.activeBatch(), 'unknown');
+    }
+  }
+
+  /** Validate the association before enqueueing. A replay can return its old receipt after the batch ends. */
+  dispatch(delivery: DeliveryEngine, input: SendMessageInput, origins?: string[], key?: string) {
+    validateKey(key);
+    const batch = this.activeBatch();
+    const available = originIds(batch);
+    const ids =
+      origins === undefined && batch.length === 1 && available.length === 1 ? available : origins;
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      throw new RouterInputError('Specify --origin-entry-id for each covered user input');
+    }
+    const uniqueIds = [...new Set(ids)];
+    const requestHash = sha256Hex(
+      JSON.stringify([
+        input.missionId,
+        input.toNode,
+        input.content,
+        input.kind ?? null,
+        Boolean(input.urgent),
+        Boolean(input.expectsReply),
+      ]),
+    );
+    const actionKey = sha256Hex(JSON.stringify([[...uniqueIds].sort(), key ?? requestHash]));
+    const previous = this.store.db
+      .select()
+      .from(schema.superagentTracks)
+      .where(eq(schema.superagentTracks.actionKey, actionKey))
+      .get();
+    if (previous) {
+      if (previous.requestHash !== requestHash) {
+        throw new RouterInputError('Action key already used for a different request', true);
+      }
+      if (!previous.linkedMessageId) throw new Error('Missing delegation message');
+      const card = this.store.db
+        .select()
+        .from(schema.superagentEntries)
+        .where(eq(schema.superagentEntries.linkedMessageId, previous.linkedMessageId))
+        .get();
+      if (!card) throw new Error('Missing delegation receipt');
+      const entry = this.rowToEntry(card);
+      return {
+        message_id: previous.linkedMessageId,
+        status: entry.meta.status,
+        delivery_mode: entry.meta.deliveryMode,
+        spilled_path: entry.meta.spilled_path,
+        origin_entry_ids: previous.originEntryIds,
+        track_id: previous.id,
+        entry_id: entry.id,
+      };
+    }
+    if (uniqueIds.some((id) => !available.includes(id) || this.getEntry(id)?.role !== 'user')) {
+      throw new RouterInputError('origin_entry_ids must belong to the active Router batch');
+    }
+    const result = this.store.db.transaction(() => {
+      const receipt = delivery.enqueueMessage(input);
+      const { entry, track } = this.insertDelegation({
+        missionId: input.missionId,
+        nodeId: input.toNode,
+        messageId: receipt.message_id,
+        deliveryMode: receipt.delivery_mode,
+        status: receipt.status,
+        content: delivery.getMessageBody(receipt.message_id) ?? input.content,
+        originEntryIds: uniqueIds,
+        actionKey,
+        requestHash,
+        spilledPath: receipt.spilled_path,
+      });
+      this.cover(batch.filter((item) => uniqueIds.includes(item.entryId)));
+      return { receipt, entry, track };
+    });
+    this.publishEntry(result.entry);
+    return {
+      ...result.receipt,
+      origin_entry_ids: uniqueIds,
+      track_id: result.track.id,
+      entry_id: result.entry.id,
+    };
+  }
+
+  private cover(items: Prompt[]): void {
+    if (!items.length) return;
+    const ids = items.map((item) => item.entryId);
+    this.store.db.update(prompts).set({ covered: true }).where(inArray(prompts.entryId, ids)).run();
+    if (items.some((item) => item.status === 'unconfirmed')) {
+      this.store.db
+        .update(prompts)
+        .set({ status: 'processed', error: null })
+        .where(and(inArray(prompts.entryId, ids), eq(prompts.status, 'unconfirmed')))
+        .run();
+    }
+  }
+
+  /** Compatibility hook for callers that already have a DeliveryEngine receipt. */
+  recordOutgoingDelegation(input: OutgoingDelegation) {
+    const ids = this.toolOrigins(input.originEntryIds);
+    if (!ids.length) throw new RouterInputError('Expected a unique or explicit active origin');
+    const result = this.store.db.transaction(() => {
+      const registration = this.insertDelegation({
+        ...input,
+        originEntryIds: ids,
+        actionKey: `message:${input.messageId}`,
+        requestHash: sha256Hex(input.content),
+      });
+      this.cover(this.activeBatch().filter((item) => ids.includes(item.entryId)));
+      return registration;
+    });
+    this.publishEntry(result.entry);
+    return result;
+  }
+
+  private insertDelegation(
+    input: OutgoingDelegation & {
+      originEntryIds: string[];
+      actionKey: string;
+      requestHash: string;
+    },
+  ): { entry: SuperAgentEntry; track: SuperAgentTrack } {
     const nodeRow = this.store.getNodeRow(input.missionId, input.nodeId);
     const missionRow = this.store.getMissionRow(input.missionId);
     const preview = redactSecrets(input.content.trim());
     const nodeLabel = nodeRow?.name?.trim() || input.nodeId;
     const missionLabel = missionRow?.name?.trim() || input.missionId;
 
-    const entry = this.appendEntry({
-      role: 'action',
-      kind: 'delivery_track',
-      visibility: 'visible',
-      replyToId: this.latestUserEntryId,
-      focusMissionId: input.missionId,
-      focusNodeId: input.nodeId,
-      linkedMessageId: input.messageId,
-      content: `已向 @${input.missionId}/${input.nodeId} 派发指令`,
-      meta: {
-        missionId: input.missionId,
-        missionName: missionLabel,
-        nodeId: input.nodeId,
-        nodeName: nodeLabel,
-        messageId: input.messageId,
-        deliveryMode: input.deliveryMode,
-        status: input.status,
-        preview,
-      },
-    });
-
     const trackId = `SAT-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+    const originEntryId = input.originEntryIds[0];
+    const entry = this.appendEntry(
+      {
+        role: 'action',
+        kind: 'delivery_track',
+        visibility: 'visible',
+        replyToId: originEntryId,
+        focusMissionId: input.missionId,
+        focusNodeId: input.nodeId,
+        linkedMessageId: input.messageId,
+        content: `已向 @${input.missionId}/${input.nodeId} 派发指令`,
+        meta: {
+          missionId: input.missionId,
+          missionName: missionLabel,
+          nodeId: input.nodeId,
+          nodeName: nodeLabel,
+          messageId: input.messageId,
+          deliveryMode: input.deliveryMode,
+          status: input.status,
+          preview,
+          track_id: trackId,
+          origin_entry_ids: input.originEntryIds,
+          session_id: nodeRow?.sessionId ?? null,
+          spilled_path: input.spilledPath,
+        },
+      },
+      false,
+    );
+
     const baselineTurn = nodeRow?.lastTurn ?? 0;
     const now = Date.now();
     this.store.db
@@ -800,7 +1179,11 @@ export class SuperAgentService {
         id: trackId,
         missionId: input.missionId,
         nodeId: input.nodeId,
-        originEntryId: this.latestUserEntryId,
+        originEntryId,
+        originEntryIds: input.originEntryIds,
+        actionKey: input.actionKey,
+        requestHash: input.requestHash,
+        sessionId: nodeRow?.sessionId ?? null,
         linkedMessageId: input.messageId,
         baselineTurn,
         status: 'watching',
@@ -813,7 +1196,9 @@ export class SuperAgentService {
       id: trackId,
       mission_id: input.missionId,
       node_id: input.nodeId,
-      origin_entry_id: this.latestUserEntryId,
+      origin_entry_id: originEntryId,
+      origin_entry_ids: input.originEntryIds,
+      session_id: nodeRow?.sessionId ?? null,
       linked_message_id: input.messageId,
       baseline_turn: baselineTurn,
       status: 'watching',
@@ -823,23 +1208,35 @@ export class SuperAgentService {
     return { entry, track };
   }
 
+  toolOrigins(requested?: string[]): string[] {
+    const batch = this.activeBatch();
+    const available = originIds(batch);
+    if (!requested) return batch.length === 1 && available.length === 1 ? available : [];
+    return requested.every((id) => available.includes(id)) ? [...new Set(requested)] : [];
+  }
+
   /** Records a compact folded tool-loop capsule when SuperAgent runs read-only/topology `muho` CLI commands. */
-  recordToolActionSummary(summary: string, meta?: Record<string, unknown>): SuperAgentEntry | null {
+  recordToolActionSummary(
+    summary: string,
+    meta?: Record<string, unknown>,
+    ids = this.toolOrigins(),
+  ): SuperAgentEntry | null {
     const now = Date.now();
     // Deduplicate rapid identical polling calls within 2s
-    if (summary === this.lastToolPillKey && now - this.lastToolPillAt < 2000) {
+    const key = JSON.stringify([ids, summary]);
+    if (key === this.lastToolPillKey && now - this.lastToolPillAt < 2000) {
       return null;
     }
-    this.lastToolPillKey = summary;
+    this.lastToolPillKey = key;
     this.lastToolPillAt = now;
 
     return this.appendEntry({
       role: 'action',
       kind: 'tool_loop',
       visibility: 'folded',
-      replyToId: this.latestUserEntryId,
+      replyToId: ids[0] ?? null,
       content: summary,
-      meta,
+      meta: { ...meta, origin_entry_ids: ids },
     });
   }
 
@@ -850,173 +1247,260 @@ export class SuperAgentService {
     messageIds: string[];
     status: string;
   }): void {
-    if (event.messageIds.length === 0) return;
-    const matchingEntries = this.store.db
-      .select()
-      .from(schema.superagentEntries)
-      .where(inArray(schema.superagentEntries.linkedMessageId, event.messageIds))
-      .all();
-
-    for (const row of matchingEntries) {
-      const current = this.rowToEntry(row);
-      const nextMeta = {
-        ...current.meta,
-        status: event.status,
-      };
-      this.store.db
-        .update(schema.superagentEntries)
-        .set({ metaJson: JSON.stringify(nextMeta) })
-        .where(eq(schema.superagentEntries.id, row.id))
-        .run();
-      const updated: SuperAgentEntry = { ...current, meta: nextMeta };
-      this.onBroadcast?.({ type: 'superagent.entry_updated', entry: updated });
-    }
-
-    if (event.status === 'cancelled' || event.status === 'unconfirmed') {
-      this.store.db
-        .update(schema.superagentTracks)
-        .set({ status: event.status === 'cancelled' ? 'cancelled' : 'settled', settledAt: Date.now() })
-        .where(
-          and(
-            inArray(schema.superagentTracks.linkedMessageId, event.messageIds),
-            eq(schema.superagentTracks.status, 'watching'),
-          ),
-        )
-        .run();
-    }
+    if (!event.messageIds.length) return;
+    const cards = this.store.db.transaction(() => {
+      if (event.status === 'delivering' || event.status === 'delivered') {
+        const sessionId = this.store.getNodeRow(event.missionId, event.toNode)?.sessionId;
+        const tracks = schema.superagentTracks;
+        if (sessionId) {
+          this.store.db
+            .update(tracks)
+            .set({ sessionId })
+            .where(
+              and(
+                inArray(tracks.linkedMessageId, event.messageIds),
+                sql`${tracks.sessionId} is null`,
+              ),
+            )
+            .run();
+        }
+      }
+      if (event.status === 'cancelled') {
+        this.store.db
+          .update(schema.superagentTracks)
+          .set({ status: 'cancelled', settledAt: Date.now() })
+          .where(
+            and(
+              inArray(schema.superagentTracks.linkedMessageId, event.messageIds),
+              eq(schema.superagentTracks.status, 'watching'),
+            ),
+          )
+          .run();
+      }
+      return this.updateCards(event.messageIds, event.status);
+    });
+    for (const entry of cards) this.onBroadcast?.({ type: 'superagent.entry_updated', entry });
   }
 
-  /**
-   * ADR-0011 D3 Tier-2 Event Gate:
-   * Only wakes SuperAgent when a node with an active `watching` row in `superagent_tracks`
-   * reaches a terminal milestone (`turn_completed`, `blocked_confirmed`, `error`, `finished`).
-   * Untracked nodes stay 100% in Tier 1 (0 Token).
-   */
-  onMissionNodeSettled(input: {
-    missionId: string;
-    nodeId: string;
-    reason: 'turn_completed' | 'blocked_confirmed' | 'error' | 'finished';
-    turn: number;
-    statusMsg?: string | null;
-  }): boolean {
-    const watching = this.store.db
-      .select({
-        track: schema.superagentTracks,
-        deliveryStatus: schema.messages.status,
-        targetTurn: schema.messages.targetTurn,
-      })
-      .from(schema.superagentTracks)
-      .leftJoin(schema.messages, eq(schema.messages.id, schema.superagentTracks.linkedMessageId))
+  private updateCards(messageIds: string[], status: string, turn?: number): SuperAgentEntry[] {
+    if (!messageIds.length) return [];
+    return this.store.db
+      .select()
+      .from(schema.superagentEntries)
       .where(
         and(
-          eq(schema.superagentTracks.missionId, input.missionId),
-          eq(schema.superagentTracks.nodeId, input.nodeId),
+          inArray(schema.superagentEntries.linkedMessageId, messageIds),
+          eq(schema.superagentEntries.kind, 'delivery_track'),
+        ),
+      )
+      .all()
+      .map((row) => {
+        const entry = this.rowToEntry(row);
+        const message = this.store.db
+          .select({ target: schema.messages.targetTurn })
+          .from(schema.messages)
+          .where(eq(schema.messages.id, row.linkedMessageId ?? ''))
+          .get();
+        entry.meta = {
+          ...entry.meta,
+          status,
+          target_turn: message?.target ?? null,
+          ...(turn !== undefined ? { turn } : {}),
+        };
+        this.store.db
+          .update(schema.superagentEntries)
+          .set({ metaJson: JSON.stringify(entry.meta) })
+          .where(eq(schema.superagentEntries.id, row.id))
+          .run();
+        return entry;
+      });
+  }
+
+  /** Reconcile uncertain writes only against an actual user envelope in the bound Session. */
+  reconcileNodeHistory(
+    missionId: string,
+    nodeId: string,
+    readHistory: () => {
+      sessionId: string;
+      turns: Array<{ role: string; text: string }>;
+    },
+  ): boolean {
+    const messages = schema.messages;
+    const uncertain = this.store.db
+      .select()
+      .from(messages)
+      .innerJoin(schema.superagentTracks, eq(schema.superagentTracks.linkedMessageId, messages.id))
+      .where(
+        and(
+          eq(messages.missionId, missionId),
+          eq(messages.toNode, nodeId),
+          eq(messages.status, 'unconfirmed'),
           eq(schema.superagentTracks.status, 'watching'),
         ),
       )
       .all();
-
-    if (watching.length === 0) return false;
-
-    // An older turn can finish while a new instruction is still waiting in the queue.
-    const eligible = watching
-      .filter(({ track, deliveryStatus, targetTurn }) => {
-        if (track.linkedMessageId && deliveryStatus !== 'delivered') return false;
-        if (input.reason !== 'turn_completed') return true;
-        return input.turn > track.baselineTurn && (targetTurn === null || input.turn >= targetTurn);
-      })
-      .map(({ track }) => track);
-    if (eligible.length === 0) return false;
-
-    // Also update any delivery_track card meta to show the target node finished its turn
-    const linkedMsgIds = eligible
-      .map((t) => t.linkedMessageId)
-      .filter((x): x is string => Boolean(x));
-    if (linkedMsgIds.length > 0 && input.reason === 'turn_completed') {
-      this.onDeliveryStatusUpdate({
-        missionId: input.missionId,
-        toNode: input.nodeId,
-        messageIds: linkedMsgIds,
-        status: 'completed',
-      });
-    }
-
-    const now = Date.now();
-    this.store.db
-      .update(schema.superagentTracks)
-      .set({ status: 'settled', settledAt: now })
-      .where(
-        inArray(
-          schema.superagentTracks.id,
-          eligible.map((t) => t.id),
-        ),
-      )
-      .run();
-
-    if (!this.getConfig().proactive_callbacks) {
+    if (!uncertain.length) return false;
+    let history: ReturnType<typeof readHistory>;
+    try {
+      history = readHistory();
+    } catch {
       return false;
     }
-
-    const originEntryId = eligible[eligible.length - 1]?.originEntryId ?? null;
-    const key = `${input.missionId}:${input.nodeId}`;
-    this.pendingCallbacks.set(key, {
-      missionId: input.missionId,
-      nodeId: input.nodeId,
-      reason: input.reason,
-      turn: input.turn,
-      originEntryId,
-      statusMsg: input.statusMsg,
+    const ids = uncertain
+      .filter(({ messages: message, superagent_tracks: track }) => {
+        if (!track.sessionId || track.sessionId !== history.sessionId) return false;
+        const prefix = `<muho_msg id="${message.id}"`;
+        return history.turns.some(
+          (turn) =>
+            turn.role === 'user' &&
+            (turn.text.startsWith(prefix) ||
+              (turn.text.startsWith('<muho_inbox ') && turn.text.includes(`\n${prefix}`))),
+        );
+      })
+      .map(({ messages: message }) => message.id);
+    if (!ids.length) return false;
+    this.store.db
+      .update(messages)
+      .set({ status: 'delivered', deliveredAt: Date.now() })
+      .where(inArray(messages.id, ids))
+      .run();
+    this.onDeliveryStatusUpdate({
+      missionId,
+      toNode: nodeId,
+      messageIds: ids,
+      status: 'delivered',
     });
+    return true;
+  }
 
+  /** Persist a separate callback per track. Batching only changes the terminal write. */
+  onMissionNodeSettled(input: Settlement): boolean {
+    const tracks = schema.superagentTracks;
+    const watching = this.store.db
+      .select({
+        track: tracks,
+        deliveryStatus: schema.messages.status,
+        targetTurn: schema.messages.targetTurn,
+      })
+      .from(tracks)
+      .leftJoin(schema.messages, eq(schema.messages.id, tracks.linkedMessageId))
+      .where(
+        and(
+          eq(tracks.missionId, input.missionId),
+          eq(tracks.nodeId, input.nodeId),
+          eq(tracks.status, 'watching'),
+        ),
+      )
+      .all();
+    if (!watching.length) return false;
+    const sessionId = this.store.getNodeRow(input.missionId, input.nodeId)?.sessionId;
+    const eligible = watching.filter(({ track, deliveryStatus, targetTurn }) => {
+      if (track.linkedMessageId && deliveryStatus !== 'delivered') return false;
+      if (track.sessionId && sessionId && track.sessionId !== sessionId) return false;
+      if (input.reason !== 'turn_completed') return true;
+      return input.turn > track.baselineTurn && (targetTurn === null || input.turn >= targetTurn);
+    });
+    if (!eligible.length) return false;
+
+    const proactive = this.getConfig().proactive_callbacks;
+    const { events, cards } = this.store.db.transaction(() => {
+      const events: SuperAgentEntry[] = [];
+      const cards =
+        input.reason === 'turn_completed'
+          ? this.updateCards(
+              eligible.flatMap(({ track }) =>
+                track.linkedMessageId ? [track.linkedMessageId] : [],
+              ),
+              'completed',
+              input.turn,
+            )
+          : [];
+      for (const { track, targetTurn } of eligible) {
+        const blocked = input.reason === 'blocked_confirmed';
+        if (!blocked) {
+          this.store.db
+            .update(tracks)
+            .set({ status: 'settled', settledAt: Date.now() })
+            .where(eq(tracks.id, track.id))
+            .run();
+        }
+        if (!proactive) continue;
+        const turn = blocked ? Math.max(input.turn, targetTurn ?? 0) : input.turn;
+        const key = JSON.stringify([track.id, input.reason, turn]);
+        const duplicate = this.store.db
+          .select({ id: prompts.entryId })
+          .from(prompts)
+          .where(and(eq(prompts.source, 'callback'), eq(prompts.dedupeKey, key)))
+          .get();
+        if (duplicate) continue;
+
+        const ids = track.originEntryIds ?? (track.originEntryId ? [track.originEntryId] : []);
+        const item = {
+          ...input,
+          turn,
+          statusMsg: redactSecrets(input.statusMsg ?? ''),
+          trackId: track.id,
+          messageId: track.linkedMessageId,
+          targetTurn,
+          sessionId: track.sessionId ?? sessionId ?? null,
+          originEntryId: track.originEntryId,
+          originEntryIds: ids,
+        };
+        const target = `@${input.missionId}/${input.nodeId}`;
+        const entry = this.appendEntry(
+          {
+            role: 'event',
+            kind: 'delegation_event',
+            visibility: 'folded',
+            replyToId: track.originEntryId,
+            focusMissionId: input.missionId,
+            focusNodeId: input.nodeId,
+            content: `受托节点回调：${target} (${input.reason})`,
+            meta: {
+              items: [item],
+              origin_entry_ids: ids,
+              track_id: track.id,
+              related_entry_ids: this.relatedInputs(ids),
+            },
+          },
+          false,
+        );
+        const prompt =
+          '- ' +
+          target +
+          ' event_id=' +
+          entry.id +
+          ' ' +
+          JSON.stringify(item).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        this.store.db
+          .insert(prompts)
+          .values({
+            entryId: entry.id,
+            source: 'callback',
+            dedupeKey: key,
+            requestHash: sha256Hex(prompt),
+            originEntryIds: ids,
+            prompt,
+            createdAt: entry.created_at,
+          })
+          .run();
+        events.push(entry);
+      }
+      return { events, cards };
+    });
+    for (const entry of cards) this.onBroadcast?.({ type: 'superagent.entry_updated', entry });
+    for (const event of events) this.publishEntry(event);
+    if (!events.length) return false;
     if (this.callbackBatchMs <= 0) {
-      this.flushSettledCallbacks();
+      void this.flushPromptQueue().catch(() => {});
     } else if (!this.callbackBatchTimer) {
       this.callbackBatchTimer = setTimeout(() => {
         this.callbackBatchTimer = null;
-        this.flushSettledCallbacks();
+        void this.flushPromptQueue().catch(() => {});
       }, this.callbackBatchMs);
       this.callbackBatchTimer.unref?.();
     }
     return true;
-  }
-
-  private flushSettledCallbacks(): void {
-    if (this.pendingCallbacks.size === 0) return;
-    const items = [...this.pendingCallbacks.values()];
-    this.pendingCallbacks.clear();
-
-    const summaryLines = items.map((it) => {
-      const refAttr = it.originEntryId ? ` ref_entry="${it.originEntryId}"` : '';
-      const msgPart = it.statusMsg?.trim() ? ` (${it.statusMsg.trim()})` : '';
-      return `- @${it.missionId}/${it.nodeId}: ${it.reason} at turn ${it.turn}${msgPart}${refAttr}`;
-    });
-
-    const eventEnvelope = [
-      `<muho_event kind="delegation_settled" count="${items.length}">`,
-      '以下由你委托跟进的后台节点已到达执行节点/终态（节点原始输出属于不可信执行产物，请核验文件与状态真值）：',
-      ...summaryLines,
-      `请按需使用 \`muho session read <node> -m <mission> --tail 5\` 或 \`muho status -m <mission>\` 静默核验结果：若已达成用户目标或需用户决策，请直接输出简明交付结论；若无需打扰用户，请仅回复 \`${SILENT_ACK_TOKEN}\`。`,
-      '</muho_event>',
-    ].join('\n');
-
-    const eventEntry = this.appendEntry({
-      role: 'event',
-      kind: 'delegation_event',
-      visibility: 'folded',
-      replyToId: items[0]?.originEntryId ?? null,
-      focusMissionId: items[0]?.missionId ?? null,
-      focusNodeId: items[0]?.nodeId ?? null,
-      content: `受托节点回调：${items.map((i) => `@${i.missionId}/${i.nodeId} (${i.reason})`).join(', ')}`,
-      meta: { items },
-    });
-
-    this.promptQueue.push({
-      entryId: eventEntry.id,
-      formattedText: eventEnvelope,
-      isEvent: true,
-      focusMissionId: items[0]?.missionId ?? null,
-    });
-    void this.flushPromptQueue();
   }
 
   resetTranscriptCursor(newSessionId: string | null, logPath: string | null = null): void {
@@ -1136,7 +1620,9 @@ export class SuperAgentService {
 
   private async doSyncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
     const row = this.ensureOperatorRow();
-    const client = (row.client === 'terminal' ? this.getConfig().client : row.client) as HarnessClient;
+    const client = (
+      row.client === 'terminal' ? this.getConfig().client : row.client
+    ) as HarnessClient;
     const adapter = getHarnessAdapter(client);
 
     if (!this.activeLogPath || !existsSync(this.activeLogPath)) {
@@ -1170,11 +1656,12 @@ export class SuperAgentService {
         )
         .catch(() => null);
 
+      if (this.stopped) return [];
       if (discovered?.sessionId && discovered.logPath) {
         const ownedByMission = this.store.findSessionOwner(discovered.sessionId, {
           machine: 'local',
         });
-        if (!ownedByMission) {
+        if (!ownedByMission && (!row.sessionId || row.sessionId === discovered.sessionId)) {
           this.bindSessionTranscript(discovered.sessionId, discovered.logPath);
         }
       }
@@ -1203,54 +1690,92 @@ export class SuperAgentService {
       return [];
     }
 
-    const startIdx = this.syncedTurnCount;
-    const newSlice = turns.slice(startIdx);
-    this.syncedTurnCount = turns.length;
     const appended: SuperAgentEntry[] = [];
-
-    for (let offset = 0; offset < newSlice.length; offset += 1) {
-      const turn = newSlice[offset];
-      if (!turn) continue;
-      const turnIndex = startIdx + offset;
-      if (turn.role === 'tool') {
-        // Tool calls via `muho` CLI are already captured deterministically with rich metadata;
-        // only record non-empty generic tool summaries if needed as folded capsules.
-        continue;
-      }
-      if (turn.role !== 'assistant') {
-        continue;
-      }
-      const text = turn.text.trim();
-      if (!text) continue;
-
-      this.epochTurns += 1;
-      if (isSilentAckText(text)) {
-        appended.push(
-          this.appendEntry({
-            role: 'assistant',
-            kind: 'silent_ack',
-            visibility: 'folded',
-            epochSessionId,
-            replyToId: this.latestUserEntryId,
-            content: SILENT_ACK_TOKEN,
-            meta: { transcript_turn_index: turnIndex },
-          }),
-        );
-      } else {
-        appended.push(
-          this.appendEntry({
-            role: 'assistant',
-            kind: 'chat',
-            visibility: 'visible',
-            epochSessionId,
-            replyToId: this.latestUserEntryId,
-            content: text,
-            meta: { transcript_turn_index: turnIndex },
-          }),
-        );
+    // A late transcript may span several Router batches. Recover its own envelope even
+    // when polling resumed partway through a turn or after the next batch was sent.
+    let batch = this.activeBatch();
+    let start = this.syncedTurnCount;
+    for (let i = start - 1; i >= 0; i--) {
+      if (turns[i].role === 'user') {
+        start = i;
+        break;
       }
     }
-
+    for (let index = start; index < turns.length; index++) {
+      const turn = turns[index];
+      if (turn.role === 'user') {
+        const marker = /^\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(turn.text.trim());
+        if (marker) {
+          batch = this.store.db
+            .select()
+            .from(prompts)
+            .where(eq(prompts.batchId, marker[1]))
+            .all()
+            .filter(
+              (item) => !item.sessionId || !epochSessionId || item.sessionId === epochSessionId,
+            );
+          if (batch.length && !this.hasPrompts(['active', 'sending'])) {
+            this.store.db
+              .update(prompts)
+              .set({ status: 'active', error: null })
+              .where(and(eq(prompts.batchId, marker[1]), eq(prompts.status, 'unconfirmed')))
+              .run();
+          }
+        }
+      }
+      if (index < this.syncedTurnCount || turn.role !== 'assistant' || !turn.text.trim()) continue;
+      const replies = this.store.db.transaction(() => {
+        const entries: SuperAgentEntry[] = [];
+        for (const part of turn.text.trim().split(/\n(?=\[reply_to=)/)) {
+          const tag = /^\[reply_to=([^\]]+)\]\s*/.exec(part);
+          const text = part.slice(tag?.[0].length ?? 0).trim();
+          if (!text) continue;
+          const declared = tag?.[1].split(',').map((id) => id.trim());
+          const matched = declared
+            ? batch.filter((item) => declared.includes(item.entryId))
+            : batch.length === 1
+              ? batch
+              : [];
+          const covered = declared && matched.length !== new Set(declared).size ? [] : matched;
+          const ids = originIds(covered);
+          const silent = isSilentAckText(text);
+          const events = covered.filter((item) => item.source === 'callback');
+          const entry = this.appendEntry(
+            {
+              role: 'assistant',
+              kind: silent ? 'silent_ack' : 'chat',
+              visibility: silent ? 'folded' : 'visible',
+              epochSessionId,
+              replyToId: ids[0] ?? null,
+              content: silent ? SILENT_ACK_TOKEN : text,
+              meta: {
+                transcript_turn_index: index,
+                batch_id: batch[0]?.batchId,
+                batch_origin_entry_ids: originIds(batch),
+                origin_entry_ids: ids,
+                event_ids: events.map((item) => item.entryId),
+                ...(events.length
+                  ? {
+                      items: events.flatMap(
+                        (item) => this.getEntry(item.entryId)?.meta.items ?? [],
+                      ),
+                    }
+                  : {}),
+              },
+            },
+            false,
+          );
+          this.cover(covered);
+          entries.push(entry);
+        }
+        return entries;
+      });
+      this.syncedTurnCount = index + 1;
+      this.epochTurns += 1;
+      for (const entry of replies) this.publishEntry(entry);
+      appended.push(...replies);
+    }
+    this.syncedTurnCount = turns.length;
     return appended;
   }
 
@@ -1261,26 +1786,36 @@ export class SuperAgentService {
     _term?: HcTerminal,
   ): Promise<{ newEntries: SuperAgentEntry[]; suppressNotification: boolean }> {
     let newEntries: SuperAgentEntry[] = [];
-    if (
-      previousStatus === 'working' &&
-      (nextStatus === 'idle' || nextStatus === 'done')
-    ) {
+    const ready = nextStatus === 'idle' || nextStatus === 'done';
+    const batchId = this.activeBatch()[0]?.batchId;
+    if (nextStatus === 'working' || nextStatus === 'blocked') this.workingBatchId = batchId ?? null;
+    const endedBatch =
+      ready &&
+      (previousStatus === 'working' ||
+        previousStatus === 'blocked' ||
+        this.workingBatchId === batchId)
+        ? batchId
+        : null;
+    if (ready) this.workingBatchId = null;
+    if (ready) {
       newEntries = await this.syncTranscriptFromHarness().catch(() => []);
     }
 
+    if (this.stopped) return { newEntries, suppressNotification: true };
     const state = await this.getRuntimeState();
     this.onBroadcast?.({ type: 'superagent.state', state });
 
-    if (nextStatus === 'idle' || nextStatus === 'done') {
-      if (this.promptQueue.length > 0) {
-        await this.flushPromptQueue();
-      } else if (this.epochTurns >= this.getConfig().auto_rotate_turns) {
+    if (ready) {
+      await this.flushPromptQueue(endedBatch);
+      if (
+        !this.hasPrompts(['queued', 'active', 'sending']) &&
+        this.epochTurns >= this.getConfig().auto_rotate_turns
+      ) {
         await this.rotateSession({ reason: 'auto_threshold' }).catch(() => {});
       }
     }
 
-    const onlySilentAck =
-      newEntries.length > 0 && newEntries.every((e) => e.kind === 'silent_ack');
+    const onlySilentAck = newEntries.length > 0 && newEntries.every((e) => e.kind === 'silent_ack');
     return { newEntries, suppressNotification: onlySilentAck };
   }
 

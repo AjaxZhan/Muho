@@ -257,6 +257,25 @@ export const superagentEntries = sqliteTable('superagent_entries', {
   createdAt: integer('created_at').notNull(),
 });
 
+export const superagentPrompts = sqliteTable('superagent_prompts', {
+  entryId: text('entry_id').primaryKey().references(() => superagentEntries.id, { onDelete: 'cascade' }),
+  source: text('source').notNull(),
+  dedupeKey: text('dedupe_key').notNull(),
+  requestHash: text('request_hash').notNull(),
+  originEntryIds: text('origin_entry_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  prompt: text('prompt').notNull(),
+  status: text('status', {
+    enum: ['queued', 'sending', 'active', 'processed', 'unconfirmed', 'failed'],
+  }).notNull().default('queued'),
+  attempts: integer('attempts').notNull().default(0),
+  batchId: text('batch_id'),
+  sessionId: text('session_id'),
+  targetTurn: integer('target_turn'),
+  covered: integer('covered', { mode: 'boolean' }).notNull().default(false),
+  error: text('error'),
+  createdAt: integer('created_at').notNull(),
+}, (table) => [uniqueIndex('superagent_prompt_source_idx').on(table.source, table.dedupeKey)]);
+
 /** ADR-0011: Tracked background tasks delegated by SuperAgent for proactive settlement callbacks. */
 export const superagentTracks = sqliteTable('superagent_tracks', {
   id: text('id').primaryKey(),
@@ -265,6 +284,10 @@ export const superagentTracks = sqliteTable('superagent_tracks', {
     .references(() => missions.id, { onDelete: 'cascade' }),
   nodeId: text('node_id').notNull(),
   originEntryId: text('origin_entry_id'),
+  originEntryIds: text('origin_entry_ids', { mode: 'json' }).$type<string[]>(),
+  sessionId: text('session_id'),
+  actionKey: text('action_key').unique(),
+  requestHash: text('request_hash'),
   linkedMessageId: text('linked_message_id'),
   baselineTurn: integer('baseline_turn').notNull().default(0),
   /** watching | settled | cancelled */

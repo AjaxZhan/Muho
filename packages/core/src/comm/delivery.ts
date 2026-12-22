@@ -430,6 +430,18 @@ export class DeliveryEngine {
 
   private sweepInFlight = false;
 
+  /** A Router write may have reached the PTY before the previous Server lost its receipt. */
+  recoverRouterDeliveries(): void {
+    const interrupted = this.store.db.update(schema.messages).set({ status: 'unconfirmed' })
+      .where(and(eq(schema.messages.fromNode, 'operator:superagent'), eq(schema.messages.status, 'delivering')))
+      .returning().all();
+    for (const row of interrupted) {
+      this.onDeliveryUpdate?.({
+        missionId: row.missionId, toNode: row.toNode, messageIds: [row.id], status: 'unconfirmed',
+      });
+    }
+  }
+
   start(): void {
     this.stopped = false;
     if (this.sweepTimer) return;
@@ -647,7 +659,8 @@ export class DeliveryEngine {
 
     const storedPayload: StoredMessagePayload = { kind, relation, body, reply };
     const deliveryMode = input.urgent ? 'steer' : 'queued';
-    const initialStatus = input.urgent ? 'delivering' : 'queued';
+    // Reserve delivering for the actual PTY write on tracked messages, including Steer.
+    const initialStatus = input.urgent && input.fromNode !== 'operator:superagent' ? 'delivering' : 'queued';
 
     const now = Math.max(Date.now(), this.lastCreatedAt + 1);
     this.lastCreatedAt = now;
@@ -901,7 +914,7 @@ export class DeliveryEngine {
 
       // Once the send starts, a user must not receive a successful withdrawal receipt.
       const queuedIds = batchToDeliver
-        .filter((row) => row.deliveryMode === 'queued')
+        .filter((row) => row.deliveryMode === 'queued' || row.fromNode === 'operator:superagent')
         .map((row) => row.id);
       const markQueuedBatch = (status: 'delivering' | 'queued') => {
         if (!queuedIds.length) return;
@@ -933,6 +946,7 @@ export class DeliveryEngine {
           ...(artifactReady || (hasSteer && sendState === 'blocked') ? { force: true } : {}),
           ...(!hasSteer && sendState === 'idle' ? { if: 'idle' as const } : {}),
         });
+        if (this.stopped) return { delivered: 0, status: 'deferred' };
         const now = Date.now();
         const finalStatus =
           sendResult.started === false ||
@@ -996,6 +1010,24 @@ export class DeliveryEngine {
 
         return { delivered: batchIds.length, status: finalStatus };
       } catch (err) {
+        if (this.stopped) return { delivered: 0, status: 'deferred' };
+        const errorKind = (err as { kind?: string })?.kind;
+        const rejected = errorKind === 'status_mismatch' || errorKind === 'blocked' || errorKind === 'finished';
+        if (!rejected && batchToDeliver.some((row) => row.fromNode === 'operator:superagent')) {
+          // The entire inbox was a single write. Retrying any part could execute it twice.
+          const uncertain = this.store.db.update(schema.messages).set({ status: 'unconfirmed' })
+            .where(and(inArray(schema.messages.id, batchIds), eq(schema.messages.status, 'delivering')))
+            .returning({ id: schema.messages.id }).all();
+          const messageIds = uncertain.map((row) => row.id);
+          if (messageIds.length) {
+            this.onDeliveryUpdate?.({ missionId, toNode, messageIds, status: 'unconfirmed' });
+            this.store.appendEvent({
+              missionId, actorNode: 'system:delivery', targetNode: toNode, kind: 'message.unconfirmed',
+              payload: { messageIds, error: errorKind ?? 'unknown' },
+            });
+          }
+          return { delivered: 0, status: 'unconfirmed' };
+        }
         markQueuedBatch('queued');
         // Keep queued on transient status_mismatch / blocked / unavailable so next event or 15s sweep retries
         const kind = (err as { kind?: string })?.kind;

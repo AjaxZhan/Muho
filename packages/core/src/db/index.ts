@@ -244,11 +244,35 @@ CREATE INDEX IF NOT EXISTS superagent_entries_created_idx ON superagent_entries 
 CREATE INDEX IF NOT EXISTS superagent_entries_linked_msg_idx ON superagent_entries (linked_message_id);
 CREATE INDEX IF NOT EXISTS superagent_entries_epoch_idx ON superagent_entries (epoch_session_id, created_at);
 
+CREATE TABLE IF NOT EXISTS superagent_prompts (
+  entry_id TEXT PRIMARY KEY NOT NULL REFERENCES superagent_entries(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  origin_entry_ids TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  batch_id TEXT,
+  session_id TEXT,
+  target_turn INTEGER,
+  covered INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE(source, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS superagent_prompts_queue_idx ON superagent_prompts(status, created_at);
+CREATE INDEX IF NOT EXISTS superagent_prompts_batch_idx ON superagent_prompts(batch_id);
+
 CREATE TABLE IF NOT EXISTS superagent_tracks (
   id TEXT PRIMARY KEY NOT NULL,
   mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
   node_id TEXT NOT NULL,
   origin_entry_id TEXT,
+  origin_entry_ids TEXT,
+  session_id TEXT,
+  action_key TEXT,
+  request_hash TEXT,
   linked_message_id TEXT,
   baseline_turn INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'watching',
@@ -271,6 +295,9 @@ CREATE INDEX IF NOT EXISTS activity_hourly_bucket_idx ON activity_hourly (bucket
 `;
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
+  ...['origin_entry_ids', 'session_id', 'action_key', 'request_hash'].map((column) => ({
+    table: 'superagent_tracks', column, definition: 'TEXT',
+  })),
   { table: 'nodes', column: 'node_role', definition: "TEXT NOT NULL DEFAULT 'normal'" },
   { table: 'nodes', column: 'lifecycle', definition: "TEXT NOT NULL DEFAULT 'normal'" },
   { table: 'nodes', column: 'ownership', definition: "TEXT NOT NULL DEFAULT 'managed'" },
@@ -323,6 +350,7 @@ export function openMuhoDatabase(dbPath: string): MuhoDatabaseHandle {
   const sqlite = new Database(dbPath, { create: true });
   sqlite.exec(INIT_SQL);
   applyColumnMigrations(sqlite);
+  sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS superagent_action_idx ON superagent_tracks(action_key)');
   const db = drizzle(sqlite, { schema });
   return {
     sqlite,

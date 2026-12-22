@@ -2,7 +2,7 @@
 version: v1.0
 status: draft
 implements: [FR-04, FR-06]
-related_adrs: [0001, 0004, 0006, 0009, 0011]
+related_adrs: [0001, 0004, 0006, 0009, 0011, 0015]
 diagram: ../diagrams/05-harness-adapter-class.html
 ---
 
@@ -48,6 +48,7 @@ export interface HarnessAdapter {
 1. **双层认知层（严防过度通信与主会话退化）**：
    - **受管 Worker 节点协议（极简 `.muho/AGENTS.md` < 18 行 + `.muho/skills/muho/SKILL.md`）**：确立 **Artifact & Kanban First（产物与看板优先、沉默是金）**——常规推进直接落盘产物并更新 `shared/kanban/`，回合结束直接静默待命；仅在模糊决策需人类拍板（调 `muho ask-human`）、被显式要求回复（`reply != "none"`）或无看板跟踪的子任务最终交付单条摘要时才发信；严格按 `<muho_msg>` 的 `relation` 区分权威指令与子节点汇报，`reply="none"` 严禁礼貌性回复。
    - **全局 SuperAgent Router 协议（`$MUHO_HOME/superagent/AGENTS.md` + `MEMORY.md`）**：SuperAgent 独立运行于 `$MUHO_HOME/superagent/`（无 `MUHO_NODE_TOKEN`），遵循四条 Router 铁律：① **按机动性划定执行边界**（1–2 步只读快查与状态咨询直接秒回以省去交接损耗；凡修改业务仓库代码、跨多文件搜查排障、跑构建测试或长耗时工作一律异步派发给目标 Mission `Agent Node`）；② **先静默拉取后精准推送**（结合 `[ui_focus: mission=... active_node=...]` 指针优先用 `status / session read / terminal read / kanban ls` 查清事实，非下达新任务不调 `muho send`）；③ **单周期只追加保 Prefix Token Cache + 按 ID 双层链式召回**（单 Epoch 内不篡改 CLI 历史前缀，跨 Epoch 依托 `MEMORY.md` 轮转并通过 `muho superagent history` 与 `muho session read` 按 ID 召回历史细节）；④ **有分寸的主动交付**（收到 `<muho_event>` 受托终态回调后静默核验，需交付/请示时输出简明结论，无需打扰时回复 `[SILENT_ACK]` 静默折叠）。
+   - **逐条关联（ADR-0015）**：Server 在启动和恢复时追加 Router 规则，已有自定义 `AGENTS.md` 同样生效。每个动作按当前输入的 `entry_id` 指定来源。对用户输入以 `[reply_to=<entry_id>]` 开头回答，对回调使用 `[reply_to=<event_id>]` 并逐项核验。多项独立回复各自另起一行，共同回复使用逗号分隔 ID。Server 在存入时间线前去掉标签，按原消息归属折叠 `[SILENT_ACK]`。
 2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应保持精炼并附紧凑 `[muho_state]` 抗压缩提示；Server 增量监听 SuperAgent 底层本地 Harness JSONL 日志，默认在前端**折叠中间冗长 Agent Loop 为单行轨迹胶囊**，主视觉流仅呈现结论与内联交互卡片（同时保留 `>_` 底层原始 PTY 逃生舱）。
 3. **确定性 Hooks 层**：
    - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)`、`herdr-app do` 以及受管节点读取 `$MUHO_HOME/daemon.json` / `auth.json` 控制面凭据（提示改用 `muho` CLI），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）；本机与远端受管节点启动时均自动非破坏式合并安装门控 Hooks。

@@ -694,6 +694,8 @@ export const SuperAgentTrackSchema = z.object({
   mission_id: z.string().min(1),
   node_id: z.string().min(1),
   origin_entry_id: z.string().nullable().default(null),
+  origin_entry_ids: z.array(z.string().min(1)).optional(),
+  session_id: z.string().nullable().optional(),
   linked_message_id: z.string().nullable().default(null),
   baseline_turn: z.number().int().nonnegative().default(0),
   status: SuperAgentTrackStatusSchema.default('watching'),
