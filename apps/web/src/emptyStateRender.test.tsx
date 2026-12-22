@@ -30,6 +30,7 @@ import { SystemSettingsPanel } from './components/SystemSettingsPanel';
 import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
 import { mergeSuperAgentEntries } from './api/daemonClient';
 import { SuperAgentStream } from './components/superagent/SuperAgentStream';
+import { MentionComposer } from './components/superagent/MentionComposer';
 import { FilesTab } from './components/files/FilesTab';
 import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
@@ -1750,6 +1751,36 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const botPos = streamHtml.indexOf('BOT_REPLY_SECOND');
     expect(userPos).toBeGreaterThan(-1);
     expect(botPos).toBeGreaterThan(userPos);
+  });
+
+  test('Bot keeps unrelated task replies visible and quotes the selected instruction', () => {
+    const receipt: SuperAgentEntry = {
+      id: 'receipt', role: 'action', kind: 'delivery_track', visibility: 'visible',
+      reply_to_id: 'first', epoch_session_id: null, content: '已投递',
+      focus_mission_id: 'A', focus_node_id: 'developer', linked_message_id: 'm1',
+      meta: { preview: '检查拓扑图', status: 'completed' }, created_at: 0,
+    };
+    const replies = ['first', 'second', 'third'].map((id, i): SuperAgentEntry => ({
+      ...receipt, id: 'reply-' + id, role: 'assistant', kind: 'chat',
+      reply_to_id: id, content: 'result-' + id, created_at: i + 1,
+    }));
+    const context = { missions: [], focusMission: null, focusNode: null };
+    const stream = renderToStaticMarkup(React.createElement(SuperAgentStream, {
+      ...context, hcStatus: 'idle', onReply: () => {},
+      entries: [receipt, ...replies, {
+        ...receipt, role: 'user', id: 'follow-up', kind: 'chat',
+        reply_to_id: receipt.id, content: '也测窄窗口', created_at: 4,
+      }],
+    }));
+    expect(stream.match(/aria-label="引用回复"/g)).toHaveLength(5);
+    expect(stream.match(/检查拓扑图/g)).toHaveLength(2);
+    expect(stream).toContain('result-first');
+    expect(stream).toContain('result-second');
+    const composer = renderToStaticMarkup(React.createElement(MentionComposer, {
+      ...context, replyTo: receipt, onClearReply: () => {}, onSend: () => {},
+    }));
+    expect(composer).toContain('检查拓扑图');
+    expect(composer).toContain('取消引用');
   });
 
   test('Bot delivery cards only offer withdrawal before dispatch and expose the instruction', () => {

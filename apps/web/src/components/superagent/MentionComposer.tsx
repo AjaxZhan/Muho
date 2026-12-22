@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, AtSign, Layers, Loader2 } from 'lucide-react';
+import { ArrowUp, AtSign, Layers, Loader2, Reply, X } from 'lucide-react';
 import {
   Mission,
   MuhoNode,
   nodeDisplayName,
+  botReplyPreview,
+  SuperAgentEntry,
   SuperAgentMention,
 } from '../../types/muho';
 import { StatusDot } from '../StatusBadge';
@@ -37,6 +39,8 @@ interface DraftSnapshot {
 }
 
 export interface MentionComposerProps {
+  replyTo?: SuperAgentEntry;
+  onClearReply?: () => void;
   missions: Mission[];
   focusMission: Mission | null;
   focusNode: MuhoNode | null;
@@ -48,6 +52,7 @@ export interface MentionComposerProps {
    * Return `false` (or throw) if sending failed so the composer keeps the user's draft intact.
    */
   onSend: (params: {
+    replyToId?: string | null;
     text: string;
     mentions: SuperAgentMention[];
     focusMissionId: string | null;
@@ -226,6 +231,8 @@ function writePersistedDraft(draft: string, cursorPos: number): void {
 }
 
 export const MentionComposer: React.FC<MentionComposerProps> = ({
+  replyTo,
+  onClearReply,
   missions,
   focusMission,
   focusNode,
@@ -244,6 +251,9 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [dismissedTriggerPos, setDismissedTriggerPos] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (replyTo) textareaRef.current?.focus();
+  }, [replyTo?.id]);
 
   // Bullet-proof CJK IME tracking (guards macOS WKWebView/Safari where compositionend
   // can fire before keydown(Enter) with isComposing === false).
@@ -479,6 +489,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
     try {
       const ok = await onSend({
         text: trimmed,
+        replyToId: replyTo?.id,
         mentions,
         focusMissionId: focusMission?.id ?? null,
         focusNodeId: focusNode?.id ?? null,
@@ -617,7 +628,26 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
           </div>
         )}
 
-        {/* Single Floating Pill Composer (matches calm messenger reference UI) */}
+        {replyTo && (
+          <div className="mx-2 mb-1.5 flex items-center gap-2 rounded-xl bg-elevated px-3 py-1 text-xs text-secondary">
+            <Reply className="h-3.5 w-3.5 shrink-0" />
+            <span role="status" className="min-w-0 flex-1 truncate">
+              {botReplyPreview(replyTo)}
+            </span>
+            <button
+              type="button"
+              title="取消引用"
+              disabled={sending}
+              onClick={() => {
+                onClearReply?.();
+                textareaRef.current?.focus();
+              }}
+              className="rounded-full p-1.5 hover:bg-surface hover:text-primary"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <div
           className={`flex items-end gap-2 border border-hairline bg-surface px-2 py-1.5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-colors focus-within:border-strong ${
             draft.includes('\n') ? 'rounded-[24px]' : 'rounded-[28px]'
@@ -742,6 +772,13 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
                   }
                   return;
                 }
+              }
+
+              if (e.key === 'Escape' && replyTo && !sending) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClearReply?.();
+                return;
               }
 
               // Up/Down arrow history recall when composer is empty or already browsing history

@@ -46,6 +46,8 @@ export interface SuperAgentPanelProps {
   theme: ThemeId;
   state: SuperAgentRuntimeState;
   entries: SuperAgentEntry[];
+  replyTo?: SuperAgentEntry;
+  onReplyChange?: (entryId: string | null) => void;
   attentionItems: GlobalLiveAttentionItem[];
   missions: Mission[];
   focusMission: Mission | null;
@@ -56,6 +58,7 @@ export interface SuperAgentPanelProps {
   restartingServer?: boolean;
   onRestartServer?: () => Promise<void> | void;
   onSendMessage: (params: {
+    replyToId?: string | null;
     text: string;
     mentions: SuperAgentMention[];
     focusMissionId: string | null;
@@ -189,6 +192,8 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   theme,
   state,
   entries,
+  replyTo,
+  onReplyChange,
   attentionItems,
   missions,
   focusMission,
@@ -217,6 +222,12 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   onCaptureGlossaryTerm,
 }) => {
   const isCompact = mode === 'sidebar';
+  const composerMission = replyTo
+    ? missions.find((mission) => mission.id === replyTo.focus_mission_id) ?? null
+    : focusMission;
+  const composerNode = replyTo
+    ? composerMission?.nodes.find((node) => node.id === replyTo.focus_node_id) ?? null
+    : focusNode;
   const [showRawTerminal, setShowRawTerminal] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -312,6 +323,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   };
 
   const triggerPrefill = (text: string) => {
+    onReplyChange?.(null);
     if (showRawTerminal) {
       setShowRawTerminal(false);
     }
@@ -634,11 +646,14 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             onCancelMessage={onCancelMessage}
             onJumpToNode={onJumpToNode}
             onSelectStarterPrompt={triggerPrefill}
+            onReply={sending ? undefined : onReplyChange}
           />
           <MentionComposer
             missions={missions}
-            focusMission={focusMission}
-            focusNode={focusNode}
+            focusMission={composerMission}
+            focusNode={composerNode}
+            replyTo={replyTo}
+            onClearReply={() => onReplyChange?.(null)}
             sending={sending}
             compact={isCompact}
             prefillRequest={prefillRequest}

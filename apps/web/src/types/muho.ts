@@ -875,6 +875,13 @@ export interface SuperAgentEntry {
   created_at: number;
 }
 
+export function botReplyPreview(entry: SuperAgentEntry): string {
+  const preview = entry.meta.preview;
+  return entry.kind === 'delivery_track' && typeof preview === 'string' && preview
+    ? preview
+    : entry.content;
+}
+
 export interface GlobalLiveAttentionItem {
   id: string;
   missionId: string;

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Loader2,
+  Reply,
   Sparkles,
   Undo2,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import {
   MuhoNode,
   SuperAgentEntry,
   SuperAgentHcStatus,
+  botReplyPreview,
 } from '../../types/muho';
 import { MermaidDiagramBlock } from '../files/MermaidDiagramBlock';
 import { isMermaidLanguage } from '../files/mermaidRenderer';
@@ -31,6 +33,7 @@ export interface SuperAgentStreamProps {
   onCancelMessage?: (messageId: string, missionId?: string) => Promise<void> | void;
   onJumpToNode?: (missionId: string, nodeId: string | null) => void;
   onSelectStarterPrompt?: (promptText: string) => void;
+  onReply?: (entryId: string) => void;
 }
 
 type StreamSegment =
@@ -86,6 +89,8 @@ function groupStreamEntries(entries: SuperAgentEntry[]): StreamSegment[] {
       foldedBuffer.push(entry);
     } else if (isAssistantChatEntry(entry)) {
       flushFolded();
+      // Adjacent replies from different tasks are independently actionable.
+      if (chatBuffer[0]?.reply_to_id !== entry.reply_to_id) flushAssistantChats();
       chatBuffer.push(entry);
     } else {
       flushFolded();
@@ -517,6 +522,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
   onCancelMessage,
   onJumpToNode,
   onSelectStarterPrompt,
+  onReply,
 }) => {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [stickToBottom, setStickToBottom] = useState(true);
@@ -532,6 +538,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
     [entries],
   );
   const segments = useMemo(() => groupStreamEntries(orderedEntries), [orderedEntries]);
+  const entriesById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry])), [entries]);
 
   const latestUserEntryId = useMemo(() => {
     for (let i = orderedEntries.length - 1; i >= 0; i -= 1) {
@@ -722,6 +729,27 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
 
               const { entry } = seg;
               const timeStr = formatEntryTime(entry.created_at);
+              const quoted = entry.reply_to_id ? entriesById.get(entry.reply_to_id) : null;
+              const previous = segments[idx - 1];
+              const showQuote = quoted && quoted.visibility !== 'folded' &&
+                (entry.role === 'user' || (previous?.type === 'single' &&
+                  previous.entry.id !== quoted.id && previous.entry.reply_to_id !== quoted.id));
+              const quote = showQuote && (
+                <div className="mb-1 truncate border-l-2 border-current pl-2 text-xs opacity-75">
+                  {botReplyPreview(quoted)}
+                </div>
+              );
+              const replyButton = onReply && (
+                <button
+                  type="button"
+                  title="引用回复"
+                  aria-label="引用回复"
+                  onClick={() => onReply(entry.id)}
+                  className="mx-0.5 shrink-0 self-end rounded-full p-2 text-muted hover:bg-elevated hover:text-primary focus-visible:text-primary"
+                >
+                  <Reply className="h-3.5 w-3.5" />
+                </button>
+              );
 
               // 1. System / Epoch Divider
               if (entry.kind === 'system') {
@@ -768,10 +796,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                   typeof entry.meta.to_node === 'string'
                     ? entry.meta.to_node
                     : entry.focus_node_id;
-                const preview =
-                  typeof entry.meta.preview === 'string' && entry.meta.preview
-                    ? entry.meta.preview
-                    : entry.content;
+                const preview = botReplyPreview(entry);
                 const target = entry.meta.status === 'queued'
                   ? missions.find((m) => m.id === missionId)?.nodes.find((n) => n.id === toNode)
                   : undefined;
@@ -782,7 +807,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
 
                 return (
                   <div key={entry.id} className={`${spacingCls} flex justify-start`}>
-                    <div className="inline-flex max-w-[85%] flex-col gap-0.5 rounded-[20px] bg-elevated px-4 py-2.5 text-[13.5px] leading-snug text-primary">
+                    <div className="inline-flex min-w-0 max-w-[85%] flex-col gap-0.5 rounded-[20px] bg-elevated px-4 py-2.5 text-[13.5px] leading-snug text-primary">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         {meta.delivered && (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -841,6 +866,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                         </button>
                       )}
                     </div>
+                    {replyButton}
                   </div>
                 );
               }
@@ -858,10 +884,12 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
 
                 return (
                   <div key={entry.id} className={`${spacingCls} flex justify-end`}>
+                    {replyButton}
                     <div
                       title={hoverTitle || undefined}
-                      className="max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug text-[var(--accent-fg)]"
+                      className="min-w-0 max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug text-[var(--accent-fg)]"
                     >
+                      {quote}
                       <p className="whitespace-pre-wrap break-words">
                         {renderInlineTokens(
                           entry.content,
@@ -882,8 +910,9 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                 <div key={entry.id} className={`${spacingCls} flex justify-start`}>
                   <div
                     title={timeStr || undefined}
-                    className="max-w-[82%] rounded-[22px] bg-elevated px-4 py-2.5 text-primary"
+                    className="min-w-0 max-w-[82%] rounded-[22px] bg-elevated px-4 py-2.5 text-primary"
                   >
+                    {quote}
                     <MarkdownContent
                       content={entry.content}
                       missions={missions}
@@ -891,6 +920,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                       onJumpToNode={onJumpToNode}
                     />
                   </div>
+                  {replyButton}
                 </div>
               );
             })}

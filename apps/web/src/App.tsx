@@ -190,6 +190,7 @@ export const App: React.FC<AppProps> = ({
     agent_lost_reason: null,
   });
   const [superAgentEntries, setSuperAgentEntries] = useState<SuperAgentEntry[]>([]);
+  const [botReplyId, setBotReplyId] = useState<string | null>(null);
   const superAgentFetchSeqRef = useRef(0);
   const [liveGlobalAttention, setLiveGlobalAttention] = useState<GlobalLiveAttentionItem[]>([]);
   const [superAgentSending, setSuperAgentSending] = useState(false);
@@ -4099,16 +4100,14 @@ export const App: React.FC<AppProps> = ({
       mentions: SuperAgentMention[];
       focusMissionId: string | null;
       focusNodeId: string | null;
+      replyToId?: string | null;
     }): Promise<boolean> => {
       setSuperAgentSending(true);
       try {
         if (daemonConnected) {
-          const res = await daemonApi.sendSuperAgentMessage({
-            text: params.text,
-            focusMissionId: params.focusMissionId,
-            focusNodeId: params.focusNodeId,
-            mentions: params.mentions,
-          });
+          const res = await daemonApi.sendSuperAgentMessage(params);
+          if (!res.ok) return false;
+          setBotReplyId(null);
           setSuperAgentBackendMissing(false);
           const created = res.entry;
           if (created) {
@@ -4125,7 +4124,7 @@ export const App: React.FC<AppProps> = ({
         const now = Date.now();
         const userEntry: SuperAgentEntry = {
           id: `sae-demo-u-${now.toString(36)}`,
-          reply_to_id: null,
+          reply_to_id: params.replyToId ?? null,
           epoch_session_id: 'demo-epoch',
           role: 'user',
           kind: 'chat',
@@ -4181,6 +4180,7 @@ export const App: React.FC<AppProps> = ({
           created_at: now + 20,
         });
         setSuperAgentEntries((prev) => [...prev, ...demoAdditions]);
+        setBotReplyId(null);
         return true;
       } catch (err) {
         const status = (err as { status?: number } | null)?.status;
@@ -5119,6 +5119,8 @@ export const App: React.FC<AppProps> = ({
               theme={theme}
               state={superAgentState}
               entries={superAgentEntries}
+              replyTo={superAgentEntries.find((entry) => entry.id === botReplyId)}
+              onReplyChange={setBotReplyId}
               attentionItems={effectiveAttentionItems}
               missions={missions}
               focusMission={activeMission ?? null}
