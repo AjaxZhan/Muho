@@ -47,3 +47,4 @@
 | [0013](./adr/0013-mobile-app-flutter-rust-core.md) | 移动端 App（Flutter + Rust Core）架构规划 | `draft` |
 | [0014](./adr/0014-client-port-forwarding.md) | 客户端端口转发（Client Port Forwarding）与多 Server 安全隔离架构（关联图表：`12` / `13`） | `accepted` |
 | [0013](./adr/0013-mobile-app-flutter-rust-core.md) | Muho Mobile 移动端客户端架构（Flutter + 共享 Rust Core） | `accepted` |
+| [0015](./adr/0015-superagent-task-routing-and-requirements-review.md) | v1.2.0 Muho Bot 按任务委派、需求审核与飞书私聊 | `accepted` |
