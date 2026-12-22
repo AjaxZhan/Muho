@@ -32,10 +32,12 @@ import {
 } from '../utils/missionYaml';
 import { StatusDot } from './StatusBadge';
 import { Select, SelectOption } from './Select';
+import { RequirementReview, requirementLabel, type UpdateRequirement } from './RequirementReview';
 import { KanbanDagView } from './KanbanDagView';
 
 interface KanbanTabProps {
   mission: Mission;
+  onUpdateRequirement?: UpdateRequirement;
   onUpdateCard: (cardId: string, patch: Partial<KanbanCard>) => void;
   onCreateCard: (card: KanbanCard) => void;
   onDeleteCard?: (cardId: string) => void;
@@ -78,6 +80,7 @@ const LIFECYCLE_LABELS: Record<NodeLifecycle, string> = {
 
 export const KanbanTab: React.FC<KanbanTabProps> = ({
   mission,
+  onUpdateRequirement,
   onUpdateCard,
   onCreateCard,
   onDeleteCard,
@@ -488,6 +491,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                                 className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[card.priority]}`}
                               />
                               <span>{card.id}</span>
+                              {card.status === 'todo' && <span>{requirementLabel(card)}</span>}
                               {primaryDimensionField &&
                                 card.customValues[primaryDimensionField.key] && (
                                   <span className="rounded bg-elevated px-1 py-0.5 text-[9.5px] leading-none text-secondary">
@@ -914,6 +918,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         className="w-full resize-y rounded-xl border border-hairline bg-canvas/70 px-3.5 py-2 text-[13px] leading-relaxed text-primary focus:border-accent focus:bg-canvas focus:outline-none"
                       />
                     </div>
+                  )}
+
+                  {onUpdateRequirement && (
+                    <RequirementReview key={inspectedCard.id + inspectedCard.requirement?.revision}
+                      mission={mission} card={inspectedCard} onUpdate={onUpdateRequirement} />
                   )}
 
                   {/* Custom Fields (compact 2-col grid if present) */}

@@ -156,6 +156,7 @@ export const kanbanCards = sqliteTable(
     acceptanceType: text('acceptance_type').notNull().default('dispatcher_quick'),
     acceptanceCriteria: text('acceptance_criteria'),
     lifecycle: text('lifecycle').notNull().default('ephemeral'),
+    requirementJson: text('requirement_json'),
     reworkCount: integer('rework_count').notNull().default(0),
     fieldsJson: text('fields_json').notNull().default('{}'),
     artifactsJson: text('artifacts_json').notNull().default('[]'),

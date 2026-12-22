@@ -106,6 +106,7 @@ import {
 } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
+import { GateError, operatorInput, reviewInput, type Claim } from '../shared/requirements.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
 import { SkillRegistry } from '../skills/skill-registry.ts';
@@ -1359,7 +1360,9 @@ export class MuhoDaemon {
     });
 
     const boardSchema = this.kanban.getSchema(missionId);
-    const cards = this.kanban.listCards(missionId);
+    const cards = this.kanban
+      .listCards(missionId)
+      .map((card) => ({ ...card, requirement: this.scheduler.review.describe(missionId, card) }));
     const inbox = this.subs.listInbox(missionId, { includeResolved: true });
     const events = this.store.listEvents(missionId, 100);
     const sharedFiles = this.sharedSpace.list(missionId);
@@ -2071,7 +2074,7 @@ export class MuhoDaemon {
         agent: {
           client,
           session_id: null,
-          role: 'Mission 常驻看板调度员：负责评估看板 todo 卡片、查询全局模型目录选型、按依赖链复用或通过 muho delegate 派生执行节点，并协调验收与返工闭环。',
+          role: 'Mission 常驻看板调度员：仅派发 Server 核准的当前版需求。复用节点用 muho kanban dispatch ID --revision REV --to NODE，新建用 muho delegate 加 --card ID --revision REV，Server 负责认领与投递，并协调验收与返工闭环。',
           config:
             resolvedModel || resolvedEffort
               ? {
@@ -3677,6 +3680,16 @@ export class MuhoDaemon {
       await next();
     });
 
+    const gateError = (c: import('hono').Context, error: unknown) => {
+      const status = error instanceof GateError ? error.status : 400;
+      const kind =
+        status === 403 ? 'forbidden' : status === 409 ? 'version_conflict' : 'invalid_params';
+      return c.json(
+        { error: { kind, message: error instanceof Error ? error.message : String(error) } },
+        status,
+      );
+    };
+
     // Helper to register Operator/UI routes under both `/api/ui` and `/api` prefixes
     const registerUiRoutes = (prefix: string) => {
       app.get(`${prefix}/health`, async (c) => {
@@ -4836,6 +4849,7 @@ export class MuhoDaemon {
             agentsMd: body.agentsMd,
           });
           this.kanban.ensureKanbanLayout(created.mission.mission.id);
+          if (this.enableBackgroundLoops) this.startKanbanWatchers();
           this.store.appendEvent({
             missionId: created.mission.mission.id,
             actorNode: 'operator:web',
@@ -4940,9 +4954,12 @@ export class MuhoDaemon {
               effort: body.dispatcher_effort,
             });
             this.scheduler.evaluateAndWakeDispatcher(id, 'scheduler_enabled');
-          } else if (body.scheduler && body.scheduler.enabled === false) {
+          } else if (
+            body.scheduler?.enabled === false ||
+            (body.status && body.status !== 'active')
+          ) {
             // Immediately cancel any undelivered `system:scheduler` wakeups when paused/disabled
-            this.scheduler.cancelPendingWakeups(id);
+            this.scheduler.pause(id);
           }
           const liveTerms = await this.listMissionTerminals(id).catch(() => []);
           const snap = this.buildMissionSnapshot(id, liveTerms);
@@ -8755,6 +8772,28 @@ export class MuhoDaemon {
         return c.json(this.mirror.readSessionTurns(id, nid, tail));
       });
 
+      app.post(`${prefix}/missions/:id/kanban/cards/:cardId/requirements`, async (c) => {
+        const missionId = c.req.param('id');
+        const cardId = c.req.param('cardId');
+        try {
+          const input = operatorInput.parse(await c.req.json());
+          if (
+            c.req.header('x-muho-actor') === 'operator:superagent' &&
+            input.action !== 'request'
+          ) {
+            throw new GateError('需要用户确认当前版本', 403);
+          }
+          const requirement = this.scheduler.review.operate(missionId, cardId, input);
+          this.broadcastMissionEvent(missionId, { type: 'kanban.updated', cardId });
+          this.scheduler.evaluateAndWakeDispatcher(missionId, 'requirements_changed', {
+            force: input.action === 'authorize',
+          });
+          return c.json({ requirement });
+        } catch (err) {
+          return gateError(c, err);
+        }
+      });
+
       // Kanban endpoints (`GET .../kanban` & `GET .../kanban/cards`)
       const handleKanbanList = (c: import('hono').Context) => {
         const id = c.req.param('id') ?? '';
@@ -8766,11 +8805,13 @@ export class MuhoDaemon {
         }
         return c.json({
           schema: this.kanban.getSchema(id),
-          cards: this.kanban.listCards(id, {
-            status: c.req.query('status'),
-            assignee: c.req.query('assignee'),
-            fields: Object.keys(fields).length > 0 ? fields : undefined,
-          }),
+          cards: this.kanban
+            .listCards(id, {
+              status: c.req.query('status'),
+              assignee: c.req.query('assignee'),
+              fields: Object.keys(fields).length > 0 ? fields : undefined,
+            })
+            .map((card) => ({ ...card, requirement: this.scheduler.review.describe(id, card) })),
         });
       };
       app.get(`${prefix}/missions/:id/kanban`, handleKanbanList);
@@ -8926,17 +8967,26 @@ export class MuhoDaemon {
       app.post(`${prefix}/missions/:id/kanban/cards/:cardId/reject`, async (c) => {
         const id = c.req.param('id');
         const cardId = c.req.param('cardId');
-        const body = (await c.req.json().catch(() => ({}))) as { feedback?: string };
+        const body = (await c.req.json().catch(() => ({}))) as {
+          feedback?: string;
+          revision?: string;
+          claimId?: string;
+        };
         try {
+          if (!body.revision || !body.claimId) throw new GateError('请提供当前需求版本和委派 ID');
           const res = await this.scheduler.handleAcceptanceRejected({
             missionId: id,
             cardId,
+            revision: body.revision,
+            claimId: body.claimId,
             feedback: body.feedback?.trim() || 'Acceptance check failed; please review and fix.',
             actorNode: 'user:web',
           });
           this.broadcastMissionEvent(id, { type: 'kanban.updated', card: res.card });
           return c.json(res);
         } catch (err) {
+          if (err instanceof GateError || err instanceof KanbanConflictError)
+            return gateError(c, err);
           return c.json(
             {
               error: {
@@ -9196,6 +9246,7 @@ export class MuhoDaemon {
           });
           return c.json(resolved);
         } catch (err) {
+          if (err instanceof GateError) return gateError(c, err);
           if (err instanceof InboxDecisionConflict) {
             return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
           }
@@ -9391,8 +9442,50 @@ export class MuhoDaemon {
       });
     });
 
+    app.post('/api/agent/kanban/review', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      try {
+        const input = reviewInput.parse(await c.req.json());
+        const requirement = this.scheduler.review.submit(missionId, nodeId, input);
+        this.broadcastMissionEvent(missionId, { type: 'kanban.updated', cardId: input.id });
+        return c.json({ requirement, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (err) {
+        return gateError(c, err);
+      }
+    });
+
+    app.post('/api/agent/kanban/dispatch', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      try {
+        const { id, revision, to } = await c.req.json();
+        if (!id || !revision || !to || !this.scheduler.dispatch.isDispatcher(missionId, nodeId)) {
+          throw new GateError('需要 Dispatcher、卡片、需求版本和目标节点', 403);
+        }
+        const receipt = this.store.db.transaction(
+          () => {
+            const claim = this.scheduler.dispatch.claim(
+              { missionId, cardId: id, revision, targetNode: to },
+              nodeId,
+            );
+            return this.scheduler.deliverClaim(missionId, id, claim.id);
+          },
+          { behavior: 'immediate' },
+        );
+        this.broadcastMissionEvent(missionId, { type: 'kanban.updated', cardId: id });
+        return c.json({ ...receipt, _state: this.buildNodeStateFooter(missionId, nodeId) }, 202);
+      } catch (err) {
+        return gateError(c, err);
+      }
+    });
+
     app.post('/api/agent/send', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      if (this.scheduler.dispatch.isDispatcher(missionId, nodeId)) {
+        return gateError(
+          c,
+          new GateError('Dispatcher 请使用 muho kanban dispatch 或带版本的 delegate', 403),
+        );
+      }
       const body = (await c.req.json()) as {
         to: string;
         content: string;
@@ -9400,6 +9493,15 @@ export class MuhoDaemon {
         expects_reply?: boolean;
         kind?: 'task' | 'report' | 'request' | 'review' | 'steer' | 'notice';
       };
+      if (
+        this.scheduler.getSchedulerConfig(missionId).enabled &&
+        (body.kind === 'task' ||
+          body.kind === 'steer' ||
+          body.urgent ||
+          this.store.getNodeRow(missionId, body.to)?.parentId === nodeId)
+      ) {
+        return gateError(c, new GateError('请通过 Dispatcher 派发已核准的卡片', 403));
+      }
       try {
         const receipt = this.delivery.enqueueMessage({
           missionId,
@@ -9454,6 +9556,8 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as {
         node_id: string;
+        card_id?: string;
+        revision?: string;
         machine: string;
         workspace: string;
         role: string;
@@ -9468,6 +9572,7 @@ export class MuhoDaemon {
         lifecycle?: NodeLifecycle;
       };
 
+      let claim: Claim | undefined;
       try {
         const requestedRole: NodeRole = body.node_role ?? 'normal';
         if (requestedRole === 'dispatcher') {
@@ -9487,6 +9592,33 @@ export class MuhoDaemon {
           body.node_id,
           requestedRole,
           async () => {
+            const dispatcher = this.scheduler.dispatch.isDispatcher(missionId, nodeId);
+            if (
+              dispatcher ||
+              body.card_id ||
+              body.revision ||
+              this.scheduler.getSchedulerConfig(missionId).enabled
+            ) {
+              if (dispatcher && requestedRole === 'review' && !body.task && !body.card_id) {
+                body.role = '独立审核，等待 Server 指定审核卡片';
+              } else {
+                if (!dispatcher || requestedRole !== 'normal' || !body.card_id || !body.revision) {
+                  throw new GateError('调度委派须由 Dispatcher 指定 --card 和 --revision', 403);
+                }
+                claim = this.scheduler.dispatch.claim(
+                  {
+                    missionId,
+                    cardId: body.card_id,
+                    revision: body.revision,
+                    targetNode: body.node_id,
+                  },
+                  nodeId,
+                  { spawn: { machine: body.machine, workspace: body.workspace } },
+                );
+                body.role = '看板执行节点，等待 Server 发送已核准的任务';
+                body.lifecycle = this.scheduler.review.card(missionId, body.card_id).lifecycle;
+              }
+            }
             const current = this.store.readMissionYaml(missionId);
             if (current.nodes.length >= this.maxNodesPerMission) {
               throw Object.assign(
@@ -9621,7 +9753,9 @@ export class MuhoDaemon {
             this.recentNodeLaunchAt.set(`${missionId}:${childNode.id}`, Date.now());
 
             let taskReceipt: SendMessageReceipt | undefined;
-            if (body.task?.trim()) {
+            if (claim && body.card_id) {
+              taskReceipt = this.scheduler.deliverClaim(missionId, body.card_id, claim.id);
+            } else if (body.task?.trim()) {
               taskReceipt = this.delivery.enqueueMessage({
                 missionId,
                 fromNode: nodeId,
@@ -9647,6 +9781,14 @@ export class MuhoDaemon {
         );
         return c.json(delegated, 201);
       } catch (err) {
+        if (claim && body.card_id)
+          this.scheduler.cancelClaim(
+            missionId,
+            body.card_id,
+            claim.id,
+            '派生失败，请核实并重新送审',
+          );
+        if (err instanceof GateError) return gateError(c, err);
         if (err instanceof SchedulerQuotaError) {
           return c.json(
             {
@@ -9675,6 +9817,15 @@ export class MuhoDaemon {
 
     app.post('/api/agent/spawn-terminal', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      if (
+        this.scheduler.getSchedulerConfig(missionId).enabled &&
+        this.scheduler.dispatch.isDispatcher(missionId, nodeId)
+      ) {
+        return gateError(
+          c,
+          new GateError('Dispatcher 请使用 muho kanban dispatch 或带版本的 delegate', 403),
+        );
+      }
       const body = (await c.req.json()) as {
         node_id: string;
         machine?: string;
@@ -9932,7 +10083,12 @@ export class MuhoDaemon {
       };
       return c.json({
         schema: this.kanban.getSchema(missionId),
-        cards: this.kanban.listCards(missionId, body),
+        cards: this.kanban
+          .listCards(missionId, body)
+          .map((card) => ({
+            ...card,
+            requirement: this.scheduler.review.describe(missionId, card),
+          })),
         _state: this.buildNodeStateFooter(missionId, nodeId),
       });
     });
@@ -9988,7 +10144,7 @@ export class MuhoDaemon {
             body.lifecycle === 'ephemeral' || body.lifecycle === 'normal'
               ? (body.lifecycle as NodeLifecycle)
               : undefined,
-          rework_count: typeof body.rework_count === 'number' ? body.rework_count : undefined,
+
           fields:
             body.fields && typeof body.fields === 'object'
               ? (body.fields as Record<string, unknown>)
@@ -10247,6 +10403,15 @@ export class MuhoDaemon {
 
     app.post('/api/agent/terminal/exec', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      if (
+        this.scheduler.getSchedulerConfig(missionId).enabled &&
+        this.scheduler.dispatch.isDispatcher(missionId, nodeId)
+      ) {
+        return gateError(
+          c,
+          new GateError('Dispatcher 请使用 muho kanban dispatch 或带版本的 delegate', 403),
+        );
+      }
       const body = (await c.req.json().catch(() => ({}))) as {
         target?: string;
         command?: string;
@@ -10365,6 +10530,15 @@ export class MuhoDaemon {
 
     app.post('/api/agent/terminal/restart', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      if (
+        this.scheduler.getSchedulerConfig(missionId).enabled &&
+        this.scheduler.dispatch.isDispatcher(missionId, nodeId)
+      ) {
+        return gateError(
+          c,
+          new GateError('Dispatcher 请使用 muho kanban dispatch 或带版本的 delegate', 403),
+        );
+      }
       const body = (await c.req.json().catch(() => ({}))) as {
         target?: string;
         cmd?: string;
@@ -12569,6 +12743,7 @@ export class MuhoDaemon {
     for (const m of this.store.listMissions()) {
       if (this.kanbanWatchers.has(m.id)) continue;
       try {
+        this.kanban.syncFromDisk(m.id);
         const stop = this.kanban.watchCards(m.id, (syncedIds) => {
           this.broadcastMissionEvent(m.id, { type: 'kanban.synced', cardIds: syncedIds });
           this.scheduler.evaluateAndWakeDispatcher(m.id, 'kanban_disk_sync');

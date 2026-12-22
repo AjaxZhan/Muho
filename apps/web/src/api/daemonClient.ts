@@ -535,6 +535,7 @@ export interface RawDaemonSnapshot {
       acceptance_type?: CardAcceptanceType;
       acceptance_criteria?: string | null;
       lifecycle?: NodeLifecycle;
+      requirement?: KanbanCard['requirement'];
       rework_count?: number;
       fields: Record<string, unknown>;
       artifacts: string[];
@@ -1261,6 +1262,7 @@ export function mapDaemonSnapshotToMission(
       acceptanceType: c.acceptance_type ?? 'dispatcher_quick',
       acceptanceCriteria: c.acceptance_criteria ?? null,
       lifecycle: c.lifecycle ?? 'ephemeral',
+      requirement: c.requirement,
       reworkCount: c.rework_count ?? 0,
       updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
       version: c.version,
@@ -2227,14 +2229,23 @@ export const daemonApi = {
     });
   },
 
+  updateRequirement(missionId: string, cardId: string, input: { revision: string; action: string }) {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards/${encodeURIComponent(cardId)}/requirements`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+  },
+
   rejectKanbanCard(
     missionId: string,
     cardId: string,
     feedback: string,
+    revision: string,
+    claimId: string,
   ): Promise<{ escalated: boolean; reworkCount: number; card: unknown }> {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/kanban/cards/${encodeURIComponent(cardId)}/reject`,
-      { method: 'POST', body: JSON.stringify({ feedback }) },
+      { method: 'POST', body: JSON.stringify({ feedback, revision, claimId }) },
     );
   },
 

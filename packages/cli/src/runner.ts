@@ -109,6 +109,17 @@ const VALUE_FLAGS = new Set([
   'max-rework',
   'recovery-auto-resume',
   'max-resume-attempts',
+  'card',
+  'revision',
+  'reviewer',
+  'request',
+  'verdict',
+  'evidence',
+  'scope',
+  'acceptance',
+  'to',
+  'claim',
+  'verification',
   'dispatcher-node',
   'q',
   'node-id',
@@ -423,7 +434,7 @@ Collaboration & Execution Commands:
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
   muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
   muho session read <node_or_session> [--tail 10]
-  muho kanban ls | upsert [card_id] ... | schema show | schema add-field ...
+  muho kanban ls | upsert [card_id] ... | review <id> ... | dispatch <id> ... | schema show | schema add-field ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho glossary search <query> [--mission-only] [--limit <n>] | ls | get <term>
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
@@ -473,7 +484,7 @@ Group B (Operator & Managed Node):
   muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
-  muho kanban ls | upsert [card_id] ... | schema show | schema add-field <name> ...
+  muho kanban ls | upsert [card_id] ... | request <id> ... | authorize <id> ... | withdraw <id> ... | release <id> ... | schema show | schema add-field <name> ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho session read <node_or_session> [--tail 10]
   muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
@@ -497,6 +508,7 @@ live node tree (including effective_workspace_path and hc_status), model catalog
   if (cmd === 'send') {
     return `Usage: muho send <to_node> <message|-> [-m <id>] [options]
 
+Dispatchers use muho kanban dispatch for approved tasks.
 Sends a structured <muho_msg> envelope to an Agent node (agent !== null).
 For Pure Terminal nodes (agent: null), use \`muho terminal exec <node_id> "<shell_command>"\` instead.
 
@@ -530,6 +542,7 @@ Required:
   --role <text>                          Concise role description for the child agent
 
 Options:
+  --card <id> --revision <rev>           Dispatcher only. Server sends the approved scope instead of --task.
   --task <prompt|->                      Initial task prompt (use \`-\` to read from stdin)
   --client codex|claude|agy|pi|opencode|kimi
                                          Harness client (defaults to mission/system default)
@@ -601,13 +614,29 @@ Options:
 `;
   }
   if (cmd === 'kanban') {
+    const commands = isNodeMode
+      ? `muho kanban review <id> --revision <rev> --request <request> --verdict approved|needs_info|needs_human|rejected --evidence <text> [--scope <text>] [--acceptance <text>] [--question <text>]
+  muho kanban dispatch <id> --revision <rev> --to <node>
+  Only the designated reviewer may submit. Approval requires scope and acceptance. needs_human requires a question. Only Dispatcher may dispatch.`
+      : `muho kanban request <id> --revision <rev> --reviewer <node> [-m <id>]
+  muho kanban authorize <id> --revision <rev> --request <request> [-m <id>]
+  muho kanban withdraw <id> --revision <rev> [-m <id>]
+  muho kanban release <id> --revision <rev> --claim <claim_id> --verification <verified result> [-m <id>]`;
+    if (
+      sub &&
+      ['review', 'dispatch', 'request', 'authorize', 'withdraw', 'release'].includes(sub)
+    ) {
+      return (
+        'Use muho kanban ls --json for requirement.revision, request and claim.\n  ' + commands
+      );
+    }
     if (sub === 'upsert') {
       return `Usage: muho kanban upsert [<card_id>] --title <text> [options]
 
 Options:
   --title <text>                         Card title (required when creating a new card)
   --status backlog|todo|running|review|done
-                                         Card column (use \`backlog\` for drafts; \`todo\` triggers auto-dispatch)
+                                         Card column (use \`backlog\` for drafts; \`todo\` plans work pending independent review and Operator authorization)
   --priority P0|P1|P2                    Priority level (only P0, P1, P2 are valid)
   --assignee <node_id>                   Assigned node ID
   --complexity low|medium|high           Estimated complexity for model selection
@@ -635,6 +664,7 @@ Options:
     }
     return `Usage:
   muho kanban ls [-m <id>] [--status <s>] [--assignee <node_id>] [--field k=v]...
+  ${commands}
   muho kanban upsert [<card_id>] --title <text> [--status backlog|todo|running|review|done] [--priority P0|P1|P2] ...
   muho kanban schema show [-m <id>]
   muho kanban schema add-field <name> --type text|enum [--values a,b,c] [-m <id>]
@@ -3506,6 +3536,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           workspace,
           role,
           task,
+          card_id: strFlag(parsed.flags, 'card'),
+          revision: strFlag(parsed.flags, 'revision'),
           client: strFlag(parsed.flags, 'client'),
           tag: strFlag(parsed.flags, 'tag'),
           space: strFlag(parsed.flags, 'space'),
@@ -4005,6 +4037,47 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           `/api/ui/missions/${encodeURIComponent(mid)}/kanban/cards${qs.toString() ? `?${qs.toString()}` : ''}`,
         );
         emitOutput(io, jsonMode, data, (d) => formatKanbanList(d.cards));
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (
+        sub &&
+        ['review', 'dispatch', 'request', 'authorize', 'withdraw', 'release'].includes(sub)
+      ) {
+        const nodeAction = sub === 'review' || sub === 'dispatch';
+        if (nodeAction !== (ctx.mode === 'node')) {
+          emitError(io, 'forbidden', nodeAction ? 'Requires managed Node' : 'Requires Operator');
+          return CLI_EXIT_CODES.FORBIDDEN;
+        }
+        const id = parsed.positionals[2];
+        const flag = (name: string) => strFlag(parsed.flags, name);
+        const revision = flag('revision');
+        if (!id || !revision) {
+          emitError(
+            io,
+            'invalid_args',
+            'Specify card ID and --revision from muho kanban ls --json',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const path = nodeAction
+          ? '/api/agent/kanban/' + sub
+          : `/api/ui/missions/${encodeURIComponent(requireMission())}/kanban/cards/${encodeURIComponent(id)}/requirements`;
+        const { data } = await apiRequest(ctx, 'POST', path, {
+          ...(nodeAction ? { id } : { action: sub }),
+          revision,
+          request: flag('request'),
+          reviewer: flag('reviewer'),
+          verdict: flag('verdict'),
+          evidence: flag('evidence'),
+          scope: flag('scope'),
+          acceptance: flag('acceptance'),
+          question: flag('question'),
+          to: flag('to'),
+          claimId: flag('claim'),
+          verification: flag('verification'),
+        });
+        emitOutput(io, jsonMode, data, (d) => JSON.stringify(d.requirement ?? d, null, 2));
         return CLI_EXIT_CODES.OK;
       }
 

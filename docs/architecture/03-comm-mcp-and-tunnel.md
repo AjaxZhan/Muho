@@ -99,3 +99,9 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 - 回合结束后，已覆盖的提示转为 `processed`。未覆盖项与明确拒收项重新排队，累计三次后转为 `failed` 并在时间线说明原因。重启恢复排队项并核对活动批次。写入中断、回执不明或 `started=false` 的提示进入 `unconfirmed`，通过 Router 转录的批次标记核对。节点侧按绑定 Session 的用户信封与 `message_id` 核对，缺少证据时保留待核实状态。
 - 每项委派对应独立 track。消息送达、Session 匹配、回合越过基线且满足 `target_turn` 后，Server 在同一事务内更新投递卡、结算跟踪、保存事件和待发回调。按 track、原因和回合去重。`blocked_confirmed` 只产生等待提醒，跟踪仍为 `watching`。关闭主动回调时继续记录回合结束。
 - 每个 `<muho_event>` 项携带 `event_id`、全部输入 ID、track、消息、Session 和回合信息。Server 入队和发出前分别查找引用原输入或回执的后续要求。Router 逐项核验，未覆盖新增要求时只报告进展。回调重试只重发对应事件。投递卡的 `completed` 表示节点回合已结束，任务验收由后续轮次处理。
+
+## 7. 版本绑定投递（ADR-0015 §3）
+
+Server 将 `check` 与消息正文一同持久化，只从内部调用取得该字段。审核通知绑定卡、版本、审核请求和会话。调度唤醒与移交绑定具体候选集合和 Dispatcher 会话。派单绑定认领 ID、目标节点及会话。受控消息正文保存在队列，避免可编辑的 Shared Space 改写授权内容。每次 `terminal.send` 前，在目标锁内完成状态重读后逐条复核，淘汰过期项并记录取消原因。同批其他有效消息继续投递。
+
+`needs_human` 创建带卡号的 `need_human`。原版记录绑定 Inbox ID。答复仅在同一审核会话有效，第一次有效答复回到原卡并产生新的审核请求，旧请求失效。授权由 Operator 另行确认。Dispatcher 的自由发送与带任务的审核节点派生受限，自动工作通过看板认领。直接用户委托由 Router 校验原始输入后使用 Server 内部认领入口。

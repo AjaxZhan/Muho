@@ -87,3 +87,7 @@ export interface HarnessAdapter {
    - 对目标设备上 `~/.agents/skills` 及已安装的 Harness 专属目录（`~/.claude/skills`、`~/.gemini/config/skills`、`~/.pi/agent/skills`、`~/.config/opencode/skills`、`~/.kimi-code/skills`）先执行 `realpath` 去重，再建立 `<harness-skills>/<id> -> ~/.muho/skills/<id>` 软链接；
    - 若目标位置已存在用户原有的非托管真实目录，默认保留不覆盖并标注 `local_unmanaged`（仅在用户显式覆盖时接管）；停用/删除托管 Skill 时仅清理 `~/.muho/skills/<id>` 及指向它的软链接，绝不误删用户自有 Skill。
 4. **同步时机**：导入/更新/启停/删除后自动后台同步在线设备；节点 Spawn/Resume/Reconcile 时按 `tree_hash` 自动补齐离线追平；支持在 Web 工作台「设备」视图与 `muho skill sync` 手动即时触发。
+
+## 6. 受管节点的需求审核协议（ADR-0015）
+
+`GLOBAL_AGENTS_MD` 和 `GLOBAL_MUHO_SKILL_MD` 指引受管 Agent 将建议先存到 backlog。Operator 可以指定在线独立 Agent Node，优先选择已有 review 角色。节点只读细化，使用 `muho kanban review` 回到指定卡片，待用户决定时提交单个问题。Dispatcher 使用 `kanban dispatch` 或附卡号和需求版本的 `delegate`。完整参数见 [CLI 规范](07-cli-spec.md)。既有会话和产物验收按原协议推进。

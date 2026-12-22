@@ -28,6 +28,7 @@ export type StateBoundInboxKind = (typeof STATE_BOUND_INBOX_KINDS)[number];
 export class InboxDecisionConflict extends Error {}
 
 export interface AskHumanInput {
+  requirementCardId?: string;
   missionId: string;
   nodeId?: string | null;
   kind?: 'need_human' | StateBoundInboxKind;
@@ -69,6 +70,12 @@ export interface GlobalAttentionItem extends InboxItemRecord {
  *   and retracts pending `system:watchdog` notices the moment the target node recovers.
  */
 export class SubscriptionAndInboxService {
+  onRequirementAnswer?: (
+    missionId: string,
+    cardId: string,
+    inboxId: string,
+    answer: string,
+  ) => string | undefined;
   private readonly store: MissionStore;
   private readonly delivery: DeliveryEngine;
   private readonly hc: HcClient;
@@ -192,7 +199,8 @@ export class SubscriptionAndInboxService {
       }
     }
 
-    const id = `INB-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+    const prefix = input.requirementCardId ? 'REQ.' + input.requirementCardId + '.' : '';
+    const id = `${prefix}INB-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const now = Date.now();
     const row = {
       id,
@@ -343,6 +351,14 @@ export class SubscriptionAndInboxService {
       if (!claimed) throw new InboxDecisionConflict('这项请求已处理，请查看最新结果。');
       const record = this.rowToInbox(claimed);
       if (!shouldDeliver || !record.nodeId) return { record, deliveryMessageId: undefined };
+      const cardId = /^REQ\.([\w-]+)\./.exec(existing.id)?.[1];
+      if (cardId) {
+        const messageId = options.resolutionText.trim() && this.onRequirementAnswer?.(
+          options.missionId, cardId, existing.id, options.resolutionText,
+        );
+        if (!messageId) throw new InboxDecisionConflict('审核问题已变化，请核对当前需求。');
+        return { record, deliveryMessageId: messageId };
+      }
       const receipt = this.delivery.enqueueMessage({
         missionId: options.missionId,
         fromNode: options.actorNode ?? 'user:web',

@@ -20,6 +20,7 @@ import { parse, stringify } from 'yaml';
 import { z } from 'zod';
 import * as schema from '../db/schema.ts';
 import { type MissionStore, sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
+import { RequirementStore } from './requirements.ts';
 
 export const KanbanFieldDefSchema = z.object({
   name: z.string().min(1),
@@ -99,7 +100,10 @@ export class KanbanService {
   private readonly store: MissionStore;
   private readonly cardLocks = new Map<string, Promise<void>>();
 
+  readonly requirements: RequirementStore;
+
   constructor(store: MissionStore) {
+    this.requirements = new RequirementStore(store, (missionId, id) => this.getCard(missionId, id));
     this.store = store;
   }
 
@@ -122,7 +126,7 @@ export class KanbanService {
     return join(this.cardsDir(missionId), `${cardId}.yaml`);
   }
 
-  private async withCardLock<T>(key: string, fn: () => Promise<T> | T): Promise<T> {
+  private async withCardLock<T>(key: string, fn: () => T): Promise<T> {
     const prev = this.cardLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -132,7 +136,7 @@ export class KanbanService {
     this.cardLocks.set(key, tail);
     await prev;
     try {
-      return await fn();
+      return this.store.db.transaction(fn, { behavior: 'immediate' });
     } finally {
       release();
       if (this.cardLocks.get(key) === tail) {
@@ -284,6 +288,14 @@ export class KanbanService {
     dfs(cardId, [cardId]);
   }
 
+  private withDefaults(card: KanbanCard, board: KanbanBoardSchema): KanbanCard {
+    const fields = { ...card.fields };
+    for (const f of board.fields) {
+      if (fields[f.name] === undefined && f.default !== undefined) fields[f.name] = f.default;
+    }
+    return { ...card, fields };
+  }
+
   listCards(missionId: string, filter?: KanbanFilter): KanbanCard[] {
     const boardSchema = this.getSchema(missionId);
     const rows = this.store.db
@@ -293,17 +305,7 @@ export class KanbanService {
       .all();
 
     return rows
-      .map((row) => {
-        const card = this.rowToCard(row);
-        // Apply schema defaults dynamically for missing custom fields without data migration
-        const hydratedFields = { ...card.fields };
-        for (const f of boardSchema.fields) {
-          if (hydratedFields[f.name] === undefined && f.default !== undefined) {
-            hydratedFields[f.name] = f.default;
-          }
-        }
-        return { ...card, fields: hydratedFields };
-      })
+      .map((row) => this.withDefaults(this.rowToCard(row), boardSchema))
       .filter((card) => {
         if (filter?.status && card.status !== filter.status) return false;
         if (filter?.assignee && card.assignee_node !== filter.assignee) return false;
@@ -325,15 +327,7 @@ export class KanbanService {
       .where(and(eq(schema.kanbanCards.missionId, missionId), eq(schema.kanbanCards.id, cardId)))
       .get();
     if (!row) return null;
-    const card = this.rowToCard(row);
-    const boardSchema = this.getSchema(missionId);
-    const hydratedFields = { ...card.fields };
-    for (const f of boardSchema.fields) {
-      if (hydratedFields[f.name] === undefined && f.default !== undefined) {
-        hydratedFields[f.name] = f.default;
-      }
-    }
-    return { ...card, fields: hydratedFields };
+    return this.withDefaults(this.rowToCard(row), this.getSchema(missionId));
   }
 
   /**
@@ -348,7 +342,10 @@ export class KanbanService {
     return all
       .filter((c) => {
         if (c.status !== 'todo') return false;
-        return c.depends_on.every((depId) => statusById.get(depId) === 'done');
+        return (
+          c.depends_on.every((depId) => statusById.get(depId) === 'done') &&
+          this.requirements.eligible(missionId, c)
+        );
       })
       .sort((a, b) => {
         const pa = priorityRank[a.priority] ?? 1;
@@ -360,7 +357,7 @@ export class KanbanService {
 
   /**
    * Finds unstarted downstream `todo` cards that depend on `completedCardId`, have all
-   * dependencies satisfied (treating `completedCardId` as done), and have compatible
+   * dependencies satisfied, have current independent approval and have compatible
    * `t_machine` / `t_workspace` so an `ephemeral` node can be handed over instead of deleted.
    */
   findReusableDownstreamCards(
@@ -371,7 +368,7 @@ export class KanbanService {
   ): KanbanCard[] {
     const all = this.listCards(missionId);
     const statusById = new Map(all.map((c) => [c.id, c.status]));
-    statusById.set(completedCardId, 'done');
+    if (statusById.get(completedCardId) !== 'done') return [];
 
     const completed = all.find((c) => c.id === completedCardId);
     const refMachine = nodeMachine ?? completed?.t_machine ?? null;
@@ -380,6 +377,13 @@ export class KanbanService {
     return all.filter((c) => {
       if (c.id === completedCardId) return false;
       if (c.status !== 'todo') return false;
+      if (
+        completed?.assignee_node &&
+        ((c.assignee_node && c.assignee_node !== completed.assignee_node) ||
+          this.requirements.get(missionId, c.id).reviewer === completed.assignee_node)
+      )
+        return false;
+      if (!this.requirements.eligible(missionId, c)) return false;
       if (!c.depends_on.includes(completedCardId)) return false;
       if (!c.depends_on.every((depId) => statusById.get(depId) === 'done')) return false;
       if (c.t_machine && refMachine && c.t_machine !== refMachine) return false;
@@ -388,7 +392,11 @@ export class KanbanService {
     });
   }
 
-  async upsertCard(missionId: string, input: KanbanUpsertInput): Promise<KanbanCard> {
+  async upsertCard(
+    missionId: string,
+    input: KanbanUpsertInput,
+    beforeUpdate?: () => void,
+  ): Promise<KanbanCard> {
     this.ensureKanbanLayout(missionId);
     const explicitId = input.id?.trim();
     if (explicitId) {
@@ -401,6 +409,8 @@ export class KanbanService {
     return this.withCardLock(lockKey, () => {
       const cardId = explicitId || this.nextCardId(missionId);
       const filePath = this.cardPath(missionId, cardId);
+      // Rework replaces the previous claim and enqueues the new message in this transaction.
+      beforeUpdate?.();
       const existing = this.store.db
         .select()
         .from(schema.kanbanCards)
@@ -441,7 +451,12 @@ export class KanbanService {
       const card = KanbanCardSchema.parse({
         id: cardId,
         title: input.title ?? existing?.title ?? cardId,
-        status: input.status ?? existing?.status ?? 'todo',
+        status:
+          input.status ??
+          existing?.status ??
+          (input.actorNode && this.store.getNodeRow(missionId, input.actorNode)
+            ? 'backlog'
+            : 'todo'),
         priority: input.priority ?? existing?.priority ?? 'P1',
         assignee_node:
           input.assignee_node !== undefined
@@ -467,10 +482,18 @@ export class KanbanService {
         updated_at: new Date(now).toISOString(),
       });
 
+      const yaml = stringify(card);
+      const requirementJson = this.requirements.next(
+        this.withDefaults(card, this.getSchema(missionId)),
+        sha256Hex(yaml),
+        existing,
+        input.actorNode ?? 'system',
+      );
       this.store.db
         .insert(schema.kanbanCards)
         .values({
           id: card.id,
+          requirementJson,
           missionId,
           title: card.title,
           status: card.status,
@@ -492,6 +515,7 @@ export class KanbanService {
         .onConflictDoUpdate({
           target: [schema.kanbanCards.missionId, schema.kanbanCards.id],
           set: {
+            requirementJson,
             title: card.title,
             status: card.status,
             priority: card.priority,
@@ -512,7 +536,7 @@ export class KanbanService {
         })
         .run();
 
-      const hash = writeAtomicFile(filePath, stringify(card));
+      const hash = writeAtomicFile(filePath, yaml);
       this.store.recordWrittenHash(filePath, hash);
 
       this.store.appendEvent({
@@ -543,7 +567,9 @@ export class KanbanService {
     return this.withCardLock(`${missionId}:${cardId}`, () => {
       const existing = this.getCard(missionId, cardId);
       if (!existing) return false;
-
+      const state = this.requirements.get(missionId, cardId);
+      if (state.claim) this.requirements.cancelPending(state.claim);
+      this.requirements.closeQuestion(missionId, state);
       this.store.db
         .delete(schema.kanbanCards)
         .where(and(eq(schema.kanbanCards.missionId, missionId), eq(schema.kanbanCards.id, cardId)))
@@ -579,10 +605,34 @@ export class KanbanService {
         if (this.store.isSelfWrite(fullPath, raw)) continue;
 
         const parsed = KanbanCardSchema.parse(parse(raw));
+        if (name !== parsed.id + '.yaml' || !/^[a-zA-Z0-9_-]+$/.test(parsed.id)) continue;
+        const existing = this.store.db
+          .select()
+          .from(schema.kanbanCards)
+          .where(
+            and(eq(schema.kanbanCards.missionId, missionId), eq(schema.kanbanCards.id, parsed.id)),
+          )
+          .get();
+        const hash = sha256Hex(raw);
+        if (
+          existing?.requirementJson &&
+          this.requirements.get(missionId, parsed.id).diskHash === hash
+        ) {
+          this.store.recordWrittenHash(fullPath, hash);
+          continue;
+        }
+        const requirementJson = this.requirements.next(
+          this.withDefaults(parsed, this.getSchema(missionId)),
+          hash,
+          existing,
+          'external:yaml',
+          true,
+        );
         const updatedAtMs = Date.parse(parsed.updated_at) || Date.now();
         this.store.db
           .insert(schema.kanbanCards)
           .values({
+            requirementJson,
             id: parsed.id,
             missionId,
             title: parsed.title,
@@ -605,6 +655,7 @@ export class KanbanService {
           .onConflictDoUpdate({
             target: [schema.kanbanCards.missionId, schema.kanbanCards.id],
             set: {
+              requirementJson,
               title: parsed.title,
               status: parsed.status,
               priority: parsed.priority,

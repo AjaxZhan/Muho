@@ -1,3 +1,4 @@
+import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1866,4 +1867,16 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(blockedHtml).toContain('1 blocked');
   });
+});
+
+test('requirement review renders old and unknown review states without an available reviewer', () => {
+  const mission = makeEmptyMission();
+  const card = { id: 'KB-01', title: 'Draft', priority: 'P0' as const, status: 'todo' as const,
+    assigneeNodeId: null, version: 1, updatedAt: '', summary: '', customValues: {} };
+  expect(requirementLabel(card)).toBe('待审核');
+  const requirement = { revision: 'rev1', review: { verdict: 'unknown', evidence: 'feedback' } };
+  const html = renderToStaticMarkup(<RequirementReview mission={mission}
+    card={{ ...card, requirement }} onUpdate={async () => {}} />);
+  expect(html).toContain('独立的受管 Agent');
+  expect(html).not.toContain('授权自动派发');
 });

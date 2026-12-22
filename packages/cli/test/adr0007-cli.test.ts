@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MuhoDaemon } from '@muho/core';
 import { MockHcClient } from '@muho/hc-client';
+import { liveAgent } from '../../core/test/requirement-fixture.ts';
 import { CLI_EXIT_CODES, runCli } from '../src/index.ts';
 
 async function execCli(
@@ -138,6 +139,50 @@ describe('@muho/cli ADR-0007 commands: models, mission edit/rm, extended kanban 
       expect(kb1Data.card.complexity).toBe('high');
       expect(kb1Data.card.acceptance_type).toBe('review_agent');
       expect(kb1Data.card.lifecycle).toBe('ephemeral');
+
+      const reviewer = await liveAgent(daemon, hc, 'alpha', 'auditor');
+      const revision = daemon.kanban.requirements.get('alpha', 'KB-01').revision;
+      const kanban = (action: string, args: string[], node = false) =>
+        execCli(['kanban', action, 'KB-01', '--revision', revision, ...args], {
+          cwd: muhoHome,
+          env: {
+            ...env,
+            MUHO_MISSION: 'alpha',
+            ...(node
+              ? {
+                  MUHO_NODE: 'auditor',
+                  MUHO_NODE_TOKEN: daemon.auth.issueNodeToken('alpha', 'auditor'),
+                }
+              : {}),
+          },
+        });
+      const requested = await kanban('request', ['--reviewer', 'auditor']);
+      expect(requested.code).toBe(CLI_EXIT_CODES.OK);
+      const { request } = JSON.parse(requested.stdout).requirement;
+      reviewer.status = { state: 'idle' };
+      await daemon.delivery.flushTarget('alpha', 'auditor');
+      const reviewed = await kanban(
+        'review',
+        [
+          '--request',
+          request,
+          '--verdict',
+          'approved',
+          '--scope',
+          'Only alpha',
+          '--evidence',
+          'Reproduced',
+          '--acceptance',
+          'Run tests',
+        ],
+        true,
+      );
+      expect(reviewed.code).toBe(CLI_EXIT_CODES.OK);
+      expect((await kanban('authorize', ['--request', request], true)).code).toBe(
+        CLI_EXIT_CODES.FORBIDDEN,
+      );
+      expect((await kanban('authorize', ['--request', request])).code).toBe(CLI_EXIT_CODES.OK);
+      expect((await kanban('withdraw', [])).code).toBe(CLI_EXIT_CODES.OK);
 
       // Calling `kanban upsert` with no card_id/title or with --help must NOT silently create a card
       const emptyUpsert = await execCli(['kanban', 'upsert', '-m', 'alpha'], {

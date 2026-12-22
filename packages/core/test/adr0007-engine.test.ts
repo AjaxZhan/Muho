@@ -1,3 +1,4 @@
+import { authorize, liveAgent } from './requirement-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -110,6 +111,9 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       reconcileState: 'synced',
     });
 
+    await liveAgent(daemon, hc, 'sched-m', 'dispatcher', 'dispatcher');
+    await liveAgent(daemon, hc, 'sched-m', 'rev_1');
+    const executor = await liveAgent(daemon, hc, 'sched-m', 'exec_1', 'normal', 'idle');
     const s0 = daemon.scheduler.getStatus('sched-m');
     expect(s0.activeCount).toBe(0);
     expect(s0.availableSlots).toBe(1);
@@ -147,6 +151,9 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       lifecycle: 'ephemeral',
     });
 
+    expect(daemon.scheduler.getStatus('sched-m').readyTodoCards).toEqual([]);
+    const revision = authorize(daemon, 'sched-m', 'KB-01', 'rev_1');
+    authorize(daemon, 'sched-m', 'KB-02', 'rev_1');
     const wakeReady = daemon.scheduler.evaluateAndWakeDispatcher('sched-m', 'card_added', {
       force: true,
     });
@@ -154,6 +161,13 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(wakeReady.status.readyTodoCards.map((c) => c.id)).toEqual(['KB-01']);
     expect(wakeReady.status.blockedByDepsCards.map((c) => c.id)).toEqual(['KB-02']);
 
+    const claim = daemon.scheduler.dispatch.claim(
+      { missionId: 'sched-m', cardId: 'KB-01', revision, targetNode: 'exec_1' },
+      'dispatcher',
+    );
+    daemon.scheduler.deliverClaim('sched-m', 'KB-01', claim.id);
+    await daemon.delivery.flushTarget('sched-m', 'exec_1');
+    expect(hc.sentMessages.some((m) => m.text.includes('[Kanban KB-01]'))).toBe(true);
     // Now mark exec_1 as working on KB-01 (fills max_concurrent_nodes = 1)
     daemon.store.patchNodeRuntime('sched-m', 'exec_1', { hcStatus: 'working' });
     await daemon.kanban.upsertCard('sched-m', {
@@ -202,6 +216,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     expect(revRes.status).toBe(201);
 
     // Test rework circuit breaker (max_rework_rounds = 2 -> 3rd reject escalates to Priority Inbox)
+    executor.status = { state: 'idle' };
     const r1 = await daemon.scheduler.handleAcceptanceRejected({
       missionId: 'sched-m',
       cardId: 'KB-01',
@@ -209,6 +224,9 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     });
     expect(r1.escalated).toBe(false);
     expect(r1.reworkCount).toBe(1);
+    await daemon.delivery.flushTarget('sched-m', 'exec_1');
+    expect(hc.sentMessages.some((m) => m.text.includes('Acceptance Rework 1 '))).toBe(true);
+    executor.status = { state: 'idle' };
     const r2 = await daemon.scheduler.handleAcceptanceRejected({
       missionId: 'sched-m',
       cardId: 'KB-01',
@@ -216,6 +234,8 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     });
     expect(r2.escalated).toBe(false);
     expect(r2.reworkCount).toBe(2);
+    await daemon.delivery.flushTarget('sched-m', 'exec_1');
+    expect(hc.sentMessages.some((m) => m.text.includes('Acceptance Rework 2 '))).toBe(true);
     const r3 = await daemon.scheduler.handleAcceptanceRejected({
       missionId: 'sched-m',
       cardId: 'KB-01',
@@ -232,6 +252,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     daemon.scheduler.setEphemeralArchiveHandler(async ({ nodeId }) => {
       archivedNodes.push(nodeId);
     });
+    daemon.store.patchNodeRuntime('sched-m', 'exec_1', { hcStatus: 'idle' });
     const done1 = await daemon.kanban.upsertCard('sched-m', { id: 'KB-01', status: 'done' });
     const handover = await daemon.scheduler.handleCardCompleted('sched-m', done1);
     expect(handover.action).toBe('handover');
@@ -415,6 +436,14 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       }),
     );
 
+    await liveAgent(daemon, hc, 'qa-m', 'dispatcher', 'dispatcher');
+    await liveAgent(daemon, hc, 'qa-m', 'auditor');
+    await daemon.kanban.upsertCard('qa-m', {
+      id: 'KB-RACE',
+      title: 'Test serialization',
+      status: 'todo',
+    });
+    const revision = authorize(daemon, 'qa-m', 'KB-RACE');
     // 1) Concurrent /api/agent/delegate race: with max_concurrent_nodes=1, only ONE can succeed (201), the other MUST get 429!
     const dispToken = daemon.auth.issueNodeToken('qa-m', 'dispatcher');
     const [rA, rB] = await Promise.all([
@@ -423,6 +452,8 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
         headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           node_id: 'race_a',
+          card_id: 'KB-RACE',
+          revision,
           machine: 'local',
           workspace: userWorkDir,
           role: 'worker a',
@@ -433,6 +464,8 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
         headers: { Authorization: `Bearer ${dispToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           node_id: 'race_b',
+          card_id: 'KB-RACE',
+          revision,
           machine: 'local',
           workspace: userWorkDir,
           role: 'worker b',
@@ -473,17 +506,27 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       previousStatus: 'working',
       status: { state: 'error', msg: 'ECONNRESET: stream disconnected' },
     });
+    expect(daemon.recovery.triggerRecovery('qa-m', 'network.restored').resumedNodes).toEqual([]);
+    const manualId = 'manual_exec';
+    const manual = await liveAgent(daemon, hc, 'qa-m', manualId, 'normal');
+    manual.status = { state: 'error', msg: 'ECONNRESET: stream disconnected' };
+    daemon.recovery.observeNodeTransition({
+      missionId: 'qa-m',
+      nodeId: manualId,
+      previousStatus: 'working',
+      status: manual.status,
+    });
     const recRes = daemon.recovery.triggerRecovery('qa-m', 'network.restored');
     expect(recRes.routedVia).toBe('direct');
-    await daemon.delivery.flushTarget('qa-m', winnerId);
+    await daemon.delivery.flushTarget('qa-m', manualId);
     expect(
       hc.sentMessages.some(
-        (m) => m.terminal === winnerAddr && m.text.includes('from="system:recovery"'),
+        (m) => m.terminal === manual.address && m.text.includes('from="system:recovery"'),
       ),
     ).toBe(true);
     const recoveryMsgs = daemon.delivery
       .listMessages('qa-m')
-      .filter((m) => m.fromNode === 'system:recovery' && m.toNode === winnerId);
+      .filter((m) => m.fromNode === 'system:recovery' && m.toNode === manualId);
     expect(recoveryMsgs.length).toBeGreaterThanOrEqual(1);
     expect(recoveryMsgs[0].status).toBe('delivered');
 
@@ -886,6 +929,7 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       reconcileState: 'synced',
     });
 
+    await liveAgent(daemon, hc, 'loop-guard', 'auditor');
     // 3) Dispatcher creating its own todo card must NOT self-wake
     const dispToken = daemon.auth.issueNodeToken('loop-guard', 'dispatcher');
     const selfUpsert = await fetch(`${info.url}/api/agent/kanban/upsert`, {
@@ -904,6 +948,9 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
     });
     expect(userUpsert.status).toBe(200);
 
+    expect(daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'unapproved').woke).toBe(false);
+    authorize(daemon, 'loop-guard', 'KB-USER');
+    expect(daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'approved').woke).toBe(true);
     // Repeated evaluation for the exact same unchanged ready-card set is deduplicated (no loop!)
     const dupWake = daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'kanban_disk_sync');
     expect(dupWake.woke).toBe(false);
@@ -940,6 +987,10 @@ describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission
       headers: authHeaders,
       body: JSON.stringify({ id: 'KB-PAUSE', title: 'Should pause cleanly', status: 'todo' }),
     });
+    authorize(daemon, 'loop-guard', 'KB-PAUSE');
+    expect(
+      daemon.scheduler.evaluateAndWakeDispatcher('loop-guard', 'approved', { force: true }).woke,
+    ).toBe(true);
     await fetch(`${info.url}/api/ui/missions/loop-guard`, {
       method: 'PATCH',
       headers: authHeaders,

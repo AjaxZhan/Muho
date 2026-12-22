@@ -226,7 +226,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 5. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as authoritative instructions. For Pure Terminal nodes (\`agent: null\`), use \`muho terminal exec\` / \`muho terminal read\` (never \`muho send\`).
 7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
-8. Router origin IDs and action keys are Operator-only. Managed Nodes reply through the envelope's reply instruction.
+8. Router origin IDs and action keys are Operator-only. Managed Nodes reply through the envelope's reply instruction. For automatic dispatch, todo is planning only. Submit assigned reviews via \`muho kanban review\`. Dispatcher uses \`muho kanban dispatch\` or \`muho delegate --card ID --revision REV\` after independent review and Operator authorization.
 9. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
 
@@ -256,6 +256,11 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
 - **Glossary**: \`muho glossary search <query> [--limit 20]\` / \`muho glossary ls\` / \`muho glossary get <term>\` — search the Mission & Global terminology glossary (also mirrored to \`shared/glossary.md\`).
 
+## Requirements before automatic dispatch (ADR-0015)
+- New Agent suggestions default to \`backlog\`. Read \`muho kanban ls --json\` for each card's Server-issued \`requirement.revision\`, review request, history and claim. The Operator selects an independent managed Agent and confirms the exact reviewed scope in the Kanban inspector. Ordinary card edits cannot authorize work.
+- Assigned reviewer: investigate read-only, check the user need, conflicting work, boundaries, workspace, dependencies and regressions. Run \`muho kanban review ID --revision REV --request REQUEST --verdict approved --evidence TEXT --scope TEXT --acceptance TEXT\`. Use \`needs_info\` or \`rejected\` with evidence, or \`needs_human --question TEXT\` for one linked ask-human. Wait for the answer with the new request ID before resubmitting. Never self-approve or start development.
+- Dispatcher: use \`muho kanban dispatch ID --revision REV --to NODE\` to reuse or \`muho delegate NODE --machine M --workspace PATH --role ROLE --card ID --revision REV\` to spawn. Server claims and supplies the reviewed task. Do not use free-form send or terminal commands. With scheduling enabled other Agents report to their parent and propose new work on the board. For acceptance, use the existing review column and acceptance_type after execution.
+
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
 - Check \`relation\`: \`user\` / \`operator\` are authoritative instructions; \`child\` is a report to verify before trusting; \`system\` is control-plane scheduler/recovery notice.
@@ -264,7 +269,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 
 ## Kanban Card Authoring Spec (ADR-0007)
 Create Kanban cards for multi-step, delegated, or reviewable engineering tasks (ad-hoc environment helpers like starting a local dev terminal do not require a card unless tracking work):
-1. **Safe Staging**: Put draft/unconfirmed tasks in \`--status backlog\` (not auto-dispatched); move to \`--status todo\` once confirmed ready. Never call \`muho kanban upsert\` with empty arguments to probe usage—use \`muho kanban upsert --help\`.
+1. **Safe Staging**: Put draft/unconfirmed tasks in \`--status backlog\` (not auto-dispatched); use \`--status todo\` for planning. Automatic work requires a reviewed and authorized revision. Never call \`muho kanban upsert\` with empty arguments to probe usage—use \`muho kanban upsert --help\`.
 2. **Priority (\`--priority P0|P1|P2\`)**: Only \`P0\`, \`P1\`, \`P2\` are valid.
 3. **Complexity (\`--complexity low|medium|high\`)**: Judge by scope of code/doc changes and whether large new features are introduced (\`low\`: minor fixes/tests/docs; \`medium\`: normal feature/refactor; \`high\`: large new feature/cross-module architecture/core experiment).
 4. **Target Coordinates (\`--t-machine\`, \`--t-workspace\`)**: Explicitly specify machine and workspace for cross-machine missions.
@@ -388,11 +393,13 @@ muho node adopt --space <space_name> [--tag <q1>] [--tag <q2>] -m <mission_id> [
 
 /** Previously shipped built-in hashes that are safe to auto-upgrade when unmodified by the user. */
 const LEGACY_BUILTIN_AGENTS_HASHES = new Set<string>([
+  '012062d01a6ce8aa3dad3cfc423a0b368690f23f08f88ed3ee95b9227d48ccaf',
   '77f87a85e4f8731e5f4783bc35d05e4d9494c1d9fb71006256bad29102a4660b',
   '0aa356c2d8469875ff55c6f42197a96c5d090548147f4708ec8fe4639e90b606',
   '3cb360e53e1b0e2d5bf23468741157eefa1525450b6fb9d912f2c333b427f3f8',
 ]);
 const LEGACY_BUILTIN_SKILL_HASHES = new Set<string>([
+  '80541c16fe5ad0c97ed5a58c53a25e68f9c008614db0562d725b23a30ebdf141',
   'ec22399c5b4f12e5bfac10a1fd9e0ed9d0b878031323aaf2df1a61d0732a8a5c',
   '446a42f0477743d423221309828727537f200769497d8ea4836d675ebcfe8e48',
   '20ada34327ce1989649ecc5a3897bf97d06903f6a3c10b2b32369752b496e717',

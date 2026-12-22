@@ -1,8 +1,9 @@
 import type { HcTerminalStatus } from '@muho/hc-client';
 import type { MissionRecoveryConfig } from '@muho/shared';
-import type { DeliveryEngine } from '../comm/delivery.ts';
+import type { DeliveryCheck, DeliveryEngine } from '../comm/delivery.ts';
 import type { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import type { KanbanService } from '../shared/kanban.ts';
+import { sessionKey } from '../shared/requirements.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 
 const TRANSIENT_NETWORK_PATTERNS: RegExp[] = [
@@ -263,17 +264,38 @@ export class RecoveryMonitorService {
       };
     }
 
-    const runningCards = this.kanban.listCards(missionId, { status: 'running' });
-    const cardByNode = new Map<string, string>();
-    for (const c of runningCards) {
-      if (c.assignee_node) cardByNode.set(c.assignee_node, `${c.id} (${c.title})`);
-    }
-
+    const cards = this.kanban.listCards(missionId);
     const resumedNodes: string[] = [];
     const escalatedNodes: string[] = [];
-    const dispatcherBatch: string[] = [];
 
     for (const n of interrupted) {
+      const linked = cards.filter(
+        (card) =>
+          (card.status === 'running' && card.assignee_node === n.id) ||
+          this.kanban.requirements.get(missionId, card.id).claim?.targetNode === n.id,
+      );
+      let check: DeliveryCheck;
+      const card = linked[0];
+      if (card) {
+        const state = this.kanban.requirements.get(missionId, card.id);
+        if (
+          linked.length !== 1 ||
+          card.status !== 'running' ||
+          !state.claim ||
+          state.paused ||
+          this.kanban.requirements.messageStatus(state.claim) !== 'delivered' ||
+          state.claim.targetNode !== n.id ||
+          state.claim.revision !== state.revision ||
+          state.claim.session !== sessionKey(n) ||
+          (!state.claim.entryId &&
+            (!hasDispatcher || !this.kanban.requirements.approved(missionId, card, state)))
+        )
+          continue;
+        check = { kind: 'resume', cardId: card.id, claimId: state.claim.id };
+      } else {
+        if (schedulerEnabled || n.nodeRole !== 'normal') continue;
+        check = { kind: 'manual_resume', session: sessionKey(n) };
+      }
       const nextAttempts = n.autoResumeAttempts + 1;
       if (nextAttempts > recovery.max_attempts) {
         this.store.patchNodeRuntime(missionId, n.id, {
@@ -298,44 +320,18 @@ export class RecoveryMonitorService {
       });
       resumedNodes.push(n.id);
 
-      const cardHint = cardByNode.get(n.id);
-      if (hasDispatcher) {
-        dispatcherBatch.push(
-          `- ${n.id} (attempt ${nextAttempts}/${recovery.max_attempts}${cardHint ? `, card: ${cardHint}` : ''})`,
-        );
-      } else {
-        this.delivery.enqueueMessage({
-          missionId,
-          fromNode: 'system:recovery',
-          toNode: n.id,
-          relation: 'system',
-          kind: 'notice',
-          expectsReply: false,
-          content:
-            `[Auto-Resume ${nextAttempts}/${recovery.max_attempts}] 检测到网络中断或电脑休眠已恢复（${trigger}）。` +
-            `请检查当前进度并继续完成未结束的工作${cardHint ? `（关联看板卡片：${cardHint}）` : ''}。`,
-        });
-      }
-    }
-
-    if (hasDispatcher && dispatcherBatch.length > 0) {
       this.delivery.enqueueMessage({
         missionId,
         fromNode: 'system:recovery',
-        toNode: dispatcherNodeId,
+        toNode: n.id,
+        check,
         relation: 'system',
         kind: 'notice',
         expectsReply: false,
-        content: [
-          `[Recovery Notice: ${trigger}] 检测到网络/休眠中断已恢复，以下节点需要核对状态并发送续跑指令：`,
-          ...dispatcherBatch,
-          '请确认对应任务尚未完成，并通过 `muho send <node> "检测到网络/休眠恢复，请继续未完成任务..."` 唤醒续跑。',
-        ].join('\n'),
+        content: `[Auto-Resume ${nextAttempts}/${recovery.max_attempts}] 检测到网络中断或电脑休眠已恢复（${trigger}）。请核对进展后继续${card ? '执行原委派 ' + card.id : '未结束的工作'}。`,
       });
     }
-
-    const routedVia: 'none' | 'dispatcher' | 'direct' =
-      resumedNodes.length > 0 ? (hasDispatcher ? 'dispatcher' : 'direct') : 'none';
+    const routedVia = resumedNodes.length ? 'direct' : 'none';
 
     this.store.appendEvent({
       missionId,

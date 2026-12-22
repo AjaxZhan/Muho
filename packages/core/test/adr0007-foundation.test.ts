@@ -1,3 +1,5 @@
+import { MockHcClient } from '@muho/hc-client';
+import { authorize, liveAgent } from './requirement-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,7 +7,7 @@ import { join } from 'node:path';
 import { MissionFileSchema, patchMissionMetaInYaml } from '@muho/shared';
 import {
   KanbanCycleError,
-  KanbanService,
+  MuhoDaemon,
   MissionStore,
   ModelCatalogService,
   openMuhoDatabase,
@@ -124,8 +126,9 @@ nodes: []
 
   test('KanbanService persists extended scheduling fields, enforces DAG acyclicity, and finds reusable downstream cards', async () => {
     const home = makeTmpDir();
-    const dbHandle = openMuhoDatabase(join(home, 'muho.db'));
-    const store = new MissionStore({ muhoHome: home, db: dbHandle.db });
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    const { store, kanban } = daemon;
     store.createMission(
       MissionFileSchema.parse({
         version: 1,
@@ -133,7 +136,7 @@ nodes: []
         nodes: [],
       }),
     );
-    const kanban = new KanbanService(store);
+    await liveAgent(daemon, hc, 'm-kb', 'auditor');
     const boardSchema = kanban.ensureKanbanLayout('m-kb');
     expect(boardSchema.columns).toEqual(['backlog', 'todo', 'running', 'review', 'done']);
 
@@ -170,10 +173,15 @@ nodes: []
       KanbanCycleError,
     );
 
+    expect(kanban.listReadyTodoCards('m-kb')).toEqual([]);
+    expect(kanban.findReusableDownstreamCards('m-kb', 'KB-01')).toEqual([]);
+    authorize(daemon, 'm-kb', 'KB-01');
+    authorize(daemon, 'm-kb', 'KB-02');
     // Ready todo cards: only KB-01 is ready before KB-01 is done
     expect(kanban.listReadyTodoCards('m-kb').map((c) => c.id)).toEqual(['KB-01']);
 
     // Reusable downstream cards when KB-01 completes
+    await kanban.upsertCard('m-kb', { id: 'KB-01', status: 'done' });
     const reusable = kanban.findReusableDownstreamCards('m-kb', 'KB-01', 'local', '/work/repo');
     expect(reusable.map((c) => c.id)).toEqual(['KB-02']);
 
@@ -187,6 +195,6 @@ nodes: []
     );
     expect(yamlContent).toContain('acceptance_type: review_agent');
 
-    dbHandle.close();
+    await daemon.stop();
   });
 });

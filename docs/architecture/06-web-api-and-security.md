@@ -66,3 +66,11 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。
+
+## 4. 需求审核（ADR-0015）
+
+- Mission 快照、看板列表与 `POST /api/agent/kanban/ls` 在卡上返回只读 `requirement`，含 revision、request、reviewer、review、answer、inboxId、approved、reason、claim 与 history。
+- Operator 通过 `POST /api/ui/missions/:id/kanban/cards/:cardId/requirements` 提交当前 revision 和 action。request 附 reviewer，authorize 附已通过的 request ID，withdraw 撤回，release 附 claimId 和 verification。SuperAgent 可发起送审。受管节点令牌拒绝进入此接口。
+- `POST /api/agent/kanban/review` 接收 id、revision、request、verdict、evidence 和可选 scope、acceptance、question。通过须填写范围和验收，needs_human 必须有问题。身份取自节点令牌。原 Inbox resolve 只处理一次有效答复。
+- `POST /api/agent/kanban/dispatch` 接收 id、revision、to。`POST /api/agent/delegate` 自动派发时接收 card_id、revision，Server 生成实际任务。调度开启后，开发委派统一由 Dispatcher 派发。权限错误返回 403，过期或已认领返回 409，配额耗尽的派生返回 429。
+- Operator 对 `POST /api/ui/missions/:id/kanban/cards/:cardId/reject` 提供 revision、claimId 和 feedback。返工请求绑定已投递的上一轮，延迟重放会因认领变更被拒绝。

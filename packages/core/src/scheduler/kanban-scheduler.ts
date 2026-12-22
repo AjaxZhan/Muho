@@ -2,8 +2,11 @@ import type { KanbanCard, MissionSchedulerConfig, NodeRole } from '@muho/shared'
 import type { DeliveryEngine } from '../comm/delivery.ts';
 import type { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import type { KanbanService } from '../shared/kanban.ts';
+import { GateError, managedAgent, sessionKey } from '../shared/requirements.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
+import { type DispatchInput, DispatchService } from './dispatch.ts';
+import { RequirementReview } from './requirement-review.ts';
 
 export class SchedulerQuotaError extends Error {
   readonly kind = 'quota_exceeded' as const;
@@ -46,6 +49,8 @@ export type EphemeralArchiveHandler = (input: {
  * - Handles `ephemeral` handover vs cleanup/archive and `max_rework_rounds` escalation.
  */
 export class KanbanSchedulerService {
+  readonly review: RequirementReview;
+  readonly dispatch: DispatchService;
   private readonly store: MissionStore;
   private readonly kanban: KanbanService;
   private readonly delivery: DeliveryEngine;
@@ -75,11 +80,52 @@ export class KanbanSchedulerService {
     this.wakeupCooldownMs = options.wakeupCooldownMs ?? 5_000;
     this.onEphemeralArchive = options.onEphemeralArchive;
 
-    // Re-validate every queued `system:scheduler` wakeup right before PTY delivery
-    this.delivery.setBeforeDeliverGuard((msg) => {
-      if (msg.fromNode !== 'system:scheduler') return true;
-      return this.isSchedulerWakeupStillValid(msg.missionId);
+    this.review = new RequirementReview(this.store, this.kanban, this.delivery, this.subs);
+    this.dispatch = new DispatchService(this.store, this.kanban, this.delivery, this.review, (id) =>
+      this.getStatus(id),
+    );
+    this.delivery.setBeforeDeliverGuard((msg) => this.dispatch.validate(msg));
+  }
+
+  claimDirect(
+    input: DispatchInput & { entryId: string; spawn?: { machine: string; workspace: string } },
+  ) {
+    if (!input.entryId?.trim()) throw new GateError('缺少用户输入', 403);
+    return this.dispatch.claim(input, 'operator:superagent', {
+      entryId: input.entryId,
+      spawn: input.spawn,
     });
+  }
+
+  deliverClaim(missionId: string, cardId: string, claimId: string, content?: string) {
+    return this.dispatch.deliver(missionId, cardId, claimId, content);
+  }
+
+  cancelClaim(missionId: string, cardId: string, claimId: string, reason: string) {
+    this.dispatch.cancel(missionId, cardId, claimId, reason);
+  }
+
+  pause(missionId: string) {
+    this.cancelPendingWakeups(missionId);
+    this.delivery.cancelPendingFrom(missionId, 'system:recovery');
+    for (const card of this.kanban.listCards(missionId)) {
+      const claim = this.kanban.requirements.get(missionId, card.id).claim;
+      if (claim && !claim.entryId && this.kanban.requirements.cancelPending(claim)) {
+        this.cancelClaim(missionId, card.id, claim.id, '自动调度已暂停，请重新送审');
+      }
+    }
+  }
+
+  private wakeCheck(missionId: string, dispatcher: string, cards: KanbanCard[], upstream?: string) {
+    return {
+      kind: 'wake' as const,
+      session: sessionKey(managedAgent(this.store, missionId, dispatcher)),
+      upstream,
+      cards: cards.map((c) => ({
+        id: c.id,
+        revision: this.kanban.requirements.get(missionId, c.id).revision,
+      })),
+    };
   }
 
   /** Returns true iff a pending `system:scheduler` wakeup is still actionable right now. */
@@ -151,7 +197,14 @@ export class KanbanSchedulerService {
     for (const n of nodeRows) {
       if (n.id === config.dispatcher_node || n.nodeRole === 'dispatcher') {
         if (n.id === config.dispatcher_node) {
-          dispatcherExists = true;
+          dispatcherExists =
+            !!n.client &&
+            n.ownership === 'managed' &&
+            !!n.hcAddress &&
+            n.reconcileState === 'synced' &&
+            n.hcStatus !== 'error' &&
+            n.hcStatus !== 'stopped' &&
+            this.store.getMissionRow(missionId)?.status === 'active';
           dispatcherStatus = n.hcStatus ?? null;
         }
         continue;
@@ -184,12 +237,24 @@ export class KanbanSchedulerService {
       }
     }
 
-    const readyTodoCards = this.kanban.listReadyTodoCards(missionId);
-    const readyIds = new Set(readyTodoCards.map((c) => c.id));
-    const blockedByDepsCards = allCards.filter((c) => c.status === 'todo' && !readyIds.has(c.id));
-
+    const done = new Set(allCards.filter((c) => c.status === 'done').map((c) => c.id));
+    for (const card of allCards) {
+      const claim = this.kanban.requirements.get(missionId, card.id).claim;
+      if (!claim || activeSet.has(claim.targetNode) || done.has(card.id)) continue;
+      const status = this.kanban.requirements.messageStatus(claim);
+      if (status === 'cancelled' || (card.status === 'review' && status === 'delivered')) continue;
+      activeSet.add(claim.targetNode);
+      activeExecutionNodes.push(claim.targetNode);
+    }
     const activeCount = activeExecutionNodes.length;
     const availableSlots = Math.max(0, config.max_concurrent_nodes - activeCount);
+    const readyTodoCards =
+      config.enabled && dispatcherExists && availableSlots > 0
+        ? this.kanban.listReadyTodoCards(missionId)
+        : [];
+    const blockedByDepsCards = allCards.filter(
+      (c) => c.status === 'todo' && c.depends_on.some((id) => !done.has(id)),
+    );
 
     return {
       missionId,
@@ -312,13 +377,10 @@ export class KanbanSchedulerService {
     // Deduplicate identical ready-card sets so unchanged todo cards never cause an infinite
     // wakeup loop that burns API tokens while the dispatcher is paused or waiting for human input.
     const readySignature = status.readyTodoCards
-      .map((c) => `${c.id}:${c.version}`)
+      .map((c) => `${c.id}:${this.kanban.requirements.get(missionId, c.id).revision}`)
       .sort()
       .join(',');
-    if (
-      !options?.force &&
-      this.lastNotifiedSignatureByMission.get(missionId) === readySignature
-    ) {
+    if (!options?.force && this.lastNotifiedSignatureByMission.get(missionId) === readySignature) {
       return { woke: false, skippedReason: 'already_notified', status };
     }
 
@@ -336,7 +398,7 @@ export class KanbanSchedulerService {
       .slice(0, Math.max(status.availableSlots * 2, 5))
       .map(
         (c) =>
-          `- ${c.id} [${c.priority}] "${c.title}" (complexity=${c.complexity ?? 'unset'}, machine=${c.t_machine ?? 'auto'}, workspace=${c.t_workspace ?? 'auto'}, acceptance=${c.acceptance_type}, lifecycle=${c.lifecycle}, version=${c.version})`,
+          `- ${c.id} [${c.priority}] "${c.title}" (complexity=${c.complexity ?? 'unset'}, machine=${c.t_machine ?? 'auto'}, workspace=${c.t_workspace ?? 'auto'}, acceptance=${c.acceptance_type}, lifecycle=${c.lifecycle}, revision=${this.kanban.requirements.get(missionId, c.id).revision})`,
       )
       .join('\n');
 
@@ -353,7 +415,7 @@ export class KanbanSchedulerService {
       `Ready todo cards (${status.readyTodoCards.length}):`,
       cardSummary,
       models.length > 0 ? `\nGlobal model catalog:\n${modelSummary}` : '',
-      '\nAction: assess any unset complexity, claim up to available slots with optimistic `--version`, select matching model profile, reuse compatible upstream nodes or call `muho delegate`.',
+      '\nAction: assess any unset complexity, use `muho kanban dispatch ID --revision REV --to NODE` for reuse or `muho delegate ... --card ID --revision REV` to spawn. Server claims and sends the approved scope.',
     ]
       .filter(Boolean)
       .join('\n');
@@ -362,6 +424,7 @@ export class KanbanSchedulerService {
       missionId,
       fromNode: 'system:scheduler',
       toNode: status.config.dispatcher_node,
+      check: this.wakeCheck(missionId, status.config.dispatcher_node, status.readyTodoCards),
       relation: 'system',
       kind: 'notice',
       expectsReply: false,
@@ -430,6 +493,7 @@ export class KanbanSchedulerService {
         );
       if (
         nodeRow?.client &&
+        !nodeRow.deliveryHold &&
         nodeRow.nodeRole === 'normal' &&
         nodeRow.lifecycle === 'ephemeral' &&
         nodeRow.ownership !== 'adopted' &&
@@ -441,7 +505,8 @@ export class KanbanSchedulerService {
           nodeRow.hcMachine,
           nodeRow.workspacePath,
         );
-        if (downstream.length > 0) {
+        const status = this.getStatus(missionId);
+        if (downstream.length && status.dispatcherExists && status.availableSlots > 0) {
           result = {
             action: 'handover',
             nodeId: assignedNodeId,
@@ -452,10 +517,11 @@ export class KanbanSchedulerService {
               missionId,
               fromNode: 'system:scheduler',
               toNode: config.dispatcher_node,
+              check: this.wakeCheck(missionId, config.dispatcher_node, downstream, card.id),
               relation: 'system',
               kind: 'notice',
               expectsReply: false,
-              content: `[Dependency Handover] Card ${card.id} completed on ephemeral node "${assignedNodeId}". Compatible downstream card(s) unlocked: ${downstream.map((d) => d.id).join(', ')}. Reuse "${assignedNodeId}" via \`muho send\` to save node cold-start unless complexity requires a higher model tier.`,
+              content: `[Dependency Handover] Card ${card.id} completed on ephemeral node "${assignedNodeId}". Compatible downstream card(s) unlocked: ${downstream.map((d) => d.id + ' revision=' + this.kanban.requirements.get(missionId, d.id).revision).join(', ')}. Reuse "${assignedNodeId}" via \`muho kanban dispatch ID --revision REV --to NODE\` to save node cold-start unless complexity requires a higher model tier.`,
             });
           }
           this.store.appendEvent({
@@ -468,7 +534,7 @@ export class KanbanSchedulerService {
               downstreamCardIds: downstream.map((d) => d.id),
             },
           });
-        } else if (this.onEphemeralArchive) {
+        } else if (!downstream.length && this.onEphemeralArchive) {
           await this.onEphemeralArchive({
             missionId,
             nodeId: assignedNodeId,
@@ -479,7 +545,10 @@ export class KanbanSchedulerService {
       }
     }
 
-    this.evaluateAndWakeDispatcher(missionId, `card_done:${card.id}`, { force: true });
+    // A generic wake would immediately cancel the specific handover notice.
+    if (result.action !== 'handover') {
+      this.evaluateAndWakeDispatcher(missionId, `card_done:${card.id}`, { force: true });
+    }
     return result;
   }
 
@@ -490,6 +559,8 @@ export class KanbanSchedulerService {
     missionId: string;
     cardId: string;
     feedback: string;
+    revision?: string;
+    claimId?: string;
     actorNode?: string;
   }): Promise<{ escalated: boolean; reworkCount: number; card: KanbanCard }> {
     const card = this.kanban.getCard(input.missionId, input.cardId);
@@ -499,10 +570,31 @@ export class KanbanSchedulerService {
     const config = this.getSchedulerConfig(input.missionId);
     const nextRework = card.rework_count + 1;
 
+    const requirements = this.kanban.requirements;
+    const state = requirements.get(input.missionId, card.id);
+    if (
+      !card.assignee_node ||
+      !['running', 'review'].includes(card.status) ||
+      (input.revision !== undefined && input.revision !== state.revision) ||
+      (input.claimId !== undefined && input.claimId !== state.claim?.id) ||
+      !config.enabled ||
+      !requirements.approved(input.missionId, card, state) ||
+      !input.feedback.trim() ||
+      !this.getStatus(input.missionId).dispatcherExists ||
+      !state.claim ||
+      state.claim.entryId ||
+      state.claim.targetNode !== card.assignee_node ||
+      state.claim.session !==
+        sessionKey(managedAgent(this.store, input.missionId, card.assignee_node)) ||
+      requirements.messageStatus(state.claim) !== 'delivered'
+    ) {
+      throw new GateError('返工需要已核准的当前需求和可核实的执行节点');
+    }
     if (nextRework > config.max_rework_rounds) {
       const updated = await this.kanban.upsertCard(input.missionId, {
         id: card.id,
         status: 'review',
+        expectedVersion: card.version,
         rework_count: nextRework,
         actorNode: input.actorNode ?? 'system:scheduler',
       });
@@ -519,24 +611,43 @@ export class KanbanSchedulerService {
       return { escalated: true, reworkCount: nextRework, card: updated };
     }
 
-    const updated = await this.kanban.upsertCard(input.missionId, {
-      id: card.id,
-      status: 'running',
-      rework_count: nextRework,
-      actorNode: input.actorNode ?? 'system:scheduler',
-    });
-
-    if (card.assignee_node && this.store.getNodeRow(input.missionId, card.assignee_node)) {
-      this.delivery.enqueueMessage({
-        missionId: input.missionId,
-        fromNode: input.actorNode ?? config.dispatcher_node,
-        toNode: card.assignee_node,
-        relation: 'parent',
-        kind: 'review',
-        expectsReply: true,
-        content: `[Acceptance Rework ${nextRework}/${config.max_rework_rounds} for ${card.id}]\n${input.feedback}`,
-      });
-    }
+    const targetNode = card.assignee_node;
+    const previous = state.claim;
+    const updated = await this.kanban.upsertCard(
+      input.missionId,
+      {
+        id: card.id,
+        expectedVersion: card.version,
+        status: 'running',
+        rework_count: nextRework,
+        actorNode: input.actorNode ?? 'system:scheduler',
+      },
+      () => {
+        const current = requirements.current(input.missionId, card, state.revision);
+        if (
+          current.claim?.id !== previous.id ||
+          current.paused ||
+          previous.session !== sessionKey(managedAgent(this.store, input.missionId, targetNode))
+        ) {
+          throw new GateError('委派已变化');
+        }
+        delete current.claim;
+        requirements.save(
+          input.missionId,
+          card.id,
+          current,
+          input.actorNode ?? 'system:scheduler',
+          'rework',
+          nextRework,
+        );
+        const claim = this.dispatch.claim(
+          { missionId: input.missionId, cardId: card.id, revision: state.revision, targetNode },
+          config.dispatcher_node,
+          { feedback: input.feedback },
+        );
+        this.deliverClaim(input.missionId, card.id, claim.id);
+      },
+    );
 
     return { escalated: false, reworkCount: nextRework, card: updated };
   }

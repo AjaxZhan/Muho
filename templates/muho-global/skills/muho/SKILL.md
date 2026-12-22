@@ -27,14 +27,16 @@ description: Muho 跨机多智能体控制面协作协议。当你在 Muho 管�
 ## 3. 派发节点与共享看板
 - 并行或上下文隔离的子任务用 `muho delegate` 派发（按需加 `--worktree`）。
 - 后台跑训练或看日志的纯终端用 `muho spawn-terminal` 挂载（默认 `--inherit-workspace` 继承父节点目录）。
-- 任务认领与状态推进统一用 `muho kanban upsert`；核验历史轨迹用 `muho session read <node_or_session>`。
+- 进展更新用 `muho kanban upsert`；核验历史轨迹用 `muho session read <node_or_session>`。
 - 临时任务完成后不再需要占位时，优先使用 `muho node archive <id>` 归档会话而非删除，以便日后按原 Harness 恢复。
 
 ## 4. 任务卡片编写规范（Kanban Card Authoring Spec）
 当用户要求你往看板新增或拆分任务卡片时，**必须按以下规范补全调度字段**，不要只写一句模糊标题：
 
 1. **状态入列防抢跑**：
-   - 尚未与用户确认细节的草稿卡片先写为 `--status backlog`（不触发自动调度）；确认清晰可执行后置为 `--status todo` 进入自动调度队列。
+   - 尚未与用户确认细节的草稿卡片先写为 `--status backlog`（不触发自动调度）；`todo` 表示计划。Operator 在卡片上指定独立受管审核节点，核对审核结论并授权本版。
+   - 从 `muho kanban ls --json` 读取 `requirement.revision` 和 `request`。只读核实后执行 `muho kanban review ID --revision REV --request REQUEST --verdict approved --evidence 依据 --scope 范围及约束 --acceptance 可验证结果`。可用 `needs_info`、`rejected`，需要用户决定用 `needs_human --question 问题`，等待带新 request 的答复。
+   - Dispatcher 用 `muho kanban dispatch ID --revision REV --to NODE` 复用，或给 `muho delegate` 加 `--card ID --revision REV` 创建。Server 认领并发送核准内容。
 2. **复杂度评估（`--complexity low|medium|high`）**：
    - 必须依据 **改动规模** 与 **是否涉及大型新功能增加** 评估：
      - `low`：文档小修、局部脚本、补单测、改动面小且需求明确；

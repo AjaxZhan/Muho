@@ -298,6 +298,18 @@ export interface KanbanField {
 }
 
 export interface KanbanCard {
+  requirement?: {
+    revision: string;
+    reviewer?: string;
+    proposers?: string[];
+    approved?: boolean;
+    reason?: string;
+    request?: string;
+    inboxId?: string;
+    answer?: string;
+    claim?: { id: string; targetNode: string };
+    review?: { verdict: string; evidence: string; scope?: string; acceptance?: string; question?: string };
+  };
   id: string;
   title: string;
   status: KanbanStatus;

@@ -4542,7 +4542,7 @@ export const App: React.FC<AppProps> = ({
         tone: nextEnabled ? 'success' : 'info',
         title: nextEnabled ? '已恢复自动调度' : '已暂停自动调度',
         description: nextEnabled
-          ? '看板出现新的 todo 卡片或槽位释放时将通知 dispatcher'
+          ? '有已核准的 Todo 卡片且配额可用时将通知 Dispatcher'
           : '已撤销所有未投递的 system:scheduler 唤醒消息，不会再自动叫醒 Agent',
       });
     } catch (err) {
@@ -4661,7 +4661,7 @@ export const App: React.FC<AppProps> = ({
         description: res.woke
           ? '已通过状态感知投递队列发送待办清单'
           : res.dispatcherProvisioned
-            ? '常驻调度节点已就绪，放入 todo 卡片后将自动派发'
+            ? '常驻调度节点已就绪，已核准的 Todo 卡片可自动派发'
             : res.skippedReason,
       });
     } catch (err) {
@@ -5053,6 +5053,13 @@ export const App: React.FC<AppProps> = ({
               {displayActiveTab === 'kanban' && (
                 <KanbanTab
                   mission={displayActiveMission}
+                  onUpdateRequirement={daemonConnected && !isTourActive ? async (cardId, input) => {
+                    try {
+                      await daemonApi.updateRequirement(displayActiveMission.id, cardId, input);
+                    } finally {
+                      await refreshActiveMissionFromDaemon(displayActiveMission.id);
+                    }
+                  } : undefined}
                   onUpdateCard={handleUpdateCard}
                   onCreateCard={handleCreateCard}
                   onDeleteCard={handleDeleteCard}

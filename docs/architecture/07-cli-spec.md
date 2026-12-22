@@ -247,3 +247,24 @@ muho send writer "R2 消融已通过 exp_verifier 核验，结论见 shared/r2_r
 ## 6. 远端 Thin Client（`~/.muho/bin/muho`）实现约束
 - **零外部运行时依赖**：优先编译极小单文件静态薄客户端，同时提供零依赖 POSIX `sh + curl` 兜底脚本；只负责解析 Group B 参数、拼装 JSON 并携带 `Authorization: Bearer $MUHO_NODE_TOKEN` 经 `MUHO_HUB_SOCK` 或 `MUHO_HUB_URL` 发起请求。
 - **自动热更新**：本机 Daemon 在 `prepareRemoteAssets` / `muho sync` 中对比 SHA-256，仅当版本变化时通过 `hc file.write` 原子覆盖远端 `~/.muho/bin/muho`（`chmod +x`），用户全程零手工维护。
+
+## 7. 自动派发前的独立需求审核（ADR-0015）
+
+先用 `muho kanban ls --json` 查看卡片的 `requirement.revision`、`request`、审核历史、`claim.id`。审核版本和卡片乐观锁 `--version` 独立。以下 Operator 命令均支持 `-m <mission>`。
+
+```sh
+muho kanban request ID --revision REV --reviewer NODE
+muho kanban authorize ID --revision REV --request REQUEST
+muho kanban withdraw ID --revision REV
+muho kanban release ID --revision REV --claim CLAIM --verification TEXT
+```
+
+受管节点按身份操作。本机与远端薄客户端共享以下语法。
+
+```sh
+muho kanban review ID --revision REV --request REQUEST --verdict approved|needs_info|needs_human|rejected --evidence TEXT [--scope TEXT] [--acceptance TEXT] [--question TEXT]
+muho kanban dispatch ID --revision REV --to NODE
+muho delegate NODE --machine MACHINE --workspace PATH --role ROLE --card ID --revision REV [--worktree]
+```
+
+审核节点只能提交指定版本和请求。approved 要求范围与验收，needs_human 用 question 触发单次关联请示。用户核对本版后授权。Dispatcher 使用 dispatch 复用，或带版本 delegate 创建，Server 按核准内容投递。调度开启后禁止用普通 send 下发开发任务、由其他 Agent 派生开发节点或由 Dispatcher 经纯终端开工。允许 Dispatcher 创建空 review 节点。调度关闭时，普通受管节点仍可手动委派，Operator 可直接下达指令。

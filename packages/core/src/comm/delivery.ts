@@ -41,7 +41,19 @@ export class InvalidTargetError extends Error {
   }
 }
 
+export type DeliveryCheck =
+  | { kind: 'review'; cardId: string; revision: string; request: string }
+  | {
+      kind: 'wake';
+      cards: Array<{ id: string; revision: string }>;
+      session: string;
+      upstream?: string;
+    }
+  | { kind: 'dispatch' | 'resume'; cardId: string; claimId: string }
+  | { kind: 'manual_resume'; session: string };
+
 export interface SendMessageInput {
+  check?: DeliveryCheck;
   missionId: string;
   fromNode: string;
   toNode: string;
@@ -89,6 +101,7 @@ export interface DeliveryEngineOptions {
 }
 
 interface StoredMessagePayload {
+  check?: DeliveryCheck;
   kind: MessageKind;
   relation: MessageRelation;
   body: string;
@@ -154,6 +167,7 @@ export class DeliveryEngine {
   private readonly nonOscStartupGraceMs: number;
   private readonly bootRetryMs: number;
   private beforeDeliverGuard?: (msg: {
+    check?: DeliveryCheck;
     id: string;
     missionId: string;
     fromNode: string;
@@ -188,7 +202,13 @@ export class DeliveryEngine {
    * state changed.
    */
   setBeforeDeliverGuard(
-    guard: (msg: { id: string; missionId: string; fromNode: string; toNode: string }) => boolean,
+    guard: (msg: {
+      check?: DeliveryCheck;
+      id: string;
+      missionId: string;
+      fromNode: string;
+      toNode: string;
+    }) => boolean,
   ): void {
     this.beforeDeliverGuard = guard;
   }
@@ -647,7 +667,7 @@ export class DeliveryEngine {
 
     let body = input.content;
     let spilledPath: string | undefined;
-    if (Buffer.byteLength(body, 'utf8') > this.spilloverBytes) {
+    if (!input.check && Buffer.byteLength(body, 'utf8') > this.spilloverBytes) {
       spilledPath = `.messages/${id}.md`;
       this.sharedSpace.write(input.missionId, spilledPath, body, {
         mode: 'overwrite',
@@ -657,7 +677,7 @@ export class DeliveryEngine {
       body = `${preview}\n\n[Full message (${Buffer.byteLength(input.content, 'utf8')} bytes) saved to shared/${spilledPath}]`;
     }
 
-    const storedPayload: StoredMessagePayload = { kind, relation, body, reply };
+    const storedPayload: StoredMessagePayload = { kind, relation, body, reply, check: input.check };
     const deliveryMode = input.urgent ? 'steer' : 'queued';
     // Reserve delivering for the actual PTY write on tracked messages, including Steer.
     const initialStatus = input.urgent && input.fromNode !== 'operator:superagent' ? 'delivering' : 'queued';
@@ -864,13 +884,45 @@ export class DeliveryEngine {
       // Re-validate queued messages right before delivery (drops stale scheduler wakeups)
       const cancelledIds: string[] = [];
       const batchToDeliver = candidateBatch.filter((row) => {
-        if (!this.beforeDeliverGuard) return true;
-        const ok = this.beforeDeliverGuard({
-          id: row.id,
-          missionId,
-          fromNode: row.fromNode,
-          toNode,
-        });
+        const { check, kind, body } = this.parseStoredPayload(row.content);
+        // A restart during a send leaves its outcome unknown. Never replay that execution.
+        if (
+          row.status === 'delivering' &&
+          (check?.kind === 'dispatch' || check?.kind === 'resume')
+        ) {
+          this.store.db
+            .update(schema.messages)
+            .set({ status: 'unconfirmed' })
+            .where(eq(schema.messages.id, row.id))
+            .run();
+          this.store.appendEvent({
+            missionId,
+            actorNode: 'system:delivery',
+            targetNode: toNode,
+            kind: 'message.unconfirmed',
+            payload: { messageIds: [row.id], reason: 'interrupted_send' },
+          });
+          this.onDeliveryUpdate?.({
+            missionId,
+            toNode,
+            messageIds: [row.id],
+            status: 'unconfirmed',
+          });
+          return false;
+        }
+        if (!check && kind === 'review' && body.startsWith('[Acceptance Rework ')) {
+          cancelledIds.push(row.id);
+          return false;
+        }
+        if (!this.beforeDeliverGuard && !check) return true;
+        const ok =
+          this.beforeDeliverGuard?.({
+            check,
+            id: row.id,
+            missionId,
+            fromNode: row.fromNode,
+            toNode,
+          }) ?? false;
         if (!ok) cancelledIds.push(row.id);
         return ok;
       });
@@ -888,6 +940,7 @@ export class DeliveryEngine {
           kind: 'message.cancelled',
           payload: {
             messageIds: cancelledIds,
+            reason: 'pre_delivery_check_failed',
           },
         });
       }
@@ -1013,7 +1066,11 @@ export class DeliveryEngine {
         if (this.stopped) return { delivered: 0, status: 'deferred' };
         const errorKind = (err as { kind?: string })?.kind;
         const rejected = errorKind === 'status_mismatch' || errorKind === 'blocked' || errorKind === 'finished';
-        if (!rejected && batchToDeliver.some((row) => row.fromNode === 'operator:superagent')) {
+        const tracked = batchToDeliver.some((row) => {
+          const check = this.parseStoredPayload(row.content).check;
+          return row.fromNode === 'operator:superagent' || check?.kind === 'dispatch' || check?.kind === 'resume';
+        });
+        if (!rejected && tracked) {
           // The entire inbox was a single write. Retrying any part could execute it twice.
           const uncertain = this.store.db.update(schema.messages).set({ status: 'unconfirmed' })
             .where(and(inArray(schema.messages.id, batchIds), eq(schema.messages.status, 'delivering')))
@@ -1028,12 +1085,13 @@ export class DeliveryEngine {
           }
           return { delivered: 0, status: 'unconfirmed' };
         }
-        markQueuedBatch('queued');
         // Keep queued on transient status_mismatch / blocked / unavailable so next event or 15s sweep retries
         const kind = (err as { kind?: string })?.kind;
         if (kind === 'status_mismatch' || kind === 'blocked' || kind === 'unavailable') {
+          markQueuedBatch('queued');
           return { delivered: 0, status: 'deferred' };
         }
+        markQueuedBatch('queued');
         this.store.appendEvent({
           missionId,
           actorNode: 'system:delivery',
@@ -1100,6 +1158,7 @@ export class DeliveryEngine {
       const parsed = JSON.parse(raw) as Partial<StoredMessagePayload>;
       if (typeof parsed.body === 'string') {
         return {
+          check: parsed.check,
           kind: parsed.kind ?? 'report',
           relation: parsed.relation ?? 'peer',
           body: parsed.body,

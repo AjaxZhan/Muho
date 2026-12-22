@@ -29,9 +29,17 @@ related_adrs: [0002]
 3. **动态 Schema 扩展**：用户经 Web UI 或 Agent 经 `muho kanban schema` 新增字段（如“所属审稿人”）后，原子更新 `_schema.yaml` 并广播前端动态渲染新列，已有卡片缺失该字段时自动回退默认值，无需数据迁移。
 
 ## 3. Mission 级看板自动调度、依赖链复用与分级验收（ADR-0007）
-- **默认列扩展**：默认列为 `backlog | todo | running | review | done`（草稿停留在 `backlog` 不触发自动调度，确认后移入 `todo` 即入列）。
+- **默认列扩展**：默认列为 `backlog | todo | running | review | done`（草稿停留在 `backlog` 不触发自动调度，移入 `todo` 表达计划，自动开工条件见下节）。
 - **一等调度字段**：卡片内置 `complexity`（`low | medium | high`，按改动规模与是否新增大型功能评估）、`t_machine`、`t_workspace`、`depends_on`（写入强制 DAG 环检测）、`acceptance_type`（`review_agent | ask_human | dispatcher_quick`）、`acceptance_criteria` 与 `lifecycle`（`ephemeral | normal`）。
-- **0 Token 守门与常驻 `dispatcher_node`**：Daemon 根据 `mission.yaml` 中的 `scheduler` 段实时统计本 Mission 活跃并发（**排除 `dispatcher_node`、纯终端节点及独立 Review Agent**），满足并发与依赖条件时唤醒常驻 `dispatcher_node` 结合全局 `$MUHO_HOME/models.yaml` 选型并派发或复用节点。
-- **依赖链移交与 `ephemeral` 自动归档**：`ephemeral` 卡片验收通过后先检查是否存在可复用上游工作区的未完成 `depends_on` 下游卡片；有则移交节点继续复用，无则联动 [ADR-0008](../adr/0008-session-centric-archiving-and-harness-resume.md) 自动归档会话并移除活跃节点。
+- **0 Token 守门与常驻 `dispatcher_node`**：Daemon 根据 `mission.yaml` 中的 `scheduler` 段实时统计本 Mission 活跃并发（**排除 `dispatcher_node`、纯终端节点及独立 Review Agent**），本版经独立审核和授权且满足并发与依赖条件时唤醒常驻 `dispatcher_node` 结合全局 `$MUHO_HOME/models.yaml` 选型并派发或复用节点。
+- **依赖链移交与 `ephemeral` 自动归档**：`ephemeral` 卡片验收通过后先检查是否存在可复用上游工作区且已核准、依赖就绪的 `depends_on` 下游卡片；有则移交节点继续复用，无则联动 [ADR-0008](../adr/0008-session-centric-archiving-and-harness-resume.md) 自动归档会话并移除活跃节点。
   - 自动归档严格受安全护栏约束：仅当 Mission `scheduler.enabled === true`、节点自身 `lifecycle === 'ephemeral'`、`ownership !== 'adopted'`、非节点自身调用 `upsert --status done` 且该节点名下无其他未完成卡片时才触发，绝不误伤常驻 `normal` 节点或打断正在执行的命令链。
 - **独立 `recovery` 自愈段**：`mission.yaml` 中的 `recovery.{auto_resume, max_attempts}` 独立于 `scheduler` 生效，网络/休眠恢复后自动续跑带 `interrupt_reason = 'network_or_sleep'` 的停滞节点。
+
+## 4. 需求审核、授权与派发（ADR-0015 §3）
+
+1. 自动调度默认关闭。Agent 建议默认进入 backlog。普通 upsert、拖列、手改 YAML 和升级旧卡都不能签发资格。卡片详情显示待审核原因、独立审核节点、问题及结论。Operator 发起送审，在线受管审核节点须独立于提案者、Dispatcher、指定执行者。审核节点只读核实依据、范围、依赖、工作区和验收，提交通过、待补充、待用户决定或驳回。请示答复回到原版，Operator 对通过的具体审核请求确认授权。执行后的 review 列和 acceptance_type 单独生效。
+2. 卡片 `version` 用于乐观锁。Server 另发不可复用的 `revision`，按标题、执行坐标、依赖、验收、生命周期和自定义约束核对。进度 `progress`、显示名 `display_name`、验证记录 `validation`、优先级、复杂度、附件及已登记执行者回填进展可保留资格。重新分配、退回草稿、重新开工和外部 YAML 导入触发复核。投递前还比对磁盘摘要，覆盖文件监听防抖窗口。
+3. Server 仅向有效 Dispatcher 展示调度已开启、依赖满足、配额可用且本版已审核授权、无未决问题及既有认领的 Todo。启动新节点前与复用已有节点时在 SQLite IMMEDIATE 事务认领，排队中的认领占用配额。每轮一个派发者和一个目标。委派按认领 ID 复用消息 ID，过期项退出队列。未投递可撤回，已经执行时先核实结果再由 Operator 结束旧委派并重新送审。暂停撤销未执行的自动派单。
+4. 依赖移交仅提示已就绪的下游，实际复用仍走认领。返工核实上一轮已送达、执行者和版本有效，按原配额和依赖重新认领，超过上限交给用户决定。网络恢复由 Server 对仍在运行且已送达的唯一委派复核后定向续跑。调度关闭且无卡片关联的手动工作沿用独立的 recovery 开关。
+5. Router 使用 `scheduler.claimDirect({missionId,cardId,revision,entryId,targetNode})` 认领明确的用户委托，须先核实输入覆盖范围。新节点在派生前另传 `spawn: {machine,workspace}` 绑定执行坐标。Server 复核 user 来源并与自动派发共用当前认领。通过 `deliverClaim(missionId,cardId,claimId,content)` 发送，`cancelClaim(missionId,cardId,claimId,reason)` 处理改向或撤回。三者都是内部方法。
