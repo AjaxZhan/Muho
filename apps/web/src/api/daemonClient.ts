@@ -3049,6 +3049,7 @@ export const daemonApi = {
 
   async sendSuperAgentMessage(payload: {
     text: string;
+    idempotencyKey?: string;
     focusMissionId?: string | null;
     focusNodeId?: string | null;
     mentions?: SuperAgentMention[];
@@ -3062,6 +3063,7 @@ export const daemonApi = {
       method: 'POST',
       body: JSON.stringify({
         text: payload.text,
+        idempotency_key: payload.idempotencyKey,
         focus_mission_id: payload.focusMissionId ?? null,
         focus_node_id: payload.focusNodeId ?? null,
         mentions: payload.mentions ?? [],

@@ -191,6 +191,7 @@ export const App: React.FC<AppProps> = ({
   });
   const [superAgentEntries, setSuperAgentEntries] = useState<SuperAgentEntry[]>([]);
   const [botReplyId, setBotReplyId] = useState<string | null>(null);
+  const botSendAttempt = useRef<{ payload: string; key: string } | null>(null);
   const superAgentFetchSeqRef = useRef(0);
   const [liveGlobalAttention, setLiveGlobalAttention] = useState<GlobalLiveAttentionItem[]>([]);
   const [superAgentSending, setSuperAgentSending] = useState(false);
@@ -4105,8 +4106,19 @@ export const App: React.FC<AppProps> = ({
       setSuperAgentSending(true);
       try {
         if (daemonConnected) {
-          const res = await daemonApi.sendSuperAgentMessage(params);
-          if (!res.ok) return false;
+          // A failed HTTP response can follow a successful enqueue. Only an unchanged
+          // retry uses the previous key. A new send after success is a new request.
+          const payload = JSON.stringify(params);
+          if (botSendAttempt.current?.payload !== payload) {
+            const key = crypto.getRandomValues(new Uint32Array(4)).join('-');
+            botSendAttempt.current = { payload, key };
+          }
+          const res = await daemonApi.sendSuperAgentMessage({
+            ...params,
+            idempotencyKey: botSendAttempt.current.key,
+          });
+          if (!res.ok) throw new Error('未收到发送回执，请重试');
+          botSendAttempt.current = null;
           setBotReplyId(null);
           setSuperAgentBackendMissing(false);
           const created = res.entry;
