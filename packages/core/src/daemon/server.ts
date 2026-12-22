@@ -155,6 +155,8 @@ import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { FeishuService } from '../feishu/service.ts';
+import { OpenVikingMemory } from '../superagent/openviking.ts';
+import { MemoryError } from '../superagent/openviking-client.ts';
 import type { FeishuTransport } from '../feishu/transport.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo, isLoopbackIp } from './auth.ts';
 import { loadOrCreateServerIdentity } from './identity.ts';
@@ -650,6 +652,7 @@ export class MuhoDaemon {
   readonly glossary: GlossaryService;
   readonly superagent: SuperAgentService;
   readonly feishu: FeishuService;
+  readonly memory: OpenVikingMemory;
   readonly tasks: TaskRoutingService;
   readonly app: Hono;
 
@@ -1010,7 +1013,9 @@ export class MuhoDaemon {
       modelCatalog: this.modelCatalog,
       runner: options.glossaryRunner,
     });
+    this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite);
     this.superagent = new SuperAgentService({
+      memory: this.memory,
       onEntryStored: (entry) => this.feishu?.ledger?.onEntry(entry),
       muhoHome: this.muhoHome,
       store: this.store,
@@ -6015,6 +6020,28 @@ export class MuhoDaemon {
             },
             400,
           );
+        }
+      });
+
+      app.get(`${prefix}/superagent/openviking`, (c) => c.json(this.memory.status()));
+      app.post(`${prefix}/superagent/openviking/test`, async (c) => {
+        if (c.req.header('x-muho-actor') === 'operator:superagent')
+          return gateError(c, new GateError('仅用户可测试记忆服务', 403));
+        try {
+          return c.json({ version: await this.memory.test(await c.req.json()) });
+        } catch (error) {
+          const message = error instanceof MemoryError ? error.message : '连接失败，请检查地址和服务状态';
+          return c.json({ error: { kind: 'invalid_params', message } }, 400);
+        }
+      });
+      app.put(`${prefix}/superagent/openviking`, async (c) => {
+        if (c.req.header('x-muho-actor') === 'operator:superagent')
+          return gateError(c, new GateError('仅用户可修改记忆服务', 403));
+        try {
+          return c.json(this.memory.save(await c.req.json()));
+        } catch (error) {
+          const message = error instanceof MemoryError ? error.message : '保存失败，请检查 Server 配置';
+          return c.json({ error: { kind: 'invalid_params', message } }, 400);
         }
       });
 
@@ -12570,6 +12597,7 @@ export class MuhoDaemon {
     };
     this.auth.writeDaemonJson(this.runtimeInfo);
     await this.feishu.start(this.enableBackgroundLoops);
+    if (this.enableBackgroundLoops) this.memory.start();
     this.delivery.recoverRouterDeliveries();
     await this.superagent.recover();
 
@@ -13112,6 +13140,7 @@ export class MuhoDaemon {
   }
 
   async stop(): Promise<void> {
+    await this.memory.stop();
     await this.feishu.stop();
     if (this.ptyHeartbeatTimer) {
       clearInterval(this.ptyHeartbeatTimer);

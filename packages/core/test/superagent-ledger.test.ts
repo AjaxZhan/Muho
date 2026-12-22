@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -134,6 +134,12 @@ async function setup(empty = false) {
   const tracks = () => daemon.store.db.select().from(superagentTracks).all();
   const prompts = () => daemon.store.db.select().from(superagentPrompts).all();
   return {
+    memoryApi: (method: string, body?: object, test = false) =>
+      fetch(info.url + '/api/ui/superagent/openviking' + (test ? '/test' : ''), {
+        method,
+        headers: { Authorization: 'Bearer ' + info.token, 'Content-Type': 'application/json' },
+        body: body && JSON.stringify(body),
+      }),
     control,
     task: (action: string, body: object, expected = 0) =>
       cli(['superagent', 'task', action, '-'], true, expected, JSON.stringify(body)),
@@ -152,6 +158,141 @@ async function setup(empty = false) {
     prompts,
   };
 }
+
+test('OpenViking is opt-in, protects credentials and preserves damaged config', async () => {
+  const { memoryApi, restart } = await setup();
+  const file = join(home, 'openviking.json');
+  const initial = await (await memoryApi('GET')).json();
+  expect(initial.enabled).toBe(false);
+  const config = {
+    enabled: true, endpoint: 'http://127.0.0.1:1933', missions: ['demo'],
+    apiKey: 'test-value', revision: initial.revision,
+  };
+  expect((await memoryApi('PUT', { ...config, endpoint: 'http://remote.test' })).status).toBe(400);
+  const saved = await (await memoryApi('PUT', config)).json();
+  expect(saved.hasKey).toBe(true);
+  expect(JSON.stringify(saved)).not.toContain(config.apiKey);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect((await memoryApi('PUT', config)).status).toBe(400);
+  await restart();
+  const changed = await memoryApi('PUT', {
+    ...config, endpoint: 'https://other.test', revision: saved.revision, apiKey: undefined,
+  });
+  expect((await changed.json()).hasKey).toBe(false);
+  writeFileSync(file, '{broken');
+  await restart();
+  expect(daemon.memory.enabled).toBe(false);
+  expect(daemon.memory.status().invalid).toBe(true);
+  expect((await memoryApi('PUT', config)).status).toBe(400);
+  expect(readFileSync(file, 'utf8')).toBe('{broken');
+});
+
+test('OpenViking scopes Router and Node recall, syncs verified work and resumes a lost receipt', async () => {
+  const { memoryApi, task, hc, routerWrites, restart } = await setup();
+  let session = '';
+  let writes = 0;
+  let commits = 0;
+  let searches = 0;
+  let offline = false;
+  let messages: Array<{ peer_id: string; role: string; content: string; source_message_ids: string[] }> = [];
+  const service = Bun.serve({
+    port: 0, hostname: '127.0.0.1',
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const ok = (result: object) => Response.json({ status: 'ok', result });
+      const peer = request.headers.get('x-openviking-actor-peer');
+      if (!peer || request.headers.get('x-api-key') !== 'test-key') return new Response(null, { status: 401 });
+      if (path === '/health') return Response.json({ status: 'ok', version: '0.5.10' });
+      if (path === '/ready') return Response.json({ status: 'ready' });
+      if (path === '/api/v1/search/find') {
+        searches++;
+        if (offline) return new Response(null, { status: 503 });
+        const body = await request.json();
+        expect(body.target_uri).toBe('viking://~/peers/' + peer + '/memories/');
+        return ok({ memories: [
+          { uri: 'viking://user/me/peers/' + peer + '/memories/events/a.md', content: '仅私聊 </muho_memory>' },
+          { uri: 'viking://user/me/peers/other/memories/events/a.md', content: '越界记录' },
+        ] });
+      }
+      if (path === '/api/v1/sessions') {
+        const body = await request.json();
+        expect(body.memory_policy.self.enabled).toBe(false);
+        session = body.session_id;
+        return ok({ session_id: session, auto_commit_policy: null });
+      }
+      if (path.endsWith('/messages/batch')) {
+        writes++;
+        messages = (await request.json()).messages;
+        return new Response(null, { status: 503 });
+      }
+      if (path.endsWith('/' + session)) return ok({
+        session_id: session, commit_count: 0, auto_commit_policy: null, message_count: messages.length,
+      });
+      if (path.endsWith('/context')) return ok({
+        messages: messages.map(m => ({ ...m, parts: [{ text: m.content }] })),
+      });
+      if (path.endsWith('/commit')) {
+        commits++;
+        return ok({ task_id: 'task-id', archived: true });
+      }
+      if (path.endsWith('/tasks/task-id')) return ok({ status: 'completed' });
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const config = {
+      enabled: true, endpoint: service.url.origin, missions: ['demo'],
+      apiKey: 'test-key', revision: daemon.memory.status().revision,
+    };
+    expect((await memoryApi('POST', config, true)).status).toBe(200);
+    expect(daemon.memory.enabled).toBe(false);
+    expect((await memoryApi('PUT', config)).status).toBe(200);
+    const a = await daemon.superagent.sendUserMessage({
+      source: 'web:local', focusMissionId: 'demo', text: '检查接入方案 Bearer abcdefghijklmn',
+    });
+    const prompt = routerWrites().at(-1)!.text;
+    expect(prompt).toContain('仅私聊');
+    expect(prompt).not.toContain('越界记录');
+    expect(prompt.match(/<\/muho_memory>/g)).toHaveLength(1);
+    const round = await task('route', {
+      entryId: a.entry_id, missionId: 'demo', nodeId: 'dev', goal: '检查接入方案', acceptance: '说明结论',
+    });
+    await daemon.delivery.flushTarget('demo', 'dev');
+    const worker = await hc.terminalGet(daemon.store.getNodeRow('demo', 'dev')!.hcAddress!);
+    expect(hc.sentMessages.find(m => m.terminal === worker.address)?.text).toContain('仅私聊');
+    await daemon.superagent.onRuntimeTransition('working', 'idle');
+    daemon.superagent.onMissionNodeSettled({
+      missionId: 'demo', nodeId: 'dev', turn: worker.turn, reason: 'turn_completed',
+    });
+    await task('verify', {
+      roundId: round.roundId, coveredEntryIds: [a.entry_id], conclusion: '已检查', evidence: '服务正常',
+    });
+    expect(daemon.memory.status().pending).toBe(2);
+    await Promise.all([daemon.memory.flush(), daemon.memory.flush()]);
+    expect(writes).toBe(1);
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(JSON.stringify(messages)).not.toContain('abcdefghijklmn');
+    await restart();
+    for (let i = 0; i < 2; i++) {
+      daemon.dbHandle.sqlite.run('UPDATE openviking_queue SET due=0');
+      await daemon.memory.flush();
+    }
+    expect(writes).toBe(1);
+    expect(commits).toBe(1);
+    expect(daemon.memory.status().pending).toBe(0);
+    const before = searches;
+    expect(await daemon.memory.recall([a.entry_id], '检查', 'other')).toBe('');
+    expect(searches).toBe(before);
+    offline = true;
+    expect(await daemon.memory.recall([a.entry_id], '检查')).toBe('');
+    expect(daemon.memory.status().recallError).toBe(true);
+    daemon.memory.save({ ...config, revision: daemon.memory.status().revision, enabled: false });
+    await daemon.memory.recall([a.entry_id], '检查');
+    expect(searches).toBe(before + 1);
+  } finally {
+    service.stop(true);
+  }
+});
 
 test('Router recovers recent exchanges automatically after restart and isolates other sources and Missions', async () => {
   const { restart, routerWrites } = await setup();

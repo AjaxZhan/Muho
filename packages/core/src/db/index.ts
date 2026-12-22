@@ -290,6 +290,20 @@ CREATE INDEX IF NOT EXISTS superagent_prompts_queue_idx ON superagent_prompts(st
 CREATE INDEX IF NOT EXISTS superagent_prompts_batch_idx ON superagent_prompts(batch_id);
 CREATE INDEX IF NOT EXISTS superagent_prompts_history_idx ON superagent_prompts(source, status, created_at);
 
+CREATE TABLE IF NOT EXISTS openviking_queue (
+  entry_id TEXT PRIMARY KEY REFERENCES superagent_entries(id) ON DELETE CASCADE,
+  connection_id TEXT NOT NULL,
+  mission_id TEXT REFERENCES missions(id) ON DELETE CASCADE,
+  peer TEXT NOT NULL,
+  due INTEGER NOT NULL,
+  session TEXT,
+  task TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  completed INTEGER
+);
+CREATE INDEX IF NOT EXISTS openviking_due ON openviking_queue(connection_id, completed, due);
+CREATE INDEX IF NOT EXISTS openviking_session ON openviking_queue(session);
+
 CREATE TABLE IF NOT EXISTS superagent_tracks (
   id TEXT PRIMARY KEY NOT NULL,
   mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,

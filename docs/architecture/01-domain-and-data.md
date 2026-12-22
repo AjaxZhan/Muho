@@ -23,6 +23,7 @@ $MUHO_HOME/
 ├── daemon.json                     # 运行期 PID / Port / Local Token (0600)
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
 ├── feishu.json                     # 可选的 Server 私有飞书绑定与应用密钥 (0600，ADR-0015)
+├── openviking.json                 # 可选的长期记忆连接、密钥、作用范围与修订 ID（0600）
 ├── identity.json                   # 本机/Server 规范身份 (server_id / machine_id / display_name, ADR-0010)
 ├── servers.yaml                    # 客户端 Server Profile 登记表（Desktop 与 CLI 共享, ADR-0010）
 ├── server-credentials.json         # 各远端 Server 可吊销 client_token 凭据库 (0600, ADR-0010)
@@ -79,6 +80,10 @@ $MUHO_HOME/
 | **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `pause_id`, `epoch_turns`, `created_at`, `updated_at` | 全局总控进程运行态（ADR-0011）。SuperAgent 显式停止后持久化本次 `pause_id`，恢复时校验并清空。旧库迁移的暂停标识默认为 NULL。前台会话计数 `epoch_turns` 随批次处理结果持久化，旧库从 0 起计。 |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |
+
+### 可选长期记忆
+
+`openviking_queue` 以 `entry_id` 唯一引用原始输入或验收条目，随原记录或关联 Mission 删除。记录连接 ID、Mission、peer、下次尝试时间、已固定的远端会话、异步任务 ID、重试次数和完成时间。队列与原条目共用 SQLite 事务，正文按需从原条目读取并脱敏。地址或密钥变化生成新的连接 ID。禁用时保留积压，重新启用同一连接时按所选项目恢复。单独存放在 Server 的 `openviking.json` 使用随机临时文件和原子替换写入。读取失败、解析异常或外部改动会阻止覆盖。
 
 ### Bot 任务与轮次（ADR-0015）
 

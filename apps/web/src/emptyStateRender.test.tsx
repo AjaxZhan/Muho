@@ -1,4 +1,5 @@
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
+import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -39,6 +40,7 @@ import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
 import { SuperAgentPanel, TaskList } from './components/superagent/SuperAgentPanel';
 import { ONBOARDING_MISSION } from './data/onboardingMission';
+
 import {
   GlobalLiveAttentionItem,
   Mission,
@@ -48,6 +50,12 @@ import {
   SuperAgentEntry,
   SuperAgentRuntimeState,
 } from './types/muho';
+
+test('OpenViking renders before settings arrive with an empty Mission list', () => {
+  const html = renderToStaticMarkup(<OpenVikingPanel missions={[]} />);
+  expect(html).toContain('OpenViking');
+  expect(html).not.toContain('undefined');
+});
 
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {
   return {

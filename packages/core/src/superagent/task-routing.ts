@@ -417,7 +417,7 @@ export class TaskRoutingService {
       .then(() => this.read(roundId));
   }
 
-  private send(round: Round, previous?: Round, restore?: RestorePlanResult) {
+  private send(round: Round, previous?: Round, restore?: RestorePlanResult, memory = '') {
     const { missionId, cardId, claimId, targetNode, originIds, selection } = round;
     const node = this.store.getNodeRow(missionId, targetNode);
     if (
@@ -440,6 +440,7 @@ export class TaskRoutingService {
       previous?.result &&
         '上轮记录：' + previous.result.conclusion + ' ' + previous.result.evidence,
       restore?.bootstrapPrompt,
+      memory,
       '请示时在标题注明卡号。完成后报告结论、覆盖范围和验证依据，使用 muho kanban upsert ' +
         cardId +
         ' --status review。误派时停止并执行 muho kanban return ' +
@@ -609,7 +610,8 @@ export class TaskRoutingService {
         .offset(1)
         .limit(1)
         .get();
-      return this.send(replay, previous);
+      const memory = await this.router.memory?.recall(replay.originIds, replay.selection.goal, replay.missionId);
+      return this.send(replay, previous, undefined, memory);
     }
     const source = this.source(input.entryId, input.missionId, input.cardId);
     const { missionId, card, previous, nodeId } = this.project(input, source, actionKey);
@@ -673,7 +675,8 @@ export class TaskRoutingService {
       });
     try {
       if (node) await this.runtime.launch(missionId, node, restore);
-      return this.send(round, previous, restore);
+      const memory = await this.router.memory?.recall(round.originIds, input.goal, missionId);
+      return this.send(round, previous, restore, memory);
     } catch (error) {
       if (this.read(round.id).phase === 'preparing') await this.cancel(round.id);
       throw error;
@@ -1005,6 +1008,7 @@ export class TaskRoutingService {
           },
           false,
         );
+        this.router.memory?.record(entry.id, { mission: missionId, origins: originIds });
         this.store.db
           .update(taskRounds)
           .set({

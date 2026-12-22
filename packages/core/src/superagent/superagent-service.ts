@@ -25,6 +25,7 @@ import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { isNewerSemver } from '../system/runtime-info.ts';
 import { recallHistory } from './router-memory.ts';
+import type { OpenVikingMemory } from './openviking.ts';
 
 import { answerCovered, callbackTask, currentRound, pendingUpdates, roundForMessage } from './task-ledger.ts';
 
@@ -142,6 +143,7 @@ function isSilentAckText(text: string): boolean {
  * - Supports Prefix-Cache-preserving Epoch session rotation and ID-based history recall.
  */
 export class SuperAgentService {
+  readonly memory?: OpenVikingMemory;
   readonly superagentDir: string;
   readonly agentsMdPath: string;
   readonly memoryMdPath: string;
@@ -214,6 +216,7 @@ export class SuperAgentService {
   }
 
   constructor(options: {
+    memory?: OpenVikingMemory;
     muhoHome: string;
     store: MissionStore;
     modelCatalog: ModelCatalogService;
@@ -228,6 +231,7 @@ export class SuperAgentService {
     };
   }) {
     this.muhoHome = options.muhoHome;
+    this.memory = options.memory;
     this.superagentDir = join(options.muhoHome, 'superagent');
     this.agentsMdPath = join(this.superagentDir, 'AGENTS.md');
     this.memoryMdPath = join(this.superagentDir, 'MEMORY.md');
@@ -977,7 +981,11 @@ export class SuperAgentService {
           .where(eq(sessions.id, SUPERAGENT_OPERATOR_ID)).run();
       }
       return batch.map((item) => {
-        if (item.covered) return this.updatePrompt(item, 'processed');
+        if (item.covered) {
+          const notice = this.updatePrompt(item, 'processed');
+          if (item.source !== 'callback') this.memory?.record(item.entryId);
+          return notice;
+        }
         if (failure === 'unknown') {
           return this.updatePrompt(item, 'unconfirmed', '请核对 Router 会话记录');
         }
@@ -1118,7 +1126,16 @@ export class SuperAgentService {
         }
       }
     }
-    const text = [`[muho_batch id=${batchId}]`, history, body].filter(Boolean).join('\n');
+    let memory = '';
+    if (scope && this.memory?.enabled) {
+      memory = await this.memory.recall(
+        batch.map(item => item.entryId),
+        batch.map(item => this.getEntry(item.entryId)?.content).join('\n'),
+        undefined, 8192 - Buffer.byteLength(history),
+      );
+      if (stale() || this.paused || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
+    }
+    const text = [`[muho_batch id=${batchId}]`, history, memory, body].filter(Boolean).join('\n');
     this.store.db
       .update(prompts)
       .set({

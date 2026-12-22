@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { OpenVikingPanel } from './superagent/OpenVikingPanel';
 import {
   ArrowLeft,
   Search,
@@ -77,7 +78,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'operator',
     group: '总控',
     label: 'SuperAgent 路由',
-    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi 飞书 feishu',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi 飞书 feishu openviking 长期记忆',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
@@ -914,6 +915,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
                 </form>
+                {daemonConnected && <OpenVikingPanel missions={missions.map(m => m.id)} />}
                 {daemonConnected && feishu && (
                   <section className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5">
                     <div className="flex items-center justify-between gap-3 text-[13px]">

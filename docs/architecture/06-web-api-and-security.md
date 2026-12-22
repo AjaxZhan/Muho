@@ -50,6 +50,12 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `WS /ws/superagent/stream`, `WS /ws/superagent/terminal?cols=<c>&rows=<r>&history=500&observe=false` | **ADR-0011 SuperAgent 双通道实时桥接**：`stream` 实时推送结构化对话增量、工具动作卡片、投递回执跳变与跨 Mission Live Attention 自动消解事件；`terminal` 为右上角 `>_` 引擎盖逃生舱提供底层 `hc-core` PTY 直连（同时向后兼容 `/ws/operators/:id/terminal`） |
 | `WS /ws/ports/tunnel?machine=local\|<m>&port=<1..65535>` | **ADR-0014 客户端端口转发 Raw TCP-over-WebSocket 中继**：仅 Operator / 可吊销 `client_token` 原生 Bearer 可用（拒绝 Cookie 与浏览器 `Origin` 防跨端口 CSWSH、严禁 `MUHO_NODE_TOKEN`、拒绝任意 `host` 与 Server 自身控制端口）；`machine=local` 直拨本机回环（`127.0.0.1 → ::1`），`machine=<m>` 经 SSH `ssh -W` 复用 ControlMaster 拨号下游执行机回环（Layer 3，零中间监听端口）；Binary 帧透传原始 TCP 流、Text 帧同步 `ready`/`eof`/`error`，纳入 `socketsByTokenId` 实现吊销即 `4001` 断连 |
 
+### OpenViking 连接
+
+- `GET /api/ui/superagent/openviking` 返回 `enabled, endpoint, missions, revision, hasKey, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。
+- `PUT /api/ui/superagent/openviking` 保存 `enabled, endpoint, missions, revision, apiKey?` 并热应用。范围为 null（全部）或非空 Mission ID 数组。省略密钥仅在地址相同时沿用，空字符串清除。revision 取自最近读取结果。陈旧配置、无效参数或无法安全写入返回 400。
+- `POST /api/ui/superagent/openviking/test` 接收同一结构，只请求健康、就绪和固定文本检索，成功返回 version。测试与保存限用户，使用既有 UI 鉴权。回环地址允许 HTTP，远端需 HTTPS，拒绝跳转和内嵌凭据。
+
 ### 2.1 Bot 引用与人工决定（ADR-0015）
 
 操作员可从节点菜单显式接管任务。向 `POST /api/ui/missions/:id/nodes/:nid/delivery-hold` 提交 `{"action":"take"}`，节点快照返回 `delivery_hold` 标识。接管期间该节点的消息排队，紧急投递返回冲突。核对待发指令后提交 `{"action":"release","hold_id":"…"}` 回交。过期回交或会话、工作区发生变化且仍有待发消息时返回 409。单独打开终端或取得 PTY 输入权不触发任务接管。

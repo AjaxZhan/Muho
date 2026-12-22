@@ -1503,7 +1503,37 @@ export function buildWebSocketUrl(path: string): string {
   return `${proto}//${window.location.host}${path}`;
 }
 
+export interface OpenVikingSettings {
+  revision: string;
+  enabled: boolean;
+  endpoint: string;
+  missions: string[] | null;
+  apiKey?: string;
+}
+
+export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
+  invalid: boolean;
+  hasKey: boolean;
+  pending: number;
+  lastSync: number | null;
+  syncError: string | null;
+  recallError: boolean;
+}
+
+const memoryPath = '/api/ui/superagent/openviking';
+
 export const daemonApi = {
+  getOpenViking() {
+    return daemonFetch<OpenVikingStatus>(memoryPath);
+  },
+  saveOpenViking(settings: OpenVikingSettings) {
+    return daemonFetch<OpenVikingStatus>(memoryPath, { method: 'PUT', body: JSON.stringify(settings) });
+  },
+  testOpenViking(settings: OpenVikingSettings) {
+    return daemonFetch<{ version: string }>(memoryPath + '/test', {
+      method: 'POST', body: JSON.stringify(settings),
+    });
+  },
   /** Exchanges a one-time `?bootstrap=<code>` parameter for an HttpOnly SameSite=Strict Cookie. */
   async exchangeBootstrap(code: string): Promise<boolean> {
     try {
