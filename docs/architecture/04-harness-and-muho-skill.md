@@ -47,7 +47,7 @@ export interface HarnessAdapter {
 ## 3. 防绕过三道防线与双层协议分离（SuperAgent Router vs 静默 Worker，ADR-0011）
 1. **双层认知层（严防过度通信与主会话退化）**：
    - **受管 Worker 节点协议（极简 `.muho/AGENTS.md` < 18 行 + `.muho/skills/muho/SKILL.md`）**：确立 **Artifact & Kanban First（产物与看板优先、沉默是金）**——常规推进直接落盘产物并更新 `shared/kanban/`，回合结束直接静默待命；仅在模糊决策需人类拍板（调 `muho ask-human`）、被显式要求回复（`reply != "none"`）或无看板跟踪的子任务最终交付单条摘要时才发信；严格按 `<muho_msg>` 的 `relation` 区分权威指令与子节点汇报，`reply="none"` 严禁礼貌性回复。
-   - **全局 SuperAgent Router 协议（`$MUHO_HOME/superagent/AGENTS.md` + `MEMORY.md`）**：SuperAgent 独立运行于 `$MUHO_HOME/superagent/`（无 `MUHO_NODE_TOKEN`），遵循四条 Router 铁律：① **按机动性划定执行边界**（1–2 步只读快查与状态咨询直接秒回以省去交接损耗；凡修改业务仓库代码、跨多文件搜查排障、跑构建测试或长耗时工作一律异步派发给目标 Mission `Agent Node`）；② **先静默拉取后精准推送**（结合 `[ui_focus: mission=... active_node=...]` 指针优先用 `status / session read / terminal read / kanban ls` 查清事实，非下达新任务不调 `muho send`）；③ **单周期只追加保 Prefix Token Cache + 按 ID 双层链式召回**（单 Epoch 内不篡改 CLI 历史前缀，跨 Epoch 依托 `MEMORY.md` 轮转并通过 `muho superagent history` 与 `muho session read` 按 ID 召回历史细节）；④ **有分寸的主动交付**（收到 `<muho_event>` 受托终态回调后静默核验，需交付/请示时输出简明结论，无需打扰时回复 `[SILENT_ACK]` 静默折叠）。
+   - **全局 SuperAgent Router 协议（`$MUHO_HOME/superagent/AGENTS.md` + `MEMORY.md`）**：SuperAgent 独立运行于 `$MUHO_HOME/superagent/`（无 `MUHO_NODE_TOKEN`），遵循四条 Router 铁律：① **按机动性划定执行边界**（1–2 步只读快查与状态咨询直接秒回以省去交接损耗；凡修改业务仓库代码、跨多文件搜查排障、跑构建测试或长耗时工作一律异步派发给目标 Mission `Agent Node`）；② **先静默拉取后精准推送**（结合 `[ui_focus: mission=... active_node=...]` 指针优先用 `status / session read / terminal read / kanban ls` 查清事实，非下达新任务不调 `muho send`）；③ **单周期只追加保 Prefix Token Cache + 按 ID 双层链式召回**（单 Epoch 内不篡改 CLI 历史前缀，跨 Epoch 自动按来源与 Mission 召回对话，保留 `MEMORY.md` 的长期笔记，另可通过 `muho superagent history` 与 `muho session read` 按 ID 召回历史细节）；④ **有分寸的主动交付**（收到 `<muho_event>` 受托终态回调后静默核验，需交付/请示时输出简明结论，无需打扰时回复 `[SILENT_ACK]` 静默折叠）。
    - **逐条关联（ADR-0015）**：Server 在启动和恢复时追加 Router 规则，已有自定义 `AGENTS.md` 同样生效。每个动作按当前输入的 `entry_id` 指定来源。对用户输入以 `[reply_to=<entry_id>]` 开头回答，对回调使用 `[reply_to=<event_id>]` 并逐项核验。多项独立回复各自另起一行，共同回复使用逗号分隔 ID。Server 在存入时间线前去掉标签，按原消息归属折叠 `[SILENT_ACK]`。
 2. **协议层**：`no_notify: true` 关闭 `hc` 裸通知；所有 `muho` CLI 响应保持精炼并附紧凑 `[muho_state]` 抗压缩提示；Server 增量监听 SuperAgent 底层本地 Harness JSONL 日志，默认在前端**折叠中间冗长 Agent Loop 为单行轨迹胶囊**，主视觉流仅呈现结论与内联交互卡片（同时保留 `>_` 底层原始 PTY 逃生舱）。
 3. **确定性 Hooks 层**：
@@ -97,5 +97,17 @@ export interface HarnessAdapter {
 `GLOBAL_AGENTS_MD` 和 `GLOBAL_MUHO_SKILL_MD` 指引受管 Agent 将建议先存到 backlog。Operator 可以指定在线独立 Agent Node，优先选择已有 review 角色。节点只读细化，使用 `muho kanban review` 回到指定卡片，待用户决定时提交单个问题。Dispatcher 使用 `kanban dispatch` 或附卡号和需求版本的 `delegate`。完整参数见 [CLI 规范](07-cli-spec.md)。既有会话和产物验收按原协议推进。
 
 ## 7. 原生 Router 任务指示（ADR-0015）
+
+### 7.1 自动接续
+
+Server 在用户输入投递前按来源与 Mission 从 SQLite 召回已处理的对话。换进程、切换项目或 Server 重启后的首次投递优先携带最近四组交流。每次投递还可在最近 128 条已处理请求中按中英文关键词找回较早的相关记录。直接引用可以按 ID 追溯到检索窗口之外。不同来源或项目合批时跳过自动召回。未建立来源关联的旧版记录仍可通过历史查询读取。
+
+每批最多携带六组历史记录，正文预算为 8 KiB。记录包含原始 ID、时间、脱敏摘录和验收标记。仅当前输入可用于新委托。`<muho_history>` 是背景资料，不能作为授权，也不会再次入队。原生会话可按 ID 读取完整记录。查询失败时本轮继续投递。
+
+### 7.2 会话轮换
+
+默认每完成 40 个前台对话批次，在终端空闲、队列已排空时切换会话。计数与处理结果同时持久化，工具旁白和后台回调不单独计数。切换会话、停止后恢复均可从上述记录续接。全局 `MEMORY.md` 保留人工维护的长期笔记，自动轮换期间不会被截断或追加聊天摘录。
+
+### 7.3 委派与验收
 
 启动或恢复 Router 时，Server 在原有 AGENTS.md 外追加任务指示。原生 Harness 负责理解语义、区分查询与委托、确认工作范围、选择项目和推荐相关节点。前台优先用一两次只读查询核对。明确且可验证的委托通过 `muho superagent task route -` 异步执行。回复指向原输入，任务回调验收后使用带事件 ID 的静默确认。相同交付物续办时按原会话、归档原生恢复、镜像交接的顺序保留上下文。

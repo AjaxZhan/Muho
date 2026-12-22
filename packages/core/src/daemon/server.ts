@@ -3442,7 +3442,7 @@ export class MuhoDaemon {
       hcStatus: spawned.status?.state ?? 'idle',
       ...(launchedOpHarnessVersion ? { harnessVersion: launchedOpHarnessVersion } : {}),
       ...(options?.forceFresh
-        ? { sessionId: null }
+        ? { sessionId: null, epochTurns: 0 }
         : effectiveSessionId
           ? { sessionId: effectiveSessionId }
           : {}),
@@ -6115,6 +6115,9 @@ export class MuhoDaemon {
           });
           return c.json({ ok: true, ...res });
         } catch (err) {
+          if (err instanceof RouterInputError) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           return c.json(
             {
               error: {

@@ -60,6 +60,8 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 
 ### 2.2 SuperAgent 收件与派发回执（ADR-0015）
 
+- `state.epoch_turns` 统计本会话已完成的前台对话批次，`auto_rotate_turns` 控制空闲切换阈值。工作台在底层终端提供可选的「新开会话」。`POST /api/ui/superagent/rotate` 在忙碌、暂停或有待处理消息时返回 409，显式传递 `summary` 时才追加长期笔记。自动接续见 [Router 记忆与会话](04-harness-and-muho-skill.md#71-自动接续)。
+
 - `GET /api/ui/superagent/state` 的 `state` 提供 `pause_id` 和 `queued_prompts`（待处理输入和回调数）。旧版 Server 缺少 `pause_id` 时隐藏停止控件。
 - 工作台通过 `POST /api/ui/superagent/stop` 传入当前 `hc_address`。操作独立于对话队列。地址已变化或终端归属核验失败时返回 409。若进程退出尚未确认，保持暂停并允许重试。通过 `POST /api/ui/superagent/resume` 提交本次 `pause_id` 恢复，旧标识返回 409。两者都需要操作员权限，成功后广播最新状态。
 - 已经执行的任务从对应节点菜单「接管任务并暂停投递」进入手动控制。节点工作时可发送一次 Ctrl+C，是否中断以原生 Harness 的反馈为准。

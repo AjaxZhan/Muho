@@ -839,6 +839,7 @@ Cancel a pending or queued message before it is written to the target node PTY.
   muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
   muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]
   muho superagent rotate [--summary <text|->]
+    Switch sessions when idle. Recall is automatic. --summary appends an explicit note to MEMORY.md.
 
 Control and query the persistent Global SuperAgent Router (Operator Mode only).
 Status --json includes Feishu connection and delivery counts. Configure feishu.json on the Server.
@@ -3435,7 +3436,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           io,
           jsonMode,
           data,
-          (d) => `Rotated SuperAgent session (memory saved to ${String(d.memoryPath ?? 'MEMORY.md')})`,
+          (d) => summary?.trim()
+            ? `Rotated SuperAgent session (note saved to ${String(d.memoryPath ?? 'MEMORY.md')})`
+            : 'Rotated SuperAgent session. Conversation history is preserved.',
         );
         return CLI_EXIT_CODES.OK;
       }

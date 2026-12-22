@@ -545,6 +545,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(populatedHtml).toContain('实时待关注');
+    expect(populatedHtml).not.toContain('整理记忆');
     expect(populatedHtml).toContain('需要确认数据库迁移方案');
     expect(populatedHtml).not.toContain('GHOST_AUTO_RESOLVED_SHOULD_NOT_RENDER');
     expect(populatedHtml).toContain('1 步静默只读巡检');

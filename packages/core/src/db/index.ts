@@ -244,6 +244,7 @@ CREATE TABLE IF NOT EXISTS superagent_entries (
 CREATE INDEX IF NOT EXISTS superagent_entries_created_idx ON superagent_entries (created_at);
 CREATE INDEX IF NOT EXISTS superagent_entries_linked_msg_idx ON superagent_entries (linked_message_id);
 CREATE INDEX IF NOT EXISTS superagent_entries_epoch_idx ON superagent_entries (epoch_session_id, created_at);
+CREATE INDEX IF NOT EXISTS superagent_entries_reply_idx ON superagent_entries (reply_to_id, created_at);
 
 CREATE TABLE IF NOT EXISTS superagent_rounds (
   id TEXT PRIMARY KEY NOT NULL,
@@ -287,6 +288,7 @@ CREATE TABLE IF NOT EXISTS superagent_prompts (
 );
 CREATE INDEX IF NOT EXISTS superagent_prompts_queue_idx ON superagent_prompts(status, created_at);
 CREATE INDEX IF NOT EXISTS superagent_prompts_batch_idx ON superagent_prompts(batch_id);
+CREATE INDEX IF NOT EXISTS superagent_prompts_history_idx ON superagent_prompts(source, status, created_at);
 
 CREATE TABLE IF NOT EXISTS superagent_tracks (
   id TEXT PRIMARY KEY NOT NULL,
@@ -379,6 +381,7 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'nodes', column: 'delivery_hold', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'harness_version', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'pause_id', definition: 'TEXT' },
+  { table: 'operator_sessions', column: 'epoch_turns', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];
 
 function applyColumnMigrations(sqlite: Database): void {

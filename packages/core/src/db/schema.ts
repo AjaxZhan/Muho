@@ -225,6 +225,7 @@ export const operatorSessions = sqliteTable('operator_sessions', {
   sessionId: text('session_id'),
   harnessVersion: text('harness_version'),
   pauseId: text('pause_id'),
+  epochTurns: integer('epoch_turns').notNull().default(0),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });

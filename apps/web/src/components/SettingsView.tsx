@@ -871,7 +871,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                     <div>
                       <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        Epoch 自动轮转轮数阈值
+                        自动换会话间隔（轮）
                       </label>
                       <input
                         type="number"
@@ -882,7 +882,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
                       />
                       <p className="mt-1 text-[11px] text-muted">
-                        达到轮数后提炼归档至 MEMORY.md，UI 历史不断流
+                        对话自动保存。达到设定轮数后，Bot 会在空闲时切换会话并自动找回相关内容。
                       </p>
                     </div>
 

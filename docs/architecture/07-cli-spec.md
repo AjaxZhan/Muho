@@ -128,7 +128,7 @@ muho message cancel <message_id> [-m <id>]       # 撤回尚处于 pending/queue
 muho superagent status                           # 查看 SuperAgent 底层 Harness、活跃 session_id、当前 Epoch 轮数与跟进中任务数
 muho superagent send <message | -> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
 muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]  # 跨 Epoch 按 ID/引用链检索自身历史对话与派单上下文
-muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮转至新底层 Harness 会话（UI 聊天流保持连续）
+muho superagent rotate [--summary <text | ->]    # 空闲时提前切换会话，只有显式传入 --summary 才追加 MEMORY.md，历史自动接续
 ```
 
 ---

@@ -4326,7 +4326,7 @@ export const App: React.FC<AppProps> = ({
           role: 'event',
           kind: 'system',
           visibility: 'visible',
-          content: '记忆已提炼归档至 MEMORY.md · 开启新 Epoch（演示模式）',
+          content: '已新开会话（演示模式）',
           focus_mission_id: null,
           focus_node_id: null,
           linked_message_id: null,
@@ -4344,13 +4344,13 @@ export const App: React.FC<AppProps> = ({
       setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, entries));
       pushToast({
         tone: 'success',
-        title: '已完成 SuperAgent 记忆提炼与 Epoch 轮转',
-        description: '底层上下文已轻装重启，对话历史完整保留',
+        title: 'Muho Bot 已新开会话',
+        description: '对话历史和任务已保留',
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '记忆轮转失败',
+        title: '新开会话失败',
         description: err instanceof Error ? err.message : String(err),
       });
     }

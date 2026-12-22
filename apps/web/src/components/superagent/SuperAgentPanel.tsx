@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
-  BookMarked,
+  MessageSquarePlus,
   Bot,
   Cpu,
   Loader2,
@@ -397,7 +397,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <button
             type="button"
             onClick={openConfigModal}
-            title="点击切换 Muho Bot 底层 Harness / 模型 / 记忆轮转阈值"
+            title="切换 Muho Bot 的 Harness、模型和自动换会话设置"
             className="inline-flex h-6 min-w-0 items-center gap-1 rounded-full bg-elevated/70 px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <span className={harnessMeta.color}>{harnessMeta.icon}</span>
@@ -436,21 +436,6 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
               {canResume ? '恢复' : paused ? '重试停止' : '停止'}
             </button>
           )}
-          <button
-            type="button"
-            disabled={rotating || paused}
-            onClick={() => void handleRotate()}
-            title={`提炼当前上下文归档至 MEMORY.md 并开启新 Epoch（当前轮次 ${state.epoch_turns}/${state.auto_rotate_turns}，对话历史完整保留）`}
-            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 transition-colors cursor-pointer"
-          >
-            {rotating ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <BookMarked className="h-3.5 w-3.5" />
-            )}
-            {!isCompact && <span>整理记忆</span>}
-          </button>
-
           <button
             type="button"
             disabled={paused}
@@ -631,7 +616,17 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                disabled={restarting}
+                disabled={rotating || restarting || paused || !['idle', 'done'].includes(state.hc_status)}
+                onClick={() => void handleRotate()}
+                title="空闲时切换到新会话，保留对话历史和任务"
+                className="inline-flex h-6 items-center gap-1 rounded border border-white/15 bg-white/5 px-2 text-[10.5px] text-white hover:bg-white/10 disabled:opacity-50"
+              >
+                {rotating ? <Loader2 className="size-3 animate-spin" /> : <MessageSquarePlus className="size-3" />}
+                新开会话
+              </button>
+              <button
+                type="button"
+                disabled={restarting || rotating || paused}
                 onClick={() => void handleRestart(false)}
                 className="inline-flex h-6 items-center gap-1 rounded border border-white/15 bg-white/5 px-2 text-[10.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer"
               >
@@ -773,7 +768,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-secondary">
-                    自动轮转轮数阈值
+                    自动换会话间隔（轮）
                   </label>
                   <input
                     type="number"
@@ -783,6 +778,9 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                     onChange={(e) => setDraftAutoRotate(Number(e.target.value) || 40)}
                     className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
                   />
+                  <p className="mt-1 text-[11px] text-muted">
+                    当前已对话 {state.epoch_turns} 轮。达到设定轮数后，Bot 会在空闲时自动接续。
+                  </p>
                 </div>
                 <div className="flex flex-col justify-end">
                   <label className="inline-flex h-8 items-center gap-2 text-[12px] text-primary cursor-pointer select-none">
