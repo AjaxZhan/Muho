@@ -6,6 +6,7 @@ import {
   normalizeGitFileDiff,
   normalizeGitWorkspaceOverview,
   normalizeGlobalAttentionItem,
+  normalizeFeishuStatus,
   normalizeListeningPortsResponse,
   normalizeMissionFileList,
   normalizeMissionFileRead,
@@ -21,6 +22,13 @@ import { buildLocalhostForwardUrl, parseLoopbackHttpUrl } from '../utils/desktop
 import { Mission } from '../types/muho';
 
 describe('daemonClient defensive mapping & malformed payload resilience', () => {
+  test('Feishu status tolerates older Servers and exposes only known states and counts', () => {
+    expect(normalizeFeishuStatus(null)).toBeNull();
+    expect(normalizeFeishuStatus({ state: 'other' })).toBeNull();
+    expect(normalizeFeishuStatus({ state: 'connected', pending: -2, unconfirmed: 1, extra: 'private' }))
+      .toEqual({ label: '已连接', pending: 0, unconfirmed: 1 });
+  });
+
   test('mapDaemonSnapshotToMission tolerates JSON "null" event payloads, non-object payloads, and missing legacy fields', () => {
     const partialSnap = {
       mission: {

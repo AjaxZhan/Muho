@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.78.0",
     "@muho/hc-client": "workspace:*",
     "@muho/shared": "workspace:*",
     "drizzle-orm": "^0.41.0",

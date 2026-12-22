@@ -39,6 +39,7 @@ import {
 } from '../types/muho';
 import {
   daemonApi,
+  type normalizeFeishuStatus,
   NotificationConfig,
   NotificationStatusResult,
   SystemInfoResult,
@@ -76,7 +77,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'operator',
     group: '总控',
     label: 'SuperAgent 路由',
-    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi 飞书 feishu',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
@@ -235,6 +236,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saEffort, setSaEffort] = useState('');
   const [saAutoRotateTurns, setSaAutoRotateTurns] = useState(40);
   const [saProactiveCallbacks, setSaProactiveCallbacks] = useState(true);
+  const [feishu, setFeishu] = useState<ReturnType<typeof normalizeFeishuStatus>>(null);
   const [savingSaConfig, setSavingSaConfig] = useState(false);
 
   // Glossary Defaults state (opt-in feature, off by default)
@@ -332,6 +334,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.getGlossaryDefaults().catch(() => null),
       ]);
       setModels(mRes?.models ?? []);
+      setFeishu(saRes?.feishu ?? null);
       if (mRes.dispatcher_defaults) {
         setDefaultDispClient(mRes.dispatcher_defaults.client);
         setDefaultDispModel(mRes.dispatcher_defaults.model ?? '');
@@ -911,6 +914,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
                 </form>
+                {daemonConnected && feishu && (
+                  <section className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5">
+                    <div className="flex items-center justify-between gap-3 text-[13px]">
+                      <h2 className="font-medium text-primary">飞书私聊</h2>
+                      <button type="button" disabled={loadingModels} onClick={async () => {
+                        try {
+                          setFeishu((await daemonApi.getSuperAgentState()).feishu);
+                        } catch {
+                          onNotify?.('飞书连接状态刷新失败', undefined, 'warning');
+                        }
+                      }}
+                        className="inline-flex items-center gap-1.5 text-secondary hover:text-primary" title="刷新连接状态">
+                        {feishu.label}
+                        <RefreshCw className={`h-3.5 w-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[12px] text-muted break-all">
+                      在 Muho Server 上配置 <code>{muhoHome}/feishu.json</code>，重启 Server 后生效。
+                    </p>
+                    {(feishu.pending > 0 || feishu.unconfirmed > 0) && (
+                      <p className="mt-2 text-[12px] text-secondary">
+                        待回传 {feishu.pending} 条 · 发送结果待核实 {feishu.unconfirmed} 条
+                      </p>
+                    )}
+                  </section>
+                )}
               </>
             )}
 

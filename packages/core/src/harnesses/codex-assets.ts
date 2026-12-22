@@ -14,11 +14,11 @@ const WRAPPER_BINS = new Set(['env', 'command', 'exec', 'nohup', 'time']);
 const HC_FLAGS_WITH_VALUE = new Set(['--session', '--on', '-m']);
 
 const SENSITIVE_MUHO_CRED_FILE_RE =
-  /(?:\.muho|\$MUHO_HOME|\$\{MUHO_HOME\}|MUHO_HOME)[\s"'`+(),/\\-]{0,32}(?:daemon|auth)\.json\b/i;
+  /(?:\.muho|\$MUHO_HOME|\$\{MUHO_HOME\}|MUHO_HOME)[\s"'`+(),/\\-]{0,32}(?:daemon|auth|feishu)\.json\b/i;
 
 /**
  * Command-aware PreToolUse guard (docs/architecture/04-harness-and-muho-skill.md §3):
- * - Blocks reading Muho control-plane credential files (`$MUHO_HOME/daemon.json`, `auth.json`).
+ * - Blocks reading Muho control-plane credential files (`$MUHO_HOME/daemon.json`, `auth.json`, `feishu.json`).
  * - Blocks raw mutating `hc (send|run|keys|interrupt|kill)` and `herdr-app do` so agents
  *   cannot bypass Muho's audit ledger and delivery queue, even behind pipes (`|`), wrappers
  *   (`env`, `command`, `exec`), or global flags (`hc --json send ...`).
@@ -30,7 +30,7 @@ export function evaluatePreToolUseCommand(command: string): PreToolUseDecision {
     return {
       allowed: false,
       reason:
-        'Reading Muho control-plane credentials ($MUHO_HOME/daemon.json or auth.json) is forbidden from a managed node.',
+        'Reading Muho control-plane credentials ($MUHO_HOME/daemon.json, auth.json or feishu.json) is forbidden from a managed node.',
       suggestion:
         'Use the `muho` CLI commands available to your node (`muho context`, `muho --help`) instead.',
     };

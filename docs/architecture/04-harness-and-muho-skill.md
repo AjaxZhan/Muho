@@ -54,6 +54,10 @@ export interface HarnessAdapter {
    - **命令感知 `PreToolUse` Hook**：解析命令 token，精准阻断 `hc (send|run|keys|interrupt|kill)`、`herdr-app do` 以及受管节点读取 `$MUHO_HOME/daemon.json` / `auth.json` 控制面凭据（提示改用 `muho` CLI），**显式放行只读探测命令**（`hc exec`、`hc file read`、`hc ls`、`hc get`、`hc read`、`hc machine ls`）；本机与远端受管节点启动时均自动非破坏式合并安装门控 Hooks。
    - **移除催报 `Stop` Hook（ADR-0011）**：不再在 `Stop` Hook 中因节点回合结束未发消息而注入催报提醒，避免强制唤醒与无效乒乓消息。
 
+### 3.1 飞书回传边界（ADR-0015）
+
+飞书输入在 `ui_focus` 携带不透明的 `source`，沿同来源和引用链核对上下文。Router 只给面向用户的结论加 `[reply_to=…]`，分渠道答复。Server 对转录中匹配原批次的显式回答记录 `meta.explicit_answer`。Harness 明确标注的中间消息、工具调用和推理回退文本排除在外。仅由单项批次推断出的关联保留在工作台。受管节点的 `ask-human` 标题、问题与选项可能回传，应只包含决策必要信息。Server 自行读取 `feishu.json`，PreToolUse 拦截受管节点读取该文件。
+
 ## 4. 六大 Harness 启动、免审批默认参数、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）
 
 默认情况下，Muho 为所有受管 Agent 节点开启**免审批（No-Approval）模式**（除非在 `node.agent.config` 中显式指定受限的 `approval_policy` / `permission_mode` / `sandbox` / `mode: plan`）：

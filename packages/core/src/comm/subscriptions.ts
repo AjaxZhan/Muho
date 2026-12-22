@@ -38,6 +38,8 @@ export interface AskHumanInput {
   options?: string[];
   /** When true, reuse/update an existing open inbox item for the same (missionId, nodeId, kind). */
   dedupeOpen?: boolean;
+  /** Authenticated, explicit ask-human request from a managed node. */
+  fromAgent?: boolean;
 }
 
 export interface InboxItemRecord {
@@ -81,6 +83,7 @@ export class SubscriptionAndInboxService {
   private readonly hc: HcClient;
   private readonly blockedDebounceMs: number;
   private readonly onInboxChange?: (missionId: string, item: InboxItemRecord) => void;
+  private readonly onInboxStored?: (item: InboxItemRecord) => void;
   private readonly onBlockedConfirmed?: (event: {
     missionId: string;
     nodeId: string;
@@ -102,6 +105,7 @@ export class SubscriptionAndInboxService {
     /** Inbound debounce window (ms) before escalating a `blocked` transition (0 = immediate). */
     blockedDebounceMs?: number;
     onInboxChange?: (missionId: string, item: InboxItemRecord) => void;
+    onInboxStored?: (item: InboxItemRecord) => void;
     onBlockedConfirmed?: (event: {
       missionId: string;
       nodeId: string;
@@ -113,6 +117,7 @@ export class SubscriptionAndInboxService {
     this.hc = options.hc;
     this.blockedDebounceMs = Math.max(0, options.blockedDebounceMs ?? 0);
     this.onInboxChange = options.onInboxChange;
+    this.onInboxStored = options.onInboxStored;
     this.onBlockedConfirmed = options.onBlockedConfirmed;
   }
 
@@ -217,7 +222,11 @@ export class SubscriptionAndInboxService {
       createdAt: now,
       resolvedAt: null,
     };
-    this.store.db.insert(schema.inboxItems).values(row).run();
+    const record = this.rowToInbox(row);
+    this.store.db.transaction(() => {
+      this.store.db.insert(schema.inboxItems).values(row).run();
+      if (input.fromAgent || kind === 'blocked_dialog') this.onInboxStored?.(record);
+    });
 
     this.store.appendEvent({
       missionId: input.missionId,
@@ -230,7 +239,6 @@ export class SubscriptionAndInboxService {
       },
     });
 
-    const record = this.rowToInbox(row);
     this.onInboxChange?.(input.missionId, record);
     return record;
   }
@@ -350,6 +358,7 @@ export class SubscriptionAndInboxService {
         .get();
       if (!claimed) throw new InboxDecisionConflict('这项请求已处理，请查看最新结果。');
       const record = this.rowToInbox(claimed);
+      this.onInboxStored?.(record);
       if (!shouldDeliver || !record.nodeId) return { record, deliveryMessageId: undefined };
       const cardId = /^REQ\.([\w-]+)\./.exec(existing.id)?.[1];
       if (cardId) {

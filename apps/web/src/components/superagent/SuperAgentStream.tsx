@@ -890,6 +890,9 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                       className="min-w-0 max-w-[82%] rounded-[22px] bg-accent px-4 py-2.5 text-[14px] leading-snug text-[var(--accent-fg)]"
                     >
                       {quote}
+                      {typeof entry.meta.source === 'string' && entry.meta.source.startsWith('feishu:') && (
+                        <div className="mb-1 text-[11px] opacity-80">飞书私聊</div>
+                      )}
                       <p className="whitespace-pre-wrap break-words">
                         {renderInlineTokens(
                           entry.content,

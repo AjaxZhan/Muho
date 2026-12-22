@@ -14,7 +14,7 @@ const REDACTION_PATTERNS: Array<[RegExp, string]> = [
     '[REDACTED_KEY]',
   ],
   [
-    /("(?:token|nodeToken|apiKey|api_key|authorization|secret|password)"\s*:\s*")[^"]+(")/gi,
+    /("(?:token|nodeToken|apiKey|api_key|authorization|secret|app_?secret|tenant_access_token|app_access_token|password)"\s*:\s*")[^"]+(")/gi,
     '$1[REDACTED]$2',
   ],
 ];

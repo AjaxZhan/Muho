@@ -282,6 +282,38 @@ CREATE TABLE IF NOT EXISTS superagent_tracks (
 );
 CREATE INDEX IF NOT EXISTS superagent_tracks_status_idx ON superagent_tracks (status, mission_id, node_id);
 
+CREATE TABLE IF NOT EXISTS feishu_inbound (
+  scope TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  entry_id TEXT UNIQUE,
+  inbox_id TEXT,
+  PRIMARY KEY (scope, message_id)
+);
+CREATE INDEX IF NOT EXISTS feishu_source_idx ON feishu_inbound(source);
+
+CREATE TABLE IF NOT EXISTS feishu_outbox (
+  uuid TEXT PRIMARY KEY NOT NULL,
+  source TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  parent_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  inbox_id TEXT,
+  version TEXT,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  first_attempt INTEGER,
+  retry_at INTEGER NOT NULL DEFAULT 0,
+  message_id TEXT,
+  UNIQUE (source, dedupe_key),
+  UNIQUE (source, message_id)
+);
+CREATE INDEX IF NOT EXISTS feishu_queue_idx ON feishu_outbox(source, status, retry_at);
+CREATE INDEX IF NOT EXISTS feishu_inbox_idx ON feishu_outbox(source, inbox_id);
+
 CREATE TABLE IF NOT EXISTS activity_hourly (
   bucket_ts INTEGER NOT NULL,
   mission_id TEXT NOT NULL,

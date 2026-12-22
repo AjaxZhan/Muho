@@ -22,6 +22,7 @@ $MUHO_HOME/
 ├── muho.db                         # SQLite WAL 索引与账本主存
 ├── daemon.json                     # 运行期 PID / Port / Local Token (0600)
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
+├── feishu.json                     # 可选的 Server 私有飞书绑定与应用密钥 (0600，ADR-0015)
 ├── identity.json                   # 本机/Server 规范身份 (server_id / machine_id / display_name, ADR-0010)
 ├── servers.yaml                    # 客户端 Server Profile 登记表（Desktop 与 CLI 共享, ADR-0010）
 ├── server-credentials.json         # 各远端 Server 可吊销 client_token 凭据库 (0600, ADR-0010)
@@ -73,6 +74,8 @@ $MUHO_HOME/
 | **`superagent_entries`** | `id (PK)`, `reply_to_id`, `epoch_session_id`, `role` (`user\|assistant\|action\|event`), `kind`, `visibility` (`visible\|folded`), `content`, `focus_mission_id`, `focus_node_id`, `linked_message_id`, `meta_json`, `created_at` | ADR-0011 全局常驻 SuperAgent 类 IM 消息与动作时间线：支持引用链 `reply_to_id`、中间工具循环/静默回调 `[SILENT_ACK]` 折叠（`visibility='folded'`）以及跨 Epoch 按 ID 检索召回（`muho superagent history`） |
 | **`superagent_prompts`** | `entry_id (PK → superagent_entries.id)`, `source`, `dedupe_key`, `request_hash`, `origin_entry_ids`, `prompt`, `status`, `attempts`, `batch_id`, `session_id`, `target_turn`, `covered`, `error`, `created_at` | ADR-0015 逐条保存脱敏提示与来源。唯一键 `(source, dedupe_key)`。按状态和时间取队列，按批次恢复 Router 回执。每个回调对应独立事件条目 |
 | **`superagent_tracks`** | `id (PK)`, `mission_id`, `node_id`, `origin_entry_id`, `origin_entry_ids`, `session_id`, `action_key (UNIQUE)`, `request_hash`, `linked_message_id`, `baseline_turn`, `status` (`watching\|settled\|cancelled`), `created_at`, `settled_at` | ADR-0015 兼容单来源字段，旧行按 `origin_entry_id` 还原。记录由 SuperAgent 派发或显式盯防的后台节点任务，驱动两档事件门禁在目标节点回合完成/持续异常时编排 `<muho_event>` 回调 Router 验收汇总 |
+| **`feishu_inbound`** | `scope`, `message_id`, `source`, `chat_id`, `entry_id`, `inbox_id` | 租户与应用的摘要和平台消息 ID 组成主键。来源摘要另含操作者 Open ID。首条有效输入固定私聊。普通消息关联唯一输入，引用请示关联对应 Inbox 条目 |
+| **`feishu_outbox`** | `uuid (PK)`, `source`, `dedupe_key`, `parent_id`, `entry_id`, `inbox_id`, `version`, `kind`, `body`, `status`, `attempts`, `first_attempt`, `retry_at`, `message_id` | 同事务保存脱敏回报和原消息引用。来源内分别按事件键、已确认的平台消息 ID 唯一。请示版本摘要覆盖条目 ID、创建时间、Mission、Node、Session、类型、标题、摘要、问题和选项 |
 | **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 全局总控进程运行态存储（ADR-0011 起 UI 主入口收敛为单一常驻 SuperAgent 主会话 `_muho-superagent`，底层兼容保留 Operator 终端托管与 `>_` 原始 PTY 逃生舱） |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |

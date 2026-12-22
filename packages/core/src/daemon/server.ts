@@ -152,6 +152,8 @@ import {
 import { MuhoUpdateService, type UpdateChannel } from '../system/update-service.ts';
 import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-client.ts';
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
+import { FeishuService } from '../feishu/service.ts';
+import type { FeishuTransport } from '../feishu/transport.ts';
 import { DaemonAuthManager, type DaemonRuntimeInfo, isLoopbackIp } from './auth.ts';
 import { loadOrCreateServerIdentity } from './identity.ts';
 
@@ -222,6 +224,8 @@ export interface MuhoDaemonOptions {
   blockedDebounceMs?: number;
   /** ADR-0011 D3: Coalescing batch window (ms) for SuperAgent Tier-2 settled callbacks (default 1200 when background loops enabled, 0 otherwise). */
   superagentCallbackBatchMs?: number;
+  /** Isolated transport with manual outbox draining for integration tests. */
+  feishuTransport?: FeishuTransport;
 }
 
 type WsData =
@@ -643,6 +647,7 @@ export class MuhoDaemon {
   readonly notifications: SystemNotificationService;
   readonly glossary: GlossaryService;
   readonly superagent: SuperAgentService;
+  readonly feishu: FeishuService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -789,6 +794,7 @@ export class MuhoDaemon {
       },
     });
     this.subs = new SubscriptionAndInboxService({
+      onInboxStored: (item) => this.feishu?.ledger?.onInbox(item),
       store: this.store,
       delivery: this.delivery,
       hc: this.hc,
@@ -862,7 +868,7 @@ export class MuhoDaemon {
     this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
     this.turnDiff = new TurnDiffService(this.hc);
     this.gitChanges = new GitChangesService(this.hc);
-    this.missionFiles = new MissionFilesService(this.hc);
+    this.missionFiles = new MissionFilesService(this.hc, this.muhoHome);
     this.herdrSync = new HerdrSpaceSyncService(this.hc);
     this.tunnelManager = new TunnelManager({
       hc: this.hc,
@@ -997,6 +1003,7 @@ export class MuhoDaemon {
       runner: options.glossaryRunner,
     });
     this.superagent = new SuperAgentService({
+      onEntryStored: (entry) => this.feishu?.ledger?.onEntry(entry),
       muhoHome: this.muhoHome,
       store: this.store,
       modelCatalog: this.modelCatalog,
@@ -1009,6 +1016,8 @@ export class MuhoDaemon {
         latestVersion: this.harnessUpdater.getCachedLatestVersion(client),
       }),
     });
+    this.feishu = new FeishuService(this.muhoHome, this.dbHandle.sqlite, this.superagent,
+      this.subs, options.feishuTransport);
     this.superagent.setLaunchDelegate({
       launchSuperAgentTerminal: async (launchOpts) => {
         const row = this.superagent.ensureOperatorRow();
@@ -5849,6 +5858,7 @@ export class MuhoDaemon {
           state,
           config: this.superagent.getConfig(),
           attentionCount: attention.length,
+          feishu: this.feishu.status(),
           muhoHome: this.muhoHome,
         });
       });
@@ -9543,6 +9553,7 @@ export class MuhoDaemon {
       const item = this.subs.createInboxItem({
         missionId,
         nodeId,
+        fromAgent: true,
         kind: 'need_human',
         title: body.title,
         summary: body.summary,
@@ -12345,6 +12356,7 @@ export class MuhoDaemon {
       startedAt: Date.now(),
     };
     this.auth.writeDaemonJson(this.runtimeInfo);
+    await this.feishu.start(this.enableBackgroundLoops);
     this.delivery.recoverRouterDeliveries();
     await this.superagent.recover();
 
@@ -12887,6 +12899,7 @@ export class MuhoDaemon {
   }
 
   async stop(): Promise<void> {
+    await this.feishu.stop();
     if (this.ptyHeartbeatTimer) {
       clearInterval(this.ptyHeartbeatTimer);
       this.ptyHeartbeatTimer = null;

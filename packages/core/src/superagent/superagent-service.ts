@@ -31,6 +31,7 @@ export const SUPERAGENT_HC_TAG = 'superagent';
 export const SILENT_ACK_TOKEN = '[SILENT_ACK]';
 
 const ROUTER_ATTRIBUTION = [
+  'Reserve [reply_to=...] for final user-facing answers with concise evidence. Keep narration, terminal output, tool traces and secrets out of them. Answer different channels separately. For Feishu, use the quoted entry and matching source history, never another window’s focus. For native login or permission prompts direct the user to the terminal.',
   'Use --origin-entry-id <entry_id> on each muho action including send, repeating it for every covered user input. Use the original user IDs from callbacks. For a retried action reuse --idempotency-key <key>. Give distinct actions different keys.',
   'Prefix each answer with [reply_to=<entry_id>] using the current ui_focus ID or callback event_id. For one answer covering several inputs use [reply_to=<id>,<id>]. Give each callback a separate answer or tagged [SILENT_ACK]. Verify each result against its requirements. A blocked event only reports waiting. Check newer references before claiming completion.',
 ].join(' ');
@@ -138,6 +139,7 @@ export class SuperAgentService {
   private readonly callbackBatchMs: number;
   private readonly transcriptPollMs: number;
   private readonly onBroadcast?: (event: Record<string, unknown>) => void;
+  private readonly onEntryStored?: (entry: SuperAgentEntry) => void;
   private readonly getHarnessVersionInfo?: (client: HarnessClient) => {
     installedVersion: string | null;
     latestVersion: string | null;
@@ -167,6 +169,7 @@ export class SuperAgentService {
     callbackBatchMs?: number;
     transcriptPollMs?: number;
     onBroadcast?: (event: Record<string, unknown>) => void;
+    onEntryStored?: (entry: SuperAgentEntry) => void;
     getHarnessVersionInfo?: (client: HarnessClient) => {
       installedVersion: string | null;
       latestVersion: string | null;
@@ -182,6 +185,7 @@ export class SuperAgentService {
     this.callbackBatchMs = options.callbackBatchMs ?? 1200;
     this.transcriptPollMs = options.transcriptPollMs ?? 900;
     this.onBroadcast = options.onBroadcast;
+    this.onEntryStored = options.onEntryStored;
     this.getHarnessVersionInfo = options.getHarnessVersionInfo;
     this.ensureWorkspaceFiles();
     this.hydratePersistedCursors();
@@ -611,6 +615,7 @@ export class SuperAgentService {
       }
     }
     const entry = this.rowToEntry(row);
+    this.onEntryStored?.(entry);
     if (publish) this.publishEntry(entry);
     return entry;
   }
@@ -749,7 +754,11 @@ export class SuperAgentService {
     };
   }
 
-  async sendUserMessage(input: SendSuperAgentMessageInput) {
+  async sendUserMessage(input: SendSuperAgentMessageInput, options?: {
+    /** Bind an external message inside the same transaction as its durable Router prompt. */
+    onAccepted?: (entryId: string) => void;
+    awaitDelivery?: boolean;
+  }) {
     const trimmed = input.text.trim();
     if (!trimmed) throw new RouterInputError('Message text cannot be empty');
     validateKey(input.idempotencyKey);
@@ -802,6 +811,7 @@ export class SuperAgentService {
       if (user.focus_mission_id) parts.push(`mission=${user.focus_mission_id}`);
       if (user.focus_node_id) parts.push(`active_node=${user.focus_node_id}`);
       parts.push(`entry_id=${user.id}`);
+      if (source.startsWith('feishu:')) parts.push(`source=${source}`);
       if (user.reply_to_id) parts.push(`reply_to_id=${user.reply_to_id}`);
       if (input.mentions?.length) {
         const mentions = input.mentions.map(
@@ -822,11 +832,16 @@ export class SuperAgentService {
           prompt: `[ui_focus: ${parts.join(' ')}]\n${user.content}`,
         })
         .run();
+      options?.onAccepted?.(user.id);
       return user;
     });
     this.publishEntry(entry);
     // Receipt of B must not block on a still-pending terminal RPC for A.
-    if (!this.hasPrompts(['sending'])) await this.flushPromptQueue();
+    if (!this.hasPrompts(['sending'])) {
+      const flush = this.flushPromptQueue();
+      if (options?.awaitDelivery === false) void flush.catch(() => {});
+      else await flush;
+    }
     return this.receipt(entry);
   }
 
@@ -1694,17 +1709,19 @@ export class SuperAgentService {
     // A late transcript may span several Router batches. Recover its own envelope even
     // when polling resumed partway through a turn or after the next batch was sent.
     let batch = this.activeBatch();
+    let witnessedBatch = false;
     let start = this.syncedTurnCount;
     for (let i = start - 1; i >= 0; i--) {
-      if (turns[i].role === 'user') {
+      if (turns[i].role === 'user' && !turns[i].intermediate) {
         start = i;
         break;
       }
     }
     for (let index = start; index < turns.length; index++) {
       const turn = turns[index];
-      if (turn.role === 'user') {
+      if (turn.role === 'user' && !turn.intermediate) {
         const marker = /^\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(turn.text.trim());
+        witnessedBatch = Boolean(marker);
         if (marker) {
           batch = this.store.db
             .select()
@@ -1750,6 +1767,8 @@ export class SuperAgentService {
               content: silent ? SILENT_ACK_TOKEN : text,
               meta: {
                 transcript_turn_index: index,
+                ...(tag && witnessedBatch && !turn.intermediate && covered.length
+                  ? { explicit_answer: true } : {}),
                 batch_id: batch[0]?.batchId,
                 batch_origin_entry_ids: originIds(batch),
                 origin_entry_ids: ids,

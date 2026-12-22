@@ -105,3 +105,27 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 Server 将 `check` 与消息正文一同持久化，只从内部调用取得该字段。审核通知绑定卡、版本、审核请求和会话。调度唤醒与移交绑定具体候选集合和 Dispatcher 会话。派单绑定认领 ID、目标节点及会话。受控消息正文保存在队列，避免可编辑的 Shared Space 改写授权内容。每次 `terminal.send` 前，在目标锁内完成状态重读后逐条复核，淘汰过期项并记录取消原因。同批其他有效消息继续投递。
 
 `needs_human` 创建带卡号的 `need_human`。原版记录绑定 Inbox ID。答复仅在同一审核会话有效，第一次有效答复回到原卡并产生新的审核请求，旧请求失效。授权由 Operator 另行确认。Dispatcher 的自由发送与带任务的审核节点派生受限，自动工作通过看板认领。直接用户委托由 Router 校验原始输入后使用 Server 内部认领入口。
+
+## 8. 飞书私聊（ADR-0015 §5）
+
+在飞书自建应用中启用机器人，申请单聊接收 `im:message.p2p_msg:readonly` 和应用发送 `im:message:send_as_bot`。选择长连接事件订阅，在连接建立后保存 `im.message.receive_v1` 订阅并发布到指定操作者。一个应用由一个 Muho Server 接收。
+
+在运行 Server 的主机上准备 `$MUHO_HOME/feishu.json`，文件属于运行 Server 的用户，权限为 `0600`。用该应用下操作者的 Open ID、对应租户和应用凭据替换占位符。保存在同目录私有临时文件后原子改名，重启 Server 生效。配置只由 Server 读取，避免把凭据放入命令行、环境变量或 Mission 文件。
+
+```json
+{
+  "enabled": true,
+  "app_id": "cli_REPLACE",
+  "tenant_key": "REPLACE",
+  "open_id": "ou_REPLACE",
+  "app_secret": "<App Secret>"
+}
+```
+
+文件缺失或 `enabled: false` 时关闭。文件损坏、软链、属主或权限不符时显示配置错误。设置 → SuperAgent 路由 → 飞书私聊可查看和刷新连接状态。异步核验依赖「委派收敛主动汇报」开启。
+
+1. Server 启动单个官方 SDK `WSClient`，由 SDK 重连，关闭时中止请求并释放连接。核对事件、应用、租户、发送者租户、用户 Open ID、私聊范围、消息类型及 JSON 文本后，首条有效输入固定 `chat_id`。群聊、机器人、越界来源和无法定位的引用丢弃。
+2. 以 `feishu:<绑定摘要>` 为 `source`、平台 `message_id` 为 `idempotencyKey`，将原消息、派发回执或核验结果的引用解析为 `replyToId`。优先使用 `parent_id`，缺失时使用 `root_id`。调用同一个 `sendUserMessage`，映射与待处理提示提交后即可确认平台事件。引用请示直接进入 Inbox 决议路径。
+3. 每个派发回执只包含 Mission 与 Node 定位信息。回传结论要求转录中存在批次标记、显式回答标签且每条来源都属于本绑定。排除工具、旁白、静默确认、受阻回调和混合回答。使用 `im.message.reply` 引用原消息，确认返回私聊和平台 ID 后记录映射。超长内容引导到工作台。
+4. `ask-human` 必须来自已认证节点，且能唯一定位当前 Session 中有投递凭证的单来源委派。混合投递、已接管或缺少证据时在工作台处理。外发标题、问题和选项，引用答复时复核当前条目版本，以 `user:feishu` 调用 `resolveInboxItem`。工作台与飞书先提交者生效，关闭结果回到原私聊。原生弹窗仅发送终端引导，节点恢复后解除。
+5. 外发状态为 `queued`、`sent`、`cancelled` 或 `unconfirmed`。发出前持久化平台 UUID 和下次尝试时间。重启按同一绑定继续队列，仅重试回报。首次尝试后 55 分钟内复用同一 UUID 退避重试，超窗或时钟回退时转待核实，操作者可对照工作台与飞书记录。换绑隔离旧队列。

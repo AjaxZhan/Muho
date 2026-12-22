@@ -3022,18 +3022,21 @@ export const daemonApi = {
   async getSuperAgentState(): Promise<{
     state: SuperAgentRuntimeState;
     config: SuperAgentConfig;
+    feishu: ReturnType<typeof normalizeFeishuStatus>;
     attentionCount: number;
     muhoHome: string;
   }> {
     const raw = await daemonFetch<{
       state?: unknown;
       config?: unknown;
+      feishu?: unknown;
       attentionCount?: unknown;
       muhoHome?: unknown;
     }>('/api/ui/superagent/state');
     return {
       state: normalizeSuperAgentState(raw?.state),
       config: normalizeSuperAgentConfig(raw?.config),
+      feishu: normalizeFeishuStatus(raw?.feishu),
       attentionCount: typeof raw?.attentionCount === 'number' ? raw.attentionCount : 0,
       muhoHome: typeof raw?.muhoHome === 'string' ? raw.muhoHome : '~/.muho',
     };
@@ -3249,6 +3252,21 @@ const VALID_SA_KINDS: ReadonlySet<SuperAgentEntryKind> = new Set([
   'silent_ack',
   'system',
 ]);
+
+const FEISHU_STATES = new Map([
+  ['disabled', '已关闭'], ['connecting', '连接中'], ['idle', '等待连接'],
+  ['connected', '已连接'], ['reconnecting', '正在重连'],
+  ['failed', '连接或投递异常'], ['invalid_config', '请检查配置和文件权限'],
+]);
+
+export function normalizeFeishuStatus(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const label = typeof value.state === 'string' && FEISHU_STATES.get(value.state);
+  if (!label) return null;
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  return { label, pending: count(value.pending), unconfirmed: count(value.unconfirmed) };
+}
 
 export function normalizeSuperAgentConfig(raw: unknown): SuperAgentConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};

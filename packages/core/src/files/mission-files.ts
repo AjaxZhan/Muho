@@ -1146,8 +1146,16 @@ function shellSingleQuote(text: string): string {
 export class MissionFilesService {
   private readonly hc: HcClient;
 
-  constructor(hc: HcClient) {
+  constructor(hc: HcClient, private readonly serverHome?: string) {
     this.hc = hc;
+  }
+
+  private checkCredentialPath(realTarget: string) {
+    if (!this.serverHome) return;
+    const binding = join(this.serverHome, 'feishu.json');
+    if (existsSync(binding) && realpathSync(binding) === realTarget) {
+      throw new MissionFilesError('permission_denied', '无法预览 Server 凭据文件');
+    }
   }
 
   async listDirectory(options: {
@@ -1494,6 +1502,7 @@ export class MissionFilesService {
     } catch (err) {
       throw this.mapFsError(err, externalPath);
     }
+    this.checkCredentialPath(realTarget);
     return { expanded, realTarget };
   }
 
@@ -1940,6 +1949,7 @@ export class MissionFilesService {
       );
     }
 
+    this.checkCredentialPath(realTarget);
     return { realRoot, targetRaw, realTarget };
   }
 

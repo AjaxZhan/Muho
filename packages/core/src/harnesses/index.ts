@@ -50,6 +50,8 @@ export interface NormalizedTurn {
   role: 'user' | 'assistant' | 'tool';
   text: string;
   timestamp?: string;
+  /** Harness explicitly marked this text as narration, reasoning or tool use. */
+  intermediate?: boolean;
 }
 
 /**
@@ -151,6 +153,12 @@ function extractTextContent(content: unknown): string {
   return '';
 }
 
+function hasToolParts(content: unknown): boolean {
+  return Array.isArray(content) && content.some((part) =>
+    ['tool', 'tool_use', 'tool_result', 'toolCall', 'function_call', 'reasoning'].includes(part?.type),
+  );
+}
+
 function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
   const lines = rawJsonl
     .split('\n')
@@ -171,9 +179,13 @@ function normalizeGenericJsonlTurns(rawJsonl: string, tailTurns: number): Normal
         rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
       const text =
         typeof obj.text === 'string' ? obj.text : extractTextContent(obj.content) || lines[i];
-      turns.push({ index: i + 1, role, text, timestamp: obj.timestamp });
+      turns.push({
+        index: i + 1, role, text, timestamp: obj.timestamp,
+        ...(rawRole !== 'user' && (rawRole !== 'assistant' || hasToolParts(obj.content))
+          ? { intermediate: true } : {}),
+      });
     } catch {
-      turns.push({ index: i + 1, role: 'assistant', text: lines[i] });
+      turns.push({ index: i + 1, role: 'assistant', text: lines[i], intermediate: true });
     }
   }
   return tailTurns > 0 ? turns.slice(-tailTurns) : turns;
@@ -432,7 +444,14 @@ export class CodexAdapter implements HarnessAdapter {
           const rawRole = typeof payload.role === 'string' ? payload.role : '';
           const text = extractTextContent(payload.content);
           if ((rawRole === 'user' || rawRole === 'assistant') && text) {
-            structured.push({ index: structured.length + 1, role: rawRole, text, timestamp: ts });
+            structured.push({
+              index: structured.length + 1,
+              role: rawRole,
+              text,
+              timestamp: ts,
+              ...((payload.phase && payload.phase !== 'final_answer') || hasToolParts(payload.content)
+                ? { intermediate: true } : {}),
+            });
           } else if (payload.type === 'function_call' && typeof payload.name === 'string') {
             structured.push({
               index: structured.length + 1,
@@ -459,6 +478,7 @@ export class CodexAdapter implements HarnessAdapter {
               role: 'assistant',
               text: payload.message,
               timestamp: ts,
+              ...(payload.phase && payload.phase !== 'final_answer' ? { intermediate: true } : {}),
             });
           }
         }
@@ -600,6 +620,7 @@ export class ClaudeAdapter implements HarnessAdapter {
               index: structured.length + 1,
               role: t === 'user' ? 'user' : 'assistant',
               text,
+              ...(msg.stop_reason === 'tool_use' || hasToolParts(msg.content) ? { intermediate: true } : {}),
               timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
             });
           }
@@ -737,15 +758,14 @@ export class AgyAdapter implements HarnessAdapter {
               structured.push({ index: structured.length + 1, role: 'user', text, timestamp: ts });
             }
           } else if (stepType === 'PLANNER_RESPONSE') {
-            const text =
-              extractTextContent(obj.response) ||
-              extractTextContent(obj.content) ||
-              extractTextContent(obj.thinking);
+            const response = extractTextContent(obj.response) || extractTextContent(obj.content);
+            const text = response || extractTextContent(obj.thinking);
             if (text) {
               structured.push({
                 index: structured.length + 1,
                 role: 'assistant',
                 text,
+                ...(!response ? { intermediate: true } : {}),
                 timestamp: ts,
               });
             }
@@ -867,6 +887,7 @@ export class PiAdapter implements HarnessAdapter {
               index: structured.length + 1,
               role,
               text,
+              ...(msg.stopReason === 'toolUse' || hasToolParts(msg.content) ? { intermediate: true } : {}),
               timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
             });
           }
@@ -1003,6 +1024,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
               index: structured.length + 1,
               role,
               text,
+              ...(hasToolParts(obj.parts) ? { intermediate: true } : {}),
               timestamp: typeof info.timestamp === 'string' ? info.timestamp : undefined,
             });
           }
@@ -1164,6 +1186,8 @@ export class KimiAdapter implements HarnessAdapter {
               index: structured.length + 1,
               role,
               text,
+              ...(hasToolParts(msg.content) || (Array.isArray(msg.tool_calls) && msg.tool_calls.length)
+                ? { intermediate: true } : {}),
               timestamp: timeVal,
             });
           }

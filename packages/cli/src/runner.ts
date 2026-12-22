@@ -429,7 +429,7 @@ Start here:
 Collaboration & Execution Commands:
   muho models ls                            List global model profiles (client, model, effort, description)
   muho send <to_node> <msg|-> [options]     Send message to an Agent node (--urgent, --expects-reply, --kind)
-  muho ask-human --title <t> --question <q> Escalate decision to Priority Inbox ([--summary <s>] [--option <opt>]...)
+  muho ask-human --title <t> --question <q> Escalate decision to Priority Inbox ([--summary <s>] [--option <opt>]...). Omit secrets from Feishu-bound questions.
   muho delegate <id> --machine <m> --workspace <p> --role <r> --task <prompt|-> [options]
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
   muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
@@ -473,6 +473,7 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho inbox ls [-m <id>|--all-missions] [--all] | resolve <item_id> <reply|->
   muho message cancel <message_id> [-m <id>]
   muho superagent status | send <msg|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>] | history [--search <q>|--around <eid>|--recent <n>] | rotate [--summary <text|->]
+    Use superagent status --json for Server-side Feishu connection and delivery counts.
 
 Group B (Operator & Managed Node):
   muho context [-m <id>]
@@ -530,6 +531,8 @@ Options:
   --summary <text>                       Supporting context/options summary
   --option <text>                        Quick-pick option (repeatable)
   --kind need_human|blocked_dialog|error|machine_offline|drift
+
+The Server may relay the title, question and options to the originating Feishu chat. Omit secrets and tool traces.
 `;
   }
   if (cmd === 'delegate') {
@@ -829,6 +832,7 @@ Cancel a pending or queued message before it is written to the target node PTY.
   muho superagent rotate [--summary <text|->]
 
 Control and query the persistent Global SuperAgent Router (Operator Mode only).
+Status --json includes Feishu connection and delivery counts. Configure feishu.json on the Server.
 `;
   }
   if (cmd === 'hc' && !isNodeMode) {

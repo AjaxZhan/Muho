@@ -1738,7 +1738,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       focus_mission_id: null,
       focus_node_id: null,
       linked_message_id: null,
-      meta: {},
+      meta: { source: 'feishu:opaque' },
       created_at: 1000,
     };
     const a1: SuperAgentEntry = {
@@ -1769,6 +1769,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     const userPos = streamHtml.indexOf('USER_PROMPT_FIRST');
+    expect(streamHtml).toContain('飞书私聊');
+    expect(streamHtml).not.toContain('feishu:opaque');
     const botPos = streamHtml.indexOf('BOT_REPLY_SECOND');
     expect(userPos).toBeGreaterThan(-1);
     expect(botPos).toBeGreaterThan(userPos);

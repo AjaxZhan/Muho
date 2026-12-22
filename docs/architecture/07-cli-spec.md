@@ -135,6 +135,8 @@ muho superagent rotate [--summary <text | ->]    # 沉淀 MEMORY.md 并无感轮
 
 ### Router 关联参数（ADR-0015）
 
+Operator 使用 `muho superagent status --json` 可查看 `feishu.state`、待回传与待核实数量。绑定由 [Muho Server 本地配置](03-comm-mcp-and-tunnel.md#7-飞书私聊adr-0015-5) 管理。受管节点通过 `muho ask-human` 请求决定，标题、问题与选项可能回到原飞书私聊，应省略工具轨迹与凭据。Server 统一处理引用和单次决议。
+
 `muho superagent send` 的 `--reply-to` 引用原条目，重试同一输入时复用 `--idempotency-key`。回执提供稳定的 `entry_id` 与 `prompt_status`。Router 在 `MUHO_SUPERAGENT=1` 的 Operator 环境下对每个动作重复传入 `--origin-entry-id <entry_id>`，例如：
 
 ```sh
