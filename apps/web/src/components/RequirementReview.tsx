@@ -38,7 +38,8 @@ export function RequirementReview({ mission, card, onUpdate }: {
   const candidates = mission.nodes.filter(node =>
     node.agent && node.ownership !== 'adopted' && node.nodeRole !== 'dispatcher' &&
     node.id !== (mission.scheduler?.dispatcher_node ?? 'dispatcher') &&
-    node.reconcileState === 'synced' && !node.agentLost && node.status !== 'disconnected' &&
+    node.reconcileState === 'synced' && !node.agentLost && !node.deliveryHold &&
+    (node.status === 'idle' || node.status === 'done') && !node.queuedMessages.length &&
     node.id !== card.assigneeNodeId && !state.proposers?.includes(node.id)
   );
   const reviewer = candidates.find(node => node.id === selected)?.id ??
@@ -66,7 +67,7 @@ export function RequirementReview({ mission, card, onUpdate }: {
       </div>
       {state.reason && <p role="status">{state.reason}</p>}
       {review && (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 whitespace-pre-wrap break-words">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
           <dt>依据</dt><dd>{review.evidence}</dd>
           {review.scope && <><dt>范围</dt><dd>{review.scope}</dd></>}
           {review.acceptance && <><dt>验收</dt><dd>{review.acceptance}</dd></>}
@@ -88,10 +89,11 @@ export function RequirementReview({ mission, card, onUpdate }: {
               {state.reviewer ? '重新送审' : '送审'}
             </button>
           </div>
-        ) : <p>请先在拓扑图中添加或启动独立的受管 Agent 节点。</p>
+        ) : <p>需要一个空闲、独立的受管 Agent 节点。可等待节点空闲或在拓扑图中添加。</p>
       )}
-      {review?.verdict === 'approved' && request && !state.approved && !state.reason && !claim && (
-        <button type="button" className="rounded-lg bg-accent px-3 py-1.5 text-white"
+      {review?.verdict === 'approved' && review.scope && review.acceptance && request &&
+        !state.approved && !state.reason && !state.inboxId && !claim && (
+        <button type="button" className="rounded-lg bg-accent px-3 py-1.5 text-[var(--accent-fg)]"
           onClick={() => void submit({ action: 'authorize', request })}>确认本版范围与验收，授权自动派发</button>
       )}
       {state.approved && !claim && <p>{!mission.scheduler?.enabled ? '自动调度已关闭。' : card.status === 'todo' ? '依赖完成且有配额时可派发。' : '移入 Todo 后可参与调度。'}</p>}

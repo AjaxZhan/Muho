@@ -1879,4 +1879,18 @@ test('requirement review renders old and unknown review states without an availa
     card={{ ...card, requirement }} onUpdate={async () => {}} />);
   expect(html).toContain('独立的受管 Agent');
   expect(html).not.toContain('授权自动派发');
+  const reviewer = makeMinimalNode('reviewer', null);
+  reviewer.agent = { client: 'codex', sessionId: 'a', role: 'review' };
+  const options = renderToStaticMarkup(<RequirementReview
+    mission={makeEmptyMission('m', [
+      { ...reviewer, id: 'author' },
+      { ...reviewer, id: 'busy', status: 'working' },
+      { ...reviewer, id: 'held', deliveryHold: 'hold-1' },
+      reviewer,
+    ])}
+    card={{ ...card, requirement: { revision: 'r', proposers: ['author'] } }}
+    onUpdate={async () => {}}
+  />);
+  expect(options.match(/<option /g)).toHaveLength(1);
+  expect(options).toContain('value="reviewer"');
 });

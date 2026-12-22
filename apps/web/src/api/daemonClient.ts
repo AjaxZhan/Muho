@@ -1089,6 +1089,19 @@ function formatAuditSummary(
   }
 }
 
+function normalizeRequirement(state: KanbanCard['requirement']): KanbanCard['requirement'] {
+  if (!state || typeof state.revision !== 'string' || !state.revision.trim()) return;
+  const { review, claim, proposers } = state;
+  if ([state.reviewer, state.reason, state.request, state.inboxId, state.answer,
+    review?.scope, review?.acceptance, review?.question].some(
+    (value) => value != null && typeof value !== 'string'
+  )) return;
+  if (claim != null && (typeof claim.id !== 'string' || typeof claim.targetNode !== 'string')) return;
+  if (proposers != null && !Array.isArray(proposers)) return;
+  if (review != null && (typeof review.verdict !== 'string' || typeof review.evidence !== 'string')) return;
+  return { ...state, approved: state.approved === true };
+}
+
 export function mapDaemonSnapshotToMission(
   snap: RawDaemonSnapshot,
   existing?: Mission,
@@ -1262,7 +1275,7 @@ export function mapDaemonSnapshotToMission(
       acceptanceType: c.acceptance_type ?? 'dispatcher_quick',
       acceptanceCriteria: c.acceptance_criteria ?? null,
       lifecycle: c.lifecycle ?? 'ephemeral',
-      requirement: c.requirement,
+      requirement: normalizeRequirement(c.requirement),
       reworkCount: c.rework_count ?? 0,
       updatedAt: fmtClock(Date.parse(c.updated_at) || Date.now()),
       version: c.version,

@@ -23,7 +23,7 @@ import {
 import {
   CheckCircle2,
   Lock,
-  Play,
+  ListChecks,
   Eye,
   CircleDashed,
   Flame,
@@ -38,6 +38,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react';
 import { KanbanCard, Mission } from '../types/muho';
+import { requirementLabel } from './RequirementReview';
 import {
   computeKanbanDagLayout,
   DAG_CARD_WIDTH,
@@ -109,7 +110,7 @@ const STATUS_META: Record<
     badgeClass: 'text-sky-700 dark:text-sky-300 bg-sky-500/12',
   },
   ready: {
-    label: '可运行',
+    label: '前置已满足',
     barClass: 'bg-indigo-500',
     pillClass: 'text-indigo-700 dark:text-indigo-300 bg-indigo-500/12 border-indigo-500/30',
     dotColor: '#6366f1',
@@ -232,7 +233,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
             ) : meta.semanticStatus === 'review' ? (
               <Eye className="h-3.5 w-3.5 shrink-0 text-amber-500" />
             ) : meta.semanticStatus === 'ready' ? (
-              <Play className="h-3 w-3 shrink-0 text-indigo-500 fill-indigo-500/25" />
+              <ListChecks className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
             ) : meta.semanticStatus === 'blocked' ? (
               <Lock className="h-3 w-3 shrink-0 text-muted" />
             ) : (
@@ -262,7 +263,9 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
               <span
                 className={`rounded px-1.5 py-0.5 text-[9.5px] font-medium ${statusCfg.badgeClass}`}
               >
-                {statusCfg.label}
+                {meta.semanticStatus === 'ready' && card.requirement
+                  ? requirementLabel(card)
+                  : statusCfg.label}
               </span>
             )}
 

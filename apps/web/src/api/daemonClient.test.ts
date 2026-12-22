@@ -89,6 +89,17 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     expect(mapped.nodes).toEqual([]);
     expect(mapped.kanbanFields).toEqual([]);
     expect(mapped.kanbanCards).toEqual([]);
+    const withReviews = mapDaemonSnapshotToMission({
+      ...partialSnap,
+      kanban: { cards: [
+        { id: 'A', requirement: { revision: 7, approved: true } },
+        { id: 'B', requirement: { revision: 'v1', proposers: {} } },
+        { id: 'C', requirement: { revision: 'v2', review: { evidence: {} } } },
+        { id: 'D', requirement: { revision: 'v3', approved: 'false' } },
+      ] },
+    } as unknown as RawDaemonSnapshot);
+    expect(withReviews.kanbanCards.map((card) => card.requirement?.approved))
+      .toEqual([undefined, undefined, undefined, false]);
     expect(mapped.inboxItems).toHaveLength(1);
     expect(mapped.inboxItems[0]?.summary).toBe('');
     expect(mapped.auditEvents).toHaveLength(3);
