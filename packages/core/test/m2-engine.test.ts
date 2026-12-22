@@ -477,8 +477,21 @@ describe('@muho/core M2 engine', () => {
       });
       expect(resolved.item.status).toBe('resolved');
       expect(resolved.deliveryMessageId).toBeTruthy();
+      expect(() => env.subs.resolveInboxItem({
+        missionId: 'icse27',
+        itemId: item.id,
+        resolutionText: 'Use grad accum',
+        actorNode: 'user:feishu',
+      })).toThrow('已处理');
       await env.delivery.flushTarget('icse27', 'exp_manager');
       expect(env.hc.sentMessages.some((m) => m.text.includes('Use batch=32'))).toBe(true);
+      expect(env.hc.sentMessages.some((m) => m.text.includes('Use grad accum'))).toBe(false);
+      expect(() => env.subs.resolveInboxItem({
+        missionId: 'icse27',
+        itemId: resRoot.createdInboxIds[0]!,
+        resolutionText: 'yes',
+      })).toThrow('终端');
+      expect(env.subs.listInbox('icse27').map((i) => i.id)).toContain(resRoot.createdInboxIds[0]!);
     } finally {
       env.cleanup();
     }
@@ -510,8 +523,8 @@ describe('@muho/core M2 engine', () => {
       const c = env.subs.createInboxItem({
         missionId: 'icse27',
         nodeId: 'exp_manager',
-        kind: 'need_human',
-        title: 'Confirm step 3',
+        kind: 'error',
+        title: 'Runtime error 2',
       });
 
       // Silent dismiss does NOT deliver to terminal
@@ -525,10 +538,10 @@ describe('@muho/core M2 engine', () => {
       expect(dismissed.deliveryMessageId).toBeUndefined();
       expect(env.hc.sentMessages).toHaveLength(0);
 
-      // Mark all remaining open items as read silently
+      // Bulk acknowledgement must leave the outstanding question open.
       const readAll = env.subs.markAllInboxRead({ missionId: 'icse27' });
-      expect(readAll.updatedCount).toBe(2);
-      expect(env.subs.listInbox('icse27')).toHaveLength(0);
+      expect(readAll.updatedCount).toBe(1);
+      expect(env.subs.listInbox('icse27').map((item) => item.id)).toEqual([b.id]);
       expect(env.subs.listInbox('icse27', { includeResolved: true })).toHaveLength(3);
       expect(env.hc.sentMessages).toHaveLength(0);
 

@@ -542,6 +542,22 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(populatedHtml).toContain('等待系统自动发送，无需重发');
     expect(populatedHtml).toContain('撤回');
 
+    const mixedAttention = renderToStaticMarkup(
+      React.createElement(SuperAgentPanel, {
+        mode: 'sidebar', visible: true, liveMode: true, theme: 'porcelain',
+        state: baseState, entries: [], missions: [], focusMission: null, focusNode: null,
+        attentionItems: [
+          { ...sampleAttention[0]!, options: [] },
+          { ...sampleAttention[1]!, autoResolved: false, title: '权限确认', options: ['ALLOW'] },
+        ],
+        onSendMessage: noop, onUpdateConfig: noop, onRotateMemory: noop,
+        onRestart: noop, onResolveAttentionItem: noop, onJumpToNode: noop,
+      }),
+    );
+    expect(mixedAttention).toContain('去终端处理');
+    expect(mixedAttention).not.toContain('ALLOW');
+    expect(mixedAttention).not.toContain('已确认，请继续执行');
+
     // 2b. Passive blocked (auth) items default collapsed to a 1-line summary bar with clear divider
     const authOnlyAttention: GlobalLiveAttentionItem[] = [
       {

@@ -52,7 +52,7 @@ import {
   RateLimitedError,
   type SendMessageReceipt,
 } from '../comm/delivery.ts';
-import { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
+import { InboxDecisionConflict, SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import {
   MissionFilesError,
@@ -9138,6 +9138,9 @@ export class MuhoDaemon {
           });
           return c.json(resolved);
         } catch (err) {
+          if (err instanceof InboxDecisionConflict) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           return c.json(
             {
               error: {

@@ -50,5 +50,11 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 | `WS /ws/superagent/stream`, `WS /ws/superagent/terminal?cols=<c>&rows=<r>&history=500&observe=false` | **ADR-0011 SuperAgent 双通道实时桥接**：`stream` 实时推送结构化对话增量、工具动作卡片、投递回执跳变与跨 Mission Live Attention 自动消解事件；`terminal` 为右上角 `>_` 引擎盖逃生舱提供底层 `hc-core` PTY 直连（同时向后兼容 `/ws/operators/:id/terminal`） |
 | `WS /ws/ports/tunnel?machine=local\|<m>&port=<1..65535>` | **ADR-0014 客户端端口转发 Raw TCP-over-WebSocket 中继**：仅 Operator / 可吊销 `client_token` 原生 Bearer 可用（拒绝 Cookie 与浏览器 `Origin` 防跨端口 CSWSH、严禁 `MUHO_NODE_TOKEN`、拒绝任意 `host` 与 Server 自身控制端口）；`machine=local` 直拨本机回环（`127.0.0.1 → ::1`），`machine=<m>` 经 SSH `ssh -W` 复用 ControlMaster 拨号下游执行机回环（Layer 3，零中间监听端口）；Binary 帧透传原始 TCP 流、Text 帧同步 `ready`/`eof`/`error`，纳入 `socketsByTokenId` 实现吊销即 `4001` 断连 |
 
+### 2.1 Bot 引用与人工决定（ADR-0015）
+
+工作台可引用原始请求、派发回执或结果。发送时传递原消息的 `reply_to_id`，以引用目标的 Mission 和 Node 解析简写提及。引用可取消，发送失败保留草稿与引用。
+
+跨端答复同一 Inbox 条目时，Server 只接受第一次针对 `open` 条目的决定。决议和消息入队在同一 SQLite 事务内完成。重复提交、向原生 `blocked_dialog` 投递文本均返回 HTTP 409，客户端刷新当前待办，原生弹窗从对应终端处理。`read-all` 只关闭运行告警，保留 `need_human` 供单独答复或显式关闭。
+
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。

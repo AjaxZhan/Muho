@@ -99,6 +99,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
     [items],
   );
   const hasNeedHuman = openItems.some((item) => item.kind === 'need_human');
+  const alerts = openItems.filter((item) => item.kind !== 'need_human');
   const expanded = userExpanded ?? hasNeedHuman;
 
   if (openItems.length === 0) {
@@ -159,12 +160,12 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
             )}
           </button>
 
-          {openItems.length > 1 && onMarkAllRead && (
+          {alerts.length > 1 && onMarkAllRead && (
             <button
               type="button"
               disabled={busyKey !== null}
-              onClick={() => void runAction('mark-all', () => onMarkAllRead(openItems))}
-              title="将当前所有待关注事项静默标为已读"
+              onClick={() => void runAction('mark-all', () => onMarkAllRead(alerts))}
+              title="将当前告警标为已读，保留待答复的问题"
               className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
             >
               <CheckCheck className="h-3.5 w-3.5" />
@@ -187,12 +188,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                 ? `${item.missionName} · ${nodeLabel}`
                 : item.missionName;
               const ageLabel = formatRelativeAge(item.createdAt);
-              const options =
-                item.options.length > 0
-                  ? item.options
-                  : item.kind === 'need_human'
-                    ? ['已确认，请继续执行']
-                    : [];
+              const options = item.kind === 'need_human' ? item.options : [];
               const isReplying = openReplyId === item.id;
               const headline = item.title || item.summary || item.question || meta.label;
               const detailText =
@@ -201,8 +197,8 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                   : item.question && item.question !== headline
                     ? item.question
                     : '';
-              const showReplyBtn = Boolean(item.nodeId) && !meta.isAuthBlock;
-              const showJumpPrimary = meta.isAuthBlock && Boolean(onJumpToNode) && Boolean(item.nodeId);
+              const showReplyBtn = Boolean(item.nodeId) && item.kind === 'need_human';
+              const showJumpPrimary = item.kind === 'blocked_dialog' && Boolean(onJumpToNode && item.nodeId);
 
               return (
                 <div
@@ -255,11 +251,11 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                             onResolveItem(item, '已阅（静默关闭）', false),
                           )
                         }
-                        title="静默标为已读"
+                        title={item.kind === 'need_human' ? '关闭已在其他地方处理的问题' : '静默标为已读'}
                         className="inline-flex h-6 items-center gap-0.5 rounded-full px-2 text-[11px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
                       >
                         <Check className="h-3 w-3" />
-                        <span>已读</span>
+                        <span>{item.kind === 'need_human' ? '已处理' : '已读'}</span>
                       </button>
                     </div>
                   </div>
@@ -272,7 +268,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           onClick={() => onJumpToNode(item.missionId, item.nodeId)}
                           className="inline-flex h-7 items-center gap-1 rounded-full bg-accent px-3 text-[11.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
                         >
-                          <span>跳转终端登录</span>
+                          <span>{meta.isAuthBlock ? '跳转终端登录' : '去终端处理'}</span>
                           <ArrowUpRight className="h-3 w-3" />
                         </button>
                       )}

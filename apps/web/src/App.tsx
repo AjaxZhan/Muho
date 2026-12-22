@@ -3451,7 +3451,7 @@ export const App: React.FC<AppProps> = ({
     updateMissionById(missionId, (m) => ({
       ...m,
       inboxItems: m.inboxItems.map((i) =>
-        i.resolved ? i : { ...i, resolved: true, resolvedNote: '已一键标为已读' }
+        i.resolved || i.kind === 'need_human' ? i : { ...i, resolved: true, resolvedNote: '已一键标为已读' }
       ),
     }));
     pushToast({
@@ -4387,6 +4387,9 @@ export const App: React.FC<AppProps> = ({
           ]);
           setLiveGlobalAttention(nextAtt);
         } catch (err) {
+          if ((err as { status?: number })?.status === 409) {
+            void daemonApi.listGlobalAttention().then(setLiveGlobalAttention).catch(() => {});
+          }
           pushToast({
             tone: 'warning',
             title: '处理待关注事项失败',
@@ -4430,7 +4433,7 @@ export const App: React.FC<AppProps> = ({
         updateMissionById(mid, (m) => ({
           ...m,
           inboxItems: m.inboxItems.map((i) =>
-            i.resolved ? i : { ...i, resolved: true, resolvedNote: '已读' },
+            i.resolved || i.kind === 'need_human' ? i : { ...i, resolved: true, resolvedNote: '已读' },
           ),
         }));
       }

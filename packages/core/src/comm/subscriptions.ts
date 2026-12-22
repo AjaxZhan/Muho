@@ -25,6 +25,8 @@ export const STATE_BOUND_INBOX_KINDS = [
 ] as const;
 export type StateBoundInboxKind = (typeof STATE_BOUND_INBOX_KINDS)[number];
 
+export class InboxDecisionConflict extends Error {}
+
 export interface AskHumanInput {
   missionId: string;
   nodeId?: string | null;
@@ -317,27 +319,30 @@ export class SubscriptionAndInboxService {
 
     const isAuto = Boolean(options.autoResolved);
     const shouldDeliver = !isAuto && options.deliver !== false;
-    const now = Date.now();
-    this.store.db
-      .update(schema.inboxItems)
-      .set({
-        status: 'resolved',
-        autoResolved: isAuto,
-        resolutionText: options.resolutionText,
-        resolvedAt: now,
-      })
-      .where(eq(schema.inboxItems.id, options.itemId))
-      .run();
-
-    const updatedRow = this.store.db
-      .select()
-      .from(schema.inboxItems)
-      .where(eq(schema.inboxItems.id, options.itemId))
-      .get();
-    const record = this.rowToInbox(updatedRow ?? existing);
-
-    let deliveryMessageId: string | undefined;
-    if (shouldDeliver && record.nodeId && this.store.getNodeRow(options.missionId, record.nodeId)) {
+    if (shouldDeliver && existing.kind === 'blocked_dialog') {
+      throw new InboxDecisionConflict('请打开节点终端处理登录或权限提示。');
+    }
+    // Claim the still-open question and persist its reply in one SQLite transaction.
+    // DeliveryEngine starts the actual terminal write asynchronously after commit.
+    const { record, deliveryMessageId } = this.store.db.transaction((tx) => {
+      const claimed = tx
+        .update(schema.inboxItems)
+        .set({
+          status: 'resolved',
+          autoResolved: isAuto,
+          resolutionText: options.resolutionText,
+          resolvedAt: Date.now(),
+        })
+        .where(and(
+          eq(schema.inboxItems.missionId, options.missionId),
+          eq(schema.inboxItems.id, options.itemId),
+          eq(schema.inboxItems.status, 'open'),
+        ))
+        .returning()
+        .get();
+      if (!claimed) throw new InboxDecisionConflict('这项请求已处理，请查看最新结果。');
+      const record = this.rowToInbox(claimed);
+      if (!shouldDeliver || !record.nodeId) return { record, deliveryMessageId: undefined };
       const receipt = this.delivery.enqueueMessage({
         missionId: options.missionId,
         fromNode: options.actorNode ?? 'user:web',
@@ -348,8 +353,8 @@ export class SubscriptionAndInboxService {
         expectsReply: false,
         content: `[Inbox Resolution ${record.id}: ${record.title}]\n${options.resolutionText}`,
       });
-      deliveryMessageId = receipt.message_id;
-    }
+      return { record, deliveryMessageId: receipt.message_id };
+    });
 
     this.store.appendEvent({
       missionId: options.missionId,
@@ -424,30 +429,14 @@ export class SubscriptionAndInboxService {
   }
 
   /**
-   * Silently marks all open Priority Inbox items in a mission as resolved (read)
-   * without injecting any messages into agent terminals.
+   * Bulk acknowledgement only applies to passive alerts. Decisions require a response.
    */
   markAllInboxRead(options: { missionId: string; actorNode?: string; resolutionText?: string }): {
     updatedCount: number;
   } {
-    const openRows = this.store.db
-      .select()
-      .from(schema.inboxItems)
-      .where(
-        and(
-          eq(schema.inboxItems.missionId, options.missionId),
-          eq(schema.inboxItems.status, 'open'),
-        ),
-      )
-      .all();
-
-    if (openRows.length === 0) {
-      return { updatedCount: 0 };
-    }
-
     const now = Date.now();
     const note = options.resolutionText ?? '已一键标为已读';
-    this.store.db
+    const openRows = this.store.db
       .update(schema.inboxItems)
       .set({
         status: 'resolved',
@@ -458,9 +447,12 @@ export class SubscriptionAndInboxService {
         and(
           eq(schema.inboxItems.missionId, options.missionId),
           eq(schema.inboxItems.status, 'open'),
+          inArray(schema.inboxItems.kind, [...STATE_BOUND_INBOX_KINDS]),
         ),
       )
-      .run();
+      .returning({ id: schema.inboxItems.id })
+      .all();
+    if (!openRows.length) return { updatedCount: 0 };
 
     this.store.appendEvent({
       missionId: options.missionId,
