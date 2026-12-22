@@ -572,6 +572,24 @@ test('a focused page does not bind the project, automatic reuse needs matching c
   expect(other.cardId).not.toBe(first.cardId);
 });
 
+test('automatic reuse ranks the matching module over shared generic verbs', async () => {
+  const { input, task, hc } = await setup();
+  const dev = daemon.store.readMissionYaml('demo').nodes[0];
+  for (const [id, role] of [['billing', '修复支付异常'], ['layout', '拓扑图布局维护']]) {
+    daemon.store.addNodeToMission('demo', {
+      ...dev, id, hc: { ...dev.hc, tag: id, address: null },
+      agent: dev.agent && { ...dev.agent, role, session_id: null },
+    });
+    await liveAgent(daemon, hc, 'demo', id, 'normal', 'idle');
+  }
+  const goal = '修复拓扑图布局异常';
+  const request = await input(goal);
+  const result = await task('route', {
+    entryId: request.entry_id, missionId: 'demo', goal, acceptance: '节点无重叠',
+  });
+  expect(result.targetNode).toBe('layout');
+});
+
 test('returned task records the authenticated worker reason and reassigns the original card once', async () => {
   const { task, input, url, settle, hc, restart } = await setup();
   const dev = daemon.store.readMissionYaml('demo').nodes[0];

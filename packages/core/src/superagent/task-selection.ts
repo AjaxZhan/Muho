@@ -25,31 +25,25 @@ export function sameSession(round: Round, node?: NodeRow | null) {
   );
 }
 
-function relevant(goal: string, role: string) {
-  const words = (s: string) => s.toLowerCase().match(/[a-z0-9]{3,}|[\p{Script=Han}]+/gu) ?? [];
-  const label = role.toLowerCase();
-  const generic = new Set([
-    'the',
-    'and',
-    'for',
-    'from',
-    'with',
-    'test',
-    'this',
-    'that',
-    'fix',
-    'check',
-    'code',
-    'agent',
-    'node',
-  ]);
-  return words(goal).some(
-    (word) =>
-      !generic.has(word) &&
-      (label.includes(word) ||
-        (/\p{Script=Han}/u.test(word) &&
-          Array.from(word).some((_, i) => i > 0 && label.includes(word.slice(i - 1, i + 1))))),
-  );
+const genericTerms = new Set([
+  'the', 'and', 'for', 'from', 'with', 'test', 'this', 'that', 'fix', 'check', 'code', 'agent', 'node',
+  '修复', '异常', '问题', '处理', '检查', '测试', '优化', '实现', '开发', '维护', '代码', '需要', '任务',
+]);
+
+// Chinese module names often appear inside unsegmented text. Count distinct
+// matching pairs so a specific module beats an incidental two-character match.
+function roleTerms(text: string) {
+  const terms = new Set<string>();
+  for (const word of text.toLowerCase().match(/[a-z0-9]{3,}|\p{Script=Han}{2,}/gu) ?? []) {
+    if (/\p{Script=Han}/u.test(word)) {
+      const chars = Array.from(word);
+      for (let i = 1; i < chars.length; i++) terms.add(chars[i - 1] + chars[i]);
+    } else {
+      terms.add(word);
+    }
+  }
+  for (const term of genericTerms) terms.delete(term);
+  return terms;
 }
 
 export class TaskSelector {
@@ -127,17 +121,17 @@ export class TaskSelector {
               ? a.session_id === previous.selection.sessionId
               : a.kanban_card_id === previous.cardId),
         );
+    const goalTerms = [...roleTerms(input.goal)];
     const ordered = candidates
       .map((node) => {
         const role = yaml.nodes.find((n) => n.id === node.id)?.agent?.role ?? '';
+        const terms = roleTerms([node.id, node.description, role].join(' '));
         const score =
           node === prior && previous?.phase !== 'returned'
-            ? 3
+            ? goalTerms.length + 2
             : node.id === input.preferredNode
-              ? 2
-              : relevant(input.goal, [node.id, node.description, role].join(' '))
-                ? 1
-                : 0;
+              ? goalTerms.length + 1
+              : goalTerms.filter((term) => terms.has(term)).length;
         return { node, score };
       })
       .sort((a, b) => b.score - a.score);
