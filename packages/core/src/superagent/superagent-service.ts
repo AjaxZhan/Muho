@@ -25,10 +25,19 @@ import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { isNewerSemver } from '../system/runtime-info.ts';
 
+import { answerCovered, callbackTask, currentRound, pendingUpdates, roundForMessage } from './task-ledger.ts';
+
 export const SUPERAGENT_OPERATOR_ID = '_superagent';
 export const SUPERAGENT_HC_SPACE = '_muho-superagent';
 export const SUPERAGENT_HC_TAG = 'superagent';
 export const SILENT_ACK_TOKEN = '[SILENT_ACK]';
+
+const ROUTER_TASKS = [
+  'Use the native Harness to decide intent. For quick checks read quietly (muho superagent task list, history, status, session read). Limit foreground work to 1–2 inspections. Clarify ambiguous scope, repositories, names or references. Never initiate work from a todo, suggestion or callback alone.',
+  'For an explicit user assignment use muho superagent task route - with one JSON object via a quoted heredoc, e.g. {"entryId":"SAE-…","missionId":"demo","goal":"…","acceptance":"…","workspace":"/repo","write":true}. Use project (new project name) instead of missionId for an independent project, even on an empty Server. Focus is a hint. Match user intent and mentions. Use only authorized scope. Send only a necessary summary across projects.',
+  'Inspect task list and referenced history first. For the same deliverable use missionId + cardId and include all outstanding requirements. A reply resolves the task automatically. Set separate:true for a distinct deliverable using a reference as context. For context-only references use task context - with {"entryId":"…"}. Use a stable key per split task. Supply machine/workspace for writes, artifacts for required shared/ files, preferredNode for a highly relevant idle agent, nodeId only for a named target (queues), fresh:true for a clean session. Server creates and tracks the card, claim and node. Acknowledge the receipt promptly. Reserve muho send for named short instructions.',
+  'For a task callback check task list, card, session and actual results against all requirements. Call muho superagent task verify - with {"roundId":"…","coveredEntryIds":["…"],"conclusion":"…","evidence":"…"} only after success. This publishes the answer, respond to that event with tagged [SILENT_ACK]. Use task progress - with roundId, conclusion and evidence to continue watching incomplete work. Blocked is waiting. Never announce completion separately. On a returned assignment re-route the same entry and card using a new key after checking the reason. Cancel undelivered work via task cancel - with {"roundId":"…"}.',
+].join('\n');
 
 const ROUTER_ATTRIBUTION = [
   'Reserve [reply_to=...] for final user-facing answers with concise evidence. Keep narration, terminal output, tool traces and secrets out of them. Answer different channels separately. For Feishu, use the quoted entry and matching source history, never another window’s focus. For native login or permission prompts direct the user to the terminal.',
@@ -38,7 +47,7 @@ const ROUTER_ATTRIBUTION = [
 
 export const DEFAULT_SUPERAGENT_AGENTS_MD = `# Muho Global SuperAgent Router Protocol
 
-1. **Role & Responsiveness Boundary**: You are the single persistent Global SuperAgent Router above all Muho Missions. Answer 1–2 step lightweight read-only checks directly (\`muho status\`, \`muho session read\`, \`muho terminal read\`, \`muho kanban ls\`, \`muho shared read\`). Delegate all business repo code edits, multi-file debugging, builds/tests, and long-running work asynchronously to Mission \`Agent Nodes\` (\`muho send\` / \`muho node add\`) so this console always stays responsive.
+1. **Role & Responsiveness Boundary**: You are the single persistent Global SuperAgent Router above all Muho Missions. Answer 1–2 step lightweight read-only checks directly (\`muho status\`, \`muho session read\`, \`muho terminal read\`, \`muho kanban ls\`, \`muho shared read\`). Delegate all business repo code edits, multi-file debugging, builds/tests, and long-running work asynchronously to Mission \`Agent Nodes\` (\`muho superagent task route -\`) so this console always stays responsive.
 2. **Focus Pointer & \`@mention\` Resolution**: User messages carry \`[ui_focus: mission=<id> active_node=<nid> entry_id=<eid>]\`. Resolve unqualified \`@<node>\` against \`mission=<id>\`, \`@<mission>/<node>\` across Missions, and \`@<mission>\` (serialized as \`mentions=@<id>->mission:<id>\`) as a Mission-level reference (inspect or coordinate that Mission as a whole) without redundant guesswork.
 3. **Pull Before Push (Silence by Default)**: When asked about progress or state, inspect silently first via \`muho status\` / \`muho session read <node> --tail 5\` / \`muho terminal read <node>\` instead of interrupting nodes with \`muho send\`. When dispatching instructions, keep \`expects-reply\` off (\`reply="none"\`) unless an explicit answer is required; pass \`--urgent\` only when the user explicitly asks to interrupt/steer an active node.
 4. **Chained Context Recall**: Keep your own working context lean. Recall Worker details on demand via \`muho session read\` and recall your own past conversations across session rotations via \`muho superagent history --search <query> | --around <entry_id> | --recent <n>\`.
@@ -104,6 +113,9 @@ interface OutgoingDelegation {
   content: string;
   originEntryIds?: string[];
   spilledPath?: string;
+  baselineTurn?: number;
+  roundId?: string;
+  cardId?: string;
 }
 
 interface Settlement {
@@ -412,10 +424,11 @@ export class SuperAgentService {
               return `- ${m.id} ("${m.name}"): [${nodeBrief}]`;
             })
             .join('\n')
-        : '(no missions yet; create one with `muho mission create <id> --name "<name>"`)';
+        : '(no missions yet; use task route with project)';
 
     return [
       routerRules,
+      ROUTER_TASKS,
       `Your control workspace is ${this.superagentDir} (full Operator CLI privileges; no MUHO_NODE_TOKEN).`,
       'Core Operator & Router CLI commands:',
       '- Quiet inspection (Pull first): `muho mission ls`, `muho status -m <mission>`, `muho session read <node> -m <mission> --tail 5`, `muho terminal read <node> -m <mission> --lines 50`, `muho kanban ls -m <mission>`, `muho inbox ls --all-missions`',
@@ -620,7 +633,7 @@ export class SuperAgentService {
     return entry;
   }
 
-  private publishEntry(entry: SuperAgentEntry): void {
+  publishEntry(entry: SuperAgentEntry): void {
     this.onBroadcast?.({ type: 'superagent.entry', entry });
   }
 
@@ -730,7 +743,24 @@ export class SuperAgentService {
       .all();
   }
 
-  private getEntry(id: string): SuperAgentEntry | null {
+  /** A verified answer may sit in the outbox across a reconnect or a new request. */
+  checkTaskReply(roundId: string, entryId: string): 'send' | 'wait' | 'superseded' {
+    const round = this.store.db.select().from(schema.taskRounds)
+      .where(eq(schema.taskRounds.id, roundId)).get();
+    if (!round || round.phase !== 'verified' || round.result?.entryId !== entryId ||
+        currentRound(this.store, round.missionId, round.cardId)?.id !== round.id) {
+      return 'superseded';
+    }
+    const card = this.store.db.select().from(schema.kanbanCards).where(and(
+      eq(schema.kanbanCards.missionId, round.missionId),
+      eq(schema.kanbanCards.id, round.cardId),
+    )).get();
+    if (card?.status !== 'done' || !card.requirementJson ||
+        JSON.parse(card.requirementJson).revision !== round.revision) return 'superseded';
+    return pendingUpdates(this.store, round).length ? 'wait' : 'send';
+  }
+
+  getEntry(id: string): SuperAgentEntry | null {
     const row = this.store.db
       .select()
       .from(schema.superagentEntries)
@@ -789,8 +819,11 @@ export class SuperAgentService {
     }
     this.ensureOperatorRow();
     const reference = input.replyToId ? this.getEntry(input.replyToId) : null;
+    const ancestors = reference?.meta.referenced_origin_entry_ids;
     const referencedOrigins =
-      reference?.role === 'user' ? [reference.id] : (reference?.meta.origin_entry_ids ?? []);
+      reference?.role === 'user'
+        ? [reference.id, ...(Array.isArray(ancestors) ? ancestors : [])]
+        : (reference?.meta.origin_entry_ids ?? []);
     const entry = this.store.db.transaction(() => {
       const user = this.appendEntry(
         {
@@ -807,6 +840,16 @@ export class SuperAgentService {
         },
         false,
       );
+      if (Array.isArray(referencedOrigins) && referencedOrigins.length) {
+        this.store.db
+          .insert(schema.pendingRefs)
+          .values({
+            entryId: user.id,
+            originIds: referencedOrigins.filter((id): id is string => typeof id === 'string'),
+            roundId: typeof reference?.meta.roundId === 'string' ? reference.meta.roundId : null,
+          })
+          .run();
+      }
       const parts = [];
       if (user.focus_mission_id) parts.push(`mission=${user.focus_mission_id}`);
       if (user.focus_node_id) parts.push(`active_node=${user.focus_node_id}`);
@@ -977,12 +1020,18 @@ export class SuperAgentService {
       ? [
           `<muho_event kind="delegation_settled" count="${batch.length}">`,
           ...batch.map((item) => {
+            const data = this.getEntry(item.entryId)?.meta.items as
+              | Array<{ messageId: string }>
+              | undefined;
+            const task = callbackTask(this.store, data?.[0]?.messageId ?? null);
+            if (task)
+              return item.prompt + ' latest_task=' + JSON.stringify(task).replaceAll('<', '&lt;');
             const related = this.relatedInputs(item.originEntryIds);
             return related.length
               ? `${item.prompt} related_entry_ids=${related.join(',')}`
               : item.prompt;
           }),
-          '逐项核验节点输出。用 muho superagent history --around 查阅 related_entry_ids，未覆盖补充要求时只报进度，受阻仅提示等待。每项单独以 [reply_to=<event_id>] 开头回复结论或 [SILENT_ACK]。',
+          '逐项核验节点输出。用 muho superagent history --around 查阅 related_entry_ids。受阻仅提示等待。带 roundId 的任务按 latest_task 复查，完成用 muho superagent task verify -，未完成用 progress，退回时核对并改派，随后回复 [reply_to=<event_id>] [SILENT_ACK]。其他项逐项以 [reply_to=<event_id>] 开头答复。',
           '</muho_event>',
         ].join('\n')
       : batch.map((item) => item.prompt).join('\n\n---\n\n');
@@ -1112,6 +1161,11 @@ export class SuperAgentService {
     };
   }
 
+  coverTaskInput(entryId: string) {
+    this.store.db.delete(schema.pendingRefs).where(eq(schema.pendingRefs.entryId, entryId)).run();
+    this.cover(this.activeBatch().filter((item) => item.entryId === entryId));
+  }
+
   private cover(items: Prompt[]): void {
     if (!items.length) return;
     const ids = items.map((item) => item.entryId);
@@ -1143,7 +1197,7 @@ export class SuperAgentService {
     return result;
   }
 
-  private insertDelegation(
+  insertDelegation(
     input: OutgoingDelegation & {
       originEntryIds: string[];
       actionKey: string;
@@ -1178,6 +1232,7 @@ export class SuperAgentService {
           status: input.status,
           preview,
           track_id: trackId,
+          ...(input.roundId ? { roundId: input.roundId, cardId: input.cardId } : {}),
           origin_entry_ids: input.originEntryIds,
           session_id: nodeRow?.sessionId ?? null,
           spilled_path: input.spilledPath,
@@ -1186,7 +1241,7 @@ export class SuperAgentService {
       false,
     );
 
-    const baselineTurn = nodeRow?.lastTurn ?? 0;
+    const baselineTurn = input.baselineTurn ?? nodeRow?.lastTurn ?? 0;
     const now = Date.now();
     this.store.db
       .insert(schema.superagentTracks)
@@ -1408,11 +1463,15 @@ export class SuperAgentService {
       )
       .all();
     if (!watching.length) return false;
-    const sessionId = this.store.getNodeRow(input.missionId, input.nodeId)?.sessionId;
+    const executingNode = this.store.getNodeRow(input.missionId, input.nodeId);
+    const sessionId = executingNode?.sessionId;
     const eligible = watching.filter(({ track, deliveryStatus, targetTurn }) => {
+      const task = roundForMessage(this.store,track.linkedMessageId);
+      if (task && task.selection.address !== executingNode?.hcAddress) return false;
       if (track.linkedMessageId && deliveryStatus !== 'delivered') return false;
       if (track.sessionId && sessionId && track.sessionId !== sessionId) return false;
       if (input.reason !== 'turn_completed') return true;
+      if (task && !answerCovered(this.store,task,input.turn)) return false;
       return input.turn > track.baselineTurn && (targetTurn === null || input.turn >= targetTurn);
     });
     if (!eligible.length) return false;
@@ -1439,7 +1498,8 @@ export class SuperAgentService {
             .where(eq(tracks.id, track.id))
             .run();
         }
-        if (!proactive) continue;
+        const round = roundForMessage(this.store,track.linkedMessageId);
+        if (!proactive || (round && !['sent','returned'].includes(round.phase))) continue;
         const turn = blocked ? Math.max(input.turn, targetTurn ?? 0) : input.turn;
         const key = JSON.stringify([track.id, input.reason, turn]);
         const duplicate = this.store.db
@@ -1449,9 +1509,19 @@ export class SuperAgentService {
           .get();
         if (duplicate) continue;
 
+        if (round && sessionId) {
+          if (!round.selection.sessionId && round.selection.address === executingNode?.hcAddress) {
+            this.store.db
+              .update(schema.taskRounds)
+              .set({ selection: { ...round.selection, sessionId } })
+              .where(eq(schema.taskRounds.id, round.id))
+              .run();
+          }
+        }
         const ids = track.originEntryIds ?? (track.originEntryId ? [track.originEntryId] : []);
         const item = {
           ...input,
+          ...callbackTask(this.store, track.linkedMessageId),
           turn,
           statusMsg: redactSecrets(input.statusMsg ?? ''),
           trackId: track.id,
@@ -1755,8 +1825,18 @@ export class SuperAgentService {
               : [];
           const covered = declared && matched.length !== new Set(declared).size ? [] : matched;
           const ids = originIds(covered);
-          const silent = isSilentAckText(text);
           const events = covered.filter((item) => item.source === 'callback');
+          // A task's verified result is published in the verification transaction.
+          // Late free-form completion callbacks must never race that result.
+          const managed = (
+            events.length ? events : batch.filter((item) => item.source === 'callback')
+          ).some((event) => {
+            const items = this.getEntry(event.entryId)?.meta.items as
+              | Array<{ roundId?: string; reason?: string }>
+              | undefined;
+            return items?.some((item) => item.roundId && item.reason !== 'blocked_confirmed');
+          });
+          const silent = managed || isSilentAckText(text);
           const entry = this.appendEntry(
             {
               role: 'assistant',

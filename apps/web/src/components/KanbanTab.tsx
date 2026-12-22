@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Kanban,
   Table2,
@@ -37,6 +37,8 @@ import { KanbanDagView } from './KanbanDagView';
 
 interface KanbanTabProps {
   mission: Mission;
+  openTask?: { cardId: string } | null;
+  onTaskOpened?: (value: null) => void;
   onUpdateRequirement?: UpdateRequirement;
   onUpdateCard: (cardId: string, patch: Partial<KanbanCard>) => void;
   onCreateCard: (card: KanbanCard) => void;
@@ -80,6 +82,8 @@ const LIFECYCLE_LABELS: Record<NodeLifecycle, string> = {
 
 export const KanbanTab: React.FC<KanbanTabProps> = ({
   mission,
+  openTask,
+  onTaskOpened,
   onUpdateRequirement,
   onUpdateCard,
   onCreateCard,
@@ -98,6 +102,12 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   const [showNewField, setShowNewField] = useState(false);
   const [showSchemaDrawer, setShowSchemaDrawer] = useState(false);
   const [inspectCardId, setInspectCardId] = useState<string | null>(null);
+  useEffect(() => {
+    if (openTask) {
+      setInspectCardId(openTask.cardId);
+      onTaskOpened?.(null);
+    }
+  }, [openTask, onTaskOpened]);
   const [inspectorTab, setInspectorTab] = useState<'edit' | 'yaml'>('edit');
   const [showCreateAdvanced, setShowCreateAdvanced] = useState(false);
   const [showInspectorAdvanced, setShowInspectorAdvanced] = useState(false);

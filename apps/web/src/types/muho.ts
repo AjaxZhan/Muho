@@ -873,6 +873,24 @@ export type SuperAgentEntryKind =
   | 'system';
 export type SuperAgentEntryVisibility = 'visible' | 'folded';
 
+export interface BotTask {
+  missionId: string;
+  cardId: string;
+  roundId: string;
+  canCancel?: boolean;
+  goal: string;
+  targetNode: string;
+  status: string;
+  receipt?: string;
+  messageId?: string;
+  reason?: string;
+  acceptance?: string;
+  conclusion?: string;
+  evidence?: string;
+  pending?: string[];
+  missing?: string[];
+}
+
 export interface SuperAgentEntry {
   id: string;
   reply_to_id: string | null;

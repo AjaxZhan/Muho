@@ -172,7 +172,7 @@ export class DeliveryEngine {
     missionId: string;
     fromNode: string;
     toNode: string;
-  }) => boolean;
+  }) => boolean | 'defer';
 
   private readonly targetLocks = new Map<string, Promise<void>>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -208,7 +208,7 @@ export class DeliveryEngine {
       missionId: string;
       fromNode: string;
       toNode: string;
-    }) => boolean,
+    }) => boolean | 'defer',
   ): void {
     this.beforeDeliverGuard = guard;
   }
@@ -937,6 +937,7 @@ export class DeliveryEngine {
             fromNode: row.fromNode,
             toNode,
           }) ?? false;
+        if (ok === 'defer') return false;
         if (!ok) cancelledIds.push(row.id);
         return ok;
       });

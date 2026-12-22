@@ -32,14 +32,10 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
   test('SuperAgent lazy-launches in $MUHO_HOME/superagent with MUHO_SUPERAGENT=1, injects [ui_focus], batches while busy, and isolates from legacy /operators', async () => {
     const home = makeTmpDir('muho-m2-sa-');
     const hc = new MockHcClient();
-    const runCalls: Array<{
-      cwd?: string;
-      env?: Record<string, string>;
-      labels?: Record<string, string>;
-    }> = [];
+    const runCalls: Array<Parameters<typeof hc.terminalRun>[0]> = [];
     const origRun = hc.terminalRun.bind(hc);
     hc.terminalRun = async (params) => {
-      runCalls.push({ cwd: params.cwd, env: params.env, labels: params.labels });
+      runCalls.push(params);
       return origRun(params);
     };
     const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
@@ -87,6 +83,7 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(saLaunch?.env?.MUHO_SUPERAGENT).toBe('1');
     expect(saLaunch?.env?.MUHO_NODE_TOKEN).toBeUndefined();
     expect(saLaunch?.cwd).toContain('superagent');
+    expect(saLaunch?.argv?.join(' ')).toContain('muho superagent task route -');
     expect(hc.sentMessages[0]?.text).toContain(
       `[ui_focus: mission=Muho-Dev active_node=developer entry_id=${sendJson.entry.id} mentions=@developer->Muho-Dev/developer,@Muho-Dev->mission:Muho-Dev]`,
     );

@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BotTask,
   GlobalLiveAttentionItem,
   GlossaryTriggerModifier,
   HarnessClient,
@@ -46,6 +47,8 @@ export interface SuperAgentPanelProps {
   theme: ThemeId;
   state: SuperAgentRuntimeState;
   entries: SuperAgentEntry[];
+  tasks?: BotTask[];
+  onOpenCard?: (task: BotTask) => void;
   replyTo?: SuperAgentEntry;
   onReplyChange?: (entryId: string | null) => void;
   attentionItems: GlobalLiveAttentionItem[];
@@ -192,6 +195,8 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   theme,
   state,
   entries,
+  tasks = [],
+  onOpenCard,
   replyTo,
   onReplyChange,
   attentionItems,
@@ -635,6 +640,8 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
         </div>
       ) : (
         <>
+          <TaskList tasks={tasks} missions={missions} onReplyChange={onReplyChange}
+            onOpenCard={onOpenCard} onJumpToNode={onJumpToNode} onCancelMessage={onCancelMessage} />
           <SuperAgentStream
             entries={entries}
             hcStatus={state.hc_status}
@@ -785,3 +792,67 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
     </div>
   );
 };
+
+const taskLabels: Record<string, string> = {
+  preparing: '准备中', pending: '排队中', queued: '排队中', delivering: '投递中',
+  running: '执行中', review: '待验收', held: '已接管', blocked: '待确认',
+  unconfirmed: '待核实', returned: '已退回', cancelled: '已撤回', missing: '待补交', verified: '已验收',
+};
+
+export function TaskList({
+  tasks = [], missions, onOpenCard, onReplyChange, onJumpToNode, onCancelMessage,
+}: Pick<SuperAgentPanelProps, 'tasks' | 'missions' | 'onOpenCard' | 'onReplyChange' |
+    'onJumpToNode' | 'onCancelMessage'>) {
+  const [filter,setFilter] = useState('全部');
+  if (!tasks.length) return null;
+  const groups = tasks.map(task => {
+    let group = '进行中';
+    if (task.status === 'verified') group = '近期完成';
+    if (task.status === 'cancelled') group = '已撤回';
+    if (['held','blocked','unconfirmed'].includes(task.status)) group = '待我决定';
+    return { task, group };
+  });
+  const button = 'rounded px-1.5 py-1 hover:bg-surface-hover hover:text-primary cursor-pointer';
+  return (
+    <details className="shrink-0 border-b border-hairline bg-surface text-xs text-secondary">
+      <summary className="cursor-pointer px-4 py-2 font-medium text-primary">
+        我的任务 · {tasks.length}
+        {groups.some(item => item.group === '待我决定') && <span className="ml-2 text-amber-600">待我决定</span>}
+      </summary>
+      <div className="flex flex-wrap gap-1 px-2 pb-1">
+        {['全部','进行中','待我决定','近期完成','已撤回'].map(name => (
+          <button key={name} type="button" aria-pressed={filter === name} onClick={() => setFilter(name)}
+            className={button + (filter === name ? ' bg-surface-hover font-semibold text-primary' : '')}>
+            {name}
+          </button>
+        ))}
+      </div>
+      <div className="max-h-[30vh] overflow-y-auto">
+        {groups.filter(({group}) => filter === '全部' || filter === group).map(({task}) => {
+          const mission = missions.find(m => m.id === task.missionId);
+          return <article key={task.roundId} className="border-t border-hairline px-4 py-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <strong className="break-words font-medium text-primary">{task.goal}</strong>
+              <span className="shrink-0">{taskLabels[task.status] ?? '待核实'}</span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              <span>{mission?.name ?? task.missionId}</span>
+              {mission && <button type="button" className={button} onClick={() => onOpenCard?.(task)}>{task.cardId}</button>}
+              {mission?.nodes.some(n => n.id === task.targetNode) &&
+                <button type="button" className={button} onClick={() => onJumpToNode?.(task.missionId,task.targetNode)}>终端 · {task.targetNode}</button>}
+              {task.receipt && <button type="button" className={button} onClick={() => onReplyChange?.(task.receipt!)}>继续</button>}
+              {task.messageId && task.canCancel &&
+                <button type="button" className={button} onClick={() => void onCancelMessage?.(task.messageId!,task.missionId)}>撤回</button>}
+            </div>
+            {!!task.pending?.length && <p className="text-amber-600">已收到补充，待核对</p>}
+            {!!task.missing?.length && <p className="break-all">文件待补交 · {task.missing.join('、')}</p>}
+            <details className="mt-1 break-words">
+              <summary className="cursor-pointer">进度与验收</summary>
+              <p>{task.reason}</p><p>{task.acceptance}</p><p>{task.conclusion}</p><p>{task.evidence}</p>
+            </details>
+          </article>;
+        })}
+      </div>
+    </details>
+  );
+}

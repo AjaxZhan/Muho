@@ -72,6 +72,7 @@ export interface GlobalAttentionItem extends InboxItemRecord {
  *   and retracts pending `system:watchdog` notices the moment the target node recovers.
  */
 export class SubscriptionAndInboxService {
+  onTaskAnswer?: (missionId:string,nodeId:string,title:string,messageId:string)=>void;
   onRequirementAnswer?: (
     missionId: string,
     cardId: string,
@@ -378,6 +379,7 @@ export class SubscriptionAndInboxService {
         expectsReply: false,
         content: `[Inbox Resolution ${record.id}: ${record.title}]\n${options.resolutionText}`,
       });
+      this.onTaskAnswer?.(options.missionId,record.nodeId,record.title,receipt.message_id);
       return { record, deliveryMessageId: receipt.message_id };
     });
 

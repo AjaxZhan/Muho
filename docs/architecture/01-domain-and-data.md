@@ -79,3 +79,9 @@ $MUHO_HOME/
 | **`operator_sessions`** | `id (PK)`, `title`, `client`, `model`, `effort`, `cwd`, `hc_space`, `hc_tag`, `hc_address`, `hc_status`, `session_id`, `created_at`, `updated_at` | 全局总控进程运行态存储（ADR-0011 起 UI 主入口收敛为单一常驻 SuperAgent 主会话 `_muho-superagent`，底层兼容保留 Operator 终端托管与 `>_` 原始 PTY 逃生舱） |
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |
+
+### Bot 任务与轮次（ADR-0015）
+
+`superagent_rounds` 用 `(mission_id, card_id)` 关联唯一看板任务。每轮保存需求修订号、原始输入集合、认领 ID、执行者与工作区快照、选择理由、消息、回执、M1 跟踪项和验收结果。执行回合由消息的 target_turn 和回执的 turn 对照。用户输入与分工键生成唯一 action_key，request_hash 识别同键异参。最近一轮派生任务视图，旧轮留存。Mission 删除时级联清理轮次。
+
+`superagent_pending_refs` 随引用输入收件同事务写入。优先用被引用的 round_id 定位原卡，引用用户输入时按来源集合召回，也能识别委派之前已收到的补充。Router 确认上下文或完成新委派后清理对应待处理项。

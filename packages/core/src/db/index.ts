@@ -245,6 +245,29 @@ CREATE INDEX IF NOT EXISTS superagent_entries_created_idx ON superagent_entries 
 CREATE INDEX IF NOT EXISTS superagent_entries_linked_msg_idx ON superagent_entries (linked_message_id);
 CREATE INDEX IF NOT EXISTS superagent_entries_epoch_idx ON superagent_entries (epoch_session_id, created_at);
 
+CREATE TABLE IF NOT EXISTS superagent_rounds (
+  id TEXT PRIMARY KEY NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  card_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  claim_id TEXT NOT NULL,
+  action_key TEXT NOT NULL UNIQUE,
+  request_hash TEXT NOT NULL,
+  origin_ids TEXT NOT NULL,
+  target_node TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  message_id TEXT UNIQUE,
+  phase TEXT NOT NULL,
+  result TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS superagent_round_card ON superagent_rounds(mission_id, card_id, created_at);
+CREATE TABLE IF NOT EXISTS superagent_pending_refs (
+  entry_id TEXT PRIMARY KEY NOT NULL REFERENCES superagent_entries(id) ON DELETE CASCADE,
+  origin_ids TEXT NOT NULL,
+  round_id TEXT
+);
+
 CREATE TABLE IF NOT EXISTS superagent_prompts (
   entry_id TEXT PRIMARY KEY NOT NULL REFERENCES superagent_entries(id) ON DELETE CASCADE,
   source TEXT NOT NULL,

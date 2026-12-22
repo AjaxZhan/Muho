@@ -277,6 +277,60 @@ export const superagentPrompts = sqliteTable('superagent_prompts', {
   createdAt: integer('created_at').notNull(),
 }, (table) => [uniqueIndex('superagent_prompt_source_idx').on(table.source, table.dedupeKey)]);
 
+/** ADR-0015: each execution round belongs to one Kanban card. */
+export const taskRounds = sqliteTable('superagent_rounds', {
+  id: text('id').primaryKey(),
+  missionId: text('mission_id')
+    .notNull()
+    .references(() => missions.id, { onDelete: 'cascade' }),
+  cardId: text('card_id').notNull(),
+  revision: text('revision').notNull(),
+  claimId: text('claim_id').notNull(),
+  actionKey: text('action_key').notNull().unique(),
+  requestHash: text('request_hash').notNull(),
+  originIds: text('origin_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  targetNode: text('target_node').notNull(),
+  selection: text('selection', { mode: 'json' })
+    .$type<{
+      goal: string;
+      acceptance: string;
+      reason: string;
+      machine: string;
+      workspace: string;
+      required: string[];
+      write: boolean;
+      archiveId?: string;
+      sessionId?: string | null;
+      address?: string | null;
+      effectivePath?: string;
+      receipt?: string;
+      trackId?: string;
+      answerMessageId?: string;
+      priorMessages?: string[];
+    }>()
+    .notNull(),
+  messageId: text('message_id').unique(),
+  phase: text('phase')
+    .$type<'preparing' | 'sent' | 'returned' | 'cancelled' | 'superseded' | 'verified'>()
+    .notNull(),
+  result: text('result', { mode: 'json' }).$type<{
+    conclusion: string;
+    evidence: string;
+    entryId?: string;
+    coveredEntryIds?: string[];
+    turn?: number;
+  }>(),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const pendingRefs = sqliteTable('superagent_pending_refs', {
+  entryId: text('entry_id')
+    .primaryKey()
+    .references(() => superagentEntries.id, { onDelete: 'cascade' }),
+  originIds: text('origin_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  roundId: text('round_id'),
+});
+
 /** ADR-0011: Tracked background tasks delegated by SuperAgent for proactive settlement callbacks. */
 export const superagentTracks = sqliteTable('superagent_tracks', {
   id: text('id').primaryKey(),

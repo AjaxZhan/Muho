@@ -78,3 +78,9 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 - `POST /api/agent/kanban/review` 接收 id、revision、request、verdict、evidence 和可选 scope、acceptance、question。通过须填写范围和验收，needs_human 必须有问题。身份取自节点令牌。原 Inbox resolve 只处理一次有效答复。
 - `POST /api/agent/kanban/dispatch` 接收 id、revision、to。`POST /api/agent/delegate` 自动派发时接收 card_id、revision，Server 生成实际任务。调度开启后，开发委派统一由 Dispatcher 派发。权限错误返回 403，过期或已认领返回 409，配额耗尽的派生返回 429。
 - Operator 对 `POST /api/ui/missions/:id/kanban/cards/:cardId/reject` 提供 revision、claimId 和 feedback。返工请求绑定已投递的上一轮，延迟重放会因认领变更被拒绝。
+
+## 5. Bot 任务 API（ADR-0015）
+
+- `GET /api/ui/superagent/tasks` 返回 `{tasks}`。每项包含 missionId、cardId、roundId、originEntryIds、goal、acceptance、targetNode、reason、status、pending 和 missing，以及可用的 receipt、messageId、targetTurn、turn、conclusion 和 evidence。保留所有进行中任务与最近 30 项终态，存在未决引用时也显示旧任务。工作台可打开卡片、终端、引用续办和撤回待发消息。
+- `POST /api/ui/superagent/tasks/{route,verify,progress,context,cancel}` 使用 [CLI 任务参数](07-cli-spec.md) 中的 JSON。经过 Operator 身份验证后，前四种操作需要 Router 标识。Router 不能通过 messages 模拟用户输入。无权限返回 403，同键冲突、过期委派、遗漏要求或约定文件缺失返回 409。cancel 和既有 message cancel 都只撤回尚未投递的指令。
+- `POST /api/agent/kanban/return` 接受 `{id,claimId,reason}`。Server 按 Node 身份、会话和已送达认领验证退回。

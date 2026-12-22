@@ -106,6 +106,8 @@ import {
 } from '../reconciler.ts';
 import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban-scheduler.ts';
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
+import { recordTaskAnswer } from '../superagent/task-ledger.ts';
+import { TaskRoutingService } from '../superagent/task-routing.ts';
 import { GateError, operatorInput, reviewInput, type Claim } from '../shared/requirements.ts';
 import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
@@ -118,7 +120,7 @@ import {
   writeAtomicFile,
 } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
-import { SessionArchiveService } from '../storage/session-archive.ts';
+import { type RestorePlanResult, SessionArchiveService } from '../storage/session-archive.ts';
 import {
   HARNESS_CLIENTS,
   HarnessUpdateService,
@@ -648,6 +650,7 @@ export class MuhoDaemon {
   readonly glossary: GlossaryService;
   readonly superagent: SuperAgentService;
   readonly feishu: FeishuService;
+  readonly tasks: TaskRoutingService;
   readonly app: Hono;
 
   private readonly maxNodesPerMission: number;
@@ -785,6 +788,9 @@ export class MuhoDaemon {
       hc: this.hc,
       onDeliveryUpdate: (ev) => {
         this.superagent?.onDeliveryStatusUpdate(ev);
+        if (ev.status === 'cancelled') {
+          for (const messageId of ev.messageIds) this.tasks?.cancelled(messageId);
+        }
         this.broadcastMissionEvent(ev.missionId, { type: 'delivery.updated', ...ev });
       },
       getRecentLaunchAt: (missionId, nodeId) =>
@@ -1018,6 +1024,21 @@ export class MuhoDaemon {
     });
     this.feishu = new FeishuService(this.muhoHome, this.dbHandle.sqlite, this.superagent,
       this.subs, options.feishuTransport);
+    this.subs.onTaskAnswer = (...args) => recordTaskAnswer(this.store, ...args);
+    this.tasks = new TaskRoutingService({
+      store: this.store,
+      hc: this.hc,
+      kanban: this.kanban,
+      delivery: this.delivery,
+      scheduler: this.scheduler,
+      archives: this.archives,
+      superagent: this.superagent,
+      launch: (missionId, node, restore) => this.launchTaskNode(missionId, node, restore),
+      changed: (missionId) => {
+        if (this.enableBackgroundLoops) this.startKanbanWatchers();
+        this.broadcastMissionEvent(missionId, { type: 'kanban.updated' });
+      },
+    });
     this.superagent.setLaunchDelegate({
       launchSuperAgentTerminal: async (launchOpts) => {
         const row = this.superagent.ensureOperatorRow();
@@ -2957,6 +2978,73 @@ export class MuhoDaemon {
       // Best-effort local skill sync
     }
     return { updated: true, sha256: builtin.tree_hash };
+  }
+
+  private async launchTaskNode(missionId: string, node: NodeConfig, restore?: RestorePlanResult) {
+    if (this.store.listNodeRows(missionId).length >= this.maxNodesPerMission)
+      throw new GateError('已达到 Mission 节点上限');
+    this.store.addNodeToMission(missionId, node);
+    try {
+      const path =
+        node.workspace.isolation === 'git-worktree'
+          ? await ensureNodeWorktree({
+              hc: this.hc,
+              machine: node.hc.machine,
+              repoPath: node.workspace.path,
+              missionId,
+              nodeId: node.id,
+            })
+          : node.workspace.path;
+      if (node.workspace.isolation === 'git-worktree' && (!path || path === node.workspace.path))
+        throw new GateError('无法确认独立工作区');
+      const rec = await reconcileMission({
+        missionId,
+        desiredNodes: [node],
+        hc: this.hc,
+        effectiveWorkspaces: {
+          [node.id]: node.hc.machine === 'local' ? this.resolveLocalWorkspacePath(path) : path,
+        },
+        herdrSpaceByName: await this.getHerdrSpaceMap(),
+        herdrSync: this.activeHerdrSync,
+        resolveLaunch: (ctx) =>
+          this.buildLaunchForNode(
+            restore?.resumeSessionArg && node.agent
+              ? {
+                  ...ctx,
+                  action: 'resume',
+                  node: { ...node, agent: { ...node.agent, session_id: restore.resumeSessionArg } },
+                }
+              : ctx,
+          ),
+      });
+      const spawned = rec.applied.find((action) => action.nodeId === node.id);
+      if (!spawned) throw new GateError('任务节点启动失败，请核对执行机');
+      this.store.patchNodeRuntime(missionId, node.id, {
+        address: spawned.hcAddress,
+        effectiveWorkspacePath: spawned.effectiveWorkspacePath,
+        reconcileState: 'synced',
+        hcStatus: 'working',
+      });
+      this.terminalAddrToNode.set(spawned.hcAddress, { missionId, nodeId: node.id });
+      this.recentNodeLaunchAt.set(missionId + ':' + node.id, Date.now());
+      if (restore) {
+        // Context bootstrap travels with the checked task message, never as a second launch.
+        this.archives.finalizeRestore({
+          plan: { ...restore, bootstrapPrompt: null },
+          hcAddress: spawned.hcAddress,
+          actorNode: 'operator:superagent',
+        });
+      }
+      this.broadcastMissionEvent(missionId, {
+        type: 'node.delegated',
+        nodeId: node.id,
+        parent: null,
+      });
+    } catch (error) {
+      if (!this.store.getNodeRow(missionId, node.id)?.hcAddress)
+        this.store.removeNodeFromMission(missionId, node.id);
+      throw error;
+    }
   }
 
   private async buildLaunchForNode(ctx: {
@@ -5806,6 +5894,18 @@ export class MuhoDaemon {
       });
 
       // ADR-0011: Global SuperAgent Router endpoints (`/api/ui/superagent/*`)
+      app.get(`${prefix}/superagent/tasks`, (c) => c.json(this.tasks.list()));
+      app.post(`${prefix}/superagent/tasks/:action`, async (c) => {
+        try {
+          const action = c.req.param('action');
+          if (action !== 'cancel' && c.req.header('x-muho-actor') !== 'operator:superagent')
+            throw new GateError('仅 Router 可处理委托', 403);
+          return c.json(await this.tasks.action(action, await c.req.json()));
+        } catch (error) {
+          return gateError(c, error);
+        }
+      });
+
       app.get(`${prefix}/superagent/config`, (c) => {
         return c.json({
           config: this.superagent.getConfig(),
@@ -5881,6 +5981,8 @@ export class MuhoDaemon {
       });
 
       app.post(`${prefix}/superagent/messages`, async (c) => {
+        if (c.req.header('x-muho-actor') === 'operator:superagent')
+          return gateError(c,new GateError('Router 不能代替用户发起委托',403));
         const body = (await c.req.json().catch(() => ({}))) as {
           text?: string;
           focus_mission_id?: string | null;
@@ -9450,6 +9552,16 @@ export class MuhoDaemon {
         item,
         _state: this.buildNodeStateFooter(missionId, nodeId),
       });
+    });
+
+    app.post('/api/agent/kanban/return', async (c) => {
+      const { missionId, nodeId } = getIdentity(c);
+      try {
+        const result = await this.tasks.returnTask(missionId, nodeId, await c.req.json());
+        return c.json({ ...result, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      } catch (error) {
+        return gateError(c, error);
+      }
     });
 
     app.post('/api/agent/kanban/review', async (c) => {

@@ -43,3 +43,9 @@ related_adrs: [0002]
 3. Server 仅向有效 Dispatcher 展示调度已开启、依赖满足、配额可用且本版已审核授权、无未决问题及既有认领的 Todo。启动新节点前与复用已有节点时在 SQLite IMMEDIATE 事务认领，排队中的认领占用配额。每轮一个派发者和一个目标。委派按认领 ID 复用消息 ID，过期项退出队列。未投递可撤回，已经执行时先核实结果再由 Operator 结束旧委派并重新送审。暂停撤销未执行的自动派单。
 4. 依赖移交仅提示已就绪的下游，实际复用仍走认领。返工核实上一轮已送达、执行者和版本有效，按原配额和依赖重新认领，超过上限交给用户决定。网络恢复由 Server 对仍在运行且已送达的唯一委派复核后定向续跑。调度关闭且无卡片关联的手动工作沿用独立的 recovery 开关。
 5. Router 使用 `scheduler.claimDirect({missionId,cardId,revision,entryId,targetNode})` 认领明确的用户委托，须先核实输入覆盖范围。新节点在派生前另传 `spawn: {machine,workspace}` 绑定执行坐标。Server 复核 user 来源并与自动派发共用当前认领。通过 `deliverClaim(missionId,cardId,claimId,content)` 发送，`cancelClaim(missionId,cardId,claimId,reason)` 处理改向或撤回。三者都是内部方法。
+
+## 5. 用户直接委托（ADR-0015）
+
+Router 传入当前批次的用户 entryId，并提供目标、验收条件和项目。Server 校验结构化提及与任务归属，页面焦点只供参考。独立项目可按动作键新建。新卡与直接认领同事务登记。若当前版本已由 Dispatcher 派发且范围相同，关联已有消息。直接路径同样检查前置依赖、待决问题、撤回、会话和工作区。每张子卡有独立的认领。
+
+选人先检查原任务上下文，随后考虑 Router 推荐、角色和工作区。自动复用须满足在线、空闲、无接管、无其他认领或排队和未决事项。写入冲突时，新节点使用独立 Git worktree，无法隔离则停止并提示串行。误派可由当前执行者退回，重新指派沿用来源。卡片 artifacts 继续可空。明确约定的文件须位于本 Mission 的 shared 目录，验收时检查真实路径及文件类型。

@@ -37,7 +37,7 @@ import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
-import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
+import { SuperAgentPanel, TaskList } from './components/superagent/SuperAgentPanel';
 import { ONBOARDING_MISSION } from './data/onboardingMission';
 import {
   GlobalLiveAttentionItem,
@@ -363,6 +363,14 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(html).toContain('release 相对 origin/main 落后 649 个提交');
     expect(html).toContain('上次获取上游失败');
     expect(html).not.toContain('>local<');
+  });
+
+  test('Bot tasks handle missing optional data, new status values and no Mission snapshots', () => {
+    const html = renderToStaticMarkup(React.createElement(TaskList, {missions:[],tasks:[{
+      missionId:'external',cardId:'KB-01',roundId:'r1',targetNode:'dev',goal:'验证拓扑',status:'future',
+      pending:['c'], missing:['shared/results.md'], receipt:'receipt',
+    }]}));
+    for (const label of ['验证拓扑','待核实','已收到补充','shared/results.md','继续']) expect(html).toContain(label);
   });
 
   test('SuperAgentPanel renders cleanly in full & sidebar modes with 0 Missions, folded trunk entries, delivery cancel card, and LiveAttentionBar while LeftRail stays visible', () => {

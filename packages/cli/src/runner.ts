@@ -119,6 +119,7 @@ const VALUE_FLAGS = new Set([
   'acceptance',
   'to',
   'claim',
+  'reason',
   'verification',
   'dispatcher-node',
   'q',
@@ -434,7 +435,7 @@ Collaboration & Execution Commands:
   muho spawn-terminal <id> [--machine <m>] [--workspace <p>|--inherit-workspace] [--tag <t>] [--cmd <cmd>] [--replace]
   muho terminal read <node_id> [--lines 80] | exec <node_id> <cmd|-> | restart <node_id> [--cmd <cmd>] | rm <node_id>
   muho session read <node_or_session> [--tail 10]
-  muho kanban ls | upsert [card_id] ... | review <id> ... | dispatch <id> ... | schema show | schema add-field ...
+  muho kanban ls | upsert [card_id] ... | return <id> --claim <id> --reason <text> | review <id> ... | dispatch <id> ... | schema show | schema add-field ...
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho glossary search <query> [--mission-only] [--limit <n>] | ls | get <term>
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
@@ -472,6 +473,7 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho status [-m <id>]
   muho inbox ls [-m <id>|--all-missions] [--all] | resolve <item_id> <reply|->
   muho message cancel <message_id> [-m <id>]
+  muho superagent task list | route|context|verify|progress|cancel <JSON|->
   muho superagent status | send <msg|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>] | history [--search <q>|--around <eid>|--recent <n>] | rotate [--summary <text|->]
     Use superagent status --json for Server-side Feishu connection and delivery counts.
 
@@ -619,6 +621,7 @@ Options:
   if (cmd === 'kanban') {
     const commands = isNodeMode
       ? `muho kanban review <id> --revision <rev> --request <request> --verdict approved|needs_info|needs_human|rejected --evidence <text> [--scope <text>] [--acceptance <text>] [--question <text>]
+  muho kanban return <id> --claim <id> --reason <text>
   muho kanban dispatch <id> --revision <rev> --to <node>
   Only the designated reviewer may submit. Approval requires scope and acceptance. needs_human requires a question. Only Dispatcher may dispatch.`
       : `muho kanban request <id> --revision <rev> --reviewer <node> [-m <id>]
@@ -627,7 +630,7 @@ Options:
   muho kanban release <id> --revision <rev> --claim <claim_id> --verification <verified result> [-m <id>]`;
     if (
       sub &&
-      ['review', 'dispatch', 'request', 'authorize', 'withdraw', 'release'].includes(sub)
+      ['return', 'review', 'dispatch', 'request', 'authorize', 'withdraw', 'release'].includes(sub)
     ) {
       return (
         'Use muho kanban ls --json for requirement.revision, request and claim.\n  ' + commands
@@ -827,6 +830,11 @@ Cancel a pending or queued message before it is written to the target node PTY.
   if (cmd === 'superagent' && !isNodeMode) {
     return `Usage:
   muho superagent status
+  muho superagent task list
+  muho superagent task route|context|verify|progress|cancel <JSON|->
+    Router route: {entryId, goal, acceptance, missionId or project, cardId?, nodeId?, preferredNode?, machine?, workspace?, write?, fresh?, separate?, client?, key?, artifacts?, dependsOn?}
+    Router context: {entryId}. Router verify/progress: {roundId,conclusion,evidence,coveredEntryIds} (coverage required for verify).
+    Operator cancel: {roundId} before delivery.
   muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
   muho superagent history [--search <query>] [--around <entry_id>] [--recent <n>]
   muho superagent rotate [--summary <text|->]
@@ -3315,6 +3323,33 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
     if (cmd === 'superagent') {
       const sub = parsed.positionals[1] ?? 'status';
+      if (sub === 'task') {
+        const action = parsed.positionals[2] ?? 'list';
+        const arg = parsed.positionals[3];
+        const path = '/api/ui/superagent/tasks';
+        if (
+          action !== 'list' &&
+          (!arg || !['route', 'verify', 'context', 'progress', 'cancel'].includes(action))
+        ) {
+          emitError(
+            io,
+            'invalid_args',
+            'Usage: muho superagent task list | route|context|verify|progress|cancel <JSON|->',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } =
+          action === 'list'
+            ? await apiRequest(ctx, 'GET', path)
+            : await apiRequest(
+                ctx,
+                'POST',
+                path + '/' + action,
+                JSON.parse(await resolveTextOrStdin(arg!, io)),
+              );
+        emitOutput(io, jsonMode, data, (d) => JSON.stringify(d, null, 2));
+        return CLI_EXIT_CODES.OK;
+      }
       if (sub === 'status') {
         const { data } = await apiRequest(ctx, 'GET', '/api/ui/superagent/state');
         emitOutput(io, jsonMode, data, (d) => {
@@ -4041,6 +4076,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           `/api/ui/missions/${encodeURIComponent(mid)}/kanban/cards${qs.toString() ? `?${qs.toString()}` : ''}`,
         );
         emitOutput(io, jsonMode, data, (d) => formatKanbanList(d.cards));
+        return CLI_EXIT_CODES.OK;
+      }
+
+      if (sub === 'return' && ctx.mode === 'node') {
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/kanban/return', {
+          id: parsed.positionals[2],
+          claimId: strFlag(parsed.flags, 'claim'),
+          reason: strFlag(parsed.flags, 'reason'),
+        });
+        emitOutput(io, jsonMode, data, (d) => JSON.stringify(d));
         return CLI_EXIT_CODES.OK;
       }
 

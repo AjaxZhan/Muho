@@ -176,18 +176,19 @@ export class FeishuLedger {
     return parents;
   }
 
-  // Called inside the originating Router transaction. Only delivery cards and explicitly
-  // addressed conclusions from the witnessed transcript batch are eligible.
+  // Called inside the originating transaction. A verified round is published by
+  // the Server itself, independently of the Router's subsequent silent callback.
   onEntry(entry: SuperAgentEntry) {
     if (entry.visibility !== 'visible') return;
     const receipt =
       entry.role === 'action' && entry.kind === 'delivery_track' && entry.linked_message_id;
     const meta = entry.meta;
+    const round = typeof meta.roundId === 'string' ? meta.roundId : null;
+    const verified = round && meta.task_verified === true;
     const result =
       entry.role === 'assistant' &&
       entry.kind === 'chat' &&
-      meta.explicit_answer === true &&
-      typeof meta.batch_id === 'string';
+      (verified || (meta.explicit_answer === true && typeof meta.batch_id === 'string'));
     if (!receipt && !result) return;
     const origins = meta.origin_entry_ids;
     const parents = this.parents(origins);
@@ -200,11 +201,18 @@ export class FeishuLedger {
       return;
     const events =
       Array.isArray(meta.event_ids) && meta.event_ids.length ? meta.event_ids : origins;
-    for (const parent of parents) {
+    // Continuations list prior inputs for verification. Only the initiating
+    // message of this round should receive its receipt and result.
+    for (const parent of round ? parents.slice(0, 1) : parents) {
       const key = receipt ? ['receipt', receipt] : ['result', ...events.slice().sort()];
       this.queue(
-        { kind: receipt ? 'receipt' : 'result', entry_id: entry.id, parent_id: parent },
-        JSON.stringify([parent, ...key]),
+        {
+          kind: receipt ? 'receipt' : 'result',
+          entry_id: entry.id,
+          parent_id: parent,
+          version: round,
+        },
+        JSON.stringify(verified ? [parent, 'verified', round] : [parent, ...key]),
         entry.content,
       );
     }
@@ -318,6 +326,18 @@ export class FeishuLedger {
       ORDER BY o.retry_at, o.rowid LIMIT 1`)
       .get(this.source, now);
     if (!job) return;
+    if (job.kind === 'result' && job.version) {
+      const decision = this.router.checkTaskReply(job.version, job.entry_id);
+      if (decision === 'wait') {
+        // Let unrelated jobs run while the Router classifies a new reference.
+        this.db.run('UPDATE feishu_outbox SET retry_at=? WHERE uuid=?', [now + 1000, job.uuid]);
+        return;
+      }
+      if (decision === 'superseded') {
+        this.db.run("UPDATE feishu_outbox SET status='cancelled' WHERE uuid=?", [job.uuid]);
+        return;
+      }
+    }
     const cancelled =
       job.kind === 'receipt' &&
       !this.db

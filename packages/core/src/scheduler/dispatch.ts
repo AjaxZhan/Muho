@@ -1,4 +1,4 @@
-import type { KanbanCard } from '@muho/shared';
+import { type KanbanCard, SuperAgentMentionSchema } from '@muho/shared';
 import { eq } from 'drizzle-orm';
 import type { DeliveryCheck, DeliveryEngine, SendMessageReceipt } from '../comm/delivery.ts';
 import { superagentEntries } from '../db/schema.ts';
@@ -11,6 +11,7 @@ import {
   requirementFields,
   sessionKey,
 } from '../shared/requirements.ts';
+import { pendingUpdates, roundForMessage } from '../superagent/task-ledger.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import type { MissionSchedulerStatus } from './kanban-scheduler.ts';
 import type { RequirementReview } from './requirement-review.ts';
@@ -47,10 +48,15 @@ export class DispatchService {
       .from(superagentEntries)
       .where(eq(superagentEntries.id, entryId))
       .get();
+    // Focus follows the currently visible panel. Only structured mentions constrain
+    // the destination across projects. The Router resolves unqualified user intent.
+    const mentions = SuperAgentMentionSchema.array().parse(
+      JSON.parse(entry?.metaJson ?? '{}').mentions ?? [],
+    );
     if (
       entry?.role !== 'user' ||
       !entry.content.trim() ||
-      (entry.focusMissionId && entry.focusMissionId !== missionId)
+      (mentions.length && !mentions.some((mention) => mention.mission_id === missionId))
     ) {
       throw new GateError('需要可核实的用户委托', 403);
     }
@@ -97,6 +103,8 @@ export class DispatchService {
     if (claim.entryId) {
       if (resume && card.status !== 'running') throw new GateError('委派已结束');
       this.checkSource(missionId, claim.entryId);
+      if (card.depends_on.some((id) => this.kanban.getCard(missionId, id)?.status !== 'done'))
+        throw new GateError('前置任务尚未完成');
       return;
     }
     const status = this.status(missionId);
@@ -149,7 +157,7 @@ export class DispatchService {
         if (!options.entryId)
           claim.ownerSession = sessionKey(managedAgent(this.store, missionId, owner));
         const target = this.store.getNodeRow(missionId, targetNode);
-        if (target?.deliveryHold && !options.entryId) {
+        if (target?.deliveryHold) {
           throw new GateError('目标节点已被用户接管');
         }
         if (target && options.spawn) throw new GateError('节点已存在');
@@ -243,7 +251,7 @@ export class DispatchService {
           toNode: claim.targetNode,
           content: task,
           kind: claim.feedback ? 'review' : 'task',
-          expectsReply: true,
+          expectsReply: !claim.entryId,
           check: { kind: 'dispatch', cardId, claimId },
         });
         claim.messageId = receipt.message_id;
@@ -336,6 +344,11 @@ export class DispatchService {
         });
       }
       this.check(missionId, card, state, claim, undefined, check.kind);
+      const round = roundForMessage(this.store, claim.messageId ?? null);
+      if (round) {
+        if (round.phase !== 'sent' || round.claimId !== claim.id) return false;
+        if (pendingUpdates(this.store, round).length) return 'defer' as const;
+      }
       return true;
     } catch (error) {
       if (check?.kind === 'dispatch') {

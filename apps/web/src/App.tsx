@@ -19,6 +19,7 @@ import {
   QueuedMessage,
   ReconcileState,
   SuperAgentConfig,
+  BotTask,
   SuperAgentEntry,
   SuperAgentMention,
   SuperAgentRuntimeState,
@@ -190,6 +191,8 @@ export const App: React.FC<AppProps> = ({
     agent_lost_reason: null,
   });
   const [superAgentEntries, setSuperAgentEntries] = useState<SuperAgentEntry[]>([]);
+  const [botTasks, setBotTasks] = useState<BotTask[]>([]);
+  const [botCard, setBotCard] = useState<BotTask | null>(null);
   const [botReplyId, setBotReplyId] = useState<string | null>(null);
   const botSendAttempt = useRef<{ payload: string; key: string } | null>(null);
   const superAgentFetchSeqRef = useRef(0);
@@ -3667,6 +3670,8 @@ export const App: React.FC<AppProps> = ({
       inFlight = true;
       try {
         const saRes = await daemonApi.getSuperAgentState();
+        const tasks = await daemonApi.listBotTasks().catch(() => []);
+        if (!cancelled) setBotTasks(tasks);
         const attRes = await daemonApi
           .listGlobalAttention()
           .catch(() => [] as GlobalLiveAttentionItem[]);
@@ -5053,6 +5058,8 @@ export const App: React.FC<AppProps> = ({
               {displayActiveTab === 'kanban' && (
                 <KanbanTab
                   mission={displayActiveMission}
+                  openTask={botCard?.missionId === displayActiveMission.id ? botCard : null}
+                  onTaskOpened={setBotCard}
                   onUpdateRequirement={daemonConnected && !isTourActive ? async (cardId, input) => {
                     try {
                       await daemonApi.updateRequirement(displayActiveMission.id, cardId, input);
@@ -5141,7 +5148,18 @@ export const App: React.FC<AppProps> = ({
               theme={theme}
               state={superAgentState}
               entries={superAgentEntries}
-              replyTo={superAgentEntries.find((entry) => entry.id === botReplyId)}
+              tasks={isLiveSession ? botTasks : []}
+              onOpenCard={task => {
+                handleSelectMission(task.missionId);
+                setActiveTab('kanban');
+                setBotCard(task);
+                void refreshActiveMissionFromDaemon(task.missionId);
+              }}
+              replyTo={superAgentEntries.find((entry) => entry.id === botReplyId) ??
+                botTasks.filter(t => t.receipt && t.receipt === botReplyId).map(t =>
+                  normalizeSuperAgentEntry({ id: t.receipt, role: 'action', content: t.goal,
+                    focus_mission_id: t.missionId, focus_node_id: t.targetNode })
+                )[0] ?? undefined}
               onReplyChange={setBotReplyId}
               attentionItems={effectiveAttentionItems}
               missions={missions}

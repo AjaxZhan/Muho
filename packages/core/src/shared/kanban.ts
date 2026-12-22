@@ -396,6 +396,7 @@ export class KanbanService {
     missionId: string,
     input: KanbanUpsertInput,
     beforeUpdate?: () => void,
+    afterUpdate?: (card: KanbanCard) => void,
   ): Promise<KanbanCard> {
     this.ensureKanbanLayout(missionId);
     const explicitId = input.id?.trim();
@@ -536,6 +537,9 @@ export class KanbanService {
         })
         .run();
 
+      // Claim validation reads the new YAML digest inside the same transaction.
+      // Restore the mirror too if the post-write claim fails and SQLite rolls back.
+      const priorYaml = afterUpdate && existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       const hash = writeAtomicFile(filePath, yaml);
       this.store.recordWrittenHash(filePath, hash);
 
@@ -555,6 +559,13 @@ export class KanbanService {
         },
       });
 
+      try {
+        afterUpdate?.(card);
+      } catch (error) {
+        if (priorYaml === null) unlinkSync(filePath);
+        else this.store.recordWrittenHash(filePath, writeAtomicFile(filePath, priorYaml));
+        throw error;
+      }
       return card;
     });
   }

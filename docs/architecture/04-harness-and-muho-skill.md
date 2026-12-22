@@ -95,3 +95,7 @@ export interface HarnessAdapter {
 ## 6. 受管节点的需求审核协议（ADR-0015）
 
 `GLOBAL_AGENTS_MD` 和 `GLOBAL_MUHO_SKILL_MD` 指引受管 Agent 将建议先存到 backlog。Operator 可以指定在线独立 Agent Node，优先选择已有 review 角色。节点只读细化，使用 `muho kanban review` 回到指定卡片，待用户决定时提交单个问题。Dispatcher 使用 `kanban dispatch` 或附卡号和需求版本的 `delegate`。完整参数见 [CLI 规范](07-cli-spec.md)。既有会话和产物验收按原协议推进。
+
+## 7. 原生 Router 任务指示（ADR-0015）
+
+启动或恢复 Router 时，Server 在原有 AGENTS.md 外追加任务指示。原生 Harness 负责理解语义、区分查询与委托、确认工作范围、选择项目和推荐相关节点。前台优先用一两次只读查询核对。明确且可验证的委托通过 `muho superagent task route -` 异步执行。回复指向原输入，任务回调验收后使用带事件 ID 的静默确认。相同交付物续办时按原会话、归档原生恢复、镜像交接的顺序保留上下文。

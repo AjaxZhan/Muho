@@ -270,3 +270,22 @@ muho delegate NODE --machine MACHINE --workspace PATH --role ROLE --card ID --re
 ```
 
 审核节点只能提交指定版本和请求。approved 要求范围与验收，needs_human 用 question 触发单次关联请示。用户核对本版后授权。Dispatcher 使用 dispatch 复用，或带版本 delegate 创建，Server 按核准内容投递。调度开启后禁止用普通 send 下发开发任务、由其他 Agent 派生开发节点或由 Dispatcher 经纯终端开工。允许 Dispatcher 创建空 review 节点。调度关闭时，普通受管节点仍可手动委派，Operator 可直接下达指令。
+
+## 8. Bot 直接委托、续办与验收（ADR-0015）
+
+用户可继续使用原工作台对话或 `muho superagent send`。Router 使用下列 Operator 命令，作用域与当前用户 entryId 关联。list 和 cancel 也可由用户操作。
+
+```sh
+muho superagent task list
+muho superagent task route - <<'TASK'
+{"entryId":"SAE-A","project":"设计调研","goal":"列出两种方案","acceptance":"分别说明成本和限制"}
+TASK
+muho superagent task context '{"entryId":"SAE-C"}'
+muho superagent task progress '{"roundId":"R","conclusion":"完成初测","evidence":"用例 A 通过"}'
+muho superagent task verify '{"roundId":"R","conclusion":"复测通过","evidence":"用例 A 和 B 均通过","coveredEntryIds":["SAE-A"]}'
+muho superagent task cancel '{"roundId":"R"}'
+```
+
+- route 使用已有 missionId 或新项目名 project。引用本任务的原始输入、投递卡或结果可自动定位，亦可显式给出 missionId 与 cardId。新交付物引用前序内容时设置 separate，等待前置卡完成用 dependsOn。普通引用的查询用 context 确认。
+- 可选参数包括推荐高相关空闲节点 preferredNode、点名排队 nodeId、清洁会话 fresh、client、machine、workspace、写入标记 write、约定共享文件列表 artifacts 和分工键 key。写仓库显式指定 write 为 true 并核对工作区。相同输入同一动作重试保持参数和 key 一致。拆分独立子任务时分别指定 key。
+- 受管节点使用 `muho kanban return ID --claim CLAIM --reason TEXT` 退回误派并说明已做操作。本机和远端薄客户端共用语法。Router 核对退回原因后以原始 entryId、同卡、同范围和新 key 重派。

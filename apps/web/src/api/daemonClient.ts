@@ -50,6 +50,7 @@ import {
   SkillDetailResponse,
   SshHostSuggestion,
   SuperAgentConfig,
+  BotTask,
   SuperAgentEntry,
   SuperAgentEntryKind,
   SuperAgentEntryRole,
@@ -3018,6 +3019,18 @@ export const daemonApi = {
   // ============================================================================
   // ADR-0011: Global SuperAgent Console, Message Cancel & Live Attention APIs
   // ============================================================================
+
+  async listBotTasks(): Promise<BotTask[]> {
+    const raw = await daemonFetch<{tasks?: unknown}>('/api/ui/superagent/tasks');
+    if (!Array.isArray(raw?.tasks)) return [];
+    return raw.tasks.filter((task): task is BotTask => task &&
+      ['missionId', 'cardId', 'roundId', 'goal', 'targetNode', 'status'].every(key =>
+        typeof task[key] === 'string' && task[key].length > 0) &&
+      ['receipt','messageId','reason','acceptance','conclusion','evidence'].every(key =>
+        task[key] == null || typeof task[key] === 'string') &&
+      ['pending','missing'].every(key => task[key] == null ||
+        (Array.isArray(task[key]) && task[key].every((item: unknown) => typeof item === 'string'))));
+  },
 
   async getSuperAgentState(): Promise<{
     state: SuperAgentRuntimeState;

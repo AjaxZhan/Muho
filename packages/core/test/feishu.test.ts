@@ -197,6 +197,107 @@ async function setup(enabled = true) {
   };
 }
 
+test('a verified task from a Feishu DM replies once to its own message after restart', async () => {
+  const { platform, router, ready, users, flush, restart, entries } = await setup();
+  router.status = { state: 'working' };
+  await platform.receive(message('report', '检查拓扑图'));
+  await ready();
+  const input = users()[0];
+  const task = await daemon.tasks.route({
+    entryId: input.id,
+    missionId: 'demo',
+    nodeId: 'alpha',
+    goal: '检查拓扑图',
+    acceptance: '列出结论与验证结果',
+  });
+  await daemon.delivery.flushTarget('demo', 'alpha');
+  await flush(2);
+  expect(platform.sent.map((sent) => sent.parent)).toEqual(['om_report']);
+  expect(
+    daemon.superagent.onMissionNodeSettled({
+      missionId: 'demo',
+      nodeId: 'alpha',
+      reason: 'turn_completed',
+      turn: 1,
+    }),
+  ).toBe(true);
+  const proof = {
+    roundId: task.roundId,
+    conclusion: '拓扑图检查通过',
+    evidence: '50 节点坐标稳定',
+    coveredEntryIds: [input.id],
+  };
+  await daemon.tasks.action('verify', proof);
+  await daemon.tasks.action('verify', proof);
+  const result = entries().find((entry) => entry.content.includes(proof.conclusion));
+  expect(result?.reply_to_id).toBe(input.id);
+  await restart();
+  await flush(3);
+  expect(platform.sent).toHaveLength(2);
+  const answer = platform.sent[1];
+  expect(answer.parent).toBe('om_report');
+  expect(answer.text).toContain(proof.conclusion);
+  expect(answer.text).toContain(proof.evidence);
+  await platform.receive(message('followup', '补测 100 节点', answer.id));
+  expect(users().at(-1)?.reply_to_id).toBe(result!.id);
+});
+
+test('a follow-up holds a pending task report and sends the new round only to the latest request', async () => {
+  const { platform, router, ready, users, flush, hc } = await setup();
+  router.status = { state: 'working' };
+  await platform.receive(message('A', '检查布局'));
+  await ready();
+  const first = await daemon.tasks.route({
+    entryId: users()[0].id,
+    missionId: 'demo',
+    nodeId: 'alpha',
+    goal: '检查布局',
+    acceptance: '给出证据',
+  });
+  await daemon.delivery.flushTarget('demo', 'alpha');
+  await flush();
+  const settle = async (turn: number, task: typeof first, conclusion: string) => {
+    daemon.superagent.onMissionNodeSettled({
+      missionId: 'demo',
+      nodeId: 'alpha',
+      turn,
+      reason: 'turn_completed',
+    });
+    await daemon.tasks.action('verify', {
+      roundId: task.roundId,
+      conclusion,
+      evidence: '检查完成',
+      coveredEntryIds: task.originEntryIds,
+    });
+  };
+  router.status = { state: 'working' };
+  await settle(1, first, '旧结论');
+  await platform.receive(message('C', '补测窄窗口', platform.sent[0].id));
+  await flush();
+  expect(platform.sent).toHaveLength(1);
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const node = daemon.store.getNodeRow('demo', 'alpha')!;
+  hc.setTerminalStatus(node.hcAddress!, { state: 'idle' });
+  const next = await daemon.tasks.route({
+    entryId: users().at(-1)!.id,
+    goal: '补测窄窗口',
+    acceptance: '检查两种宽度',
+  });
+  expect(next.cardId).toBe(first.cardId);
+  await daemon.delivery.flushTarget('demo', 'alpha');
+  await settle(2, next, '新版结论');
+  await flush(5);
+  expect(platform.sent.map((m) => m.parent)).toEqual(['om_A', 'om_C', 'om_C']);
+  expect(platform.sent.at(-1)?.text).toContain('新版结论');
+  expect(
+    daemon.superagent.checkTaskReply(
+      first.roundId,
+      daemon.superagent.listEntries().find((e) => e.content.includes('旧结论'))!.id,
+    ),
+  ).toBe('superseded');
+});
+
 test('Server private binding defaults off and rejects insecure files, links and malformed credentials', async () => {
   const { file, platform, restart, api } = await setup(false);
   expect(platform.starts).toBe(0);

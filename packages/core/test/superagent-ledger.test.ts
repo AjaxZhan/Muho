@@ -9,6 +9,8 @@ import { MuhoDaemon } from '../src/daemon/server.ts';
 import { superagentPrompts, superagentTracks } from '../src/db/schema.ts';
 import { SUPERAGENT_OPERATOR_ID } from '../src/superagent/superagent-service.ts';
 
+import { authorize, liveAgent } from './requirement-fixture.ts';
+
 let daemon: MuhoDaemon;
 let home: string;
 afterEach(async () => {
@@ -20,7 +22,7 @@ function line(role: 'user' | 'assistant', text: string) {
   return JSON.stringify({ type: 'response_item', payload: { role, content: [{ text }] } });
 }
 
-async function setup() {
+async function setup(empty = false) {
   home = mkdtempSync(join(tmpdir(), 'muho-router-'));
   const hc = new MockHcClient();
   const router = await hc.terminalRun({
@@ -43,28 +45,30 @@ async function setup() {
     hcAddress: router.address,
     hcStatus: 'idle',
   });
-  daemon.store.createMission(
-    MissionFileSchema.parse({
-      version: 1,
-      mission: { id: 'demo', name: 'demo' },
-      nodes: [
-        {
-          id: 'dev',
-          parent: null,
-          hc: { machine: 'local', space: 'demo', tag: 'dev', address: node.address },
-          workspace: { path: home, isolation: 'none' },
-          agent: { client: 'codex', session_id: 'worker-session', role: 'developer' },
-        },
-      ],
-    }),
-  );
-  daemon.store.patchNodeRuntime('demo', 'dev', {
-    address: node.address,
-    hcStatus: 'idle',
-    lastTurn: 0,
-    reconcileState: 'synced',
-  });
-  async function cli(args: string[], routerMode = true, expected = 0) {
+  if (!empty) {
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'demo', name: 'demo' },
+        nodes: [
+          {
+            id: 'dev',
+            parent: null,
+            hc: { machine: 'local', space: 'demo', tag: 'dev', address: node.address },
+            workspace: { path: home, isolation: 'none' },
+            agent: { client: 'codex', session_id: 'worker-session', role: 'developer' },
+          },
+        ],
+      }),
+    );
+    daemon.store.patchNodeRuntime('demo', 'dev', {
+      address: node.address,
+      hcStatus: 'idle',
+      lastTurn: 0,
+      reconcileState: 'synced',
+    });
+  }
+  async function cli(args: string[], routerMode = true, expected = 0, stdin = '') {
     const out: string[] = [];
     const errors: string[] = [];
     const code = await runCli(args, {
@@ -73,7 +77,7 @@ async function setup() {
       isTty: false,
       stdout: (s) => out.push(s),
       stderr: (s) => errors.push(s),
-      readStdin: async () => '',
+      readStdin: async () => stdin,
     });
     expect(code, errors.join('')).toBe(expected);
     return JSON.parse(out.join('') || '{}') as {
@@ -81,6 +85,16 @@ async function setup() {
       message_id: string;
       track_id: string;
       origin_entry_ids: string[];
+      missionId: string;
+      cardId: string;
+      roundId: string;
+      messageId: string;
+      claimId: string;
+      originEntryIds: string[];
+      targetNode: string;
+      receipt: string;
+      status: string;
+      entryId: string;
     };
   }
   const send = (text: string, ids: string[], code = 0) =>
@@ -113,6 +127,9 @@ async function setup() {
   const tracks = () => daemon.store.db.select().from(superagentTracks).all();
   const prompts = () => daemon.store.db.select().from(superagentPrompts).all();
   return {
+    task: (action: string, body: object, expected = 0) =>
+      cli(['superagent', 'task', action, '-'], true, expected, JSON.stringify(body)),
+    url: info.url,
     router,
     node,
     hc,
@@ -395,4 +412,454 @@ test('a second input is durably acknowledged while the first Router send is stil
   expect((await first).status).toBe(201);
   expect(routerWrites()).toHaveLength(1);
   expect(routerWrites()[0].text).toEndWith('A');
+});
+
+test('Router creates a project from an empty Server, claims, delivers and verifies once through CLI', async () => {
+  const { input, task, hc, tracks, restart } = await setup(true);
+  expect(daemon.superagent.buildDeveloperInstructions()).toContain('muho superagent task route -');
+  const a = await input('新建研究项目，比较两种方案', '--idempotency-key', 'request-A');
+  const route = {
+    entryId: a.entry_id,
+    project: '记忆研究',
+    goal: '比较两种方案',
+    acceptance: '列出两种设计的利弊',
+  };
+  const [first, second] = await Promise.all([task('route', route), task('route', route)]);
+  expect(first.messageId).toBe(second.messageId);
+  const { missionId, cardId, targetNode, roundId } = first;
+  expect(daemon.store.listMissions()).toHaveLength(1);
+  expect(daemon.scheduler.getStatus(missionId).config.enabled).toBe(false);
+  expect(daemon.store.listNodeRows(missionId)).toHaveLength(1);
+  expect(daemon.kanban.listCards(missionId)).toHaveLength(1);
+  const worker = await hc.terminalGet(daemon.store.getNodeRow(missionId, targetNode)!.hcAddress!);
+  worker.status = { state: 'idle' };
+  await daemon.delivery.flushTarget(missionId, targetNode);
+  expect(hc.sentMessages.filter((m) => m.terminal === worker.address)).toHaveLength(1);
+  expect(tracks()[0].linkedMessageId).toBe(first.messageId);
+  const result = {
+    roundId,
+    coveredEntryIds: [a.entry_id],
+    conclusion: '方案一便于部署，方案二便于扩容',
+    evidence: '逐项对照两种设计',
+  };
+  await task('verify', result, 5);
+  expect(
+    daemon.superagent.onMissionNodeSettled({
+      missionId,
+      nodeId: targetNode,
+      turn: worker.turn,
+      reason: 'turn_completed',
+    }),
+  ).toBe(true);
+  const verified = await task('verify', result);
+  expect(verified.status).toBe('verified');
+  expect(daemon.kanban.getCard(missionId, cardId)?.status).toBe('done');
+  await restart();
+  expect(
+    (await input('新建研究项目，比较两种方案', '--idempotency-key', 'request-A')).entry_id,
+  ).toBe(a.entry_id);
+  expect((await task('route', route)).messageId).toBe(first.messageId);
+  expect((await task('verify', result)).entryId).toBe(verified.entryId);
+  expect(tracks()).toHaveLength(1);
+  expect(
+    daemon.superagent.listEntries().filter((e) => e.content.includes(result.conclusion)),
+  ).toHaveLength(1);
+});
+
+test('a named busy node queues and holds the claim, an ordinary reference leaves it intact', async () => {
+  const { input, node, task, router, hc } = await setup();
+  node.status = { state: 'working' };
+  const a = await input('让 dev 做检查');
+  const route = {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    nodeId: 'dev',
+    goal: '检查',
+    acceptance: '检查结果',
+  };
+  const first = await task('route', route);
+  expect(first.status).toBe('queued');
+  const hold = await daemon.delivery.setDeliveryHold('demo', 'dev', null);
+  const reference = await input('仅查看进度', '--reply-to', first.receipt);
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  node.status = { state: 'idle' };
+  await daemon.delivery.setDeliveryHold('demo', 'dev', hold);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(0);
+  await task('context', { entryId: reference.entry_id });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(1);
+  expect(hc.sentMessages.filter((m) => m.terminal === node.address)).toHaveLength(1);
+  await task('cancel', { roundId: first.roundId }, 5);
+});
+
+test('a reference freezes A at receipt, B can finish, continuation checks all origins and required files', async () => {
+  const { input, node, task, router, settle } = await setup();
+  router.status = { state: 'working' };
+  node.status = { state: 'working' };
+  const a = await input('修复开发环境');
+  const b = await input('同时记录现状');
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer environment',
+    acceptance: '测试通过',
+    nodeId: 'dev',
+  });
+  const second = await task('route', {
+    entryId: b.entry_id,
+    missionId: 'demo',
+    goal: '记录现状',
+    acceptance: '一句话',
+    nodeId: 'dev',
+  });
+  node.status = { state: 'idle' };
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(1);
+  expect(settle('turn_completed')).toBe(true);
+  const c = await input('另测窄窗口，输出报告', '--reply-to', first.receipt);
+  const proof = { conclusion: '通过', evidence: 'bun test 通过' };
+  await task('verify', { roundId: first.roundId, ...proof, coveredEntryIds: [a.entry_id] }, 5);
+  expect(
+    (await task('verify', { roundId: second.roundId, ...proof, coveredEntryIds: [b.entry_id] }))
+      .status,
+  ).toBe('verified');
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const next = await task('route', {
+    entryId: c.entry_id,
+    goal: '补测窄窗口',
+    acceptance: '窄窗口通过',
+    artifacts: ['shared/report.md'],
+  });
+  expect(next.cardId).toBe(first.cardId);
+  expect(next.originEntryIds).toEqual([c.entry_id, a.entry_id]);
+  node.status = { state: 'idle' };
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(settle('turn_completed')).toBe(true);
+  const result = { roundId: next.roundId, ...proof, coveredEntryIds: next.originEntryIds };
+  await task('verify', result, 5);
+  daemon.sharedSpace.write('demo', 'report.md', '窄窗口通过');
+  await task('verify', { ...result, coveredEntryIds: [c.entry_id] }, 5);
+  expect((await task('verify', result)).status).toBe('verified');
+});
+
+test('a focused page does not bind the project, automatic reuse needs matching context and a live, free agent', async () => {
+  const { input, task, hc, router } = await setup();
+  await liveAgent(daemon, hc, 'demo', 'unrelated', 'normal', 'idle');
+  const a = await input('在 demo 找 developer 检查', '--focus-mission', 'other');
+  const route = {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer environment',
+    acceptance: '测试通过',
+  };
+  await task('route', { ...route, entryId: 'not-a-user' }, 4);
+  const first = await task('route', route);
+  expect(first.targetNode).toBe('dev');
+  await task('route', { ...route, goal: 'different' }, 5);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  await daemon.delivery.setDeliveryHold('demo', 'dev', null);
+  router.status = { state: 'idle' };
+  const b = await input('独立任务 developer');
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const other = await task('route', { ...route, entryId: b.entry_id });
+  expect(other.targetNode).not.toBe('dev');
+  expect(other.targetNode).not.toBe('unrelated');
+  expect(other.cardId).not.toBe(first.cardId);
+});
+
+test('returned task records the authenticated worker reason and reassigns the original card once', async () => {
+  const { task, input, url, settle, hc, restart } = await setup();
+  const dev = daemon.store.readMissionYaml('demo').nodes[0];
+  daemon.store.addNodeToMission('demo', {
+    ...dev,
+    id: 'alternative',
+    hc: { ...dev.hc, tag: 'alternative', address: null },
+    agent: dev.agent && { ...dev.agent, session_id: null, role: 'analytics' },
+  });
+  await liveAgent(daemon, hc, 'demo', 'alternative', 'normal', 'idle');
+  const a = await input('developer 环境检查');
+  const route = {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer 环境检查',
+    acceptance: '输出依赖列表',
+  };
+  const first = await task('route', route);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  const submit = (nodeId: string) =>
+    runCli(
+      ['kanban', 'return', first.cardId, '--claim', first.claimId, '--reason', '无权限，未操作'],
+      {
+        cwd: home,
+        env: { MUHO_NODE_TOKEN: daemon.auth.issueNodeToken('demo', nodeId), MUHO_HUB_URL: url },
+        isTty: false,
+        stdout: () => {},
+        stderr: () => {},
+        readStdin: async () => '',
+      },
+    );
+  expect(await submit('alternative')).toBe(4);
+  expect(await submit('dev')).toBe(0);
+  expect(daemon.tasks.list().tasks[0].evidence).toContain('无权限');
+  expect(settle('turn_completed')).toBe(true);
+  await restart();
+  const second = await task('route', {
+    ...route,
+    cardId: first.cardId,
+    key: 'reassign',
+    preferredNode: 'alternative',
+  });
+  expect(second.targetNode).toBe('alternative');
+  expect(second.cardId).toBe(first.cardId);
+  expect(second.originEntryIds).toEqual([a.entry_id]);
+  expect(second.messageId).not.toBe(first.messageId);
+});
+
+test('user continues a verified result after handback and native archive, ignoring a replacement with the old name', async () => {
+  const { task, input, hc, settle, router } = await setup();
+  const a = await input('developer 环境检查');
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer 环境检查',
+    acceptance: '输出依赖列表',
+  });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  const hold = await daemon.delivery.setDeliveryHold('demo', 'dev', null);
+  expect(settle('turn_completed')).toBe(true);
+  const result = {
+    roundId: first.roundId,
+    coveredEntryIds: [a.entry_id],
+    conclusion: '依赖齐全',
+    evidence: 'bun install',
+  };
+  await task('verify', result, 5);
+  await daemon.delivery.setDeliveryHold('demo', 'dev', hold);
+  const verified = await task('verify', result);
+  await daemon.archives.archiveNode({
+    missionId: 'demo',
+    nodeId: 'dev',
+    kanbanCardId: first.cardId,
+  });
+  const other = await liveAgent(daemon, hc, 'demo', 'dev', 'normal', 'idle');
+  const b = await input('再检查版本', '--reply-to', verified.entryId);
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const next = await task('route', {
+    entryId: b.entry_id,
+    goal: '再检查版本',
+    acceptance: '输出具体版本',
+  });
+  expect(next.cardId).toBe(first.cardId);
+  expect(next.targetNode).not.toBe('dev');
+  expect(daemon.store.getNodeRow('demo', next.targetNode)?.sessionId).toBe('worker-session');
+  expect(daemon.delivery.getMessageBody(next.messageId)).toContain('依赖齐全');
+  expect(other.turn).toBe(0);
+});
+
+test('cancel releases an undelivered assignment, dependencies and mentions constrain new work', async () => {
+  const { input, task, node, router, post } = await setup();
+  node.status = { state: 'working' };
+  const dep = await daemon.kanban.upsertCard('demo', { title: '未完成', status: 'todo' });
+  const a = await input('让 dev 检查依赖');
+  const route = {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    nodeId: 'dev',
+    goal: '检查依赖',
+    acceptance: '列出依赖',
+  };
+  await task('route', { ...route, dependsOn: [dep.id] }, 5);
+  expect(daemon.kanban.listCards('demo')).toHaveLength(1);
+  await daemon.kanban.upsertCard('demo', { id: dep.id, status: 'done' });
+  const first = await task('route', { ...route, dependsOn: [dep.id] });
+  await task('cancel', { roundId: first.roundId });
+  expect(daemon.kanban.requirements.get('demo', first.cardId).claim).toBeUndefined();
+  node.status = { state: 'idle' };
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(0);
+  const b = (await (
+    await post({ text: '@another', mentions: [{ raw: '@another', mission_id: 'another' }] })
+  ).json()) as { entry_id: string };
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  await task('route', { ...route, entryId: b.entry_id }, 5);
+});
+
+test('task route joins the existing authorized Dispatcher claim without a second delivery', async () => {
+  const { input, task, hc, node, tracks } = await setup();
+  await liveAgent(daemon, hc, 'demo', 'dispatcher', 'dispatcher');
+  await liveAgent(daemon, hc, 'demo', 'auditor');
+  daemon.store.updateMissionMeta('demo', { scheduler: { enabled: true } });
+  const card = await daemon.kanban.upsertCard('demo', {
+    title: '检查依赖',
+    acceptance_criteria: '列出清单',
+    status: 'todo',
+  });
+  const revision = authorize(daemon, 'demo', card.id);
+  const a = await input('现在检查依赖');
+  const claim = daemon.scheduler.dispatch.claim(
+    { missionId: 'demo', cardId: card.id, targetNode: 'dev', revision },
+    'dispatcher',
+  );
+  const receipt = daemon.scheduler.deliverClaim('demo', card.id, claim.id);
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    cardId: card.id,
+    goal: card.title,
+    acceptance: card.acceptance_criteria,
+  });
+  expect(first.messageId).toBe(receipt.message_id);
+  expect(tracks()).toHaveLength(1);
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(1);
+});
+
+test('stale completion transcript cannot pass an update that arrived after callback dispatch', async () => {
+  const { task, input, routerWrites, settle, restart } = await setup();
+  const a = await input('developer 修正计算');
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer 修正计算',
+    acceptance: '单测',
+  });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(settle('turn_completed')).toBe(true);
+  await restart();
+  const callback = routerWrites().at(-1)!.text;
+  expect(callback).toContain(first.roundId);
+  const event = daemon.superagent.listEntries().find((entry) => entry.kind === 'delegation_event')!;
+  const c = await input('补测空值', '--reply-to', a.entry_id);
+  const [stale] = daemon.superagent.ingestRawTranscript(
+    'codex',
+    [line('user', callback), line('assistant', '[reply_to=' + event.id + '] 修复已完成')].join(
+      '\n',
+    ),
+  );
+  expect(stale.visibility).toBe('folded');
+  expect(daemon.tasks.list().tasks[0].pending).toEqual([c.entry_id]);
+  await task(
+    'verify',
+    { roundId: first.roundId, coveredEntryIds: [a.entry_id], conclusion: '完成', evidence: '测试' },
+    5,
+  );
+});
+
+test('answering an open question invalidates the old turn until the reply is delivered and processed', async () => {
+  const { task, input, node, settle } = await setup();
+  const a = await input('developer 检查配置');
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer 配置检查',
+    acceptance: '验证结果',
+  });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  const question = daemon.subs.createInboxItem({
+    missionId: 'demo',
+    nodeId: 'dev',
+    title: first.cardId,
+    question: '覆盖空值？',
+  });
+  expect(settle('turn_completed')).toBe(true);
+  node.status = { state: 'working' };
+  daemon.subs.resolveInboxItem({ missionId: 'demo', itemId: question.id, resolutionText: '是' });
+  const result = {
+    roundId: first.roundId,
+    coveredEntryIds: [a.entry_id],
+    conclusion: '通过',
+    evidence: 'bun test',
+  };
+  await task('verify', result, 5);
+  expect(settle('turn_completed')).toBe(false);
+  node.status = { state: 'idle' };
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(settle('turn_completed')).toBe(true);
+  expect((await task('verify', result)).status).toBe('verified');
+});
+
+test('independent references and real dependencies have different effects, and progress follows another turn', async () => {
+  const { task, input, node, router, settle } = await setup();
+  const a = await input('developer 测试');
+  const first = await task('route', {
+    entryId: a.entry_id,
+    missionId: 'demo',
+    goal: 'developer 检查',
+    acceptance: '检查结果',
+  });
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(settle('turn_completed')).toBe(true);
+  const proof = { roundId: first.roundId, conclusion: '初检', evidence: '日志' };
+  expect((await task('progress', proof)).status).toBe('running');
+  await task('verify', { ...proof, coveredEntryIds: first.originEntryIds }, 5);
+  const b = await input('单独写检查指南', '--reply-to', first.receipt);
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  const next = await task('route', {
+    entryId: b.entry_id,
+    missionId: 'demo',
+    goal: '指南',
+    acceptance: '两节',
+    separate: true,
+  });
+  expect(next.cardId).not.toBe(first.cardId);
+  expect(daemon.kanban.getCard('demo', next.cardId)?.depends_on).toEqual([]);
+  expect(daemon.tasks.list().tasks.find((t) => t.cardId === first.cardId)?.pending).toEqual([]);
+  node.turn++;
+  expect(settle('turn_completed')).toBe(true);
+  expect((await task('verify', { ...proof, coveredEntryIds: first.originEntryIds })).status).toBe(
+    'verified',
+  );
+});
+
+test('automatic writers avoid an occupied workspace and stale queued messages cannot follow a rebound session', async () => {
+  const { task, input, node, hc, router } = await setup();
+  const dev = daemon.store.readMissionYaml('demo').nodes[0];
+  daemon.store.addNodeToMission('demo', {
+    ...dev,
+    id: 'busy',
+    hc: { ...dev.hc, tag: 'busy', address: null },
+    agent: dev.agent && { ...dev.agent, session_id: null, role: 'other' },
+  });
+  await liveAgent(daemon, hc, 'demo', 'busy', 'normal', 'working');
+  const a = await input('developer 修改代码');
+  await task(
+    'route',
+    {
+      entryId: a.entry_id,
+      missionId: 'demo',
+      goal: 'developer 修改代码',
+      workspace: home,
+      write: true,
+      acceptance: '通过',
+    },
+    5,
+  );
+  expect(daemon.kanban.listCards('demo')).toHaveLength(0);
+  daemon.superagent.ingestRawTranscript('codex', line('assistant', '目录忙'));
+  const b = await input('让 dev 核对状态');
+  router.status = { state: 'idle' };
+  await daemon.superagent.onRuntimeTransition('working', 'idle');
+  node.status = { state: 'working' };
+  const queued = await task('route', {
+    entryId: b.entry_id,
+    missionId: 'demo',
+    nodeId: 'dev',
+    goal: '核对状态',
+    acceptance: '结论',
+  });
+  daemon.store.patchNodeRuntime('demo', 'dev', { sessionId: 'new-session' });
+  node.status = { state: 'idle' };
+  await daemon.delivery.flushTarget('demo', 'dev');
+  expect(node.turn).toBe(0);
+  expect(daemon.delivery.listMessages('demo').find((m) => m.id === queued.messageId)?.status).toBe(
+    'cancelled',
+  );
 });
