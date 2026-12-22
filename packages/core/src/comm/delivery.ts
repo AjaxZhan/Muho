@@ -450,6 +450,20 @@ export class DeliveryEngine {
 
   private sweepInFlight = false;
 
+  /** An edit may still roll back the claim cancellation in its outer transaction. */
+  publishClaimCancellation(messageId: string): void {
+    if (!this.onDeliveryUpdate) return;
+    queueMicrotask(() => {
+      if (this.stopped) return;
+      const row = this.store.db
+        .select({ missionId: schema.messages.missionId, toNode: schema.messages.toNode })
+        .from(schema.messages)
+        .where(and(eq(schema.messages.id, messageId), eq(schema.messages.status, 'cancelled')))
+        .get();
+      if (row) this.onDeliveryUpdate?.({ ...row, messageIds: [messageId], status: 'cancelled' });
+    });
+  }
+
   /** A Router write may have reached the PTY before the previous Server lost its receipt. */
   recoverRouterDeliveries(): void {
     const interrupted = this.store.db.update(schema.messages).set({ status: 'unconfirmed' })
@@ -928,11 +942,20 @@ export class DeliveryEngine {
       });
 
       if (cancelledIds.length > 0) {
-        this.store.db
+        const cancelled = this.store.db
           .update(schema.messages)
           .set({ status: 'cancelled' })
-          .where(inArray(schema.messages.id, cancelledIds))
-          .run();
+          .where(and(
+            inArray(schema.messages.id, cancelledIds),
+            inArray(schema.messages.status, ['pending', 'queued', 'delivering']),
+          ))
+          .returning({ id: schema.messages.id })
+          .all();
+        if (cancelled.length) {
+          this.onDeliveryUpdate?.({
+            missionId, toNode, messageIds: cancelled.map((row) => row.id), status: 'cancelled',
+          });
+        }
         this.store.appendEvent({
           missionId,
           actorNode: 'system:delivery',

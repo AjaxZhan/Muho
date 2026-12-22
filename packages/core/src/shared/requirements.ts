@@ -132,6 +132,8 @@ export function managedAgent(
 
 /** Server-only state. The YAML mirror and card updates never supply this column. */
 export class RequirementStore {
+  onPendingCancelled?: (messageId: string) => void;
+
   constructor(
     private readonly store: MissionStore,
     private readonly readCard: (missionId: string, id: string) => KanbanCard | null,
@@ -224,11 +226,13 @@ export class RequirementStore {
 
   cancelPending(claim: Claim) {
     if (!claim.messageId) return true;
-    this.store.db
+    const update = this.store.db
       .update(messages)
       .set({ status: 'cancelled' })
       .where(and(eq(messages.id, claim.messageId), inArray(messages.status, ['pending', 'queued'])))
-      .run();
+      .returning({ id: messages.id })
+      .get();
+    if (update) this.onPendingCancelled?.(update.id);
     return this.messageStatus(claim) === 'cancelled';
   }
 

@@ -85,6 +85,8 @@ export class KanbanSchedulerService {
       this.getStatus(id),
     );
     this.delivery.setBeforeDeliverGuard((msg) => this.dispatch.validate(msg));
+    this.kanban.requirements.onPendingCancelled = (messageId) =>
+      this.delivery.publishClaimCancellation(messageId);
   }
 
   claimDirect(

@@ -290,6 +290,33 @@ for (const change of [
   });
 }
 
+test('an invalidated claim updates the Bot receipt only after the edit commits', async () => {
+  const { source, create, worker, state } = await fixture(false);
+  await create();
+  worker.status = { state: 'working' };
+  const claim = daemon.scheduler.claimDirect(source());
+  const receipt = daemon.scheduler.deliverClaim(missionId, id, claim.id, 'Fix layout');
+  daemon.superagent.appendEntry({
+    id: 'tracked-card',
+    role: 'action',
+    kind: 'delivery_track',
+    linkedMessageId: receipt.message_id,
+    content: 'Fix layout',
+    meta: { status: 'queued' },
+  });
+  const status = () =>
+    daemon.superagent.listEntries().find((item) => item.id === 'tracked-card')?.meta.status;
+  expect(() => daemon.store.db.transaction(() => {
+    daemon.kanban.requirements.cancelPending(state().claim!);
+    throw new Error('rejected edit');
+  })).toThrow('rejected edit');
+  await daemon.delivery.flushTarget(missionId, 'worker');
+  expect(status()).toBe('queued');
+  await daemon.kanban.upsertCard(missionId, { id, acceptance_criteria: 'new scope' });
+  await daemon.delivery.flushTarget(missionId, 'worker');
+  expect(status()).toBe('cancelled');
+});
+
 test('direct user delegation verifies source with scheduling off and persists a single claim across restart', async () => {
   const { hc, source, create, state } = await fixture(false);
   await create();
