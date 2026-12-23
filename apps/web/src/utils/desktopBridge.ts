@@ -32,7 +32,7 @@ export interface ServersConfigPayload {
   servers: ServerProfileConfig[];
 }
 
-type TauriInvokeFn = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+type TauriInvokeFn = <T = unknown>(cmd: string, args?: Record<string, unknown> | ArrayBuffer) => Promise<T>;
 
 function getTauriInvoke(): TauriInvokeFn | null {
   if (typeof window === 'undefined') return null;
@@ -373,6 +373,20 @@ export async function invokeLocalOpenPath(params: {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('Desktop IPC unavailable');
   return invoke('open_local_path', params);
+}
+
+export async function invokeOpenTempImage(image: Blob): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('桌面端不可用');
+  const bytes = await image.arrayBuffer();
+  try {
+    await invoke('open_temp_image', bytes);
+  } catch (err) {
+    if (isUnsupportedDesktopIpcError(String(err))) {
+      throw new Error('请更新 Muho Desktop 后再打开图片');
+    }
+    throw err;
+  }
 }
 
 export async function invokeSaveExcalidrawCopy(name: string, content: string): Promise<string | null> {

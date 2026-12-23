@@ -514,6 +514,21 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       };
       await readDrawing();
 
+      const bigPng = new Uint8Array(730 * 1024);
+      bigPng.set(VALID_PNG_BYTES);
+      bigPng[bigPng.length - 1] = 42;
+      writeFileSync(join(env.workspaceDir, 'big-diagram.png'), bigPng);
+      const readOriginalImage = async () => {
+        const res = await fetch(
+          `${base}/api/ui/missions/files-demo/files/raw-image?scope=node:gpu&path=big-diagram.png`,
+          { headers: env.headers },
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('image/png');
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(bigPng);
+      };
+      await readOriginalImage();
+
       const realRemoteEscape = await fetch(
         `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
         { headers: env.headers },
@@ -544,10 +559,6 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
           if (found) symlinkSync(found, join(restrictedBin, tool));
         }
 
-        // Create a 600 KiB valid PNG (>512 KiB text limit) to verify sh fallback classifies it as 'image'
-        const bigPng = new Uint8Array(600 * 1024);
-        bigPng.set(VALID_PNG_BYTES, 0);
-        writeFileSync(join(env.workspaceDir, 'big-diagram.png'), bigPng);
         writeFileSync(
           join(env.workspaceDir, 'big-log.txt'),
           'x'.repeat(MAX_PREVIEW_TEXT_BYTES + 256),
@@ -605,6 +616,7 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
         );
         expect(shBigPngRes.status).toBe(200);
         expect(((await shBigPngRes.json()) as { status: string }).status).toBe('image');
+        await readOriginalImage();
 
         const shBigTxtRes = await fetch(
           `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=big-log.txt`,

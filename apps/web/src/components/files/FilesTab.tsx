@@ -65,6 +65,7 @@ import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer } from './MarkdownFileViewer';
 import {
   invokeLocalOpenPath,
+  invokeOpenTempImage,
   invokeSaveExcalidrawCopy,
   isRemoteServerContext,
   isTauriDesktop,
@@ -356,6 +357,41 @@ function buildDemoFileRead(mission: Mission, scope: MissionFileScope, relPath: s
   };
 }
 
+interface ImageMenu {
+  x: number;
+  y: number;
+  load: () => Promise<Blob | null>;
+}
+
+async function openOriginalImage(load: ImageMenu['load']) {
+  // Reserve the browser tab before an SSH transfer uses up the user activation.
+  const desktop = isTauriDesktop();
+  const tab = desktop ? null : window.open('about:blank', '_blank');
+  if (!desktop && !tab) throw new Error('请允许 Muho 打开新标签页');
+  try {
+    if (tab) {
+      tab.opener = null;
+      tab.document.title = '正在加载原图…';
+    }
+    const image = await load();
+    if (!image || !/^image\/(png|jpeg|gif|webp)$/i.test(image.type)) {
+      throw new Error('无法读取原图，请检查图片格式、大小和机器连接');
+    }
+    if (image.size > MAX_DOCUMENT_BYTES) throw new Error('图片超过 16 MiB 限制');
+    if (!tab) {
+      await invokeOpenTempImage(image);
+      return;
+    }
+    if (tab.closed) return;
+    const url = URL.createObjectURL(image);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    tab.location.replace(url);
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+}
+
 const SandboxedStandaloneImage: React.FC<{
   missionId: string;
   scope: MissionFileScope;
@@ -364,8 +400,9 @@ const SandboxedStandaloneImage: React.FC<{
   name: string;
   size: number;
   liveMode: boolean;
-}> = ({ missionId, scope, relPath, externalPath, name, size, liveMode }) => {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  onImageMenu: (event: React.MouseEvent, load: ImageMenu['load']) => void;
+}> = ({ missionId, scope, relPath, externalPath, name, size, liveMode, onImageMenu }) => {
+  const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
@@ -390,7 +427,7 @@ const SandboxedStandaloneImage: React.FC<{
           return;
         }
         activeUrl = URL.createObjectURL(blob);
-        setBlobUrl(activeUrl);
+        setPreview({ url: activeUrl, blob });
         setLoading(false);
       })
       .catch(() => {
@@ -414,7 +451,7 @@ const SandboxedStandaloneImage: React.FC<{
     );
   }
 
-  if (failed || !blobUrl) {
+  if (failed || !preview) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-[13px] text-muted">
         无法加载图片预览（可能超过传输上限或格式不受支持）
@@ -424,10 +461,14 @@ const SandboxedStandaloneImage: React.FC<{
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center overflow-auto bg-canvas p-6">
-      <div className="muho-image-checkerboard rounded-xl border border-hairline p-3 shadow-2xs max-w-full">
+      <div
+        className="muho-image-checkerboard rounded-xl border border-hairline p-3 shadow-2xs max-w-full"
+        onContextMenu={(event) => onImageMenu(event, async () => preview.blob)}
+      >
         <img
-          src={blobUrl}
+          src={preview.url}
           alt={name}
+          title="右键在本机打开原图"
           className="max-h-[70vh] max-w-full object-contain rounded"
         />
       </div>
@@ -527,6 +568,29 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [openingDrawing, setOpeningDrawing] = useState(false);
   const [browserNotice, setBrowserNotice] = useState<string | null>(null);
+  const [imageMenu, setImageMenu] = useState<ImageMenu | null>(null);
+
+  const showImageMenu = (event: React.MouseEvent, load: ImageMenu['load']) => {
+    event.preventDefault();
+    setImageMenu({ x: event.clientX, y: event.clientY, load });
+  };
+
+  useEffect(() => {
+    if (!imageMenu) return;
+    const dismiss = () => setImageMenu(null);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('blur', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('blur', dismiss);
+    };
+  }, [imageMenu]);
+
+  useEffect(() => {
+    setImageMenu(null);
+  }, [mission.id, scope, viewMode, selectedFilePath]);
 
   const syncDirCacheSnapshot = useCallback(() => {
     const next: Record<string, DirCacheRecord> = {};
@@ -1564,6 +1628,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             <React.Fragment key={entry.path}>
               <button
                 type="button"
+                onContextMenu={(event) => {
+                  if (!liveMode || isDir || isBlockedSymlink || !entry.readable) return;
+                  if (!IMAGE_EXT_RE.test(entry.name)) return;
+                  showImageMenu(event, () =>
+                    daemonApi.fetchMissionFileImageBlob(mission.id, scope, entry.path),
+                  );
+                }}
                 onClick={() => {
                   if (isBlockedSymlink) {
                     setSelectedFilePath(entry.path);
@@ -1891,6 +1962,41 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-canvas">
+      {imageMenu && (
+        <div
+          role="menu"
+          aria-label="图片操作"
+          style={{
+            left: Math.max(8, Math.min(imageMenu.x, window.innerWidth - 168)),
+            top: Math.max(8, Math.min(imageMenu.y, window.innerHeight - 52)),
+          }}
+          className="fixed z-50 w-40 rounded-xl border border-strong bg-surface p-1 shadow-xl"
+        >
+          <button
+            autoFocus
+            type="button"
+            role="menuitem"
+            onMouseDown={(event) => event.preventDefault()}
+            onBlur={() => setImageMenu(null)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setImageMenu(null);
+              }
+            }}
+            onClick={() => {
+              setImageMenu(null);
+              void openOriginalImage(imageMenu.load).catch((err) => {
+                flashBrowserNotice(err instanceof Error ? err.message : String(err));
+              });
+            }}
+            className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-primary hover:bg-elevated focus-visible:bg-elevated cursor-pointer"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            在本机打开
+          </button>
+        </div>
+      )}
       {/* Left Pane: Top-level shared/ vs Node Switcher + Directory / Git Changes */}
       {!treeCollapsed && (
         <>
@@ -3191,6 +3297,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             </div>
           ) : fileData.status === 'image' ? (
             <SandboxedStandaloneImage
+              key={`${mission.id}:${scope}:${fileData.absPath}`}
+              onImageMenu={showImageMenu}
               missionId={mission.id}
               scope={scope}
               relPath={fileData.isExternal ? '' : fileData.path}

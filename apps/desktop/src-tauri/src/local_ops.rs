@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,7 +199,7 @@ function run() {
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&raw_b64)
             .map_err(|e| format!("解码剪贴板图片失败: {e}"))?;
-        if decoded.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        if decoded.len() > MAX_IMAGE_BYTES {
             return Err("剪贴板图片超过 16 MiB 限制".to_string());
         }
         let Some(mime) = detect_image_mime(&decoded) else {
@@ -230,7 +230,7 @@ function run() {
             if !output.status.success() || output.stdout.is_empty() {
                 continue;
             }
-            if output.stdout.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            if output.stdout.len() > MAX_IMAGE_BYTES {
                 return Err("剪贴板图片超过 16 MiB 限制".to_string());
             }
             if let Some(mime) = detect_image_mime(&output.stdout) {
@@ -411,8 +411,8 @@ pub fn open_local_path(
 
 const MAX_TEMP_HTML_BYTES: usize = 16 * 1024 * 1024;
 const TEMP_HTML_DIR_NAME: &str = "muho-html-preview";
-const TEMP_HTML_TTL_SECS: u64 = 24 * 60 * 60;
-const TEMP_HTML_MAX_FILES: usize = 30;
+const PREVIEW_TTL_SECS: u64 = 24 * 60 * 60;
+const PREVIEW_MAX_FILES: usize = 30;
 
 fn sanitize_html_filename(raw_name: &str) -> String {
     let base = raw_name
@@ -460,7 +460,7 @@ fn short_stable_hex(input: &str) -> String {
     format!("{hash:016x}")
 }
 
-fn cleanup_temp_html_dir(dir: &Path, now: std::time::SystemTime, max_age_secs: u64, max_files: usize) {
+fn cleanup_preview_dir(dir: &Path, now: std::time::SystemTime, max_age_secs: u64, max_files: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -468,7 +468,7 @@ fn cleanup_temp_html_dir(dir: &Path, now: std::time::SystemTime, max_age_secs: u
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
         let modified = entry
@@ -481,7 +481,7 @@ fn cleanup_temp_html_dir(dir: &Path, now: std::time::SystemTime, max_age_secs: u
             .unwrap_or(false);
         if expired {
             let _ = std::fs::remove_file(&path);
-        } else {
+        } else if !path.extension().is_some_and(|ext| ext == "tmp") {
             kept.push((modified, path));
         }
     }
@@ -504,47 +504,64 @@ fn write_temp_html_in_dir(
     if bytes.len() > MAX_TEMP_HTML_BYTES {
         return Err("HTML 文件超过 16 MiB 限制".to_string());
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建临时预览目录: {e}"))?;
-    cleanup_temp_html_dir(
-        dir,
-        std::time::SystemTime::now(),
-        TEMP_HTML_TTL_SECS,
-        TEMP_HTML_MAX_FILES.saturating_sub(1),
-    );
-
     let safe_name = sanitize_html_filename(name);
     let hash = short_stable_hex(source_key.unwrap_or(&safe_name));
-    let target = dir.join(format!("{}-{safe_name}", &hash[..10]));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = dir.join(format!(".muho-tmp-{}-{nonce}.html", std::process::id()));
+    write_preview(dir, &format!("{}-{safe_name}", &hash[..10]), bytes)
+}
 
-    {
-        use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp)
-            .map_err(|e| format!("无法创建临时 HTML 文件: {e}"))?;
-        file.write_all(bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("写入临时 HTML 文件失败: {e}")
-            })?;
+fn write_preview(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建临时预览目录: {e}"))?;
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("临时预览目录无效".into());
     }
-    if let Err(err) = std::fs::rename(&tmp, &target) {
+    cleanup_preview_dir(
+        dir,
+        std::time::SystemTime::now(),
+        PREVIEW_TTL_SECS,
+        PREVIEW_MAX_FILES.saturating_sub(1),
+    );
+
+    let target = dir.join(filename);
+    let tmp = dir.join(format!(".muho-{}.tmp", crate::servers::random_hex(12)));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("无法创建预览文件: {e}"))?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = result.and_then(|_| std::fs::rename(&tmp, &target)) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("落盘临时 HTML 文件失败: {err}"));
+        return Err(format!("无法保存预览文件: {err}"));
     }
     Ok(target)
+}
+
+fn write_image_preview(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("图片超过 16 MiB 限制".into());
+    }
+    // Use the actual image signature, never a remote path or file extension.
+    let extension = match detect_image_mime(bytes) {
+        Some("image/png") => "png",
+        Some("image/jpeg") => "jpg",
+        Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        _ => return Err("不支持的图片格式".into()),
+    };
+    let filename = format!("muho-{}.{extension}", crate::servers::random_hex(12));
+    write_preview(dir, &filename, bytes)
+}
+
+pub fn open_temp_image(dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    let path = write_image_preview(dir, bytes)?;
+    spawn_os_open(&path.to_string_lossy())
 }
 
 /// Writes a fetched HTML file into the OS temp preview directory (auto-pruned by 24h TTL + max 30 files)
@@ -730,7 +747,7 @@ mod tests {
             let f = dir.join(format!("extra-{idx}.html"));
             std::fs::write(&f, "<html></html>").unwrap();
         }
-        cleanup_temp_html_dir(&dir, std::time::SystemTime::now(), TEMP_HTML_TTL_SECS, 2);
+        cleanup_preview_dir(&dir, std::time::SystemTime::now(), PREVIEW_TTL_SECS, 2);
         let remaining = std::fs::read_dir(&dir).unwrap().count();
         assert!(remaining <= 2, "expected <= 2 files after cleanup, got {remaining}");
 
@@ -753,6 +770,27 @@ mod tests {
             .collect();
         assert!(envs.contains(&("LANG".to_string(), Some("en_US.UTF-8".to_string()))));
         assert!(envs.contains(&("LC_CTYPE".to_string(), Some("UTF-8".to_string()))));
+    }
+
+    #[test]
+    fn image_previews_preserve_original_bytes_and_reject_invalid_payloads() {
+        let dir = std::env::temp_dir().join(format!("muho-images-{}", crate::servers::random_hex(8)));
+        let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        png.resize(730 * 1024, 0x42);
+        let path = write_image_preview(&dir, &png).unwrap();
+        assert_eq!(path.extension().unwrap(), "png");
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(write_image_preview(&dir, b"<html></html>").is_err());
+        png.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(write_image_preview(&dir, &png).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
