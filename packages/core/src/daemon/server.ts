@@ -8692,22 +8692,24 @@ export class MuhoDaemon {
         }
       });
 
-      app.get(`${prefix}/missions/:id/files/raw-html`, async (c) => {
-        const id = c.req.param('id');
+      const readDocument = async (c: Context, format: 'html' | 'excalidraw') => {
+        const id = c.req.param('id') ?? '';
         const rawScope = (c.req.query('scope') ?? '').trim();
         const relPath = c.req.query('path') ?? '';
         const externalPath = (c.req.query('external_path') ?? '').trim();
         try {
           const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
-          const result = externalPath
-            ? await this.missionFiles.readExternalRawHtml({
-                machine: resolvedRoot.machine,
-                externalPath,
-              })
-            : await this.missionFiles.readRawHtml({
-                resolvedRoot,
-                relPath,
-              });
+          let result;
+          if (format === 'excalidraw') {
+            result = await this.missionFiles.readExcalidraw({ resolvedRoot, relPath, externalPath });
+          } else if (externalPath) {
+            result = await this.missionFiles.readExternalRawHtml({
+              machine: resolvedRoot.machine,
+              externalPath,
+            });
+          } else {
+            result = await this.missionFiles.readRawHtml({ resolvedRoot, relPath });
+          }
           return this.jsonResponseWithCompression(c.req.header('accept-encoding'), result, {
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -8735,7 +8737,9 @@ export class MuhoDaemon {
             500,
           );
         }
-      });
+      };
+      app.get(`${prefix}/missions/:id/files/raw-html`, (c) => readDocument(c, 'html'));
+      app.get(`${prefix}/missions/:id/files/raw-excalidraw`, (c) => readDocument(c, 'excalidraw'));
 
       app.post(`${prefix}/missions/:id/nodes/:nid/paste-image`, async (c) => {
         const id = c.req.param('id');

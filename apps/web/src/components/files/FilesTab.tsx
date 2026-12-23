@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Download,
   Eye,
   EyeOff,
   ExternalLink,
@@ -64,6 +65,7 @@ import { MarkdownFileViewer } from './MarkdownFileViewer';
 import {
   invokeLocalOpenPath,
   invokeOpenTempHtmlInBrowser,
+  invokeSaveExcalidrawCopy,
   isRemoteServerContext,
   isTauriDesktop,
 } from '../../utils/desktopBridge';
@@ -210,7 +212,8 @@ interface FileCacheEntry {
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
 const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
 const HTML_EXT_RE = /\.html?$/i;
-const MAX_HTML_PREVIEW_BYTES = 16 * 1024 * 1024;
+const EXCALIDRAW_EXT_RE = /\.excalidraw(?:\.json)?$/i;
+const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_DIR_CACHE_ENTRIES = 200;
 const DIR_STALE_MS = 10_000;
 const MAX_FILE_CACHE_ENTRIES = 32;
@@ -523,6 +526,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     error: string | null;
   } | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
+  const [openingDrawing, setOpeningDrawing] = useState(false);
   const [browserNotice, setBrowserNotice] = useState<string | null>(null);
 
   const syncDirCacheSnapshot = useCallback(() => {
@@ -1708,6 +1712,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     revealedSensitivePath !== selectedFilePath;
 
   const isHtmlFile = Boolean(fileData && HTML_EXT_RE.test(fileData.name));
+  const isDrawing = liveMode && fileData && EXCALIDRAW_EXT_RE.test(fileData.name);
+  const canOpenDrawing = isDrawing && !isSensitiveLocked && fileData.size <= MAX_DOCUMENT_BYTES &&
+    (fileData.status === 'ok' || fileData.status === 'too_large');
   const htmlFileKey = fileData
     ? `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`
     : '';
@@ -1730,6 +1737,43 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }, 3200);
   }, []);
 
+  const openDrawing = async () => {
+    if (!fileData || !canOpenDrawing || openingDrawing) return;
+    const signal = fileControllerRef.current?.signal;
+    setOpeningDrawing(true);
+    try {
+      const content = fileData.content ??
+        await daemonApi.readMissionExcalidraw(mission.id, fileData, signal);
+      if (signal?.aborted) return;
+      const name = fileData.name.replace(EXCALIDRAW_EXT_RE, '.excalidraw');
+      const path = await invokeSaveExcalidrawCopy(name, content);
+      if (path) {
+        const savedName = path.split(/[\\/]/).pop();
+        try {
+          await invokeLocalOpenPath({ target: path });
+        } catch {
+          flashBrowserNotice(`图纸已保存。请从下载文件夹将「${savedName}」拖入 Excalidraw`);
+          return;
+        }
+        flashBrowserNotice(`已保存到下载文件夹。若未自动打开，请将「${savedName}」拖入 Excalidraw`);
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      flashBrowserNotice('下载完成后，请将图纸拖入 Excalidraw 打开');
+    } catch (err) {
+      if (!signal?.aborted) {
+        flashBrowserNotice(`打开图纸失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      setOpeningDrawing(false);
+    }
+  };
+
   // Automatically fetch full HTML (up to 16 MiB) when a `too_large` (> 512 KiB) HTML file is selected
   useEffect(() => {
     htmlControllerRef.current?.abort();
@@ -1739,7 +1783,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       !fileData ||
       !HTML_EXT_RE.test(fileData.name) ||
       fileData.status !== 'too_large' ||
-      fileData.size > MAX_HTML_PREVIEW_BYTES
+      fileData.size > MAX_DOCUMENT_BYTES
     ) {
       return;
     }
@@ -2779,6 +2823,19 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </button>
                 )}
 
+                {canOpenDrawing && (
+                  <button
+                    type="button"
+                    disabled={openingDrawing}
+                    onClick={() => void openDrawing()}
+                    title="将图纸副本保存到本机，编辑只影响本机副本"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    {openingDrawing ? '正在保存…' : isTauriDesktop() ? '在本机打开' : '下载到本机'}
+                  </button>
+                )}
+
                 {/* HTML Preview vs Source toggle + Open in System Browser */}
                 {isHtmlFile && !isSensitiveLocked && (
               <>
@@ -2812,7 +2869,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
                 <button
                   type="button"
-                  disabled={openingInBrowser || (fileData ? fileData.size > MAX_HTML_PREVIEW_BYTES && !(isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') : false)}
+                  disabled={openingInBrowser || (fileData ? fileData.size > MAX_DOCUMENT_BYTES && !(isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') : false)}
                   onClick={() => void handleOpenHtmlInBrowser()}
                   title="在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）"
                   className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
@@ -3070,8 +3127,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         {formatByteSize(fileData.size)}
                       </span>
                       ，超过在线只读预览上限（
-                      {formatByteSize(isHtmlFile ? MAX_HTML_PREVIEW_BYTES : fileData.maxPreviewBytes)}
-                      ）。{activeRawHtml?.error ? `（${activeRawHtml.error}）` : '请自行前往对应机器打开查看。'}
+                      {formatByteSize(isHtmlFile ? MAX_DOCUMENT_BYTES : fileData.maxPreviewBytes)}
+                      ）。
+                      {canOpenDrawing
+                        ? '可使用上方工具栏将图纸保存到本机，用 Excalidraw 打开。'
+                        : isDrawing ? '图纸超过 16 MiB 的传输上限，请使用 scp 复制到本机。'
+                        : activeRawHtml?.error ? `（${activeRawHtml.error}）` : '请自行前往对应机器打开查看。'}
                     </p>
                   </div>
                 </div>
@@ -3093,7 +3154,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {isHtmlFile &&
-                    (fileData.size <= MAX_HTML_PREVIEW_BYTES ||
+                    (fileData.size <= MAX_DOCUMENT_BYTES ||
                       (isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local')) && (
                       <button
                         type="button"

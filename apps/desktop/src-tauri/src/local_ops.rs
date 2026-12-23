@@ -561,6 +561,71 @@ pub fn open_temp_html_in_browser(
     Ok(display)
 }
 
+pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<PathBuf, String> {
+    if content.len() > 16 * 1024 * 1024 {
+        return Err("图纸超过 16 MiB 限制".into());
+    }
+    #[derive(Deserialize)]
+    struct Scene {
+        r#type: String,
+        #[serde(rename = "elements")]
+        _elements: Vec<serde::de::IgnoredAny>,
+    }
+    let scene: Scene = serde_json::from_str(content).map_err(|_| "无效的 Excalidraw 图纸")?;
+    if scene.r#type != "excalidraw" {
+        return Err("无效的 Excalidraw 图纸".into());
+    }
+
+    // The remote server supplies only a suggested name. Keep the directory and extension local.
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = base
+        .strip_suffix(".excalidraw")
+        .unwrap_or(base)
+        .trim_matches([' ', '.']);
+    let stem: String = stem
+        .chars()
+        .take(56)
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if stem.is_empty() { "drawing" } else { &stem };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for index in 0..1000 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" ({index})")
+        };
+        let path = dir.join(format!("{stem}{suffix}.excalidraw"));
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("无法在下载文件夹创建图纸：{e}")),
+        };
+        if let Err(e) = file
+            .write_all(content.as_bytes())
+            .and_then(|_| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("无法保存图纸：{e}"));
+        }
+        return Ok(path);
+    }
+    Err("下载文件夹中同名图纸过多".into())
+}
+
 fn spawn_os_open(arg: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -597,6 +662,24 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_only_excalidraw_scenes_without_overwriting_downloads() {
+        let dir = std::env::temp_dir().join(format!("muho-scene-{}", crate::servers::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let scene = r#"{"type":"excalidraw","elements":[],"files":{}}"#;
+        let first = save_excalidraw_copy(&dir, "../../图 1.excalidraw", scene).unwrap();
+        assert_eq!(first, dir.join("图 1.excalidraw"));
+        std::fs::write(&first, "local changes").unwrap();
+        let copy = save_excalidraw_copy(&dir, "图 1.excalidraw", scene).unwrap();
+        assert_eq!(copy, dir.join("图 1 (1).excalidraw"));
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), scene);
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "local changes");
+        assert!(save_excalidraw_copy(&dir, "wrong", r#"{"type":"other","elements":[]}"#).is_err());
+        assert!(save_excalidraw_copy(&dir, "bad", r#"{"type":"excalidraw"}"#).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_relative_tilde_line_col_and_hash_suffixes() {

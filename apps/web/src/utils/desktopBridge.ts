@@ -375,6 +375,17 @@ export async function invokeLocalOpenPath(params: {
   return invoke('open_local_path', params);
 }
 
+export async function invokeSaveExcalidrawCopy(name: string, content: string): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<string>('save_excalidraw_copy', { name, content });
+  } catch (err) {
+    if (isUnsupportedDesktopIpcError(String(err))) return null;
+    throw err;
+  }
+}
+
 export type OpenTempHtmlResult =
   | { kind: 'opened'; path: string }
   | { kind: 'unsupported'; message: string }

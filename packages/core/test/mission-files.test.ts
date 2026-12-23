@@ -496,6 +496,24 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       expect(realRemoteReadJson.isMarkdown).toBe(true);
       expect(realRemoteReadJson.content).toContain('# Remote Title');
 
+      const drawing = JSON.stringify({
+        type: 'excalidraw',
+        elements: [],
+        files: { image: { dataURL: 'data:image/png;base64,' + 'A'.repeat(600 * 1024) } },
+      });
+      writeFileSync(join(env.workspaceDir, '图 1.excalidraw'), drawing);
+      const readDrawing = async () => {
+        const res = await fetch(
+          `${base}/api/ui/missions/files-demo/files/raw-excalidraw?scope=node:gpu&path=图%201.excalidraw`,
+          { headers: env.headers },
+        );
+        expect(res.status).toBe(200);
+        const data = (await res.json()) as { content: string; machine: string };
+        expect(data.machine).toBe('gpu-box');
+        expect(data.content).toBe(drawing);
+      };
+      await readDrawing();
+
       const realRemoteEscape = await fetch(
         `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
         { headers: env.headers },
@@ -570,6 +588,7 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
         const shEscapeEntry = shRealListJson.entries.find((e) => e.name === 'remote-escape.txt');
         expect(shEscapeEntry?.symlinkTargetKind).toBe('outside_root');
         expect(shEscapeEntry?.readable).toBe(false);
+        await readDrawing();
 
         const shEscapeReadRes = await fetch(
           `${base}/api/ui/missions/files-demo/files/read?scope=node:gpu&path=remote-escape.txt`,
@@ -895,6 +914,39 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
         { headers: env.headers },
       );
       expect(traversalRes.status).toBe(400);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('raw-excalidraw checks scene format, size, scope and explicit external files', async () => {
+    const env = await createTestEnv();
+    try {
+      const url = `${env.info.url}/api/ui/missions/files-demo/files/raw-excalidraw?scope=node:dev`;
+      const read = (path: string) =>
+        fetch(`${url}&path=${encodeURIComponent(path)}`, { headers: env.headers });
+      const drawing = '{"type":"excalidraw","elements":[],"files":{}}';
+      const external = join(env.outsideDir, 'diagram.excalidraw');
+      writeFileSync(external, drawing);
+      symlinkSync(external, join(env.workspaceDir, 'link.excalidraw'));
+      writeFileSync(join(env.workspaceDir, 'diagram.excalidraw.json'), drawing);
+      writeFileSync(join(env.workspaceDir, 'bad.excalidraw'), '{"type":"other","elements":[]}');
+      writeFileSync(join(env.workspaceDir, 'huge.excalidraw'), Buffer.alloc(16 * 1024 * 1024 + 1));
+      expect((await fetch(`${url}&path=diagram.excalidraw.json`)).status).toBe(401);
+      expect((await read('bad.excalidraw')).status).toBe(415);
+      expect((await read('diagram.json')).status).toBe(415);
+      expect((await read('huge.excalidraw')).status).toBe(413);
+      expect((await read('../outside.excalidraw')).status).toBe(400);
+      expect((await read('link.excalidraw')).status).toBe(403);
+      const res = await read('diagram.excalidraw.json');
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await res.json()).toMatchObject({ content: drawing, machine: 'local' });
+      const ext = await fetch(`${url}&external_path=${encodeURIComponent(external)}`, {
+        headers: env.headers,
+      });
+      expect(await ext.json()).toMatchObject({ content: drawing, name: 'diagram.excalidraw' });
     } finally {
       await env.cleanup();
     }

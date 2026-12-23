@@ -1369,6 +1369,7 @@ impl DesktopServerHub {
                 "local_clipboard_image".to_string(),
                 "local_open".to_string(),
                 "local_open_temp_html".to_string(),
+                "save_excalidraw_copy".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
             ],
@@ -2640,6 +2641,21 @@ fn open_local_path(
 }
 
 #[tauri::command]
+async fn save_excalidraw_copy(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        local_ops::save_excalidraw_copy(&dir, &name, &content)
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|e| format!("保存 Excalidraw 图纸失败：{e}"))?
+}
+
+#[tauri::command]
 async fn open_temp_html_in_browser(
     name: String,
     html: String,
@@ -2851,6 +2867,7 @@ pub fn run() {
             open_local_url,
             open_local_path,
             open_temp_html_in_browser,
+            save_excalidraw_copy,
             report_frontend_error,
             copy_desktop_diagnostics,
             notifications::desktop_notification_status,
@@ -3290,6 +3307,7 @@ mod tests {
             "open_local_url",
             "open_local_path",
             "open_temp_html_in_browser",
+            "save_excalidraw_copy",
             "report_frontend_error",
             "copy_desktop_diagnostics",
             "desktop_notification_status",

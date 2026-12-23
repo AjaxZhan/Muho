@@ -1898,6 +1898,24 @@ export const daemonApi = {
     );
   },
 
+  async readMissionExcalidraw(
+    missionId: string,
+    file: MissionFileReadResponse,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const qs = new URLSearchParams({ scope: file.scope });
+    if (file.isExternal) qs.set('external_path', file.absPath);
+    else qs.set('path', file.path);
+    const result = await daemonFetch<{ content: string; machine: string }>(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-excalidraw?${qs}`,
+      { signal },
+    );
+    if (result?.machine !== file.machine || typeof result.content !== 'string') {
+      throw new Error('未收到对应机器的图纸，请刷新后重试');
+    }
+    return result.content;
+  },
+
   async fetchMissionGitOverview(
     missionId: string,
     scope: MissionFileScope,
