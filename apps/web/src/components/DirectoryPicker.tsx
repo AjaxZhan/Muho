@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Folder,
   FolderOpen,
+  FolderPlus,
   ChevronRight,
   ChevronDown,
   CornerLeftUp,
@@ -74,6 +75,8 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   const [listing, setListing] = useState<DirectoryListingResult | null>(null);
   const [filterText, setFilterText] = useState('');
   const [showHidden, setShowHidden] = useState(false);
+  const [newName, setNewName] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -82,8 +85,9 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   } | null>(null);
 
   const triggerRef = useRef<HTMLDivElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLFieldSetElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const fetchSeqRef = useRef(0);
 
   const loadDirectory = useCallback(
@@ -95,6 +99,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
       if (!liveMode) return null;
       const seq = ++fetchSeqRef.current;
       setLoading(true);
+      setNewName(null);
       setError(null);
       try {
         const res = await daemonApi.listDirs(machine || 'local', targetPath, hidden);
@@ -129,12 +134,40 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
     [liveMode, machine, onChange, showHidden]
   );
 
+  const cancelCreate = () => {
+    setNewName(null);
+    setError(null);
+    filterInputRef.current?.focus();
+  };
+
+  const createDirectory = async () => {
+    if (!listing || !newName?.trim() || loading || creating || disabled) return;
+    const seq = ++fetchSeqRef.current;
+    setCreating(true);
+    setError(null);
+    try {
+      const result = await daemonApi.createDir(listing.machine, listing.path, newName);
+      if (seq !== fetchSeqRef.current) return;
+      if (result?.machine !== listing.machine || !result.path) {
+        throw new Error('未收到创建结果，请重新打开目录确认');
+      }
+      onChange(result.path);
+      setOpen(false);
+    } catch (err) {
+      if (seq === fetchSeqRef.current) {
+        setError(err instanceof Error ? err.message : '创建目录失败');
+      }
+    } finally {
+      if (seq === fetchSeqRef.current) setCreating(false);
+    }
+  };
+
   const updatePosition = useCallback(() => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const popWidth = Math.max(rect.width, 360);
-    const popHeight = 336;
+    const popWidth = Math.min(Math.max(rect.width, 360), window.innerWidth - 24);
+    const popHeight = 360;
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < popHeight + 12 && rect.top > spaceBelow;
     const left = Math.min(
@@ -154,6 +187,10 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
     updatePosition();
   }, [open, updatePosition]);
 
+  useLayoutEffect(() => {
+    if (open && !creating) nameInputRef.current?.focus();
+  }, [open, newName === null, creating]);
+
   useEffect(() => {
     setListing(null);
     setError(null);
@@ -161,7 +198,8 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   }, [machine]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || disabled || !liveMode) return;
+    setCreating(false);
     void loadDirectory(value || undefined, showHidden);
     const raf = requestAnimationFrame(() => filterInputRef.current?.focus());
 
@@ -185,6 +223,8 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
     window.addEventListener('resize', onScrollOrResize);
     window.addEventListener('scroll', onScrollOrResize, true);
     return () => {
+      // Ignore late replies after closing the picker or switching machines.
+      ++fetchSeqRef.current;
       cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
@@ -192,7 +232,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, machine, showHidden]);
+  }, [open, machine, showHidden, disabled, liveMode]);
 
   const filteredDirs = useMemo(() => {
     const dirs = listing?.dirs ?? [];
@@ -254,20 +294,22 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
         </button>
       </div>
 
-      {open &&
+      {open && !disabled &&
         coords &&
         createPortal(
-          <div
+          <fieldset
             ref={popoverRef}
+            disabled={creating}
             style={{
               position: 'fixed',
               top: coords.top,
+              maxHeight: (coords.openUp ? coords.top : window.innerHeight - coords.top) - 8,
               left: coords.left,
               width: coords.width,
               transform: coords.openUp ? 'translateY(-100%)' : undefined,
               zIndex: 1000,
             }}
-            className="flex flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden"
+            className="flex min-w-0 flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden"
           >
             {/* Breadcrumb Path Bar */}
             <div className="flex items-center gap-1 border-b border-hairline bg-rail/70 px-2.5 py-2">
@@ -360,7 +402,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
             {error && listing && (
               <div className="flex items-start gap-2 border-b border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span className="flex-1 break-all">{error}</span>
+                <span role="alert" className="flex-1 break-all">{error}</span>
                 <button
                   type="button"
                   onClick={() => setError(null)}
@@ -384,7 +426,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
             )}
 
             {/* Subdirectory Drill-Down List */}
-            <div className="max-h-[208px] min-h-[140px] overflow-y-auto p-1.5">
+            <div className="max-h-[208px] min-h-0 overflow-y-auto p-1.5">
               {error && !listing ? (
                 <div className="px-3 py-6 text-center space-y-2.5">
                   <div className="inline-flex items-center gap-1.5 text-[12.5px] text-rose-600 dark:text-rose-400 break-all">
@@ -450,27 +492,83 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
               )}
             </div>
 
-            {/* Footer: Confirm Current Directory */}
-            <div className="flex items-center justify-between gap-2 border-t border-hairline bg-rail/60 px-3 py-2">
-              <span
+            <div className="border-t border-hairline bg-rail/60 px-3 py-2">
+              <div
                 title={listing?.path ?? value}
-                className="truncate font-mono-code text-[11.5px] text-secondary"
+                className="mb-1.5 truncate font-mono-code text-[11.5px] text-secondary"
               >
                 {shortenPath(listing?.path ?? value)}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (listing?.path) onChange(listing.path);
-                  setOpen(false);
-                }}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" />
-                选择此目录
-              </button>
+              </div>
+              {newName === null ? (
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={loading || !listing}
+                    onClick={() => {
+                      setError(null);
+                      setNewName('');
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer disabled:opacity-50"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    新建目录
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading || !listing}
+                    onClick={() => {
+                      if (listing) onChange(listing.path);
+                      setOpen(false);
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    选择此目录
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={nameInputRef}
+                    aria-label="新目录名称"
+                    placeholder="新目录名称"
+                    value={newName}
+                    onChange={(e) => {
+                      setNewName(e.target.value);
+                      setError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void createDirectory();
+                      } else if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        cancelCreate();
+                      }
+                    }}
+                    className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary focus:border-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={cancelCreate}
+                    className="h-7 px-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!newName.trim() || creating}
+                    onClick={() => void createDirectory()}
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                  >
+                    {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {creating ? '创建中…' : '创建并选择'}
+                  </button>
+                </div>
+              )}
             </div>
-          </div>,
+          </fieldset>,
           document.body
         )}
     </>

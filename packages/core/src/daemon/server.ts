@@ -4837,6 +4837,101 @@ export class MuhoDaemon {
         }
       });
 
+      app.post(`${prefix}/fs/dirs`, async (c) => {
+        const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+        const { machine, parent, name } = body ?? {};
+        if (typeof machine !== 'string' || !isValidMachineName(machine)) {
+          return c.json({ error: { kind: 'invalid_machine', message: '请选择运行机器' } }, 400);
+        }
+        if (
+          typeof parent !== 'string' ||
+          !parent.startsWith('/') ||
+          /\p{Cc}/u.test(parent) ||
+          parent.split('/').includes('..')
+        ) {
+          return c.json({ error: { kind: 'invalid_argument', message: '请重新选择父目录' } }, 400);
+        }
+        if (
+          typeof name !== 'string' ||
+          !name ||
+          name !== name.trim() ||
+          name === '.' ||
+          name === '..' ||
+          /[\/\\\p{Cc}]/u.test(name)
+        ) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_argument',
+                message: '请输入单个目录名，不能使用 .、..、路径分隔符、控制字符或首尾空格',
+              },
+            },
+            400,
+          );
+        }
+
+        // Use the exact parent shown in the picker. Only browsing may fall back to an ancestor.
+        const path = join(parent, name);
+        let code: string | undefined;
+        if (machine === 'local') {
+          try {
+            mkdirSync(path);
+            return c.json({ machine, path }, 201);
+          } catch (err) {
+            code = (err as NodeJS.ErrnoException).code;
+          }
+        } else {
+          try {
+            // Pass paths as positional arguments and classify failures independently of locale.
+            const script = [
+              'mkdir "$2" && exit 0',
+              'if [ -e "$2" ] || [ -L "$2" ]; then echo EEXIST',
+              'elif [ ! -d "$1" ]; then echo ENOENT',
+              'elif [ ! -w "$1" ] || [ ! -x "$1" ]; then echo EACCES',
+              'fi',
+              'exit 1',
+            ].join('\n');
+            const result = await this.hc.machineExec({
+              on: machine,
+              argv: ['sh', '-c', script, 'muho-mkdir', parent, path],
+              timeout: 10,
+            });
+            if (result.timed_out) {
+              return c.json(
+                { error: { kind: 'timeout', message: '创建目录超时，请刷新目录后确认结果' } },
+                504,
+              );
+            }
+            if (result.code === 0 && !result.signal) return c.json({ machine, path }, 201);
+            code = Buffer.from(result.stdout ?? '', 'base64').toString('utf8').trim();
+          } catch {
+            return c.json(
+              { error: { kind: 'machine_offline', message: `无法连接运行机器「${machine}」` } },
+              503,
+            );
+          }
+        }
+        if (code === 'EEXIST') {
+          return c.json(
+            { error: { kind: 'already_exists', message: '已有同名文件或目录，请换个名称' } },
+            409,
+          );
+        }
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+          return c.json(
+            { error: { kind: 'permission_denied', message: '无权限在此处创建目录' } },
+            403,
+          );
+        }
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return c.json({ error: { kind: 'not_found', message: '父目录已失效，请重新选择' } }, 404);
+        }
+        return c.json(
+          { error: { kind: 'io', message: '创建目录失败，请检查目录名和磁盘空间' } },
+          500,
+        );
+      });
+
       app.get(`${prefix}/fs/image`, async (c) => {
         const machine = (c.req.query('machine') ?? 'local').trim() || 'local';
         const rawPath = (c.req.query('path') ?? '').trim();

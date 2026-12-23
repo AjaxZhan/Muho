@@ -1759,6 +1759,13 @@ export const daemonApi = {
     return daemonFetch<DirectoryListingResult>(`/api/ui/fs/dirs?${qs.toString()}`);
   },
 
+  createDir(machine: string, parent: string, name: string): Promise<{ machine: string; path: string }> {
+    return daemonFetch('/api/ui/fs/dirs', {
+      method: 'POST',
+      body: JSON.stringify({ machine, parent, name }),
+    });
+  },
+
   async fetchFsImageBlob(path: string, machine = 'local'): Promise<Blob | null> {
     const qs = new URLSearchParams({ machine: machine || 'local', path });
     const res = await fetch(`/api/ui/fs/image?${qs.toString()}`, {

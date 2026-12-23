@@ -154,6 +154,53 @@ function attachSimulatedRemoteHome(hc: MockHcClient, remoteName: string, remoteH
 }
 
 describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService', () => {
+  it('creates one workspace directory on the selected machine without overwriting or falling back', async () => {
+    const hc = new MockHcClient();
+    const remote = makeTmp('muho-remote-dirs-');
+    attachSimulatedRemoteHome(hc, 'gpu-box', remote);
+    const daemon = new MuhoDaemon({
+      muhoHome: makeTmp('muho-home-dirs-'),
+      localHomeDir: makeTmp('muho-home-local-'),
+      hc,
+      enableBackgroundLoops: false,
+    });
+    const info = await daemon.start(0);
+    const headers = { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' };
+    const url = `${info.url}/api/ui/fs/dirs`;
+    const create = (machine: string, parent: string, name: string) =>
+      fetch(url, { method: 'POST', headers, body: JSON.stringify({ machine, parent, name }) });
+    try {
+      const local = makeTmp('muho-local-dirs-');
+      for (const [machine, parent] of [['local', local], ['gpu-box', remote]] as const) {
+        const name = "项目 'A' $(echo example)";
+        const res = await create(machine, parent, name);
+        expect(res.status).toBe(201);
+        expect(await res.json()).toEqual({ machine, path: join(parent, name) });
+        expect(lstatSync(join(parent, name)).isDirectory()).toBe(true);
+        expect((await create(machine, parent, name)).status).toBe(409);
+        writeFileSync(join(parent, 'file'), 'keep');
+        symlinkSync('missing', join(parent, 'link'));
+        expect((await create(machine, parent, 'file')).status).toBe(409);
+        expect((await create(machine, parent, 'link')).status).toBe(409);
+        expect((await create(machine, join(parent, 'missing'), 'child')).status).toBe(404);
+        expect(existsSync(join(parent, 'missing'))).toBe(false);
+        expect(existsSync(join(parent, 'child'))).toBe(false);
+      }
+      for (const name of ['', '  ', '.', '..', '../escape', 'a/b', 'a\\b', 'a\nb', 'a\0b']) {
+        expect((await create('local', local, name)).status).toBe(400);
+      }
+      expect((await create('local', '.', 'child')).status).toBe(400);
+      expect((await create('', local, 'child')).status).toBe(400);
+      hc.execHandler = () => {
+        throw new Error('offline');
+      };
+      expect((await create('gpu-box', local, 'child')).status).toBe(503);
+      expect(existsSync(join(local, 'child'))).toBe(false);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it('inspects & imports nested Git skill repos without copying repo boilerplate, and updates cleanly', () => {
     const muhoHome = makeTmp('muho-home-git-');
     const repoDir = createFakeGitSkillRepo();
