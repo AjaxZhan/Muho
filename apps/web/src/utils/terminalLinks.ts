@@ -775,7 +775,46 @@ export interface ActiveHoverLinkInfo {
   link?: ILink;
 }
 
+/** Match only complete underlined spans, using terminal cell columns (including wide glyphs). */
+export function documentLinksInRow(
+  buffer: MinimalBuffer,
+  row: number,
+  targets: ReadonlyMap<string, string>,
+): ResolvedBufferLink[] {
+  if (!targets.size) return [];
+  const line = buffer.getLine(row - 1);
+  if (!line) return [];
+  const cell = buffer.getNullCell();
+  const links: ResolvedBufferLink[] = [];
+  let start = -1;
+  let text = '';
+  for (let col = 0; col <= line.length; col++) {
+    if (col < line.length && line.getCell(col, cell)) {
+      if (cell.getWidth() === 0) continue;
+      if (cell.isUnderline()) {
+        if (start === -1) start = col;
+        text += cell.getChars() || ' ';
+        continue;
+      }
+    }
+    if (start === -1) continue;
+    const target = targets.get(text.trim().replace(/\s+/g, ' '));
+    if (target) {
+      links.push({
+        kind: 'path',
+        text: target,
+        range: { start: { x: start + 1, y: row }, end: { x: col, y: row } },
+        segments: [{ xStart: start + 1, xEnd: col, y: row }],
+      });
+    }
+    start = -1;
+    text = '';
+  }
+  return links;
+}
+
 export interface CreateTerminalLinkProviderOptions {
+  getDocumentLinks?: () => ReadonlyMap<string, string>;
   getBuffer: () => MinimalBuffer;
   getCols: () => number;
   isModifierHeld: () => boolean;
@@ -792,11 +831,10 @@ export function createTerminalLinkProvider(
 ): ILinkProvider {
   return {
     provideLinks(bufferLineNumber, callback) {
-      const matches = computeLinksForBufferLine(
-        options.getBuffer(),
-        bufferLineNumber,
-        options.getCols(),
-      );
+      const buffer = options.getBuffer();
+      const targets = options.getDocumentLinks?.();
+      const matches = targets ? documentLinksInRow(buffer, bufferLineNumber, targets) : [];
+      matches.push(...computeLinksForBufferLine(buffer, bufferLineNumber, options.getCols()));
       if (matches.length === 0) {
         callback(undefined);
         return;
@@ -865,10 +903,34 @@ interface InternalXtermOscProvider {
   };
 }
 
-interface InternalXtermCore {
+interface InternalXtermCore extends InternalXtermOscProvider {
   _linkProviderService?: {
     linkProviders?: ILinkProvider[];
   };
+}
+
+// Resolve the current buffer cell even when the pointer hasn't moved since a redraw.
+export function terminalLinkAtCell(
+  term: Terminal,
+  x: number,
+  y: number,
+  targets: ReadonlyMap<string, string>,
+): Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'> | undefined {
+  const buffer = term.buffer.active;
+  const cell = buffer.getLine(y - 1)?.getCell(x - 1) as MinimalOsc8Cell | undefined;
+  if (!cell) return;
+  const urlId = cell.hasExtendedAttrs() && cell.extended?.urlId;
+  if (urlId) {
+    const core = (term as unknown as { _core?: InternalXtermCore })._core;
+    const uri = core?._oscLinkService?.getLinkData(urlId)?.uri;
+    if (!uri || !isAllowedOsc8Uri(uri)) return;
+    return { kind: /^file:/i.test(uri) ? 'path' : 'url', target: uri };
+  }
+  const hit = (link: ResolvedBufferLink) =>
+    link.segments.some(seg => seg.y === y && x >= seg.xStart && x <= seg.xEnd);
+  const match = documentLinksInRow(buffer, y, targets).find(hit) ??
+    computeLinksForBufferLine(buffer, y, term.cols).find(hit);
+  if (match) return { kind: match.kind, target: match.text, fallbackTarget: match.fallbackTarget };
 }
 
 /**

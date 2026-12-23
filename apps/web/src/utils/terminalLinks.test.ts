@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { IBufferCell, IBufferLine } from '@xterm/xterm';
+import { codexHtmlLinks } from './codexHtmlLinks';
+import { terminalHtmlPath } from './openHtml';
 import {
   computeLinksForBufferLine,
   computeOsc8LinksForBufferLine,
   detectLinksInText,
+  documentLinksInRow,
   isAllowedOsc8Uri,
   isLinkOpenModifier,
   type MinimalBuffer,
@@ -22,10 +25,10 @@ function isWideChar(ch: string): boolean {
 }
 
 function createMockBuffer(
-  rows: Array<{ text: string; isWrapped?: boolean }>,
+  rows: Array<{ text: string; isWrapped?: boolean; underlined?: boolean }>,
   cols = 96,
 ): MinimalBuffer {
-  const builtLines: IBufferLine[] = rows.map(({ text, isWrapped = false }) => {
+  const builtLines: IBufferLine[] = rows.map(({ text, isWrapped = false, underlined }) => {
     const cells: Array<{ chars: string; width: number }> = [];
     for (const ch of text) {
       const width = isWideChar(ch) ? 2 : 1;
@@ -45,6 +48,7 @@ function createMockBuffer(
         const cell = target ?? createCell();
         (cell as MockCell)._chars = entry.chars;
         (cell as MockCell)._width = entry.width;
+        cell.isUnderline = () => underlined && entry.chars ? 1 : 0;
         return cell;
       },
       translateToString(trimRight?: boolean) {
@@ -86,6 +90,40 @@ function createMockBuffer(
 }
 
 describe('terminalLinks detection & multi-line wrapping', () => {
+  test('recognizes local HTML destinations without treating web and editor URLs as files', () => {
+    expect(terminalHtmlPath('file://gpu/tmp/%E5%9B%BE%201.HTML#L9')).toBe('/tmp/图 1.HTML');
+    expect(terminalHtmlPath('report.htm:12:3')).toBe('report.htm');
+    expect(terminalHtmlPath('shared/design.html?preview=1#diagram')).toBe('shared/design.html');
+    for (const href of [
+      'https://host/demo.html', 'http://localhost:8080/demo.html:12',
+      'vscode://file/demo.html', 'javascript:alert.html', '//host/a.htm', '/tmp/a.html.txt',
+    ]) {
+      expect(terminalHtmlPath(href)).toBeNull();
+    }
+  });
+
+  test('recovers unique underlined Codex titles from assistant Markdown and respects CJK cells', () => {
+    const title = '打开完整 HTML 架构图';
+    const message = {
+      type: 'assistant' as const,
+      lineOffset: 1,
+      timestamp: '',
+      rawJson: '',
+      summary: '[打开完整 **HTML** 架构图](/tmp/design%201.html) [报告](a.html) [报告](b.html)',
+    };
+    const targets = codexHtmlLinks([
+      message, message,
+      { ...message, summary: '![图片](image.html) `[示例](example.html)` [网站](https://test/a.html)' },
+      { ...message, type: 'user', summary: '[用户输入](prompt.html)' },
+    ]);
+    expect([...targets]).toEqual([[title, '/tmp/design%201.html']]);
+    const buffer = createMockBuffer([{ text: title }, { text: title, underlined: true }]);
+    expect(documentLinksInRow(buffer, 1, targets)).toEqual([]);
+    expect(documentLinksInRow(buffer, 2, targets)[0]?.range).toEqual({
+      start: { x: 1, y: 2 }, end: { x: 20, y: 2 },
+    });
+  });
+
   test('detects URLs, file:// links, ~ paths, absolute paths, and relative paths cleanly', () => {
     const links = detectLinksInText(
       'See (https://en.wikipedia.org/wiki/Rust_(programming_language)), file:///tmp/a.html, ~/docs/out.html, /Users/me/demo.png, apps/web/src/App.tsx:42:5, and README.md.',

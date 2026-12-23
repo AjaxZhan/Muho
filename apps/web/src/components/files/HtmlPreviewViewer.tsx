@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 
+export const HTML_SANDBOX = 'allow-scripts allow-forms allow-popups allow-downloads allow-modals';
+
 const SANDBOX_COMPAT_SHIM = `<script>(function(){try{window.localStorage&&window.localStorage.getItem('__muho_probe');}catch(_){var m=function(){var s=Object.create(null);return{getItem:function(k){return Object.prototype.hasOwnProperty.call(s,k)?s[k]:null;},setItem:function(k,v){s[String(k)]=String(v);},removeItem:function(k){delete s[String(k)];},clear:function(){s=Object.create(null);},key:function(i){return Object.keys(s)[i]||null;},get length(){return Object.keys(s).length;}};};try{Object.defineProperty(window,'localStorage',{configurable:true,value:m()});}catch(__){}try{Object.defineProperty(window,'sessionStorage',{configurable:true,value:m()});}catch(__){}}try{var ps=history.pushState,rs=history.replaceState;history.pushState=function(){try{return ps.apply(history,arguments);}catch(_){}};history.replaceState=function(){try{return rs.apply(history,arguments);}catch(_){}};}catch(_){}})();</script>`;
 
 /**
@@ -31,7 +33,7 @@ export const HtmlPreviewViewer: React.FC<HtmlPreviewViewerProps> = ({ html, titl
     <div className="flex h-full w-full flex-col bg-white">
       <iframe
         title={`HTML 预览：${title}`}
-        sandbox="allow-scripts allow-forms allow-popups allow-downloads allow-modals"
+        sandbox={HTML_SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={preparedSrcDoc}
         className="h-full w-full flex-1 border-0 bg-white"

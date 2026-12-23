@@ -2239,12 +2239,14 @@ export const daemonApi = {
     missionId: string,
     nodeId: string,
     tail = 40,
+    signal?: AbortSignal,
   ): Promise<SessionMirrorEvent[]> {
     const resp = await daemonFetch<{
       sessionId: string;
       turns: Array<{ index: number; role: 'user' | 'assistant' | 'tool'; text: string; timestamp?: string }>;
     }>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/session?tail=${tail}`,
+      { signal },
     );
     return (resp.turns ?? []).map((t) => ({
       lineOffset: t.index,

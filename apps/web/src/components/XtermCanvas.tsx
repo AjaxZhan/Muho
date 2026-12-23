@@ -6,6 +6,8 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { AlertCircle, BookMarked, Check, ExternalLink, Network, Sparkles } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
 import { DAEMON_RECONNECTED_EVENT } from '../utils/daemonConnection';
+import { resolveTerminalPathToMissionFile } from '../utils/fileSandbox';
+import { openHtmlInBrowser, readTerminalHtml, terminalHtmlPath } from '../utils/openHtml';
 import {
   buildLocalhostForwardUrl,
   getCachedDesktopBridge,
@@ -31,6 +33,7 @@ import {
 import {
   ActiveHoverLinkInfo,
   createTerminalLinkProvider,
+  terminalLinkAtCell,
   formatLinkDisplay,
   installMultiLineOscLinkProvider,
   isAllowedOsc8Uri,
@@ -619,6 +622,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     display: string;
     kind: 'url' | 'path';
     modifierHeld: boolean;
+    html: boolean;
   } | null>(null);
   const [revokedReason, setRevokedReason] = useState<string | null>(null);
   const [reconnectingAttempt, setReconnectingAttempt] = useState<number>(0);
@@ -631,6 +635,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const syncViewportRef = useRef<(() => void) | null>(null);
   const kittyStateRef = useRef<{ depth: number; flags: number }>({ depth: 0, flags: 0 });
   const inputBufferRef = useRef<string>('');
+  const documentLinksRef = useRef(new Map<string, string>());
   const renderStateRef = useRef<{
     nodeId: string;
     lineCount: number;
@@ -654,8 +659,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     agentClient: node.agent?.client ?? null,
     missionId: missionId ?? null,
     nodeId: node.id,
+    workspace: node.workspace,
     machine: node.hc.machine || 'local',
-    workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
     glossaryEnabled,
     glossaryTrigger,
@@ -676,8 +681,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     agentClient: node.agent?.client ?? null,
     missionId: missionId ?? null,
     nodeId: node.id,
+    workspace: node.workspace,
     machine: node.hc.machine || 'local',
-    workspacePath: node.workspace.effectivePath ?? node.workspace.path,
     liveMode: Boolean(liveWsUrl),
     glossaryEnabled,
     glossaryTrigger,
@@ -706,6 +711,25 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   useEffect(() => {
     setPendingForwardPrompt(null);
   }, [missionId, node.id, node.hc.machine]);
+
+  // Codex's internal document links may carry only styled text in the PTY.
+  // Refresh at turn boundaries, never on mouse movement or terminal output.
+  useEffect(() => {
+    if (!missionId || !liveWsUrl || !visible || node.agent?.client !== 'codex') return;
+    const ctrl = new AbortController();
+    void Promise.all([
+      daemonApi.fetchNodeSession(missionId, node.id, 40, ctrl.signal),
+      import('../utils/codexHtmlLinks'),
+    ]).then(([turns, { codexHtmlLinks }]) => {
+      if (!ctrl.signal.aborted) documentLinksRef.current = codexHtmlLinks(turns);
+    }).catch(() => {
+      // A missing session mirror leaves Codex's native mouse handling in place.
+    });
+    return () => {
+      ctrl.abort();
+      documentLinksRef.current.clear();
+    };
+  }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, node.status, liveWsUrl, visible]);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success') => {
     setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
@@ -722,7 +746,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     target: string;
     fallbackTarget?: string;
   }) => {
-    const { machine, workspacePath } = latestRef.current;
+    const { machine, workspace, missionId, nodeId, liveMode } = latestRef.current;
+    const workspacePath = workspace.effectivePath ?? workspace.path;
     const displayTarget = formatLinkDisplay(info.target);
     const shortLabel =
       info.kind === 'path'
@@ -817,6 +842,28 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     }
 
+    const htmlPath = terminalHtmlPath(info.target);
+    if (htmlPath && missionId && liveMode) {
+      const match = resolveTerminalPathToMissionFile({
+        rawTarget: htmlPath,
+        missionId,
+        node: { id: nodeId, workspace },
+      });
+      if (!match) {
+        flashCapturedToast('无法定位 HTML 文件', 'error');
+        return;
+      }
+      try {
+        const notice = await openHtmlInBrowser(() => readTerminalHtml(missionId, match));
+        flashCapturedToast(`${notice}：${shortLabel}`);
+      } catch (err) {
+        if (latestRef.current.missionId !== missionId || latestRef.current.nodeId !== nodeId) return;
+        const opened = latestRef.current.onOpenPathInFiles?.(htmlPath, info.fallbackTarget);
+        if (!opened) flashCapturedToast(err instanceof Error ? err.message : '打开 HTML 失败', 'error');
+      }
+      return;
+    }
+
     // ADR-0012: Prefer opening sandbox-contained file paths directly in the built-in read-only Files viewer
     if (info.kind === 'path' && !isHttpUrl && latestRef.current.onOpenPathInFiles) {
       const openedInViewer = latestRef.current.onOpenPathInFiles(
@@ -901,7 +948,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       onCaptureGlossaryTerm: onCapture,
       nodeId,
       agentClient,
-      workspacePath,
+      workspace,
     } = latestRef.current;
     if (!term || !enabled || !onCapture || !term.hasSelection()) return false;
     const rawSelected = term.getSelection().trim().replace(/\s+/g, ' ');
@@ -912,7 +959,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       contextSnippet,
       sourceNodeId: nodeId,
       sourceClient: agentClient,
-      sourceWorkspace: workspacePath,
+      sourceWorkspace: workspace.effectivePath ?? workspace.path,
       explainImmediately,
     });
     flashCapturedToast(explainImmediately ? `已发送解释：${rawSelected}` : `已加入术语清单：${rawSelected}`);
@@ -1012,15 +1059,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         clearLinkUnderlines();
         return;
       }
+      const html = Boolean(
+        latestRef.current.missionId && latestRef.current.liveMode && terminalHtmlPath(activeHoverLink.target),
+      );
       if (activeHoverLink.link?.decorations) {
         activeHoverLink.link.decorations.underline = false;
-        activeHoverLink.link.decorations.pointerCursor = linkModifierHeld;
+        activeHoverLink.link.decorations.pointerCursor = html || linkModifierHeld;
       }
       renderLinkUnderlines();
       setHoveredLink({
         display: activeHoverLink.display,
         kind: activeHoverLink.kind,
         modifierHeld: linkModifierHeld,
+        html,
       });
     };
 
@@ -1126,6 +1177,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const terminalLinkProviderDisposable = term.registerLinkProvider(
       createTerminalLinkProvider({
         getBuffer: () => term.buffer.active,
+        getDocumentLinks: () => documentLinksRef.current,
         getCols: () => term.cols,
         isModifierHeld: () => linkModifierHeld,
         onActivate: (ev, info) => {
@@ -1689,11 +1741,24 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (ev.button !== 0) return;
       lastMouseDownPos = { x: ev.clientX, y: ev.clientY };
       linkModifierHeld = isLinkOpenModifier(ev, isMac);
-      if (linkModifierHeld && activeHoverLink && term.modes.mouseTrackingMode !== 'none') {
+      const plainClick = !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey;
+      const checkHtml = (plainClick || linkModifierHeld) && latestRef.current.liveMode &&
+        latestRef.current.missionId;
+      const rect = xtermScreenEl?.getBoundingClientRect();
+      let clicked: Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'> | undefined =
+        activeHoverLink ?? undefined;
+      if (checkHtml && rect?.width && rect.height) {
+        const x = Math.floor((ev.clientX - rect.left) * term.cols / rect.width) + 1;
+        const y = Math.floor((ev.clientY - rect.top) * term.rows / rect.height) + 1 +
+          term.buffer.active.viewportY;
+        clicked = terminalLinkAtCell(term, x, y, documentLinksRef.current);
+      }
+      const intercept = linkModifierHeld && term.modes.mouseTrackingMode !== 'none';
+      if (clicked && (intercept || (checkHtml && terminalHtmlPath(clicked.target)))) {
         pendingInterceptedLink = {
-          kind: activeHoverLink.kind,
-          target: activeHoverLink.target,
-          fallbackTarget: activeHoverLink.fallbackTarget,
+          kind: clicked.kind,
+          target: clicked.target,
+          fallbackTarget: clicked.fallbackTarget,
           x: ev.clientX,
           y: ev.clientY,
         };
@@ -1711,7 +1776,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       dragState.modifierHeld = matchesGlossaryModifier(ev, trigger);
     };
     const onWindowMouseUp = (ev: MouseEvent) => {
-      if (pendingInterceptedLink) {
+      if (pendingInterceptedLink && ev.button === 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
         const pending = pendingInterceptedLink;
         pendingInterceptedLink = null;
         if (Math.hypot(ev.clientX - pending.x, ev.clientY - pending.y) < 4) {
@@ -1744,6 +1811,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     };
     const onWindowBlur = () => {
+      pendingInterceptedLink = null;
       if (linkModifierHeld) {
         linkModifierHeld = false;
         syncHoverDecorations();
@@ -1751,7 +1819,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
     el.addEventListener('mousedown', onMouseDownCapture, true);
     el.addEventListener('mouseleave', clearHoveredLink);
-    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('mouseup', onWindowMouseUp, true);
     window.addEventListener('keydown', onModifierKeyChange);
     window.addEventListener('keyup', onModifierKeyChange);
     window.addEventListener('blur', onWindowBlur);
@@ -2076,7 +2144,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       resizeObserver.disconnect();
       el.removeEventListener('mousedown', onMouseDownCapture, true);
       el.removeEventListener('mouseleave', clearHoveredLink);
-      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('mouseup', onWindowMouseUp, true);
       window.removeEventListener('keydown', onModifierKeyChange);
       window.removeEventListener('keyup', onModifierKeyChange);
       window.removeEventListener('blur', onWindowBlur);
@@ -2532,7 +2600,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 : 'bg-elevated text-secondary'
             }`}
           >
-            {isMacPlatform() ? '⌘ 点击打开' : 'Ctrl 点击打开'}
+            {hoveredLink.html ? '点击在浏览器打开' : isMacPlatform() ? '⌘ 点击打开' : 'Ctrl 点击打开'}
           </span>
           <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
         </div>

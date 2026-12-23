@@ -60,11 +60,11 @@ import { formatCompactRelativeTime } from '../../utils/relativeTime';
 import { shortHost, StatusDot } from '../StatusBadge';
 import { CodeTextViewer } from './CodeTextViewer';
 import { GitDiffViewer, gitStatusBadgeMeta } from './GitDiffViewer';
+import { HTML_EXT_RE, openHtmlInBrowser } from '../../utils/openHtml';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer } from './MarkdownFileViewer';
 import {
   invokeLocalOpenPath,
-  invokeOpenTempHtmlInBrowser,
   invokeSaveExcalidrawCopy,
   isRemoteServerContext,
   isTauriDesktop,
@@ -211,7 +211,6 @@ interface FileCacheEntry {
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
 const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
-const HTML_EXT_RE = /\.html?$/i;
 const EXCALIDRAW_EXT_RE = /\.excalidraw(?:\.json)?$/i;
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_DIR_CACHE_ENTRIES = 200;
@@ -1841,57 +1840,19 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     if (!fileData || !HTML_EXT_RE.test(fileData.name) || openingInBrowser) return;
     setOpeningInBrowser(true);
     try {
-      // 1) Local Server + local file on Desktop: open original file directly in default browser (zero temp copy)
-      if (isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') {
-        try {
-          await invokeLocalOpenPath({ target: fileData.absPath });
-          flashBrowserNotice(`已在默认浏览器打开：${fileData.name}`);
-          return;
-        } catch {
-          // Fall through to temp HTML opener
-        }
-      }
-
-      // 2) Ensure full HTML text is fetched (works across Mac Mini remote Server & Layer-3 SSH machines up to 16 MiB)
-      let html = effectiveHtmlContent;
-      if (html === null && liveMode) {
+      const notice = await openHtmlInBrowser(async () => {
+        if (effectiveHtmlContent !== null) return { ...fileData, html: effectiveHtmlContent };
+        if (!liveMode) throw new Error('离线模式无法读取 HTML 内容');
         const fetched = await daemonApi.readMissionFileRawHtml(
           mission.id,
           scope,
           fileData.isExternal ? '' : fileData.path,
           { externalPath: fileData.isExternal ? fileData.absPath : undefined },
         );
-        html = fetched.html;
         setRawHtmlState({ key: htmlFileKey, loading: false, html: fetched.html, error: null });
-      }
-      if (html === null) {
-        flashBrowserNotice('无法读取 HTML 内容（文件可能超过 16 MiB 或处于离线模式）');
-        return;
-      }
-
-      // 3) In Muho Desktop (including MacBook Air -> Mac Mini): write to auto-cleaned OS temp dir & open in system browser
-      if (isTauriDesktop()) {
-        const res = await invokeOpenTempHtmlInBrowser({
-          name: fileData.name,
-          html,
-          sourceKey: `${fileData.machine}:${fileData.absPath}`,
-        });
-        if (res.kind === 'opened') {
-          flashBrowserNotice(`已写入临时目录并在浏览器打开：${fileData.name}`);
-          return;
-        }
-        if (res.kind === 'error') {
-          flashBrowserNotice(`打开浏览器失败：${res.message}`);
-          return;
-        }
-        // res.kind === 'unsupported' (older Desktop binary): fall through to Blob URL in new tab
-      }
-
-      // 4) Pure browser / older Desktop fallback: open via Blob URL (revoked after 60s)
-      const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-      window.open(blobUrl, '_blank', 'noopener,noreferrer');
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-      flashBrowserNotice(`已在新标签页打开：${fileData.name}`);
+        return fetched;
+      }, fileData);
+      flashBrowserNotice(notice);
     } catch (err) {
       flashBrowserNotice(
         `打开 HTML 失败：${err instanceof Error ? err.message : String(err)}`,
