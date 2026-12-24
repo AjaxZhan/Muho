@@ -4,10 +4,9 @@
 
 # Muho
 
-**One shared context for every coding agent across your machines.**
+**Connect your harnesses, machines, and scattered context.**
 
-Stop copy-pasting between your laptop, GPU boxes, and a dozen SSH tabs.<br />
-Unite **Claude Code, Codex, OpenCode, Kimi Code, Antigravity, Pi**, and live shells into one **Mission** —<br />
+Turn **Claude Code** on your laptop, **Codex, OpenCode, and Kimi Code** on remote GPU/dev servers, and live shells into one **Mission** —<br />
 with a visual node tree, state-aware messaging, a central **Muho Bot**, and instant terminal glossary learning.
 
 [**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [Why Muho](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)

@@ -4,10 +4,9 @@
 
 # Muho
 
-**让分散在多台机器上的编程 Agent，共享同一个上下文大脑。**
+**连接不同机器、不同 Harness 与割裂的上下文。**
 
-告别在笔记本、GPU 服务器和十几个 SSH 窗口之间反复复制粘贴背景与日志。<br />
-把 **Claude Code、Codex、OpenCode、Kimi Code、Antigravity、Pi** 与纯终端收拢到同一个 **Mission** ——<br />
+把本机的 **Claude Code**、远端 GPU / 研发服务器上的 **Codex、OpenCode、Kimi Code** 与纯终端收拢到同一个 **Mission** ——<br />
 自带可视化节点树、状态感知通信、中心总控 **Muho Bot** 与终端术语速学。
 
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [为什么做 Muho](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [MIT 协议](./LICENSE) · [English](./README.md)
