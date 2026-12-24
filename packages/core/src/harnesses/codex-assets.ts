@@ -1,3 +1,4 @@
+import { windowsHookCommand } from '../system/windows.ts';
 import { homedir } from 'node:os';
 import type { HcClient } from '@muho/hc-client';
 import { sha256Hex } from '../storage/mission-store.ts';
@@ -42,10 +43,8 @@ export function evaluatePreToolUseCommand(command: string): PreToolUseDecision {
     .filter(Boolean);
 
   for (const seg of segments) {
-    const rawTokens = seg
-      .replace(/^[({\s]+/, '')
-      .split(/\s+/)
-      .filter(Boolean);
+    const rawTokens = (seg.replace(/^[({&\s]+/, '').match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
+      .map((token) => token.replace(/^["']|["']$/g, ''));
 
     let idx = 0;
     // Strip leading env assignments (`FOO=bar`), wrappers (`env`, `command`, `exec`), and wrapper flags
@@ -68,7 +67,7 @@ export function evaluatePreToolUseCommand(command: string): PreToolUseDecision {
 
     const bin = rawTokens[idx];
     if (!bin) continue;
-    const baseBin = bin.includes('/') ? bin.slice(bin.lastIndexOf('/') + 1) : bin;
+    const baseBin = bin.split(/[\\/]/).pop()?.replace(/\.exe$/i, '').toLowerCase();
 
     const findNextPositional = (startIdx: number): { value?: string; index: number } => {
       let i = startIdx;
@@ -101,7 +100,7 @@ export function evaluatePreToolUseCommand(command: string): PreToolUseDecision {
       };
     }
 
-    if (baseBin === 'hc' && sub) {
+    if ((baseBin === 'hc' || baseBin === 'herdr-core') && sub) {
       if (MUTATING_HC_SUBCOMMANDS.has(sub)) {
         const suggestion =
           sub === 'send' || sub === 'keys' || sub === 'interrupt'
@@ -155,7 +154,7 @@ const MUHO_HOOK_MARKER = '# muho-managed-hook';
  * and cleaning up any obsolete Muho `Stop` hook entries (ADR-0011 D4).
  * Every Muho hook is gated by `[ -n "${MUHO_NODE_TOKEN-}" ]` so standalone Codex runs are untouched.
  */
-export function mergeGatedCodexHooks(existingRaw?: string | null): CodexHooksFile {
+export function mergeGatedCodexHooks(existingRaw?: string | null, windows = false): CodexHooksFile {
   let doc: CodexHooksFile = {};
   if (existingRaw?.trim()) {
     let parsed: unknown;
@@ -190,7 +189,7 @@ export function mergeGatedCodexHooks(existingRaw?: string | null): CodexHooksFil
       {
         type: 'command',
         _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
+        command: windows ? windowsHookCommand('session-start') : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${resolveBinSnippet}
   [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true
@@ -205,7 +204,7 @@ fi`,
       {
         type: 'command',
         _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
+        command: windows ? windowsHookCommand('pre-tool-use') : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${resolveBinSnippet}
   if [ -x "$MUHO_BIN" ]; then

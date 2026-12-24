@@ -72,6 +72,7 @@ export interface MuhoUpdateStatus {
   installedVersion: string | null;
   updateAvailable: boolean;
   canSelfUpdate: boolean;
+  installerSha256?: string;
   runtimeMode: MuhoRuntimeMode;
   repo: string;
   target: string;
@@ -151,9 +152,7 @@ function movePathSafe(src: string, dest: string): void {
 }
 
 export function getPlatformTarget(platform = process.platform, arch = process.arch): string {
-  const os = platform === 'darwin' ? 'darwin' : platform === 'linux' ? 'linux' : platform;
-  const cpu = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'x64' : arch;
-  return `${os}-${cpu}`;
+  return `${platform === 'win32' ? 'windows' : platform}-${arch}`;
 }
 
 export function parseSha256Sums(content: string): Map<string, string> {
@@ -232,7 +231,8 @@ export class MuhoUpdateService {
       latestVersion: cachedRelease?.version ?? null,
       installedVersion: null,
       updateAvailable,
-      canSelfUpdate: canSelfUpdateForMode(this.runtimeMode),
+      canSelfUpdate: canSelfUpdateForMode(this.runtimeMode) &&
+        (!this.target.startsWith('windows-') || this.runtimeMode === 'desktop_sidecar'),
       runtimeMode: this.runtimeMode,
       repo: this.repo,
       target: this.target,
@@ -362,6 +362,8 @@ export class MuhoUpdateService {
         const suffix = `-${this.target}.app.tar.gz`;
         asset =
           assets.find((a) => a.name.startsWith('muho-desktop-') && a.name.endsWith(suffix)) ?? null;
+      } else if (this.target.startsWith('windows-')) {
+        asset = assets.find((a) => a.name === `muho-desktop-${version}-${this.target}-setup.exe`) ?? null;
       } else if (this.target.startsWith('linux-')) {
         const appImageSuffix = `-${this.target}.AppImage`;
         asset =
@@ -369,7 +371,7 @@ export class MuhoUpdateService {
           null;
       }
     } else {
-      const targetSuffix = `-${this.target}.tar.gz`;
+      const targetSuffix = `-${this.target}.${this.target.startsWith('windows-') ? 'zip' : 'tar.gz'}`;
       asset =
         assets.find(
           (a) =>
@@ -564,6 +566,9 @@ export class MuhoUpdateService {
     if (!release.asset) {
       throw new Error(`当前发布 v${release.version} 缺少适配 ${this.target} 平台的安装包`);
     }
+    if (!this.state.canSelfUpdate) {
+      throw new Error(`Stop Muho Server and install the Windows ZIP from ${release.htmlUrl}`);
+    }
 
     const isDesktopBundle = this.runtimeMode === 'desktop_sidecar' || this.desktopAppPath !== null;
     const runner = isDesktopBundle
@@ -584,7 +589,7 @@ export class MuhoUpdateService {
     release: MuhoReleaseInfo,
     asset: MuhoReleaseAsset,
     archivePath: string,
-  ): Promise<void> {
+  ): Promise<string> {
     // 1. Download archive with streaming progress (5% -> 85%)
     this.patchState({
       phase: 'downloading',
@@ -691,6 +696,7 @@ export class MuhoUpdateService {
         `SHA-256 校验不匹配 (expected ${expectedSha256.slice(0, 12)}…, got ${actualSha256.slice(0, 12)}…)`,
       );
     }
+    return actualSha256;
   }
 
   private async runDesktopUpdate(
@@ -716,7 +722,8 @@ export class MuhoUpdateService {
       );
     }
 
-    const stagingDir = join(this.muhoHome, 'updates', 'staging', `desktop-${release.version}`);
+    const windows = this.target.startsWith('windows-');
+    const stagingDir = join(this.muhoHome, 'updates', 'staging', windows ? 'windows' : `desktop-${release.version}`);
     const archivePath = join(stagingDir, asset.name);
     const extractDir = join(stagingDir, 'extract');
 
@@ -724,6 +731,25 @@ export class MuhoUpdateService {
       rmSync(stagingDir, { recursive: true, force: true });
       mkdirSync(extractDir, { recursive: true });
 
+      if (windows) {
+        // NSIS must run outside the Desktop process after the user confirms a restart.
+        if (asset.name !== `muho-desktop-${release.version}-${this.target}-setup.exe`) {
+          throw new Error('Unexpected Windows installer name');
+        }
+        const temp = join(stagingDir, 'setup.tmp');
+        const digest = await this.downloadAndVerifyAsset(release, asset, temp);
+        renameSync(temp, join(stagingDir, 'setup.exe'));
+        this.patchState({
+          installerSha256: digest,
+          phase: 'ready_to_restart',
+          progressPercent: 100,
+          installedVersion: release.version,
+          updateAvailable: false,
+          message: `v${release.version} 安装包已校验，重启 Muho 时将打开 Windows 安装程序`,
+          error: null,
+        });
+        return;
+      }
       await this.downloadAndVerifyAsset(release, asset, archivePath);
 
       this.patchState({

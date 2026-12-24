@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
       build_desktop:
-        description: 'Build Desktop apps (macOS / Linux)'
+        description: 'Build Desktop apps (macOS / Linux / Windows)'
         required: false
         type: boolean
         default: true
@@ -98,6 +98,9 @@ jobs:
           - target: linux-arm64
             os: ubuntu-24.04-arm
             bun_target: bun-linux-arm64
+          - target: windows-x64
+            os: windows-2022
+            bun_target: bun-windows-x64
 
     steps:
       - name: Checkout tagged source
@@ -123,7 +126,9 @@ jobs:
           VERSION="${RELEASE_TAG#v}"
           COMMIT_SHA="$(git rev-parse HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          ARCHIVE="muho-${VERSION}-${{ matrix.target }}.tar.gz"
+          ARCHIVE="muho-${VERSION}-${{ matrix.target }}"
+          BINARY=muho
+          if [[ "$RUNNER_OS" == Windows ]]; then BINARY=muho.exe; fi
 
           mkdir -p dist-stage/web-dist dist-release
           cp -R apps/web/dist/. dist-stage/web-dist/
@@ -134,12 +139,21 @@ jobs:
             --define "__MUHO_COMMIT_SHA__=\"${COMMIT_SHA}\"" \
             --define "__MUHO_BUILD_TIME__=\"${BUILD_TIME}\"" \
             packages/cli/src/bin.ts \
-            --outfile dist-stage/muho
+            --outfile "dist-stage/$BINARY"
 
-          chmod 0755 dist-stage/muho
-          tar -czf "dist-release/${ARCHIVE}" -C dist-stage muho web-dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd dist-stage && 7z a -tzip "../dist-release/$ARCHIVE.zip" muho.exe web-dist)
+          else
+            chmod 0755 dist-stage/muho
+            tar -czf "dist-release/$ARCHIVE.tar.gz" -C dist-stage muho web-dist
+          fi
+
+      - name: Verify Windows standalone archive
+        if: runner.os == 'Windows'
+        run: ./scripts/test-windows.ps1 -Archive (Get-Item dist-release/*.zip).FullName
 
       - name: Stage packages on the run draft
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT: ${{ needs.prepare.outputs.draft }}
@@ -165,6 +179,9 @@ jobs:
           - target: linux-x64
             os: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu
+          - target: windows-x64
+            os: windows-2022
+            rust_target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout tagged source
@@ -245,6 +262,8 @@ jobs:
 
           if [ "$(uname -s)" = "Darwin" ]; then
             bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles app
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles nsis
           else
             export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
             bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --bundles appimage,deb
@@ -276,6 +295,10 @@ jobs:
               -format UDZO \
               "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.dmg"
             rm -rf "${DMG_STAGE}"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            installers=("$BUNDLE_ROOT"/nsis/*-setup.exe)
+            [[ ${#installers[@]} == 1 && -s "${installers[0]}" ]]
+            cp "${installers[0]}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}-setup.exe"
           else
             APPIMAGE_DIR="${BUNDLE_ROOT}/appimage"
             APPIMAGE_FILE="$(find "${APPIMAGE_DIR}" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
@@ -292,7 +315,12 @@ jobs:
             fi
           fi
 
+      - name: Verify installed Windows Desktop resources
+        if: runner.os == 'Windows'
+        run: ./scripts/test-windows.ps1 -Installer (Get-Item dist-release/*-setup.exe).FullName
+
       - name: Stage packages on the run draft
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT: ${{ needs.prepare.outputs.draft }}

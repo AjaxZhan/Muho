@@ -76,10 +76,12 @@ Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho
 
 ### Desktop (Recommended)
 
-[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG) or **Linux** (x64, AppImage or DEB). Desktop bundles a local Muho Server and can also connect to always-on remote Servers.
+[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG), **Linux** (x64, AppImage or DEB), or **Windows** (x64, setup.exe). Desktop bundles a local Muho Server and can also connect to always-on remote Servers.
 
 > [!NOTE]
 > **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
+
+On Windows, install Git for Windows (including Git Bash) and [Herdr Core](https://herdr.dev/core/), then run the `windows-x64-setup.exe` installer. For a standalone Server, extract the entire `windows-x64.zip` and run `.\muho.exe serve` in PowerShell. [Windows installation and SHA-256 verification](./docs/RELEASING.md#windows-x64)
 
 On macOS you can also install and launch Desktop from the terminal:
 
@@ -95,9 +97,9 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 3. In the terminal that opens, ask the agent to **find the test command, run one focused test and summarize the result**. Add a terminal node to watch logs alongside it.
 
 <details>
-<summary><strong>CLI + web interface</strong> · macOS and Linux, x64 and arm64</summary>
+<summary><strong>CLI + web interface</strong> · macOS and Linux (x64, arm64) · Windows (x64 ZIP)</summary>
 
-Install the CLI and web bundle on the host that will run the Server. The [installer](./scripts/install.sh) verifies the release checksum and puts `muho` in `~/.local/bin` by default.
+On macOS or Linux, install the CLI and web bundle on the host that will run the Server. The [installer](./scripts/install.sh) verifies the release checksum and puts `muho` in `~/.local/bin` by default.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh

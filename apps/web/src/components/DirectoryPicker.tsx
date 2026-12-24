@@ -40,10 +40,11 @@ function buildBreadcrumbs(absPath: string): BreadcrumbSegment[] {
   if (!absPath || absPath === '/') {
     return [{ label: '/', path: '/' }];
   }
-  const clean = absPath.replace(/\/+$/, '');
-  const parts = clean.split('/').filter(Boolean);
-  const segs: BreadcrumbSegment[] = [{ label: '/', path: '/' }];
-  let acc = '';
+  const clean = absPath.replace(/\\/g, '/');
+  const root = clean.match(/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?)/i)?.[0] ?? '/';
+  const parts = clean.slice(root.length).split('/').filter(Boolean);
+  const segs: BreadcrumbSegment[] = [{ label: root, path: root }];
+  let acc = root.replace(/\/$/, '');
   for (const part of parts) {
     acc += `/${part}`;
     segs.push({ label: part, path: acc });

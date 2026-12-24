@@ -315,7 +315,7 @@ muho server add <id> --pair "muho-pair://..."
 
 # Start or install an always-on headless Muho Server on a remote host
 muho serve --headless --display-name "<name>"
-muho server install-service --headless --display-name "<name>"
+muho server install-service --write  # launchd, systemd or Windows logon task template
 
 # Audit or immediately revoke a client device token (closes active WS and port forwards with 4001)
 muho server token ls

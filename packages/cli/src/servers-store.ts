@@ -259,6 +259,32 @@ export function renderServiceTemplate(options: {
     ...(options.publicUrl ? ['--public-url', options.publicUrl] : []),
   ];
 
+  if (options.platform === 'win32') {
+    const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    const command = [
+      `$env:MUHO_HOME = ${quote(options.muhoHome)}`,
+      `& ${[options.muhoBin, ...args].map(quote).join(' ')}`,
+      'exit $LASTEXITCODE',
+    ].join('\r\n');
+    const encoded = Buffer.from(command, 'utf16le').toString('base64');
+    const filename = 'register-muho-server.ps1';
+    const defaultPath = join(options.muhoHome, filename);
+    return {
+      filename,
+      defaultPath,
+      content: [
+        "$ErrorActionPreference = 'Stop'",
+        '$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name',
+        `$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encoded}'`,
+        '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user',
+        '$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
+        "Register-ScheduledTask -TaskName 'Muho Server' -Action $action -Trigger $trigger -User $user -Settings $settings",
+        '',
+      ].join('\r\n'),
+      instructions: `Register for the current user in PowerShell: & ${quote(defaultPath)}`,
+    };
+  }
+
   if (options.platform === 'darwin') {
     const plistArgs = [options.muhoBin, ...args]
       .map((a) => `      <string>${xmlEscape(a)}</string>`)

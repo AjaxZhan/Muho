@@ -762,6 +762,16 @@ export async function listLocalListeningPorts(
   const platform = options?.platform ?? process.platform;
   const timeoutMs = options?.timeoutMs ?? LISTENING_PORTS_TIMEOUT_MS;
 
+  if (platform === 'win32') {
+    const result = await runBoundedCommand(['netstat.exe', '-ano'], timeoutMs);
+    return {
+      ok: true,
+      machine: 'local',
+      supported: result.ok,
+      ports: parseWindowsListeningOutput(result.stdout, excludePorts),
+    };
+  }
+
   if (platform === 'darwin') {
     for (const lsofBin of ['lsof', '/usr/sbin/lsof']) {
       const res = await runBoundedCommand(
@@ -809,6 +819,15 @@ export async function listLocalListeningPorts(
   }
 
   return { ok: true, machine: 'local', supported: false, ports: [] };
+}
+
+export function parseWindowsListeningOutput(stdout: string, excludePorts: ReadonlySet<number>): ListeningPortInfo[] {
+  const fields: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^\s*TCP\s+(\S+:\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s+LISTENING\s+(\d+)\s*$/i.exec(line);
+    if (match) fields.push('p' + match[2], 'n' + match[1]);
+  }
+  return parseLsofListeningOutput(fields.join('\n'), excludePorts);
 }
 
 export interface SshStdioChild {
@@ -1000,7 +1019,7 @@ export class SshStdioPortTunnelSession implements PortTunnelController {
   }
 
   async start(): Promise<void> {
-    const controlDir = ensurePrivateControlDir();
+    const controlDir = process.platform === 'win32' ? null : ensurePrivateControlDir();
     const hosts: Array<'127.0.0.1' | '::1'> = ['127.0.0.1', '::1'];
     let lastErrMsg = 'Connection refused';
 

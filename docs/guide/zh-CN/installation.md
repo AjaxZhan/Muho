@@ -14,7 +14,8 @@ Muho 跑在 **Herdr Core（`hc`）** 和你现有的编程 CLI 之上。最省�
 
 桌面版自带本机 Muho Server，装完就能编排本机和远端 SSH 机器，也可以切去连多台远端 Server。
 
-- 从 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应安装包（macOS `arm64`/`x64` `.dmg`，Linux `x64` `.AppImage`/`.deb`）。
+- 从 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应安装包（macOS `arm64`/`x64` `.dmg`，Linux `x64` `.AppImage`/`.deb`，Windows `x64` `-setup.exe`）。
+- **Windows 10/11 x64** 用户先安装 Herdr Core 和 Git for Windows（含 Git Bash），重新打开 PowerShell。直接运行 NSIS 安装程序，或在仓库根目录执行 `.\scripts\install.ps1 -Desktop` 下载并校验。本机工作区可以使用 `D:\Projects\demo` 等盘符路径。SSH 连接需要 OpenSSH 客户端，远端执行机需提供 POSIX shell 才能下发薄客户端和 Hook。
 - macOS 也可以一行命令安装并打开：
 
 ```sh
@@ -25,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 > 日常请用桌面版或 CLI + Web。移动端伴侣 App 目前还在早期 Beta，功能还不完整。
 
 ## 方式二：CLI + Web 工作台
+
+Windows 用户完整解压 `muho-<版本>-windows-x64.zip`，在解压目录中运行 `.\muho.exe serve`，保留同目录的 `web-dist`。也可以在仓库根目录运行 `.\scripts\install.ps1`，脚本会核对 SHA-256，并按版本安装到 `%LOCALAPPDATA%\Programs\Muho-CLI\<tag>`。启动新版前先退出旧 Server，设置和 Mission 默认保存在 `%USERPROFILE%\.muho`。
 
 适合 macOS / Linux（`x64` / `arm64`），安装脚本会校验 SHA-256 并把 `muho` 装到 `~/.local/bin`：
 

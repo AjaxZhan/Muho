@@ -21,6 +21,9 @@ export interface ReconcileEntry {
 }
 
 export const INTERACTIVE_SHELL_NAMES = new Set([
+  'cmd',
+  'powershell',
+  'pwsh',
   'sh',
   'bash',
   'zsh',
@@ -37,8 +40,8 @@ export const DEFAULT_AGENT_LAUNCH_GRACE_MS = 8_000;
 function extractExecutableBase(raw: string | null | undefined): string {
   if (!raw) return '';
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
-  const base = trimmed.split('/').pop() ?? trimmed;
-  return base.replace(/^-+/, '').toLowerCase();
+  const base = trimmed.split(/[\\/]/).pop() ?? trimmed;
+  return base.replace(/^-+/, '').replace(/\.exe$/i, '').toLowerCase();
 }
 
 /**
@@ -53,7 +56,7 @@ export function isPlainInteractiveShellArgv(argv: string[] | undefined | null): 
   for (let i = 1; i < argv.length; i += 1) {
     const tok = argv[i]?.trim() ?? '';
     if (!tok) continue;
-    if (/^-[a-z]*c$/i.test(tok) || tok === '--command') {
+    if (/^-[a-z]*c$/i.test(tok) || /^-(?:encoded)?command$/i.test(tok) || tok === '--command') {
       return false;
     }
     if (!tok.startsWith('-')) {

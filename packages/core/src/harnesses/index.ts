@@ -87,18 +87,19 @@ export interface HarnessAdapter {
 
 function buildMuhoEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
   const basePath = assets.basePath ?? process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
-  const existingDirs = basePath.split(':').filter(Boolean);
+  const separator = ctx.node.hc.machine === 'local' && process.platform === 'win32' ? ';' : ':';
+  const existingDirs = basePath.split(separator).filter(Boolean);
   const prependDirs = [assets.remoteBinDir, ...(assets.extraPathDirs ?? [])].filter(
     (d) => d && !existingDirs.includes(d),
   );
-  const fullPath = prependDirs.length > 0 ? [...prependDirs, basePath].join(':') : basePath;
+  const fullPath = prependDirs.length > 0 ? [...prependDirs, basePath].join(separator) : basePath;
 
   const env: Record<string, string> = {
     PATH: fullPath,
     MUHO_BIN_DIR: assets.remoteBinDir,
   };
   if (assets.extraPathDirs && assets.extraPathDirs.length > 0) {
-    env.MUHO_EXTRA_PATH = assets.extraPathDirs.join(':');
+    env.MUHO_EXTRA_PATH = assets.extraPathDirs.join(separator);
   }
   if (ctx.operatorMode) {
     if (ctx.muhoHome) env.MUHO_HOME = ctx.muhoHome;

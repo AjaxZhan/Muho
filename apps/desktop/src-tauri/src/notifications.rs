@@ -369,11 +369,50 @@ mod macos {
     }
 }
 
+#[cfg(windows)]
+static WINDOWS_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn send_windows_toast(payload: DesktopNotificationPayload) -> windows::core::Result<()> {
+    use windows::core::{HSTRING, IInspectable};
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(
+        r#"<toast><visual><binding template="ToastGeneric"/></visual></toast>"#,
+    ))?;
+    let binding = document.SelectSingleNode(&HSTRING::from("/toast/visual/binding"))?;
+    for text in [Some(payload.title), payload.subtitle, Some(payload.body)].into_iter().flatten() {
+        let element = document.CreateElement(&HSTRING::from("text"))?;
+        element.SetInnerText(&HSTRING::from(text))?;
+        binding.AppendChild(&element)?;
+    }
+    let toast = ToastNotification::CreateToastNotification(&document)?;
+    let target = NotificationClickTarget {
+        event_type: payload.event_type,
+        mission_id: payload.mission_id,
+        node_id: payload.node_id,
+        server_id: payload.server_id,
+    };
+    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
+        if let Some(app) = WINDOWS_APP.get() {
+            dispatch_click_to_webview(app, target.clone());
+        }
+        Ok(())
+    }))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("dev.muho.desktop"))?
+        .Show(&toast)
+}
+
 pub fn setup_notifications(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     macos::setup(app);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let _ = WINDOWS_APP.set(app.clone());
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = app;
 }
 
@@ -388,6 +427,12 @@ pub fn desktop_notification_status() -> DesktopNotificationStatus {
             };
         }
     }
+    #[cfg(windows)]
+    return DesktopNotificationStatus {
+        available: true,
+        provider: "windows_toast".to_string(),
+    };
+    #[cfg(not(windows))]
     DesktopNotificationStatus {
         available: false,
         provider: "unsupported".to_string(),
@@ -405,7 +450,11 @@ pub fn deliver_native_notification(payload: DesktopNotificationPayload) -> Resul
         return macos::send(payload);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        send_windows_toast(payload).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = payload;
         Err("Native desktop notifications are not supported on this platform yet".to_string())

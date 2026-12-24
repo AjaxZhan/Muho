@@ -44,7 +44,7 @@ pub struct OpenLocalPathResult {
 }
 
 fn build_clipboard_command(cmd_args: &[&str]) -> Command {
-    let mut cmd = Command::new(cmd_args[0]);
+    let mut cmd = crate::background_command(cmd_args[0]);
     if cmd_args.len() > 1 {
         cmd.args(&cmd_args[1..]);
     }
@@ -73,7 +73,10 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
     #[cfg(target_os = "macos")]
     let candidates: &[&[&str]] = &[&["/usr/bin/pbcopy"], &["pbcopy"]];
     #[cfg(target_os = "windows")]
-    let candidates: &[&[&str]] = &[&["clip"]];
+    let candidates: &[&[&str]] = &[&[
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command",
+        "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+    ]];
     #[cfg(all(unix, not(target_os = "macos")))]
     let candidates: &[&[&str]] = &[
         &["wl-copy"],
@@ -287,7 +290,31 @@ function run() {
 
     #[cfg(target_os = "windows")]
     {
-        return Ok(None);
+        let output = crate::background_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                Add-Type -AssemblyName System.Windows.Forms
+                if ([Windows.Forms.Clipboard]::ContainsFileDropList()) { exit 0 }
+                $image = [Windows.Forms.Clipboard]::GetImage()
+                if ($null -eq $image) { exit 0 }
+                $stream = New-Object IO.MemoryStream
+                $image.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+                if ($stream.Length -gt 16MB) { exit 2 }
+                $stream.WriteTo([Console]::OpenStandardOutput())
+            "#])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.code() == Some(2) || output.stdout.len() > MAX_IMAGE_BYTES {
+            return Err(tr("剪贴板图片超过 16 MiB 限制", "The clipboard image exceeds the 16 MiB limit.").into());
+        }
+        if !output.status.success() {
+            return Err(tr("无法读取剪贴板图片", "Could not read the clipboard image.").into());
+        }
+        Ok(detect_image_mime(&output.stdout).map(|mime| LocalClipboardImagePayload {
+            mime: mime.to_string(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&output.stdout),
+            bytes: output.stdout.len(),
+        }))
     }
 }
 
@@ -446,7 +473,7 @@ pub fn open_local_path(
     fallback_target: Option<&str>,
     cwd: Option<&str>,
 ) -> Result<OpenLocalPathResult, String> {
-    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    let home = std::env::home_dir();
     let resolved = resolve_existing_local_path(target, fallback_target, cwd, home.as_deref())?;
     let display = resolved.path.display().to_string();
     spawn_os_open(&display)?;
@@ -737,8 +764,8 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", arg]);
+        let mut c = crate::background_command("rundll32.exe");
+        c.args(["url.dll,FileProtocolHandler", arg]);
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]

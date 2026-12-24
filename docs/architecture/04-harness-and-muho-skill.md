@@ -9,6 +9,8 @@ diagram: ../diagrams/05-harness-adapter-class.html
 # 04 · 多 Harness 适配、无损 Codex 集成与全局 Muho Skill（v1.0）
 
 ## 1. 统一 `HarnessAdapter` 抽象
+
+Windows 本机保留原生 PATH 分隔符和盘符，优先直接执行 Harness 的 `.exe`。需要 POSIX 工具的 Git 操作和 npm 脚本通过 Git for Windows 的 Bash 运行。受管节点通过 `MUHO_BIN_DIR\muho.cmd` 回连，本机 Hook 使用 PowerShell 检查节点令牌，再经标准输入转交 JSON。Windows 本机 Skill 目录用 junction。远端 POSIX 执行机使用目标机的 PATH 和 shell。
 由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径、Hooks 与会话捕获。目前已完整接入六大 Coding Harness（`CodexAdapter`、`ClaudeAdapter`、`AgyAdapter`、`PiAdapter`、`OpenCodeAdapter`、`KimiAdapter`）以及纯终端 `TerminalAdapter`（`agent: null`）：
 
 ```ts

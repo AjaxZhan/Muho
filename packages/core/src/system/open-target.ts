@@ -271,7 +271,7 @@ export async function openExternalTarget(
     platform === 'darwin'
       ? ['/usr/bin/open', arg]
       : platform === 'win32'
-        ? ['cmd', '/c', 'start', '', arg]
+        ? ['rundll32.exe', 'url.dll,FileProtocolHandler', arg]
         : ['xdg-open', arg];
 
   try {

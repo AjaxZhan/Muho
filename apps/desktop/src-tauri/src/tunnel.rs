@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -140,7 +140,7 @@ fn spawn_ssh_forward(
 ) -> Result<Child, String> {
     let safe_host = validate_ssh_host(ssh_host)?;
     let path_env = crate::enriched_path();
-    let mut child = Command::new("ssh")
+    let mut child = crate::background_command("ssh")
         .env("PATH", &path_env)
         .args([
             "-N",
@@ -616,7 +616,7 @@ pub fn pair_via_ssh(
          \"$MUHO_BIN\" server token create --server local --name {name_arg} --client-machine-id {mid_arg} --json"
     );
     let path_env = crate::enriched_path();
-    let mut cmd = Command::new("ssh");
+    let mut cmd = crate::background_command("ssh");
     cmd.env("PATH", &path_env).args([
         "-o",
         "BatchMode=yes",

@@ -1,4 +1,5 @@
 import type { HcClient } from '@muho/hc-client';
+import { machineShell } from '../system/windows.ts';
 
 export interface TurnDiffResult {
   scope: 'last_turn' | 'full';
@@ -40,12 +41,14 @@ export async function ensureNodeWorktree(options: {
     'if ! grep -qxF ".muho-worktrees/" "$GIT_DIR/info/exclude" 2>/dev/null; then printf "\\n.muho-worktrees/\\n" >> "$GIT_DIR/info/exclude"; fi',
     'WT_PATH="$REPO/$WT_REL"',
     'if [ ! -d "$WT_PATH" ]; then mkdir -p "$(dirname "$WT_PATH")" && git worktree add --detach "$WT_PATH" HEAD >/dev/null; fi',
-    'cd "$WT_PATH" && pwd -P',
+    options.machine === 'local' && process.platform === 'win32'
+      ? 'cd "$WT_PATH" && pwd -W'
+      : 'cd "$WT_PATH" && pwd -P',
   ].join('\n');
 
   const res = await options.hc.machineExec({
     on,
-    argv: ['/bin/sh', '-c', script, '--', options.repoPath, worktreeRel],
+    argv: [machineShell(options.machine), '-c', script, '--', options.repoPath, worktreeRel],
     timeout: 30,
   });
   if (res.code !== 0) {
@@ -75,7 +78,7 @@ export class TurnDiffService {
     return `refs/muho/${missionId}/${nodeId}/turn-${turn}`;
   }
 
-  private buildSnapshotArgv(workspacePath: string, targetRef?: string): string[] {
+  private buildSnapshotArgv(machine: string, workspacePath: string, targetRef?: string): string[] {
     const excludeArgs = EXCLUDED_WEIGHT_GLOBS.map((g) => `'${g}'`).join(' ');
     const script = [
       'set -e',
@@ -94,7 +97,7 @@ export class TurnDiffService {
       'if [ -n "$REF" ]; then git update-ref "$REF" "$TREE"; fi',
       'printf "%s" "$TREE"',
     ].join('\n');
-    return ['/bin/sh', '-c', script, '--', workspacePath, targetRef ?? ''];
+    return [machineShell(machine), '-c', script, '--', workspacePath, targetRef ?? ''];
   }
 
   async captureBaseSnapshot(options: {
@@ -106,7 +109,7 @@ export class TurnDiffService {
     const ref = this.refBase(options.missionId, options.nodeId);
     const res = await this.hc.machineExec({
       on: options.machine !== 'local' ? options.machine : undefined,
-      argv: this.buildSnapshotArgv(options.workspacePath, ref),
+      argv: this.buildSnapshotArgv(options.machine, options.workspacePath, ref),
       timeout: 30,
     });
     if (res.code !== 0) return null;
@@ -124,7 +127,7 @@ export class TurnDiffService {
     const ref = this.refTurn(options.missionId, options.nodeId, options.turn);
     const res = await this.hc.machineExec({
       on: options.machine !== 'local' ? options.machine : undefined,
-      argv: this.buildSnapshotArgv(options.workspacePath, ref),
+      argv: this.buildSnapshotArgv(options.machine, options.workspacePath, ref),
       timeout: 30,
     });
     if (res.code !== 0) return null;
@@ -145,7 +148,7 @@ export class TurnDiffService {
 
     const liveRes = await this.hc.machineExec({
       on,
-      argv: this.buildSnapshotArgv(options.workspacePath),
+      argv: this.buildSnapshotArgv(options.machine, options.workspacePath),
       timeout: 30,
     });
     const liveTree = Buffer.from(liveRes.stdout, 'base64').toString('utf8').trim();
@@ -178,7 +181,7 @@ export class TurnDiffService {
 
     const res = await this.hc.machineExec({
       on,
-      argv: ['/bin/sh', '-c', diffScript, '--', options.workspacePath, fromRef, toRef, liveTree],
+      argv: [machineShell(options.machine), '-c', diffScript, '--', options.workspacePath, fromRef, toRef, liveTree],
       timeout: 30,
     });
     const combined = Buffer.from(res.stdout, 'base64').toString('utf8');

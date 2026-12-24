@@ -91,6 +91,9 @@ function createMockBuffer(
 
 describe('terminalLinks detection & multi-line wrapping', () => {
   test('recognizes local HTML destinations without treating web and editor URLs as files', () => {
+    expect(terminalHtmlPath('C:\\work\\index.html')).toBe('C:\\work\\index.html');
+    expect(terminalHtmlPath('file:///D:/work/a%20b.html')).toBe('D:/work/a b.html');
+    expect(detectLinksInText('see C:\\work\\src\\main.ts:23')[0]?.text).toBe('C:\\work\\src\\main.ts:23');
     expect(terminalHtmlPath('file://gpu/tmp/%E5%9B%BE%201.HTML#L9')).toBe('/tmp/图 1.HTML');
     expect(terminalHtmlPath('report.htm:12:3')).toBe('report.htm');
     expect(terminalHtmlPath('shared/design.html?preview=1#diagram')).toBe('shared/design.html');

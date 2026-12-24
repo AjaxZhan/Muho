@@ -1937,6 +1937,7 @@ export const english = {
   '更新日志': 'Changelog',
   '在 GitHub 查看 Release': 'View Release on GitHub',
   '下载并安装': 'Download & install',
+  '下载 ZIP': 'Download ZIP',
   '当前 Release 未附带适配': 'No one-click package for',
   '的一键更新包，可前往 GitHub 手动下载。': 'in this release. Download manually on GitHub.',
   '前往下载': 'Go to downloads',

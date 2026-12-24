@@ -1,13 +1,14 @@
 import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 import { $ } from 'bun';
 
 const desktopDir = resolve(import.meta.dir, '..');
 const repoRoot = resolve(desktopDir, '..', '..');
-const cargoBin = join(process.env.HOME ?? '', '.cargo', 'bin');
+const cargoBin = join(process.env.CARGO_HOME || join(homedir(), '.cargo'), 'bin');
 const env = {
   ...process.env,
-  PATH: `${cargoBin}:${process.env.PATH ?? ''}`,
+  PATH: [cargoBin, process.env.PATH].filter(Boolean).join(delimiter),
 };
 
 // 1. Detect Rust target triple (allow cross-compile override via MUHO_TAURI_TARGET)
@@ -22,8 +23,10 @@ const bunTargetByRustTriple: Record<string, string> = {
   'x86_64-apple-darwin': 'bun-darwin-x64',
   'x86_64-unknown-linux-gnu': 'bun-linux-x64',
   'aarch64-unknown-linux-gnu': 'bun-linux-arm64',
+  'x86_64-pc-windows-msvc': 'bun-windows-x64',
 };
 const bunTarget = bunTargetByRustTriple[targetTriple];
+if (!bunTarget) throw new Error(`Unsupported sidecar target: ${targetTriple}`);
 
 // 2. Build latest Web UI bundle
 console.log('[muho-desktop] Building apps/web...');
@@ -42,7 +45,7 @@ cpSync(webDistSrc, webDistDest, { recursive: true });
 // 4. Compile standalone muho-daemon sidecar binary with Bun
 const binariesDir = join(desktopDir, 'src-tauri', 'binaries');
 mkdirSync(binariesDir, { recursive: true });
-const ext = process.platform === 'win32' ? '.exe' : '';
+const ext = targetTriple.includes('-windows-') ? '.exe' : '';
 const sidecarOut = join(binariesDir, `muho-daemon-${targetTriple}${ext}`);
 const cliEntry = join(repoRoot, 'packages', 'cli', 'src', 'bin.ts');
 
@@ -56,7 +59,7 @@ const buildTime = process.env.MUHO_BUILD_TIME?.trim() || new Date().toISOString(
 const bunCompileArgs = [
   'build',
   '--compile',
-  ...(bunTarget ? [`--target=${bunTarget}`] : []),
+  `--target=${bunTarget}`,
   '--define',
   `__MUHO_VERSION__=${JSON.stringify(version)}`,
   '--define',

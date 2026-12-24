@@ -1,3 +1,4 @@
+import { windowsHookCommand } from '../system/windows.ts';
 import type { HcClient } from '@muho/hc-client';
 
 const MUHO_HOOK_MARKER = '# muho-managed-hook';
@@ -50,7 +51,7 @@ export type AgyHooksFile = Record<string, AgyHookSpec>;
  * while stripping obsolete Muho `Stop` entries (ADR-0011 D4).
  * Maps CLI forbidden exit code 4 -> exit code 2 so Claude Code deterministically blocks the tool call.
  */
-export function mergeGatedClaudeHooks(existingRaw?: string | null): ClaudeSettingsFile {
+export function mergeGatedClaudeHooks(existingRaw?: string | null, windows = false): ClaudeSettingsFile {
   let doc: ClaudeSettingsFile = {};
   if (existingRaw?.trim()) {
     let parsed: unknown;
@@ -82,7 +83,7 @@ export function mergeGatedClaudeHooks(existingRaw?: string | null): ClaudeSettin
       {
         type: 'command',
         _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
+        command: windows ? windowsHookCommand('session-start') : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${RESOLVE_BIN_SNIPPET}
   [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true
@@ -97,7 +98,7 @@ fi`,
       {
         type: 'command',
         _muho_managed: true,
-        command: `${MUHO_HOOK_MARKER}
+        command: windows ? windowsHookCommand('pre-tool-use') : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${RESOLVE_BIN_SNIPPET}
   if [ -x "$MUHO_BIN" ]; then
@@ -136,7 +137,7 @@ fi`,
  * - `PreToolUse`: grouped matcher `"run_command"`; emits strict protojson `{"decision":"allow"}`
  *   when not managed or delegates to `muho _hook pre-tool-use` (which returns strict protojson).
  */
-export function mergeGatedAgyHooks(existingRaw?: string | null): AgyHooksFile {
+export function mergeGatedAgyHooks(existingRaw?: string | null, windows = false): AgyHooksFile {
   let doc: AgyHooksFile = {};
   if (existingRaw?.trim()) {
     let parsed: unknown;
@@ -161,7 +162,7 @@ export function mergeGatedAgyHooks(existingRaw?: string | null): AgyHooksFile {
       {
         type: 'command',
         timeout: 10,
-        command: `${MUHO_HOOK_MARKER}
+        command: windows ? windowsHookCommand('session-start', true) : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${RESOLVE_BIN_SNIPPET}
   if [ -x "$MUHO_BIN" ]; then
@@ -181,7 +182,7 @@ fi`,
           {
             type: 'command',
             timeout: 10,
-            command: `${MUHO_HOOK_MARKER}
+            command: windows ? windowsHookCommand('pre-tool-use', true) : `${MUHO_HOOK_MARKER}
 if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
   ${RESOLVE_BIN_SNIPPET}
   if [ -x "$MUHO_BIN" ]; then
@@ -206,7 +207,7 @@ fi`,
  * (verified against `kimi doctor` 2.9.0). Appends a delimited block at the end of the file so
  * top-level TOML keys, `[providers.*]`, `[models.*]`, and user comments remain untouched.
  */
-export function mergeGatedKimiHooks(existingRaw?: string | null): string {
+export function mergeGatedKimiHooks(existingRaw?: string | null, windows = false): string {
   const base = existingRaw ?? '';
   const beginEsc = MUHO_TOML_HOOK_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const endEsc = MUHO_TOML_HOOK_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -214,8 +215,8 @@ export function mergeGatedKimiHooks(existingRaw?: string | null): string {
     .replace(new RegExp(`\\n*${beginEsc}[\\s\\S]*?${endEsc}\\n*`, 'g'), '\n')
     .trimEnd();
 
-  const sessionStartCmd = `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true; fi'`;
-  const preToolUseCmd = `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; if [ -x "$MUHO_BIN" ]; then "$MUHO_BIN" _hook pre-tool-use; rc=$?; [ "$rc" -eq 4 ] && exit 2; exit "$rc"; fi; fi'`;
+  const sessionStartCmd = windows ? windowsHookCommand('session-start') : `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true; fi'`;
+  const preToolUseCmd = windows ? windowsHookCommand('pre-tool-use') : `sh -c 'if [ -n "\${MUHO_NODE_TOKEN-}" ]; then MUHO_BIN="$(command -v muho 2>/dev/null || printf "%s" "$HOME/.muho/bin/muho")"; if [ -x "$MUHO_BIN" ]; then "$MUHO_BIN" _hook pre-tool-use; rc=$?; [ "$rc" -eq 4 ] && exit 2; exit "$rc"; fi; fi'`;
 
   const managedBlock = [
     MUHO_TOML_HOOK_BEGIN,

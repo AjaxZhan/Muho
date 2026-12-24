@@ -104,8 +104,11 @@ export function isSafeExternalHref(href: string): boolean {
 /**
  * Normalizes a POSIX-like absolute path (collapses `.`, `..`, duplicate `/`).
  */
-function normalizePosixAbsolute(abs: string): string {
-  const parts = abs.replace(/\\/g, '/').split('/');
+const drivePath = /^[a-z]:[\\/]/i;
+
+function normalizeAbsolute(abs: string): string {
+  const drive = drivePath.test(abs) ? abs.slice(0, 2).toUpperCase() : '';
+  const parts = abs.slice(drive.length).replace(/\\/g, '/').split('/');
   const stack: string[] = [];
   for (const p of parts) {
     if (!p || p === '.') continue;
@@ -115,7 +118,7 @@ function normalizePosixAbsolute(abs: string): string {
       stack.push(p);
     }
   }
-  return `/${stack.join('/')}`;
+  return `${drive}/${stack.join('/')}`;
 }
 
 /**
@@ -126,8 +129,8 @@ export function resolveRelativeExternalPath(baseAbsFilePath: string, href: strin
   let cleanHref = href.split('#')[0]?.split('?')[0]?.trim() ?? '';
   if (!cleanHref) return null;
   if (/^file:\/\//i.test(cleanHref)) {
-    cleanHref = cleanHref.replace(/^file:\/\//i, '');
-  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref) || cleanHref.startsWith('//')) {
+    cleanHref = cleanHref.replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/)/i, '');
+  } else if ((!drivePath.test(cleanHref) && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanHref)) || cleanHref.startsWith('//')) {
     return null;
   }
   let decoded = cleanHref;
@@ -137,8 +140,8 @@ export function resolveRelativeExternalPath(baseAbsFilePath: string, href: strin
     decoded = cleanHref;
   }
   if (decoded.includes('\0')) return null;
-  if (decoded.startsWith('/')) {
-    return normalizePosixAbsolute(decoded);
+  if (decoded.startsWith('/') || drivePath.test(decoded)) {
+    return normalizeAbsolute(decoded);
   }
   if (decoded.startsWith('~/')) {
     return decoded;
@@ -148,13 +151,13 @@ export function resolveRelativeExternalPath(baseAbsFilePath: string, href: strin
     const rest = baseNorm.slice(2);
     const lastSlash = rest.lastIndexOf('/');
     const parentRel = lastSlash > 0 ? rest.slice(0, lastSlash) : '';
-    const joined = normalizePosixAbsolute(`/${parentRel}/${decoded.replace(/\\/g, '/')}`);
+    const joined = normalizeAbsolute(`/${parentRel}/${decoded.replace(/\\/g, '/')}`);
     return joined === '/' ? '~' : `~${joined}`;
   }
-  if (!baseNorm.startsWith('/')) return null;
+  if (!baseNorm.startsWith('/') && !drivePath.test(baseNorm)) return null;
   const lastSlash = baseNorm.lastIndexOf('/');
   const parentDir = lastSlash > 0 ? baseNorm.slice(0, lastSlash) : '/';
-  return normalizePosixAbsolute(`${parentDir}/${decoded.replace(/\\/g, '/')}`);
+  return normalizeAbsolute(`${parentDir}/${decoded.replace(/\\/g, '/')}`);
 }
 
 /**
@@ -172,7 +175,7 @@ export function resolveTerminalPathToMissionFile(options: {
   if (!cleaned) return null;
   if (/^https?:\/\//i.test(cleaned)) return null;
   if (/^file:\/\//i.test(cleaned)) {
-    cleaned = cleaned.replace(/^file:\/\//i, '');
+    cleaned = cleaned.replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/)/i, '');
     try {
       cleaned = decodeURIComponent(cleaned);
     } catch {
@@ -184,11 +187,11 @@ export function resolveTerminalPathToMissionFile(options: {
   if (!rawPath || rawPath.includes('\0')) return null;
 
   const nodeRootRaw = (node.workspace.effectivePath ?? node.workspace.path ?? '').trim();
-  const nodeRootNorm = nodeRootRaw ? nodeRootRaw.replace(/\/+$/, '') : '';
+  const nodeRootNorm = nodeRootRaw.replace(/\\/g, '/');
 
   // 1) Absolute path check
-  if (rawPath.startsWith('/')) {
-    const absNorm = normalizePosixAbsolute(rawPath);
+  if (rawPath.startsWith('/') || drivePath.test(rawPath)) {
+    const absNorm = normalizeAbsolute(rawPath);
     if (absNorm === '/') return null;
 
     // Check Mission shared/ directory pattern (`.../missions/<missionId>/shared` or `.../shared/...`)
@@ -204,8 +207,8 @@ export function resolveTerminalPathToMissionFile(options: {
     }
 
     // Check Node workspace prefix (including exact root directory)
-    if (nodeRootNorm.startsWith('/')) {
-      const rootAbs = normalizePosixAbsolute(nodeRootNorm);
+    if (nodeRootNorm.startsWith('/') || drivePath.test(nodeRootNorm)) {
+      const rootAbs = normalizeAbsolute(nodeRootNorm).replace(/\/$/, '');
       if (absNorm === rootAbs) {
         return { kind: 'sandbox', scope: `node:${node.id}`, relPath: '', line };
       }

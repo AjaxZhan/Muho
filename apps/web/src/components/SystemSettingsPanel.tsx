@@ -607,7 +607,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   const isMuhoReadyToRestart = muhoUpdate?.phase === 'ready_to_restart';
   const canDownloadMuho = Boolean(
     muhoUpdate?.updateAvailable &&
-      muhoUpdate.runtimeMode !== 'dev_source' &&
+      muhoUpdate.canSelfUpdate &&
       muhoUpdate.release?.asset &&
       !isMuhoBusy &&
       !isMuhoReadyToRestart,
@@ -1008,6 +1008,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-canvas/50 text-secondary hover:bg-elevated hover:text-primary transition-colors"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                      {muhoUpdate?.updateAvailable && !muhoUpdate.canSelfUpdate &&
+                        muhoUpdate.target.startsWith('windows-') && muhoUpdate.release?.asset && (
+                        <a href={muhoUpdate.release.asset.url} target="_blank" rel="noreferrer"
+                          className="text-accent text-[12px] font-medium">
+                          {tr('下载 ZIP')}
                         </a>
                       )}
                       {canDownloadMuho && (

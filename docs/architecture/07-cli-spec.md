@@ -13,6 +13,8 @@ related_adrs: [0001, 0005, 0006, 0009, 0010, 0011, 0014, 0015]
 
 ## 1. 双运行模式与上下文自动推断
 
+Windows 使用 `%USERPROFILE%\.muho` 或 `MUHO_HOME` 保存本机配置。独立版的 `web-dist` 与 `muho.exe` 同目录。Windows 下 `muho server install-service --write` 写入当前用户的 `register-muho-server.ps1`，按输出指引执行脚本后在用户登录时启动 Server。Windows OpenSSH 的 CLI 转发随调用进程退出而关闭。
+
 CLI 启动时自动判定调用身份，避免每次重复传参：
 
 | 模式 | 判定条件 | 鉴权与目标端点 | 权限范围 |

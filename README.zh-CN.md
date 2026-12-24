@@ -76,10 +76,12 @@ Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 
 
 ### 桌面版（推荐）
 
-[下载 Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest)。**macOS** 提供 Apple Silicon 和 Intel 版 DMG，**Linux** 提供 x64 版 AppImage 和 DEB。桌面版内置本机 Muho Server，也可连接任意常开远端 Server。
+[下载 Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest)。**macOS** 提供 Apple Silicon 和 Intel 版 DMG，**Linux** 提供 x64 版 AppImage 和 DEB，**Windows** 提供 x64 安装程序。桌面版内置本机 Muho Server，也可连接任意常开远端 Server。
 
 > [!NOTE]
 > 日常使用推荐 **Muho 桌面版**（或 CLI + Web 界面）。移动端 App（`apps/mobile`）目前尚不成熟，仍处于早期 **Beta** 阶段。
+
+Windows 用户请先安装 Git for Windows（勾选 Git Bash）和 [Herdr Core](https://herdr.dev/core/)，再运行以 `windows-x64-setup.exe` 结尾的安装包。独立版请完整解压 `windows-x64.zip`，在解压目录打开 PowerShell，执行 `.\muho.exe serve`。[安装与 SHA-256 校验](./docs/RELEASING.md#windows-x64)
 
 在 macOS 上，也可以从终端一键安装并打开桌面版：
 
@@ -95,9 +97,9 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 3. 在自动打开的终端里输入「找到项目的测试命令，跑一个有代表性的测试，告诉我结果」。也可以再加一个纯终端节点，同时查看日志。
 
 <details>
-<summary><strong>CLI 和 Web 界面</strong> · 适用于 macOS 和 Linux 的 x64、arm64 机器</summary>
+<summary><strong>CLI 和 Web 界面</strong> · macOS 和 Linux（x64、arm64）· Windows（x64 ZIP）</summary>
 
-在准备运行 Muho Server 的主机上安装 CLI 和 Web 界面。[安装脚本](./scripts/install.sh) 会校验发布包，默认把 `muho` 安装到 `~/.local/bin`。
+在 macOS 或 Linux 主机上安装 CLI 和 Web 界面。[安装脚本](./scripts/install.sh) 会校验发布包，默认把 `muho` 安装到 `~/.local/bin`。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh

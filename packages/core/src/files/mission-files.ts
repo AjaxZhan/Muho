@@ -356,7 +356,7 @@ export function normalizeExternalFilePath(raw: string): string {
   if (!trimmed) {
     throw new MissionFilesError('invalid_path', 'Missing external_path parameter', { path: raw });
   }
-  if (!trimmed.startsWith('/') && trimmed !== '~' && !trimmed.startsWith('~/')) {
+  if (!trimmed.startsWith('/') && !/^[a-z]:[\\/]/i.test(trimmed) && trimmed !== '~' && !trimmed.startsWith('~/')) {
     throw new MissionFilesError(
       'invalid_path',
       `External file path "${raw}" must be an absolute path or start with "~/"`,
@@ -372,7 +372,7 @@ export function normalizeRelativeSubpath(raw: string): string {
   }
   const trimmed = raw.trim();
   if (!trimmed || trimmed === '.' || trimmed === './') return '';
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.startsWith('~')) {
+  if (/^[a-z]:/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.startsWith('~')) {
     throw new MissionFilesError(
       'invalid_path',
       `Path "${raw}" must be relative to the selected root`,
@@ -398,7 +398,7 @@ export function normalizeRelativeSubpath(raw: string): string {
 }
 
 function escapesRoot(rel: string): boolean {
-  return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('/');
+  return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel);
 }
 
 function isWithinRealRoot(realRoot: string, realTarget: string): boolean {

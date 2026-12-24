@@ -23,6 +23,8 @@ Web 和 Desktop 按浏览器源保存 `muho_language_v1`。显式选择支持 `e
 Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通过 Tauri IPC `set_ui_locale({ locale })` 同步已解析的 `en` 或 `zh-CN`。命令验证当前窗口绑定的回环代理地址与端口，每个窗口独立记忆语言，前台窗口控制应用菜单。移动端使用独立偏好 `muho_mobile_language_v1`（`system`、`en`、`zh`）。界面语言不参与 Server 请求与 Agent 指令的解析。
 
 ## 2. Web 工作台核心 REST & WebSocket 契约
+
+Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` 状态提供可选的 `installerSha256`。Server 先核对 Release 的 SHA-256 清单。用户确认重启后，桌面端从本机已鉴权的 Server 读取摘要，在禁止写入和删除的文件句柄下重新核验固定位置的 NSIS 安装包，通过后启动安装程序并退出。Windows 独立版返回 `canSelfUpdate: false`，通过 ZIP 更新。
 | 端点 | 用途 |
 | :--- | :--- |
 | `GET / POST /api/auth/bootstrap?code=<code>`, `POST /api/auth/pair` | 一次性 Bootstrap Code 换取 `HttpOnly; SameSite=Strict` 会话 Cookie；ADR-0010 高熵一次性配对串换取可吊销 `client_token` |

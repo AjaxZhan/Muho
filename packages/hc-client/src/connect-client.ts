@@ -305,7 +305,8 @@ export class HcConnectClient implements HcClient {
   private reconnectListeners = new Set<(hello: HcHelloResult) => void>();
 
   constructor(options: HcConnectClientOptions = {}) {
-    this.binary = options.binary ?? 'hc';
+    this.binary = options.binary ??
+      (process.platform === 'win32' ? Bun.which('herdr-core.exe') ?? 'hc.exe' : 'hc');
     this.session = options.session;
     this.env = options.env;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;

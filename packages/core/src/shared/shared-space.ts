@@ -102,7 +102,7 @@ export class SharedSpaceService {
       }
     }
 
-    return { absPath: candidate, normRel: relFromRoot };
+    return { absPath: candidate, normRel: relFromRoot.split(sep).join('/') };
   }
 
   list(missionId: string, subdir = ''): SharedFileEntry[] {

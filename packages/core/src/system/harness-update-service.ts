@@ -1,6 +1,7 @@
 import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { machineShell, windowsHarnessArgv } from './windows.ts';
 import type { HarnessClient } from '@muho/shared';
 import { writeAtomicFile } from '../storage/mission-store.ts';
 import { isNewerSemver } from './runtime-info.ts';
@@ -214,7 +215,7 @@ export function detectInstallMethod(
   binaryPath: string | null,
   resolvedPath: string | null,
 ): HarnessInstallMethod {
-  const combined = `${binaryPath ?? ''}\n${resolvedPath ?? ''}`.toLowerCase();
+  const combined = `${binaryPath ?? ''}\n${resolvedPath ?? ''}`.toLowerCase().replaceAll('\\', '/');
   if (!combined.trim()) return 'unknown';
 
   if (
@@ -249,6 +250,7 @@ export function detectInstallMethod(
   }
   if (
     combined.includes('/node_modules/') ||
+    combined.includes('/appdata/roaming/npm/') ||
     combined.includes('/.nvm/') ||
     combined.includes('/.fnm/') ||
     combined.includes('/.volta/') ||
@@ -425,6 +427,7 @@ async function spawnBounded(
 }
 
 function buildLoginShellArgv(script: string): string[] {
+  if (process.platform === 'win32') return [machineShell('local'), '-c', script];
   const shell = process.env.SHELL?.trim() || '';
   const home = homedir();
   const fallbackDirs = [
@@ -473,6 +476,7 @@ function buildLoginShellArgv(script: string): string[] {
 }
 
 function findExecutableInPath(binary: string, pathStr: string): string | null {
+  if (process.platform === 'win32') return Bun.which(binary, { PATH: pathStr });
   const seen = new Set<string>();
   for (const dir of pathStr.split(':')) {
     const trimmed = dir.trim();
@@ -577,11 +581,12 @@ export class HarnessUpdateService {
       join(home, '.local', 'bin'),
       join(home, '.kimi-code', 'bin'),
       join(home, '.bun', 'bin'),
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
+      ...(process.platform === 'win32' ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
     ]
       .filter(Boolean)
-      .join(':');
+      .join(delimiter);
+
+    if (process.platform === 'win32') return fallback;
 
     const res = await spawnBounded(buildLoginShellArgv('printf "%s" "$PATH"'), {
       timeoutMs: 4_000,
@@ -623,7 +628,10 @@ export class HarnessUpdateService {
           // Keep original path
         }
         const installMethod = detectInstallMethod(client, binaryPath, resolvedPath);
-        const verRes = await spawnBounded([binaryPath, '--version'], {
+        const argv = process.platform === 'win32'
+          ? windowsHarnessArgv([spec.binary, '--version'], pathStr)
+          : [binaryPath, '--version'];
+        const verRes = await spawnBounded(argv, {
           timeoutMs: PROBE_TIMEOUT_MS,
           env: probeEnv,
         });

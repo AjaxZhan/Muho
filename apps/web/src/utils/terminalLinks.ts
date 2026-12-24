@@ -92,6 +92,8 @@ const PATH_PRECEDING_CHAR_RE = /^$|^[\s"'`([{<:;,=：，。；！？（）【】
 
 const FILE_PATH_RE = new RegExp(
   [
+    // Drive-qualified paths with either native or Git for Windows separators.
+    /(?:[a-zA-Z]:[\\/][^\s"'<>`()[\]{}│╭╮╰╯┌┐└┘├┤─═，。；：！？（）【】「」《》]+)/.source,
     // Home-relative path: ~/...
     String.raw`(?:~\/[^\s"'<>` + '`' + String.raw`()[\]{}│╭╮╰╯┌┐└┘├┤─═，。；：！？（）【】「」《》]+)`,
     // Explicit relative path: ./foo or ../bar
@@ -249,6 +251,7 @@ export function detectLinksInText(text: string): DetectedTextLink[] {
     if (overlapsOccupied(start, end)) continue;
 
     if (
+      !/^[a-z]:[\\/]/i.test(value) &&
       !value.startsWith('~/') &&
       !value.startsWith('/') &&
       !value.startsWith('./') &&

@@ -11,6 +11,8 @@ diagram: ../diagrams/04-delivery-and-tunnel-sequence.html
 > 依据 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)，v1.0 **不内置 MCP Server**，所有本地/远端执行节点、外部 Meta Agent 与人类均通过**唯一一套 `muho` CLI** 与中心 Muho Daemon REST API 通信，全链路 100% 鉴权与落盘审计。
 
 ## 1. 远端薄客户端自动下发与三模式跨机隧道（`TunnelManager`）
+
+Windows 上的 Server 默认使用 TCP 反向转发。Windows 客户端的 OpenSSH 使用前台子进程维护连接，由 CLI 或 Desktop 管理生命周期。
 1. **远端免手动安装（Auto-Pushed Thin Client）**：远端机器无需安装 Bun、Node 或 SQLite。首次连上远端机器或 `reconcile` 时，本机 Daemon 直接通过 `hc file.write` 将零依赖轻量薄客户端（如 POSIX `sh + curl` 脚本或预编译静态薄二进制）原子推送至远端 `~/.muho/bin/muho`，并在 `hc terminal.run` 启动受管节点时将 `~/.muho/bin` 拼入 `PATH`。
 2. **三模式自适应回连中心 Daemon**（根据 `hc machine.list()` 自动选路）：
    - **Mode A (`direct`)**：Tailscale / 可达内网直连中心 Daemon URL（`MUHO_HUB_URL=http(s)://<tailnet-host>:3721`）。

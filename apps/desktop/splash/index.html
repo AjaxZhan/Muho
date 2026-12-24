@@ -462,8 +462,8 @@
           const copyInstallBtn = makeBtn(tr('复制安装指引', 'Copy installation instructions'), '', () =>
             copyText(
               tr(
-                '请安装 Herdr (hc-core): https://github.com/AjaxZhan/herdr ，安装后执行 hc server start',
-                'Install Herdr (hc-core) from https://github.com/AjaxZhan/herdr and run hc server start',
+                '请安装 Herdr (hc-core): https://herdr.dev/core/ ，安装后执行 hc server start',
+                'Install Herdr (hc-core) from https://herdr.dev/core/ and run hc server start',
               ),
               copyInstallBtn,
               tr('已复制指引', 'Instructions copied'),
@@ -471,8 +471,8 @@
           );
           actionsEl.appendChild(copyInstallBtn);
           hintEl.innerHTML = tr(
-            '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://github.com/AjaxZhan/herdr</code>)，确保 <code>hc</code> 位于 <code>~/.local/bin</code> 或 <code>PATH</code> 中后点击「重新检测并启动」。',
-            'Could not find <code>hc</code>. Install Herdr from <code>https://github.com/AjaxZhan/herdr</code>, make sure <code>hc</code> is in <code>~/.local/bin</code> or on your <code>PATH</code>, then click “Check again and start”.',
+            '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://herdr.dev/core/</code>)，确保 <code>hc</code> 位于 <code>PATH</code> 中后点击「重新检测并启动」。',
+            'Could not find <code>hc</code>. Install Herdr from <code>https://herdr.dev/core/</code>, make sure <code>hc</code> is on your <code>PATH</code>, then click “Check again and start”.',
           );
         } else {
           actionsEl.appendChild(

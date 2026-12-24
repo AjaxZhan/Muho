@@ -38,6 +38,9 @@ jobs:
           - target: linux-x64
             os: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu
+          - target: windows-x64
+            os: windows-2022
+            rust_target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout repository
@@ -87,11 +90,13 @@ jobs:
           set -euo pipefail
           # Create minimal stubs so tauri-build succeeds without building Web UI or Bun sidecar
           mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/resources/web-dist
-          printf '#!/bin/sh\nexit 0\n' > "apps/desktop/src-tauri/binaries/muho-daemon-${RUST_TARGET}"
-          chmod 0755 "apps/desktop/src-tauri/binaries/muho-daemon-${RUST_TARGET}"
+          stub="apps/desktop/src-tauri/binaries/muho-daemon-${RUST_TARGET}"
+          if [[ "$RUNNER_OS" == Windows ]]; then stub="$stub.exe"; fi
+          touch "$stub"
+          chmod 0755 "$stub"
           printf '<!doctype html><title>stub</title>\n' > apps/desktop/src-tauri/resources/web-dist/index.html
 
-          if [ "$(uname -s)" != "Darwin" ]; then
+          if [[ "$RUNNER_OS" == Linux ]]; then
             export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
           fi
           bun run --cwd apps/desktop scripts/tauri-run.ts build --target "${RUST_TARGET}" --no-bundle

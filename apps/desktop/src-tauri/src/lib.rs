@@ -101,7 +101,11 @@ impl ManagedDaemon {
         let taken = self.child.lock().ok().and_then(|mut g| g.take());
         if let Some(mut child) = taken {
             // Send SIGTERM first so muho-daemon checkpoints SQLite WAL cleanly; escalate to SIGKILL after 1.5s
+            #[cfg(unix)]
             terminate_pid_gracefully(child.id());
+            // Windows has no SIGTERM. Closing the private pipe requests a clean shutdown.
+            #[cfg(windows)]
+            drop(child.stdin.take());
             let deadline = Instant::now() + Duration::from_millis(1500);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
@@ -167,8 +171,18 @@ fn muho_home_dir() -> PathBuf {
             return PathBuf::from(custom);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".muho")
+    std::env::home_dir().expect("Cannot locate user profile").join(".muho")
+}
+
+pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn read_daemon_json() -> Option<DaemonRuntimeInfo> {
@@ -177,6 +191,24 @@ fn read_daemon_json() -> Option<DaemonRuntimeInfo> {
     serde_json::from_str(&raw).ok()
 }
 
+#[cfg(windows)]
+pub(crate) fn enriched_path() -> String {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = std::env::split_paths(&current)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("Programs/herdr-core"));
+    }
+    if let Some(home) = std::env::home_dir() {
+        for subdir in [".local/bin", ".bun/bin", ".cargo/bin"] {
+            dirs.push(home.join(subdir));
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or(current).to_string_lossy().into_owned()
+}
+
+#[cfg(not(windows))]
 pub(crate) fn enriched_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let current = std::env::var("PATH").unwrap_or_default();
@@ -347,10 +379,18 @@ fn parse_hc_server_status(success: bool, stdout: &str, stderr: &str) -> (bool, O
     (false, None, detail)
 }
 
+fn find_hc(path: &str) -> Option<PathBuf> {
+    if cfg!(windows) {
+        find_executable_in_path("herdr-core.exe", path)
+            .or_else(|| find_executable_in_path("hc.exe", path))
+    } else {
+        find_executable_in_path("hc", path)
+    }
+}
+
 fn probe_hc_core() -> HcProbe {
     let path_env = enriched_path();
-    let bin_name = if cfg!(windows) { "hc.exe" } else { "hc" };
-    let Some(hc_bin) = find_executable_in_path(bin_name, &path_env) else {
+    let Some(hc_bin) = find_hc(&path_env) else {
         return HcProbe {
             installed: false,
             hc_path: None,
@@ -367,7 +407,7 @@ fn probe_hc_core() -> HcProbe {
     };
 
     let hc_path = Some(hc_bin.display().to_string());
-    let mut cmd = Command::new(&hc_bin);
+    let mut cmd = background_command(&hc_bin);
     cmd.args(["server", "status", "--json"]).env("PATH", &path_env);
 
     match run_command_with_timeout(&mut cmd, Duration::from_secs(4)) {
@@ -396,8 +436,7 @@ fn probe_hc_core() -> HcProbe {
 
 fn run_hc_server_action(subcommand: &str) -> Result<HcProbe, String> {
     let path_env = enriched_path();
-    let bin_name = if cfg!(windows) { "hc.exe" } else { "hc" };
-    let Some(hc_bin) = find_executable_in_path(bin_name, &path_env) else {
+    let Some(hc_bin) = find_hc(&path_env) else {
         return Err(tr(
             "未检测到 hc (Herdr Core) 命令行工具，请先安装 Herdr",
             "Could not find hc (Herdr Core). Install Herdr first.",
@@ -405,7 +444,7 @@ fn run_hc_server_action(subcommand: &str) -> Result<HcProbe, String> {
         .to_string());
     };
 
-    let mut cmd = Command::new(&hc_bin);
+    let mut cmd = background_command(&hc_bin);
     cmd.args(["server", subcommand]).env("PATH", &path_env);
     let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10)).map_err(|e| {
         tr_format!(
@@ -462,10 +501,19 @@ fn is_pid_alive(pid: u32) -> bool {
             .map(|s| s.success())
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
     }
 }
 
@@ -482,9 +530,28 @@ fn terminate_pid_gracefully(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        // Pin the process before checking its authenticated identity to avoid PID reuse.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            return;
+        }
+        let live_pid = read_daemon_json()
+            .filter(|info| info.pid == pid)
+            .and_then(|info| probe_daemon_info(&info))
+            .and_then(|probe| probe.pid);
+        unsafe {
+            if live_pid == Some(pid) {
+                TerminateProcess(handle, 1);
+            }
+            CloseHandle(handle);
+        }
     }
 }
 
@@ -525,6 +592,8 @@ fn loopback_http_request(
 
 #[derive(Debug, Clone, Default)]
 struct DaemonProbe {
+    #[cfg(windows)]
+    pid: Option<u32>,
     version: Option<String>,
     runtime_mode: Option<String>,
 }
@@ -581,6 +650,8 @@ fn probe_daemon_info(info: &DaemonRuntimeInfo) -> Option<DaemonProbe> {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             Some(DaemonProbe {
+                #[cfg(windows)]
+                pid: parsed.as_ref()?.get("pid").and_then(|v| u32::try_from(v.as_u64()?).ok()),
                 version,
                 runtime_mode,
             })
@@ -629,10 +700,39 @@ fn detect_desktop_app_path() -> Option<PathBuf> {
         None
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
     {
-        None
+        std::env::current_exe().ok()
     }
+}
+
+#[cfg(windows)]
+fn launch_windows_installer() -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let info = read_daemon_json().ok_or("Local Muho Server unavailable")?;
+    let (200, body) = loopback_http_request(
+        &info.host, info.port, "GET", "/api/ui/system/update/status", &info.token, 3000,
+    ).ok_or("Could not read update status")? else {
+        return Err("Could not verify update status".into());
+    };
+    let status: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if status["phase"] != "ready_to_restart" || status["runtimeMode"] != "desktop_sidecar" {
+        return Err("Windows update is not ready".into());
+    }
+    let expected = status["installerSha256"].as_str().ok_or("Missing installer digest")?;
+    // Use a fixed location and hold a read-only sharing lock through CreateProcess.
+    let installer = muho_home_dir().join("updates/staging/windows/setup.exe");
+    let mut file = fs::OpenOptions::new().read(true).share_mode(1)
+        .open(&installer).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err("Windows installer SHA-256 mismatch".into());
+    }
+    Command::new(installer).spawn().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -648,8 +748,13 @@ fn relaunch_desktop_app(
             )
             .to_string());
         }
+    }
+    #[cfg(windows)]
+    launch_windows_installer()?;
+    if let Some(hub) = app.try_state::<DesktopServerHub>() {
         hub.shutdown_all();
     }
+    #[cfg(not(windows))]
     let app_path = detect_desktop_app_path().ok_or_else(|| {
         tr(
             "当前不是打包桌面端应用，请手动重启",
@@ -711,7 +816,7 @@ fn relaunch_desktop_app(
 fn find_sidecar_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let candidate = dir.join("muho-daemon");
+    let candidate = dir.join(format!("muho-daemon{}", std::env::consts::EXE_SUFFIX));
     if candidate.exists() {
         return Some(candidate);
     }
@@ -815,7 +920,7 @@ fn spawn_local_daemon(
             .find(|p| *p == "bun" || Path::new(p).exists())
             .unwrap_or("bun");
 
-        let mut cmd = Command::new(bun_bin);
+        let mut cmd = background_command(bun_bin);
         cmd.arg("run")
             .arg(&cli_entry)
             .arg("serve")
@@ -831,6 +936,8 @@ fn spawn_local_daemon(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             tr_format!(
                 "无法通过 Bun 启动 muho serve: {e}",
@@ -843,7 +950,7 @@ fn spawn_local_daemon(
 
     // 2. Production bundle: use compiled `muho-daemon` sidecar next to app executable
     if let Some(sidecar) = find_sidecar_binary() {
-        let mut cmd = Command::new(&sidecar);
+        let mut cmd = background_command(&sidecar);
         cmd.arg("serve")
             .arg("--port")
             .arg(DEFAULT_DAEMON_PORT.to_string());
@@ -862,6 +969,8 @@ fn spawn_local_daemon(
         if let Some(app_path) = detect_desktop_app_path() {
             cmd.env("MUHO_DESKTOP_APP_PATH", app_path);
         }
+        #[cfg(windows)]
+        cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             tr_format!(
                 "无法启动内置 muho-daemon: {e}",

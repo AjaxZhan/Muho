@@ -17,15 +17,15 @@ export function terminalHtmlPath(raw: string): string | null {
   let path = target.split(/[?#]/, 1)[0] ?? '';
   if (/^file:\/\//i.test(target)) {
     try {
-      path = new URL(target).pathname;
+      path = new URL(target).pathname.replace(/^\/(?=[a-z]:\/)/i, '');
     } catch {
       return null;
     }
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(splitPathAndLine(path).path)) {
+  } else if (!/^[a-z]:[\\/]/i.test(path) && /^[a-z][a-z0-9+.-]*:/i.test(splitPathAndLine(path).path)) {
     return null;
   }
   try {
-    if (path.startsWith('/') || path.startsWith('~/')) path = decodeURIComponent(path);
+    if (path.startsWith('/') || path.startsWith('~/') || /^[a-z]:[\\/]/i.test(path)) path = decodeURIComponent(path);
   } catch {
     return null;
   }

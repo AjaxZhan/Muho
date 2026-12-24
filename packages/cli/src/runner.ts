@@ -911,6 +911,7 @@ Options:
   muho server pair [--public-url <url>] [--tls-sha256 <hex>] [-S <id>]
   muho server token ls | create --name <n> [--client-machine-id <m>] | revoke <token_id>
   muho server install-service [--port 3721] [--host 127.0.0.1] [--public-url <url>] [--write]
+    Writes a launchd, systemd, or Windows PowerShell logon task template with --write.
 
 Pass --server <id> (or -S <id> / MUHO_SERVER=<id>) to target any Operator command at a specific Muho Server.
 `;
@@ -975,12 +976,18 @@ async function ensureCliSshTunnel(
   }
   const remotePort = profile.transport.remote_port ?? 3721;
   const sshHost = validateSshHost(profile.transport.ssh_host);
-  const controlPath = privateSshControlPath(muhoHome, profile.id);
+  const windows = process.platform === 'win32';
+  const controlArgs = windows ? [] : [
+    '-f',
+    '-o', 'ControlMaster=auto',
+    '-o', 'ControlPersist=5m',
+    '-o', `ControlPath=${privateSshControlPath(muhoHome, profile.id)}`,
+  ];
   const tryBindPort = async (port: number): Promise<{ ok: boolean; errText: string }> => {
     const proc = Bun.spawn(
       [
         'ssh',
-        '-f',
+        ...controlArgs,
         '-N',
         '-o',
         'BatchMode=yes',
@@ -994,12 +1001,6 @@ async function ensureCliSshTunnel(
         'ExitOnForwardFailure=yes',
         '-o',
         'StrictHostKeyChecking=accept-new',
-        '-o',
-        'ControlMaster=auto',
-        '-o',
-        'ControlPersist=5m',
-        '-o',
-        `ControlPath=${controlPath}`,
         '-L',
         `127.0.0.1:${port}:127.0.0.1:${remotePort}`,
         '--',
@@ -1007,7 +1008,22 @@ async function ensureCliSshTunnel(
       ],
       { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
     );
-    const [code, errText] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    const stderr = new Response(proc.stderr).text();
+    if (windows) {
+      // Windows OpenSSH lacks fork and ControlMaster. Own the forward for this CLI invocation.
+      const stop = () => proc.kill();
+      process.once('exit', stop);
+      void proc.exited.then(() => process.off('exit', stop));
+      const deadline = Date.now() + 10_000;
+      while (proc.exitCode === null && Date.now() < deadline) {
+        if (await probeServerReachable(`http://127.0.0.1:${port}`, token)) {
+          return { ok: true, errText: '' };
+        }
+        await Bun.sleep(100);
+      }
+      if (proc.exitCode === null) stop();
+    }
+    const [code, errText] = await Promise.all([proc.exited, stderr]);
     return { ok: code === 0, errText: errText.trim() || `exit code ${code}` };
   };
 
@@ -1262,6 +1278,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const webDistFlag = strFlag(parsed.flags, 'web-dist') ?? io.env.MUHO_WEB_DIST;
     const webDistCandidates = [
       ...(webDistFlag ? [resolve(webDistFlag)] : []),
+      ...(process.platform === 'win32' ? [resolve(dirname(process.execPath), 'web-dist')] : []),
       resolve(muhoHome, 'web-dist'),
       resolve(dirname(process.execPath), '..', 'Resources', 'web-dist'),
       resolve(io.cwd, 'apps', 'web', 'dist'),
@@ -1340,6 +1357,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       };
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
+      if (process.platform === 'win32' && runtimeMode === 'desktop_sidecar' && io.env.MUHO_SUPERVISOR_PID) {
+        process.stdin.once('end', stop);
+        process.stdin.resume();
+      }
     });
     return restartExitCode ?? CLI_EXIT_CODES.OK;
   }
@@ -1420,13 +1441,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         release?: { htmlUrl?: string } | null;
         error?: string | null;
       };
-      if (checkOnly || !status.updateAvailable) {
+      if (checkOnly || !status.updateAvailable || !status.canSelfUpdate) {
         emitOutput(io, jsonMode, status, () => {
           if (status.error) return `Update check error: ${status.error}`;
           if (!status.updateAvailable) {
             return `Muho is up to date (v${status.currentVersion})`;
           }
-          return `Update available: v${status.currentVersion} -> v${status.latestVersion}\nRelease: ${status.release?.htmlUrl ?? ''}\nRun \`muho update\` to download & install.`;
+          const action = status.canSelfUpdate
+            ? 'Run `muho update` to download & install.'
+            : 'Install the new version manually after stopping the Server.';
+          return `Update available: v${status.currentVersion} -> v${status.latestVersion}\nRelease: ${status.release?.htmlUrl ?? ''}\n${action}`;
         });
         return CLI_EXIT_CODES.OK;
       }
@@ -2038,7 +2062,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           exeLower.endsWith('\\muho-daemon.exe');
         const muhoBin = isCompiledSelf
           ? process.execPath
-          : (Bun.which('muho') ?? '/usr/local/bin/muho');
+          : (Bun.which('muho') ?? (process.platform === 'win32' ? 'muho.exe' : '/usr/local/bin/muho'));
         const tpl = renderServiceTemplate({
           platform: process.platform,
           muhoBin,

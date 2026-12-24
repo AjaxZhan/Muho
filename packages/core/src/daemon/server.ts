@@ -14,7 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, posix, resolve, sep } from 'node:path';
+import { machineShell, windowsCliShim, windowsHarnessArgv } from '../system/windows.ts';
 import {
   type HcAttachStream,
   type HcClient,
@@ -139,7 +140,6 @@ import {
   resolveOpenTarget,
 } from '../system/open-target.ts';
 import {
-  canSelfUpdateForMode,
   detectRuntimeMode,
   getMuhoBuildInfo,
   isNewerSemver,
@@ -374,6 +374,9 @@ function isAncestorNode(
 }
 
 const SHELL_EXECUTABLES = new Set([
+  'cmd',
+  'powershell',
+  'pwsh',
   'sh',
   'bash',
   'zsh',
@@ -415,7 +418,7 @@ export function normalizeAppExecutable(raw: string | null | undefined): string |
     return null;
   }
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed)) return null;
-  const baseRaw = trimmed.split('/').pop() ?? trimmed;
+  const baseRaw = (trimmed.split(/[\\/]/).pop() ?? trimmed).replace(/\.(exe|cmd|bat)$/i, '');
   const base = baseRaw.replace(/^-+/, '').toLowerCase();
   if (!base || SHELL_EXECUTABLES.has(base) || WRAPPER_EXECUTABLES.has(base)) {
     return null;
@@ -446,7 +449,7 @@ function extractAppFromCommandTokens(tokens: string[]): string | null {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]?.trim();
     if (!token) continue;
-    const base = (token.split('/').pop() ?? token).replace(/^-+/, '').toLowerCase();
+    const base = (token.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, '') ?? token).replace(/^-+/, '').toLowerCase();
     // Unwrap `sh -c "..."` / `zsh -lc "..."`
     if (SHELL_EXECUTABLES.has(base)) {
       const flag = tokens[i + 1]?.trim();
@@ -485,7 +488,7 @@ export function detectNodeRunningApp(options: {
   // Inspect live foreground process (check argv first to catch `node /.../codex` or `env bun ...`)
   const fgArgv = live?.foreground?.argv ?? [];
   for (const token of fgArgv.slice(0, 3)) {
-    const base = (token.split('/').pop() ?? token).toLowerCase();
+    const base = (token.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, '') ?? token).toLowerCase();
     if (
       base === 'codex' ||
       base === 'claude' ||
@@ -513,7 +516,7 @@ export function detectNodeRunningApp(options: {
 
   // If terminal is live and foreground is an idle shell (e.g. zsh/bash), treat as plain Terminal
   if (live?.state === 'live' && live.foreground?.name) {
-    const fgBase = (live.foreground.name.split('/').pop() ?? live.foreground.name)
+    const fgBase = (live.foreground.name.split(/[\\/]/).pop()?.replace(/\.exe$/i, '') ?? live.foreground.name)
       .replace(/^-+/, '')
       .toLowerCase();
     if (SHELL_EXECUTABLES.has(fgBase)) {
@@ -1222,7 +1225,7 @@ export class MuhoDaemon {
       webDistDir: this.webDistDir ?? null,
       execPath: process.execPath,
       canRestart: true,
-      canSelfUpdate: canSelfUpdateForMode(this.runtimeMode),
+      canSelfUpdate: this.updater.getStatus().canSelfUpdate,
     };
   }
 
@@ -1506,7 +1509,7 @@ export class MuhoDaemon {
     if (!existsSync(cwd)) {
       return { exitCode: 1, stdout: '' };
     }
-    const proc = Bun.spawn(['/bin/sh', '-c', script], {
+    const proc = Bun.spawn([machineShell('local'), '-c', script], {
       cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       stdout: 'pipe',
@@ -1825,7 +1828,7 @@ export class MuhoDaemon {
       if (!raw) return null;
       const trimmed = raw.trim();
       if (!trimmed) return null;
-      const base = trimmed.split('/').pop()?.toLowerCase() ?? trimmed.toLowerCase();
+      const base = trimmed.split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
       if (base === 'codex') return 'codex';
       if (base === 'claude' || base === 'claude-code') return 'claude';
       if (base === 'agy' || base === 'antigravity') return 'agy';
@@ -1964,7 +1967,7 @@ export class MuhoDaemon {
       }
       return tokens.join('_');
     };
-    const cwdName = term.cwd ? term.cwd.split('/').filter(Boolean).pop() : null;
+    const cwdName = term.cwd ? term.cwd.split(/[\\/]/).filter(Boolean).pop() : null;
     const candidates = [
       term.herdrTag,
       sanitizeCandidate(term.name),
@@ -2819,19 +2822,19 @@ export class MuhoDaemon {
       if (client === 'codex') {
         const p = join(home, '.codex', 'hooks.json');
         const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
-        writeIfChanged(p, `${JSON.stringify(mergeGatedCodexHooks(existing), null, 2)}\n`);
+        writeIfChanged(p, `${JSON.stringify(mergeGatedCodexHooks(existing, process.platform === 'win32'), null, 2)}\n`);
       } else if (client === 'claude') {
         const p = join(home, '.claude', 'settings.json');
         const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
-        writeIfChanged(p, `${JSON.stringify(mergeGatedClaudeHooks(existing), null, 2)}\n`);
+        writeIfChanged(p, `${JSON.stringify(mergeGatedClaudeHooks(existing, process.platform === 'win32'), null, 2)}\n`);
       } else if (client === 'agy') {
         const p = join(home, '.gemini', 'config', 'hooks.json');
         const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
-        writeIfChanged(p, `${JSON.stringify(mergeGatedAgyHooks(existing), null, 2)}\n`);
+        writeIfChanged(p, `${JSON.stringify(mergeGatedAgyHooks(existing, process.platform === 'win32'), null, 2)}\n`);
       } else if (client === 'kimi') {
         const p = join(home, '.kimi-code', 'config.toml');
         const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
-        writeIfChanged(p, mergeGatedKimiHooks(existing));
+        writeIfChanged(p, mergeGatedKimiHooks(existing, process.platform === 'win32'));
       }
     } catch {
       // Best-effort local hook provisioning
@@ -3129,9 +3132,11 @@ export class MuhoDaemon {
 
     const wrappedArgv =
       built.argv.length > 0
-        ? wrapArgvWithShellProfile(built.argv, {
-            preferredShell: ctx.node.hc.machine === 'local' ? process.env.SHELL : undefined,
-          })
+        ? process.platform === 'win32' && ctx.node.hc.machine === 'local'
+          ? windowsHarnessArgv(built.argv, built.env.PATH)
+          : wrapArgvWithShellProfile(built.argv, {
+              preferredShell: ctx.node.hc.machine === 'local' ? process.env.SHELL : undefined,
+            })
         : undefined;
 
     return {
@@ -3394,7 +3399,9 @@ export class MuhoDaemon {
     const herdrSpaceByName = await this.getHerdrSpaceMap();
     const wrappedArgv =
       built.argv.length > 0
-        ? wrapArgvWithShellProfile(built.argv, { preferredShell: process.env.SHELL })
+        ? process.platform === 'win32'
+          ? windowsHarnessArgv(built.argv, built.env.PATH)
+          : wrapArgvWithShellProfile(built.argv, { preferredShell: process.env.SHELL })
         : undefined;
     const spawned = await this.hc.terminalRun({
       cwd: resolvedCwd,
@@ -4457,7 +4464,10 @@ export class MuhoDaemon {
           process.platform === 'darwin'
             ? [['pbcopy']]
             : process.platform === 'win32'
-              ? [['clip']]
+              ? [[
+                  'powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-Command',
+                  '[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd()) -ErrorAction Stop',
+                ]]
               : [
                   ['wl-copy'],
                   ['xclip', '-selection', 'clipboard'],
@@ -4845,9 +4855,9 @@ export class MuhoDaemon {
         }
         if (
           typeof parent !== 'string' ||
-          !parent.startsWith('/') ||
+          !(machine === 'local' ? isAbsolute(parent) : posix.isAbsolute(parent)) ||
           /\p{Cc}/u.test(parent) ||
-          parent.split('/').includes('..')
+          parent.split(/[\\/]/).includes('..')
         ) {
           return c.json({ error: { kind: 'invalid_argument', message: '请重新选择父目录' } }, 400);
         }
@@ -4871,7 +4881,7 @@ export class MuhoDaemon {
         }
 
         // Use the exact parent shown in the picker. Only browsing may fall back to an ancestor.
-        const path = join(parent, name);
+        const path = machine === 'local' ? join(parent, name) : posix.join(parent, name);
         let code: string | undefined;
         if (machine === 'local') {
           try {
@@ -12101,7 +12111,7 @@ export class MuhoDaemon {
    */
   ensureLocalCliBin(): string {
     const binDir = join(this.muhoHome, 'bin');
-    const binPath = join(binDir, 'muho');
+    const binPath = join(binDir, process.platform === 'win32' ? 'muho.cmd' : 'muho');
     try {
       mkdirSync(binDir, { recursive: true });
       const cliEntry = resolve(dirname(import.meta.path), '../../../cli/src/bin.ts');
@@ -12113,7 +12123,9 @@ export class MuhoDaemon {
         exeBase === 'muho-daemon.exe' ||
         exeBase.startsWith('muho-daemon-');
       const posixSingleQuote = (val: string) => `'${val.replace(/'/g, "'\\''")}'`;
-      const script = existsSync(cliEntry)
+      const script = process.platform === 'win32'
+        ? windowsCliShim(process.execPath, isCompiledMuhoBinary ? undefined : cliEntry)
+        : existsSync(cliEntry)
         ? `#!/bin/sh\nexec ${posixSingleQuote(process.execPath)} ${posixSingleQuote(cliEntry)} "$@"\n`
         : isCompiledMuhoBinary
           ? `#!/bin/sh\nexec ${posixSingleQuote(process.execPath)} "$@"\n`

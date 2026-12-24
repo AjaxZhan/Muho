@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { windowsHarnessArgv } from '../system/windows.ts';
 import type { HarnessClient } from '@muho/shared';
 
 export interface DiscoveredModelEntry {
@@ -68,10 +69,11 @@ async function execCliText(
   const timeoutMs = options?.timeoutMs ?? 8_000;
   const basePath = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
   const extra = (options?.extraPathDirs ?? []).filter((d) => d && !basePath.includes(d));
-  const fullPath = extra.length > 0 ? [...extra, basePath].join(':') : basePath;
+  const fullPath = extra.length > 0 ? [...extra, basePath].join(delimiter) : basePath;
 
   try {
-    const proc = Bun.spawn(argv, {
+    const command = process.platform === 'win32' ? windowsHarnessArgv(argv, fullPath) : argv;
+    const proc = Bun.spawn(command, {
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...process.env, PATH: fullPath, NO_COLOR: '1' },

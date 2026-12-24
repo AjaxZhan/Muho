@@ -194,7 +194,7 @@ const EN_COPY: SiteCopy = {
       'Connect Claude Code, Codex, OpenCode, Kimi Code, and live shells across your laptop and GPU servers into one shared Mission.',
     downloadCta: 'Download Desktop',
     githubCta: 'View on GitHub',
-    platformNote: 'macOS (Apple Silicon & Intel) · Linux · CLI + Web (Mobile in early beta)',
+    platformNote: 'macOS (Apple Silicon & Intel) · Linux · Windows x64 · CLI + Web (Mobile in early beta)',
   },
   showcase: {
     tabs: {
@@ -428,7 +428,7 @@ const EN_COPY: SiteCopy = {
       source: 'From Source',
     },
     desktopDesc:
-      'Bundles a local Muho Server and connects to always-on remote Servers. Available for macOS (Apple Silicon & Intel DMG) and Linux (x64 AppImage & DEB).',
+      'Bundles a local Muho Server and connects to always-on remote Servers. Available for macOS (Apple Silicon & Intel DMG), Linux (x64 AppImage & DEB), and Windows (x64 setup.exe).',
     desktopDownload: 'Download Latest Release',
     desktopCmdLabel: 'Or install and launch Muho Desktop on macOS from the terminal:',
     cliDesc:
@@ -498,7 +498,7 @@ const ZH_COPY: SiteCopy = {
       '把本机 Claude Code、远端 GPU 上的 Codex / OpenCode 与纯终端收拢到同一个 Mission，共享统一上下文。',
     downloadCta: '下载桌面版',
     githubCta: 'GitHub 仓库',
-    platformNote: 'macOS (Apple Silicon & Intel) · Linux · CLI + Web（移动端处于早期 Beta）',
+    platformNote: 'macOS (Apple Silicon & Intel) · Linux · Windows x64 · CLI + Web（移动端处于早期 Beta）',
   },
   showcase: {
     tabs: {
@@ -731,7 +731,7 @@ const ZH_COPY: SiteCopy = {
       source: '从源码运行',
     },
     desktopDesc:
-      '内置本机 Muho Server，也可连接任意常开远端 Server。提供 macOS（Apple Silicon & Intel DMG）与 Linux（x64 AppImage & DEB）安装包。',
+      '内置本机 Muho Server，也可连接任意常开远端 Server。提供 macOS（Apple Silicon & Intel DMG）、Linux（x64 AppImage & DEB）和 Windows（x64 setup.exe）安装包。',
     desktopDownload: '下载最新桌面版',
     desktopCmdLabel: '在 macOS 上，也可以从终端一键安装并打开桌面版：',
     cliDesc:

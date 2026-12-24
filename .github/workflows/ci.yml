@@ -77,6 +77,26 @@ jobs:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
+  verify-windows:
+    name: Windows x64 Desktop and Server
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: ci-windows-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test packages/core/test/windows.test.ts packages/core/test/daemon-static-assets.test.ts apps/web/src/emptyStateRender.test.tsx
+      - run: bun run --cwd apps/desktop prepare:sidecar
+      - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - run: bun run --cwd apps/desktop scripts/tauri-run.ts build --bundles nsis
+      - run: ./scripts/test-windows.ps1 -Installer (Get-Item apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
+
   verify-mobile:
     name: Mobile Rust Core & Flutter Tests
     runs-on: ubuntu-24.04

@@ -34,7 +34,13 @@ impl Locale {
                 .firstObject()
                 .map(|language| language.to_string())
         });
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let language = {
+            // The low ten bits of LANGID are the primary language identifier.
+            let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+            Some(if id & 0x03ff == 0x04 { "zh" } else { "en" })
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
         let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));

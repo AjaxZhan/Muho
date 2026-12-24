@@ -1,4 +1,6 @@
 import type { HcClient } from '@muho/hc-client';
+import { arch, cpus, freemem, hostname, networkInterfaces, release, totalmem, uptime, userInfo } from 'node:os';
+import { MachineTelemetrySchema } from '@muho/shared';
 import type {
   MachineDiskInfo,
   MachineGpuInfo,
@@ -841,6 +843,77 @@ export function parseTelemetryOutput(
   return { telemetry };
 }
 
+async function windowsTelemetry(hc: HcClient, limit: number): Promise<MachineTelemetry> {
+  const cpu = cpus();
+  const total = totalmem();
+  const free = freemem();
+  const data = MachineTelemetrySchema.parse({
+    machine: 'local',
+    collected_at: new Date().toISOString(),
+    online: true,
+    system: {
+      hostname: hostname(),
+      os_name: 'Windows',
+      kernel: release(),
+      arch: arch(),
+      username: userInfo().username,
+      uptime_seconds: Math.floor(uptime()),
+      ip_addresses: Object.values(networkInterfaces()).flatMap(entries =>
+        entries?.filter(ip => !ip.internal && ip.family === 'IPv4').map(ip => ip.address) ?? []),
+    },
+    cpu: { model: cpu[0]?.model, cores_logical: cpu.length || null },
+    memory: {
+      total_bytes: total, used_bytes: total - free, available_bytes: free,
+      usage_percent: total ? 100 * (total - free) / total : null,
+    },
+  });
+  // Only request process names, never command lines containing private arguments.
+  const script = `
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $cpu = Get-CimInstance Win32_Processor
+    $procs = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.IDProcess -gt 0 })
+    $disks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object { $_.Size -gt 0 })
+    @{
+      usage = ($cpu | Measure-Object LoadPercentage -Average).Average
+      cores = ($cpu | Measure-Object NumberOfCores -Sum).Sum
+      count = $procs.Count
+      processes = @($procs | Sort-Object PercentProcessorTime -Descending | Select-Object -First ${limit} IDProcess,Name,WorkingSet,PercentProcessorTime)
+      disks = @($disks | Select-Object DeviceID,FileSystem,Size,FreeSpace)
+    } | ConvertTo-Json -Depth 3 -Compress
+  `;
+  try {
+    const probe = await hc.machineExec({
+      argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script], timeout: 10,
+    });
+    if (probe.code !== 0 || probe.truncated) return data;
+    const details = JSON.parse(decodeBase64Utf8(probe.stdout)) as {
+      usage: number | null;
+      cores: number;
+      count: number;
+      processes: { IDProcess: number; Name: string; WorkingSet: number; PercentProcessorTime: number }[];
+      disks: { DeviceID: string; FileSystem: string; Size: number; FreeSpace: number }[];
+    };
+    return MachineTelemetrySchema.parse({
+      ...data,
+      cpu: { ...data.cpu, usage_percent: details.usage, cores_physical: details.cores || null },
+      process_count: details.count,
+      processes: details.processes.map(p => ({
+        pid: p.IDProcess, name: p.Name, command: p.Name, user: '',
+        cpu_percent: p.PercentProcessorTime, rss_bytes: p.WorkingSet,
+        mem_percent: total ? p.WorkingSet * 100 / total : 0,
+      })),
+      disks: details.disks.map(d => ({
+        mount: d.DeviceID, filesystem: d.FileSystem, total_bytes: d.Size,
+        available_bytes: d.FreeSpace, used_bytes: d.Size - d.FreeSpace,
+        usage_percent: 100 * (d.Size - d.FreeSpace) / d.Size,
+      })),
+    });
+  } catch {
+    // CIM may be unavailable to restricted accounts.
+    return data;
+  }
+}
+
 export class MachineTelemetryService {
   private readonly hc: HcClient;
   private readonly staticCache = new Map<string, StaticHardwareCache>();
@@ -883,6 +956,12 @@ export class MachineTelemetryService {
       return cached.data;
     }
 
+    if (machine === 'local' && process.platform === 'win32') {
+      const limit = Math.min(80, Math.max(10, Math.trunc(options?.processLimit ?? 40)));
+      const data = await windowsTelemetry(this.hc, limit);
+      this.telemetryCache.set(machine, { data, ts: Date.now() });
+      return data;
+    }
     const existingStatic = this.staticCache.get(machine) ?? null;
     const script = buildTelemetryProbeScript({
       includeStatic: !existingStatic,

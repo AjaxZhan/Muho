@@ -707,14 +707,14 @@ export class SkillSyncService {
           }
 
           if (!exists) {
-            symlinkSync(canonicalSrc, tp, 'dir');
+            symlinkSync(canonicalSrc, tp, process.platform === 'win32' ? 'junction' : 'dir');
             changedAny = true;
             outcome = { status: 'synced' };
           } else if (isSym && pointsInsideSkillsRoot(tp, this.registry.skillsDir)) {
             const target = resolveSymlinkTargetPath(tp);
             if (target !== canonicalSrc) {
               unlinkSync(tp);
-              symlinkSync(canonicalSrc, tp, 'dir');
+              symlinkSync(canonicalSrc, tp, process.platform === 'win32' ? 'junction' : 'dir');
               changedAny = true;
             }
             outcome = { status: 'synced' };
@@ -723,7 +723,7 @@ export class SkillSyncService {
             options.force
           ) {
             rmSync(tp, { recursive: true, force: true });
-            symlinkSync(canonicalSrc, tp, 'dir');
+            symlinkSync(canonicalSrc, tp, process.platform === 'win32' ? 'junction' : 'dir');
             changedAny = true;
             outcome = { status: 'synced' };
           } else {

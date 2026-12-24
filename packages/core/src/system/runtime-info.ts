@@ -196,7 +196,7 @@ export function buildSelfRelayArgs(
   const exeBase = basename(execPath).toLowerCase();
   const isBunInterpreter = exeBase === 'bun' || exeBase === 'bun.exe';
   const isVirtualBunEntry =
-    rawSlice[0]?.startsWith('/$bunfs/') || rawSlice[0]?.startsWith('B:/~BUN/');
+    rawSlice[0]?.startsWith('/$bunfs/') || /^B:[\\/]~BUN[\\/]/i.test(rawSlice[0] ?? '');
   const origArgs = isVirtualBunEntry
     ? rawSlice.slice(1)
     : runtimeMode === 'standalone_binary' || !isBunInterpreter

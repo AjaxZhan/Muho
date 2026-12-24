@@ -47,7 +47,7 @@ export class TunnelManager {
     this.hc = options.hc;
     this.localPort = options.localPort;
     this.publicHubUrl = options.publicHubUrl?.replace(/\/$/, '');
-    this.preferUnixSocket = options.preferUnixSocket ?? true;
+    this.preferUnixSocket = options.preferUnixSocket ?? process.platform !== 'win32';
     this.spawnSsh =
       options.spawnSsh ??
       ((args) => {

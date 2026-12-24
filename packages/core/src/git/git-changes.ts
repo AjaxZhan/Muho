@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type HcClient, HcRpcError } from '@muho/hc-client';
 import { looksLikeBinaryBytes, normalizeRelativeSubpath } from '../files/mission-files.ts';
+import { machineShell } from '../system/windows.ts';
 
 export const MAX_GIT_DIFF_BYTES = 512 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 2 * 1024 * 1024;
@@ -592,7 +593,7 @@ export class GitChangesService {
   ): Promise<ExecResult> {
     if (machine === 'local') {
       const normalizedArgs = args.map((arg, idx) => (idx === 0 ? expandLocalHome(arg) : arg));
-      return runLocalProcess(['/bin/sh', '-c', script, '--', ...normalizedArgs], {
+      return runLocalProcess([machineShell(machine), '-c', script, '--', ...normalizedArgs], {
         timeoutMs: timeoutSec * 1000,
       });
     }
