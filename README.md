@@ -81,12 +81,20 @@ Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho
 > [!NOTE]
 > **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
 
-On Windows, install Git for Windows (including Git Bash) and [Herdr Core](https://herdr.dev/core/), then run the `windows-x64-setup.exe` installer. For a standalone Server, extract the entire `windows-x64.zip` and run `.\muho.exe serve` in PowerShell. [Windows installation and SHA-256 verification](./docs/RELEASING.md#windows-x64)
+**Install and launch Muho Desktop with one command.** Both commands download the latest stable release and verify its SHA-256 checksum.
 
-On macOS you can also install and launch Desktop from the terminal:
+**macOS · Terminal**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
+```
+
+**Windows x64 · PowerShell**
+
+Install Git for Windows with Git Bash, then reopen PowerShell and run the command below.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open
 ```
 
 > [!IMPORTANT]
@@ -98,6 +106,12 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 
 <details>
 <summary><strong>CLI + web interface</strong> · macOS and Linux (x64, arm64) · Windows (x64 ZIP)</summary>
+
+**Windows x64 · PowerShell**. Run the command printed by the installer to start the Server. You can also extract the entire `windows-x64.zip` and run `.\muho.exe serve` from that directory.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1)))
+```
 
 On macOS or Linux, install the CLI and web bundle on the host that will run the Server. The [installer](./scripts/install.sh) verifies the release checksum and puts `muho` in `~/.local/bin` by default.
 

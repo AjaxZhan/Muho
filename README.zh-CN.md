@@ -81,12 +81,20 @@ Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 
 > [!NOTE]
 > 日常使用推荐 **Muho 桌面版**（或 CLI + Web 界面）。移动端 App（`apps/mobile`）目前尚不成熟，仍处于早期 **Beta** 阶段。
 
-Windows 用户请先安装 Git for Windows（勾选 Git Bash）和 [Herdr Core](https://herdr.dev/core/)，再运行以 `windows-x64-setup.exe` 结尾的安装包。独立版请完整解压 `windows-x64.zip`，在解压目录打开 PowerShell，执行 `.\muho.exe serve`。[安装与 SHA-256 校验](./docs/RELEASING.md#windows-x64)
+**一键安装并启动 Muho Desktop**。以下命令会下载最新稳定版并校验 SHA-256。
 
-在 macOS 上，也可以从终端一键安装并打开桌面版：
+**macOS · 终端**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
+```
+
+**Windows x64 · PowerShell**
+
+先安装 Git for Windows（含 Git Bash），重新打开 PowerShell 后执行下方命令。
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open
 ```
 
 > [!IMPORTANT]
@@ -98,6 +106,12 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 
 <details>
 <summary><strong>CLI 和 Web 界面</strong> · macOS 和 Linux（x64、arm64）· Windows（x64 ZIP）</summary>
+
+**Windows x64 · PowerShell** 安装独立版后，执行脚本输出的启动命令。也可以完整解压 `windows-x64.zip`，在解压目录运行 `.\muho.exe serve`。
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1)))
+```
 
 在 macOS 或 Linux 主机上安装 CLI 和 Web 界面。[安装脚本](./scripts/install.sh) 会校验发布包，默认把 `muho` 安装到 `~/.local/bin`。
 

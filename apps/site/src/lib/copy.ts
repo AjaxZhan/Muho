@@ -129,7 +129,8 @@ export interface SiteCopy {
     };
     desktopDesc: string;
     desktopDownload: string;
-    desktopCmdLabel: string;
+    desktopMacLabel: string;
+    desktopWindowsLabel: string;
     cliDesc: string;
     cliRemoteLabel: string;
     sourceDesc: string;
@@ -430,7 +431,8 @@ const EN_COPY: SiteCopy = {
     desktopDesc:
       'Bundles a local Muho Server and connects to always-on remote Servers. Available for macOS (Apple Silicon & Intel DMG), Linux (x64 AppImage & DEB), and Windows (x64 setup.exe).',
     desktopDownload: 'Download Latest Release',
-    desktopCmdLabel: 'Or install and launch Muho Desktop on macOS from the terminal:',
+    desktopMacLabel: 'macOS · Install and launch from Terminal',
+    desktopWindowsLabel: 'Windows x64 · Install Git for Windows with Git Bash, then run in PowerShell to install and launch Muho.',
     cliDesc:
       'Install the verified release binary and web interface on macOS or Linux (x64 / arm64), then launch Muho Server and create your first Mission:',
     cliRemoteLabel: 'Attach a remote SSH GPU or dev server:',
@@ -733,7 +735,8 @@ const ZH_COPY: SiteCopy = {
     desktopDesc:
       '内置本机 Muho Server，也可连接任意常开远端 Server。提供 macOS（Apple Silicon & Intel DMG）、Linux（x64 AppImage & DEB）和 Windows（x64 setup.exe）安装包。',
     desktopDownload: '下载最新桌面版',
-    desktopCmdLabel: '在 macOS 上，也可以从终端一键安装并打开桌面版：',
+    desktopMacLabel: 'macOS · 在终端中一键安装并启动',
+    desktopWindowsLabel: 'Windows x64 · 先安装 Git for Windows（含 Git Bash），再在 PowerShell 中一键安装并启动。',
     cliDesc:
       '在 macOS 或 Linux（x64 / arm64）主机上安装经过校验的 CLI 与 Web 界面，启动服务并创建第一个 Mission：',
     cliRemoteLabel: '接入一台远端 SSH GPU 或研发服务器：',

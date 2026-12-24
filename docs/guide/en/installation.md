@@ -15,12 +15,24 @@ Muho runs on [Herdr Core](https://herdr.dev/core/) (`hc`) and the coding CLIs yo
 Muho Desktop bundles a local Muho Server and can also connect to remote Muho Servers in separate windows.
 
 - **Download** from [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) (macOS `arm64`/`x64` `.dmg`, Linux `x64` `.AppImage`/`.deb`, Windows `x64` `-setup.exe`).
-- **Windows 10/11 x64** users should install Herdr Core and Git for Windows with Git Bash, then reopen PowerShell. Run the NSIS installer, or run `.\scripts\install.ps1 -Desktop` in a checkout to download and verify it. Use Windows paths such as `D:\Projects\demo` for local workspaces. SSH connections require OpenSSH. Remote thin-client deployment and hooks require a POSIX shell on the destination.
-- **macOS one-line install**:
+
+**Install and launch Muho Desktop with one command.** Both commands download the latest stable release and verify its SHA-256 checksum.
+
+**macOS · Terminal**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
 ```
+
+**Windows x64 · PowerShell**
+
+Install Git for Windows with Git Bash, then reopen PowerShell and run the command below.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open
+```
+
+Use Windows paths such as `D:\Projects\demo` for local workspaces. SSH connections require OpenSSH. Remote thin-client deployment and hooks require a POSIX shell on the destination.
 
 > [!NOTE]
 > Use Muho Desktop (or CLI + Web) for daily work. The mobile app (`apps/mobile`) is currently an early beta.

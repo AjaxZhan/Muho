@@ -3,10 +3,12 @@
 param(
     [ValidatePattern('^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')]
     [string]$Tag,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$Open
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Open -and !$Desktop) { throw '-Open requires -Desktop' }
 $project = 'AjaxZhan/muho'
 if (!$Tag) {
     $Tag = (Invoke-RestMethod "https://api.github.com/repos/$project/releases/latest").tag_name
@@ -33,7 +35,14 @@ try {
         throw "SHA-256 mismatch for $name"
     }
     if ($Desktop) {
-        $setup = Start-Process -FilePath $asset -Wait -PassThru
+        if ($Open) {
+            # Tauri NSIS installs silently and starts the app as the current user.
+            $setup = Start-Process -FilePath $asset -ArgumentList '/S', '/R' -PassThru
+        } else {
+            $setup = Start-Process -FilePath $asset -PassThru
+        }
+        # Start-Process -Wait would wait for the launched Desktop app to exit too.
+        $setup.WaitForExit()
         if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
         return
     }

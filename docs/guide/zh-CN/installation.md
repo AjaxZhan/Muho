@@ -15,12 +15,24 @@ Muho 跑在 **Herdr Core（`hc`）** 和你现有的编程 CLI 之上。最省�
 桌面版自带本机 Muho Server，装完就能编排本机和远端 SSH 机器，也可以切去连多台远端 Server。
 
 - 从 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应安装包（macOS `arm64`/`x64` `.dmg`，Linux `x64` `.AppImage`/`.deb`，Windows `x64` `-setup.exe`）。
-- **Windows 10/11 x64** 用户先安装 Herdr Core 和 Git for Windows（含 Git Bash），重新打开 PowerShell。直接运行 NSIS 安装程序，或在仓库根目录执行 `.\scripts\install.ps1 -Desktop` 下载并校验。本机工作区可以使用 `D:\Projects\demo` 等盘符路径。SSH 连接需要 OpenSSH 客户端，远端执行机需提供 POSIX shell 才能下发薄客户端和 Hook。
-- macOS 也可以一行命令安装并打开：
+
+**一键安装并启动 Muho Desktop**。以下命令会下载最新稳定版并校验 SHA-256。
+
+**macOS · 终端**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
 ```
+
+**Windows x64 · PowerShell**
+
+先安装 Git for Windows（含 Git Bash），重新打开 PowerShell 后执行下方命令。
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open
+```
+
+本机工作区可以使用 `D:\Projects\demo` 等盘符路径。SSH 连接需要 OpenSSH 客户端，远端执行机需提供 POSIX shell 才能下发薄客户端和 Hook。
 
 > [!NOTE]
 > 日常请用桌面版或 CLI + Web。移动端伴侣 App 目前还在早期 Beta，功能还不完整。

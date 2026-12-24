@@ -60,9 +60,11 @@ bun run release 1.0.0 --push     # 指定具体版本号（也支持 1.1.0-beta.
 从仓库根目录执行以下命令，任选一种安装方式。脚本默认下载最新稳定版，传入 `-Tag vX.Y.Z` 可指定版本。两种方式都会核对同一 Release 的 `SHA256SUMS.txt`。
 
 ```powershell
-.\scripts\install.ps1 -Desktop
+.\scripts\install.ps1 -Desktop -Open
 .\scripts\install.ps1
 ```
+
+桌面版使用 `-Desktop -Open` 自动安装并启动，单独使用 `-Desktop` 打开安装向导。
 
 独立版按版本安装在 `%LOCALAPPDATA%\Programs\Muho-CLI\<tag>`。运行脚本输出的启动命令，在浏览器打开一次性登录地址。升级时先退出当前 Server，再运行新版。用户数据默认在 `%USERPROFILE%\.muho`，可用 `MUHO_HOME` 指定目录。
 

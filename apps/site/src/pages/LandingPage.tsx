@@ -29,6 +29,8 @@ type InstallTabId = 'desktop' | 'cli' | 'source';
 
 const DESKTOP_MAC_CMD =
   'curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open';
+const DESKTOP_WINDOWS_CMD =
+  '& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open';
 
 const CLI_INSTALL_CMD = `curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -372,10 +374,18 @@ export function LandingPage({ theme, locale }: LandingPageProps) {
                   </a>
                 </div>
                 <p className="site-sm text-[var(--ink-muted)] pt-1">
-                  {copy.install.desktopCmdLabel}
+                  {copy.install.desktopMacLabel}
                 </p>
                 <CopySnippet
                   code={DESKTOP_MAC_CMD}
+                  copyLabel={copy.install.copy}
+                  copiedLabel={copy.install.copied}
+                />
+                <p className="site-sm text-[var(--ink-muted)] pt-1">
+                  {copy.install.desktopWindowsLabel}
+                </p>
+                <CopySnippet
+                  code={DESKTOP_WINDOWS_CMD}
                   copyLabel={copy.install.copy}
                   copiedLabel={copy.install.copied}
                 />
