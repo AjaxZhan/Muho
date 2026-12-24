@@ -215,7 +215,7 @@ function layoutForest(nodes: MuhoNode[], aspect: number) {
   const positions = new Map<string, { x: number; y: number }>();
   const edges: Edge[] = [];
   const leaves = nodes.filter((node) => !children.get(node.id)?.length);
-  const stacked = leaves.length > 3 && leaves.length < nodes.length;
+  const stacked = leaves.length > 5 && leaves.length < nodes.length;
   const compact = stacked || nodes.length > 8;
   const card = compact ? compactCard : regularCard;
   const column = card.width + 26;
@@ -481,12 +481,13 @@ const TopologyCanvasInner: React.FC<
         target: ev.to,
         targetHandle: goingLeft ? 'right-tgt' : 'left',
         type: 'default',
+        animated: true,
 
         style: {
           stroke: 'var(--edge-lateral)',
-          strokeWidth: 1.25,
-          opacity: 0.45,
-          strokeDasharray: '4 4',
+          strokeWidth: 1.5,
+          opacity: 0.65,
+          strokeDasharray: '5 4',
         },
       });
     }

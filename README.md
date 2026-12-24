@@ -1,58 +1,92 @@
 <div align="center">
 
-<img src="./apps/desktop/icon.svg" width="88" height="88" alt="" />
+<img src="./apps/desktop/icon.svg" width="88" height="88" alt="Muho" />
 
 # Muho
 
-**Cross-machine multi-agent mission control.**
+**One shared context for every coding agent across your machines.**
 
-Orchestrate **Claude Code, Codex, OpenCode, Kimi Code, Antigravity, Pi**, and live shells across your laptop and remote GPU/dev servers.<br />
-Delegate through **Muho Bot** or Feishu, inspect cross-machine topology & diffs, or step straight into any live terminal.
+Stop copy-pasting between your laptop, GPU boxes, and a dozen SSH tabs.<br />
+Unite **Claude Code, Codex, OpenCode, Kimi Code, Antigravity, Pi**, and live shells into one **Mission** —<br />
+with a visual node tree, state-aware messaging, a central **Muho Bot**, and instant terminal glossary learning.
 
-[**Download**](https://github.com/AjaxZhan/muho/releases/latest) · [Architecture](#architecture) · [Quick start](#quick-start) · [Docs](./docs/README.md) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
+[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [Why Muho](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
-  <img src="./docs/assets/workbench-light.png" width="100%" alt="The Mission tree shows agents and a shell on three machines. The activity feed shows messages and file changes." />
+  <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho Workbench showing a branching top-down Node Tree across local, gpu1, and dev-box running Claude Code, Codex, OpenCode, Kimi Code, and a pure terminal, with dashed cross-machine communication arrows and a live Activity panel." />
 </picture>
 
-<em>One Mission · Three machines · Four coding CLIs and a shell</em>
+<em>One Mission · Three machines (<code>local</code>, <code>gpu1</code>, <code>dev-box</code>) · Four coding harnesses + a live shell · Branching Node Tree &amp; live cross-node messages</em>
 
 </div>
 
-In this **Mission**, Codex delegates experiments to `gpu1`. Kimi Code on `dev-box` verifies the results and saves a report in `shared/`. Claude Code on `local` uses it to update the paper.
+## Why Muho
+
+Real research and systems work rarely fits on one machine or inside one coding CLI.
+
+During a paper rebuttal, a distributed benchmark, or a cross-repo refactor, you might use **Claude Code** on your laptop to write and review, **Codex** and **OpenCode** on a remote GPU server to run parallel experiments in Git worktrees, **Kimi Code** on a dev box to audit results, and plain shells to watch training logs.
+
+Terminal multiplexers (like tmux or [Herdr](https://herdr.dev/core/)) keep remote panes alive and let you send raw text between windows, while single-machine agent tools assume *1 local repo → 1 branch → 1 PR*. Neither solves the real bottleneck: **fragmented Agent Context**.
+
+- Every new agent starts blind — you repeat the same project background, paths, and rules across machines.
+- Machine A has no structured way to hand off verified results to Machine B without you copy-pasting.
+- Pinging a busy agent in a terminal interrupts active tool calls mid-flight.
+- Your attention fractures across ten tabs, stale alerts, and unsearchable session histories.
+
+**Muho bridges that gap.** Built natively on top of `hc-core` and your existing CLI coding harnesses (with zero wrapper lock-in), Muho turns scattered agents and shells across machines into **one Mission with one shared context**.
+
+In the workbench above:
+- `lead` (**Codex** on `local`) spawns isolated Git worktrees on `gpu1` (`r2-ablation` in **OpenCode** + a live shell `r2-train`, `r3-latency` in **Codex**) and an independent verifier on `dev-box` (`verifier` in **Kimi Code**).
+- Verified results flow through `shared/` and **state-aware queues** directly to `writer` (**Claude Code** on `local`) — never interrupting active tool calls.
+- When `r3-latency` hits CUDA OOM, the escalation bubbles up to **Inbox** (and **Feishu Bot** if bound). Decide once, or click any node to step straight into its live terminal.
+
+## What Makes Muho Different
+
+### 1. Unified Agent Context & Mission-Centric Orchestration
+Instead of managing isolated chats or raw panes, organize everything around a **Mission**. Every Mission bundles shared background, `knowledge[]` pointers, team rules (`AGENTS.md`), a shared workspace (`shared/`), a 1-card-1-file DAG task board (`shared/kanban/`), and readable cross-machine session mirrors (`muho session read`). Every newly spawned or resumed agent wakes up knowing the full picture — **no FUSE mounts, no repeated briefings**.
+
+### 2. Cross-Machine, Cross-Harness Execution
+Use the best coding CLI for each role — **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi**, and **Pure Terminals** — across your laptop, always-on Mac Mini, and remote SSH GPU/dev servers. Each machine keeps its own local checkout and isolated **Git Worktrees**; Muho automatically pushes a zero-dependency POSIX `muho` Thin Client and curated skills to remote hosts.
+
+### 3. Visual Node Tree & Non-Destructive Reconcile
+See every agent and shell across all machines in a live **Node Tree** (`Hierarchy`, `Constellation`, or `Flight Deck`) with real-time status, worktree badges, inline file diffs, and cross-node message flows. Declarative **Reconcile** aligns `mission.yaml` with live terminals (`--dry-run` preview, zero silent kills, sleep/network auto-resume, and one-click adoption of existing Herdr terminals).
+
+### 4. State-Aware Cross-Node Communication
+Agents delegate, report, and hand off work across machines via `muho send` and `shared/`. Because Muho inherits `hc-core`'s native 5-state lifecycle (`idle | working | done | blocked | error`), routine messages **queue and coalesce into `<muho_inbox>` while a node is busy** instead of interrupting tool calls — with full audit logs, one-click withdrawal before delivery, urgent Steer, and structured `muho ask-human` escalations.
+
+### 5. Central Orchestrator Bot (`Muho Bot` & Feishu)
+Coordinate across Missions from the always-on **Muho Bot** (right sidebar or full console) or **Feishu private chat**. Describe a goal and Muho Bot selects or reuses the right node, tracks completion, suppresses noise with `[SILENT_ACK]`, and surfaces real decisions in **Live Attention** (with `2.5s` debounce and millisecond auto-resolve on recovery). Unlike black-box bots, Muho keeps **dual-track control**: your full Mission tree and every live PTY terminal stay one click away.
+
+### 6. Instant Terminal Glossary Learning
+Spot an unfamiliar paper term, flag, or system concept inside any live agent terminal? Capture it straight from the terminal into your **Glossary Basket**, batch-explain terms in read-only mode using your current Mission context, and sync a clean `shared/glossary.md` knowledge base that both you and your agents can reference.
 
 ## Architecture
 
-<p align="center">
+<div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
-    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Desktop, web, mobile, CLI and Feishu connect to Muho Server. Herdr Core hosts agents and shells on local, gpu1 and dev-box." />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Muho 3-Layer Acyclic Architecture: Pure Clients (Desktop, Web, Mobile, CLI, Feishu Bot) connected via SSH Tunnel or Direct HTTPS to a single-process Muho Server (SuperAgent Router, Two-Tier Event Gate & Live Attention, State-Aware Delivery, Declarative Reconciler, DAG Kanban, Zero-FUSE .muho/ Control Tree), driving local and remote machines downstream via Herdr (hc-core) and receiving upstream callbacks via an auto-pushed POSIX muho Thin Client over Direct, SSH Reverse Tunnel, or hc-relay." />
   </picture>
-</p>
+</div>
 
-**Muho Server** manages tasks, messages, and shared files. **Herdr Core** (`hc-core`) hosts the terminals on each machine, so remote jobs keep running when you close your browser.
+### Engineering Design Under the Hood
 
-<details>
-<summary>More about working across machines</summary>
-
-- **Parallel changes.** Each machine has its own checkout. Give agents separate Git worktrees and send line comments back to them from **Files**.
-- **Task handoffs.** Link tasks on the Kanban board and exchange results through `shared/`. Routine messages queue while an agent is busy. When it needs a decision, reply in your **Inbox**.
-- **Live sessions.** Bring an existing Herdr terminal into a Mission, inspect its logs, or take over the session. You can also forward a remote development port to your laptop.
-
-[System architecture](./docs/architecture/00-system-overview.md) · [Messaging and tunnels](./docs/architecture/03-comm-mcp-and-tunnel.md) · [Shared files and Kanban](./docs/architecture/05-shared-and-kanban.md)
-
-</details>
+- **Strict 3-Layer Acyclic Stack (`Pure Clients → Muho Server → Execution Machines`)** — Clients (Desktop, Web, Mobile, CLI, Feishu Bot) hold zero business truth. Desktop runs an isolated per-Server `LoopbackProxy` with multi-window switching, zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and built-in **raw TCP-over-WS client port forwarding** (`WS /ws/ports/tunnel`).
+- **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI logins and subscriptions. Upstream callbacks run through an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
+- **Prefix-Cache-Safe SuperAgent & Zero-Zombie Live Attention** — Muho Bot rotates long sessions cleanly into `MEMORY.md` without mutating in-flight prefixes (preserving prompt cache hits), recalls worker/router history on demand by ID, and auto-resolves transient `blocked`/`error` alerts the millisecond a node recovers.
+- **1-Card-1-File DAG Kanban & Pre-Dispatch Review** — Cards live as standalone `cards/*.yaml` files with optimistic version locks (eliminating multi-agent write conflicts), `depends_on` DAG checks, and an independent pre-dispatch review gate so agent-written drafts never jump the gun when auto-dispatch is enabled.
 
 ## Quick start
 
-[Herdr Core](https://herdr.dev/core/) (`hc`) hosts the live terminals. Install it on the machine running Muho Server (for a local Desktop setup, that's your own computer). Install and sign in to each coding CLI where you plan to run it.
+Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho Server (for a local Desktop setup, that's your own computer). Install and sign in to each coding CLI on the machines where you plan to run it.
 
 **Supported CLIs** · Codex (`codex`) · Claude Code (`claude`) · OpenCode (`opencode`) · Kimi Code (`kimi`) · Antigravity (`agy`) · Pi (`pi`)
 
 ### Desktop (Recommended)
 
-[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG) or **Linux** (x64, AppImage or DEB). Desktop bundles a local Muho Server and can also connect to remote Servers.
+[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG) or **Linux** (x64, AppImage or DEB). Desktop bundles a local Muho Server and can also connect to always-on remote Servers.
 
 > [!NOTE]
 > **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
@@ -106,7 +140,7 @@ muho node add bench -m first-run --parent lead --machine gpu --workspace /srv/pr
 muho reconcile -m first-run --apply
 ```
 
-Muho automatically pushes the zero-dependency `muho` Thin Client to `gpu` and establishes the reverse callback tunnel — `bench` can immediately talk back to `lead` via `muho send` and exchange files through `shared/`.
+Muho automatically pushes the zero-dependency `muho` Thin Client to `gpu` and establishes the reverse callback tunnel — `bench` can immediately report back to `lead` via `muho send` and exchange files through `shared/`.
 
 **Language** · Muho follows your system language by default. Use the language icon in the sidebar or **Settings → Appearance** to switch between English and Simplified Chinese.
 
