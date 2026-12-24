@@ -10,7 +10,7 @@ Stop being the human clipboard between **Claude Code** on your laptop, **Codex &
 Muho unites your coding CLIs, remote machines, and messy context into one **Mission** —<br />
 with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and instant terminal glossary learning.
 
-[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
+[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
@@ -149,10 +149,10 @@ Open the URL printed by Vite. The web interface loads the sample multi-machine M
 
 ## Contributing
 
-Read the [repository guide](./AGENTS.md) and [glossary](./docs/GLOSSARY.md) before opening a pull request. Run `bun run typecheck`, `bun run test` and `bun run build` to verify your changes.
+Read [CONTRIBUTING.md](./CONTRIBUTING.md), the [repository guide](./AGENTS.md), and the [glossary](./docs/GLOSSARY.md) before opening a pull request. Run `bun run typecheck`, `bun run test` and `bun run build` to verify your changes.
 
 ## License
 
 Muho is open-source software licensed under the [MIT License](./LICENSE).
 
-[Documentation](./docs/README.md) · [CLI reference](./docs/architecture/07-cli-spec.md) · [Architecture specs](./docs/architecture/00-system-overview.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)
+[Website & Docs](https://ajaxzhan.github.io/muho/) · [User Guide](./docs/guide/en/introduction.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)

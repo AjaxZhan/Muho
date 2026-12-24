@@ -1,21 +1,38 @@
-# Muho 文档总地图
+# Muho 文档总地图 / Documentation Hub
 
-本目录采用 **「活架构（Living Specs）+ 版本化 PRD + 不可变决策记录（ADR）+ 独立视觉图表」** 结构管理 Muho 全部需求与设计资产。
+本目录包含面向用户的**双语使用指南（User Guide）**，以及面向研发与架构审阅的**活架构（Living Specs）、PRD、ADR 与视觉图表**。
 
 ---
 
-## 1. 入口与基础规范
+## 用户使用指南 / User Guide (`docs/guide/`)
+
+完整的结构化用户文档（清单定义于 [guide/manifest.json](./guide/manifest.json)）：
+
+| 分区 / Section | 简体中文 (`docs/guide/zh-CN/`) | English (`docs/guide/en/`) |
+| :--- | :--- | :--- |
+| **快速上手 / Start Here** | [项目简介](./guide/zh-CN/introduction.md) · [安装指南](./guide/zh-CN/installation.md) · [快速开始](./guide/zh-CN/quickstart.md) | [Introduction](./guide/en/introduction.md) · [Installation](./guide/en/installation.md) · [Quickstart](./guide/en/quickstart.md) |
+| **核心概念 / Core Concepts** | [Mission 与共享上下文](./guide/zh-CN/missions-and-context.md) · [节点树与 Reconcile](./guide/zh-CN/node-tree-and-reconcile.md) · [节点通信与看板](./guide/zh-CN/messaging-and-kanban.md) | [Missions & Shared Context](./guide/en/missions-and-context.md) · [Node Tree & Reconcile](./guide/en/node-tree-and-reconcile.md) · [Messaging & Kanban](./guide/en/messaging-and-kanban.md) |
+| **核心功能 / Features** | [Muho Bot 与飞书私聊](./guide/zh-CN/muho-bot-and-feishu.md) · [远端执行机与多 Server](./guide/zh-CN/remote-machines-and-servers.md) · [终端术语速学](./guide/zh-CN/glossary-learning.md) | [Muho Bot & Feishu](./guide/en/muho-bot-and-feishu.md) · [Remote Machines & Servers](./guide/en/remote-machines-and-servers.md) · [Terminal Glossary Learning](./guide/en/glossary-learning.md) |
+| **参考与架构 / Reference** | [支持的编程 CLI](./guide/zh-CN/supported-clis.md) · [CLI 命令参考](./guide/zh-CN/cli-reference.md) · [架构设计与 ADR](./guide/zh-CN/architecture-and-adrs.md) | [Supported CLIs](./guide/en/supported-clis.md) · [CLI Reference](./guide/en/cli-reference.md) · [Architecture & ADRs](./guide/en/architecture-and-adrs.md) |
+
+---
+
+## 工程架构、规范与 ADR（Internal Specs & Design Assets）
+
+本部分采用 **「活架构（Living Specs）+ 版本化 PRD + 不可变决策记录（ADR）+ 独立视觉图表」** 结构管理 Muho 全部需求与设计资产。
+
+### 1. 入口与基础规范
 - **领域词汇表**：[GLOSSARY.md](./GLOSSARY.md)（严格定义核心术语与禁用同义词）
 - **仓库开发规范**：[../AGENTS.md](../AGENTS.md)（代码目录 ↔ 设计文档映射与红线）
 - **工程教训与避坑手册**：[LESSONS_LEARNED.md](./LESSONS_LEARNED.md)（真实 P0/P1 事故复盘、不可违反红线与自动化防线）
 - **发版与 CI 流程**：[RELEASING.md](./RELEASING.md)（单命令版本同步、Tag 与 GitHub Actions 自动构建发布）
 
-## 2. 需求文档（PRD）
+### 2. 需求文档（PRD）
 | 版本 | 文档 | 状态 | 范围 |
 | :--- | :--- | :--- | :--- |
 | **v1.0** | [prd/v1.0-mvp.md](./prd/v1.0-mvp.md) | `approved` | Web 工作台 + 核心外层控制面 + CLI + 全局 Muho Skill（解决 P1–P7 核心痛点） |
 
-## 3. 系统架构与详细设计（活文档）
+### 3. 系统架构与详细设计（活文档）
 | 编号 | 模块文档 | 覆盖 PRD | 关联图表（`docs/diagrams/`） |
 | :--- | :--- | :--- | :--- |
 | `00` | [architecture/00-system-overview.md](./architecture/00-system-overview.md) | 全局 / NFR / ADR-0011 | `01-system-architecture.html`（系统分层架构图） |
@@ -27,10 +44,10 @@
 | `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 / ADR-0007–0015 | `08-session-archive-and-settings.html`（REST/WS、常驻 SuperAgent 舱与安全鉴权） |
 | `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 / ADR-0009–0015 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
 
-## 4. 用例与端到端业务流
+### 4. 用例与端到端业务流
 - [flows/uc01-paper-rebuttal.md](./flows/uc01-paper-rebuttal.md) — **UC-01：论文 Rebuttal 端到端协作流**（关联图表：`06-uc01-rebuttal-swimlane.html`）
 
-## 5. 架构决策记录（ADR — 只追加不篡改）
+### 5. 架构决策记录（ADR — 只追加不篡改）
 | ADR | 标题 | 状态 |
 | :--- | :--- | :--- |
 | [0001](./adr/0001-hc-core-native-no-acp.md) | 原生复用 `hc-core` 与统一 `muho` CLI，不引入 ACP 协议层 | `accepted` |

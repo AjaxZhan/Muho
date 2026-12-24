@@ -10,7 +10,7 @@
 Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 **Mission** ——<br />
 自带可视化节点树、不打断执行的节点通信、中心总控 **Muho Bot** 与终端术语速学。
 
-[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [背后故事](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [MIT 协议](./LICENSE) · [English](./README.md)
+[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/muho/) · [背后故事](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-zh-CN-dark.png" />
@@ -149,10 +149,10 @@ bun run dev:web
 
 ## 参与贡献
 
-提交 PR 前请阅读[仓库指南](./AGENTS.md)和[术语表](./docs/GLOSSARY.md)，并运行 `bun run typecheck`、`bun run test` 和 `bun run build` 检查改动。
+提交 PR 前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)、[仓库指南](./AGENTS.md)和[术语表](./docs/GLOSSARY.md)，并运行 `bun run typecheck`、`bun run test` 和 `bun run build` 检查改动。
 
 ## 开源协议
 
 Muho 基于 [MIT License](./LICENSE) 开源。
 
-[文档目录](./docs/README.md) · [CLI 参考](./docs/architecture/07-cli-spec.md) · [架构概览](./docs/architecture/00-system-overview.md) · [反馈问题](https://github.com/AjaxZhan/muho/issues)
+[官网与文档站](https://ajaxzhan.github.io/muho/) · [用户指南](./docs/guide/zh-CN/introduction.md) · [更新日志](./CHANGELOG.md) · [安全策略](./SECURITY.md) · [行为准则](./CODE_OF_CONDUCT.md) · [反馈问题](https://github.com/AjaxZhan/muho/issues)

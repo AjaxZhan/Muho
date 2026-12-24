@@ -1,0 +1,184 @@
+{
+  "sections": [
+    {
+      "id": "start-here",
+      "title": {
+        "en": "Start Here",
+        "zh-CN": "快速上手"
+      },
+      "pages": [
+        {
+          "slug": "introduction",
+          "file": "introduction.md",
+          "title": {
+            "en": "Introduction",
+            "zh-CN": "项目简介"
+          },
+          "description": {
+            "en": "How Muho unites coding CLIs and remote machines into one shared Mission.",
+            "zh-CN": "了解 Muho 如何将分散在多台机器上的编程 CLI 聚合成共享上下文的统一 Mission。"
+          }
+        },
+        {
+          "slug": "installation",
+          "file": "installation.md",
+          "title": {
+            "en": "Installation",
+            "zh-CN": "安装指南"
+          },
+          "description": {
+            "en": "Install Herdr Core, Muho Desktop, the CLI + Web bundle, or run from source.",
+            "zh-CN": "安装 Herdr Core、Muho 桌面版、CLI + Web 套件，或从源码启动。"
+          }
+        },
+        {
+          "slug": "quickstart",
+          "file": "quickstart.md",
+          "title": {
+            "en": "Quickstart",
+            "zh-CN": "快速开始"
+          },
+          "description": {
+            "en": "Create your first cross-machine Mission, spawn a remote node, and run Reconcile.",
+            "zh-CN": "一步步创建首个跨机器 Mission、接入远端执行机、派生跨 Harness 节点并完成 Reconcile。"
+          }
+        }
+      ]
+    },
+    {
+      "id": "core-concepts",
+      "title": {
+        "en": "Core Concepts",
+        "zh-CN": "核心概念"
+      },
+      "pages": [
+        {
+          "slug": "missions-and-context",
+          "file": "missions-and-context.md",
+          "title": {
+            "en": "Missions & Shared Context",
+            "zh-CN": "Mission 与共享上下文"
+          },
+          "description": {
+            "en": "Organize background, knowledge paths, AGENTS.md rules, shared files, and session mirrors without FUSE.",
+            "zh-CN": "以极简零 FUSE 控制树统一承载项目背景、知识路径、AGENTS.md 规范、共享区与会话镜像。"
+          }
+        },
+        {
+          "slug": "node-tree-and-reconcile",
+          "file": "node-tree-and-reconcile.md",
+          "title": {
+            "en": "Node Tree & Reconcile",
+            "zh-CN": "节点树与 Reconcile"
+          },
+          "description": {
+            "en": "Manage Agent Nodes, Pure Terminal Nodes, Git Worktrees, non-destructive Reconcile, and session archiving.",
+            "zh-CN": "理解智能体节点、纯终端节点、Git Worktree 隔离、非破坏性 Reconcile、终端收编与会话级归档。"
+          }
+        },
+        {
+          "slug": "messaging-and-kanban",
+          "file": "messaging-and-kanban.md",
+          "title": {
+            "en": "Messaging & Kanban",
+            "zh-CN": "节点通信与看板"
+          },
+          "description": {
+            "en": "Coordinate across machines with State-Aware Delivery, ask-human escalations, and 1-Card-1-File DAG Kanban.",
+            "zh-CN": "掌握状态感知不打断投递、人工请示、单卡单文件 DAG 看板与自动调度审核机制。"
+          }
+        }
+      ]
+    },
+    {
+      "id": "features",
+      "title": {
+        "en": "Features & Workflows",
+        "zh-CN": "核心功能"
+      },
+      "pages": [
+        {
+          "slug": "muho-bot-and-feishu",
+          "file": "muho-bot-and-feishu.md",
+          "title": {
+            "en": "Muho Bot & Feishu",
+            "zh-CN": "Muho Bot 与飞书私聊"
+          },
+          "description": {
+            "en": "Delegate across Missions with the Global SuperAgent Router, Live Attention, and Feishu private chat.",
+            "zh-CN": "使用全局常驻 SuperAgent（Muho Bot）、Live Attention 活体待办与飞书私聊跨 Mission 统筹调度。"
+          }
+        },
+        {
+          "slug": "remote-machines-and-servers",
+          "file": "remote-machines-and-servers.md",
+          "title": {
+            "en": "Remote Machines & Servers",
+            "zh-CN": "远端执行机与多 Server"
+          },
+          "description": {
+            "en": "Connect SSH Execution Machines, adaptive callback tunnels, headless Muho Servers, and port forwarding.",
+            "zh-CN": "接入 SSH 执行机、三模式自适应回连隧道、纯客户端/多 Server 架构与客户端端口转发。"
+          }
+        },
+        {
+          "slug": "glossary-learning",
+          "file": "glossary-learning.md",
+          "title": {
+            "en": "Terminal Glossary Learning",
+            "zh-CN": "终端术语速学"
+          },
+          "description": {
+            "en": "Capture unfamiliar terms from live terminals, batch-explain them in context, and sync shared/glossary.md.",
+            "zh-CN": "从实时终端划词收集陌生术语，结合 Mission 上下文只读批量解释，并同步沉淀人机共享词表。"
+          }
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "title": {
+        "en": "Reference",
+        "zh-CN": "参考与架构"
+      },
+      "pages": [
+        {
+          "slug": "supported-clis",
+          "file": "supported-clis.md",
+          "title": {
+            "en": "Supported CLIs",
+            "zh-CN": "支持的编程 CLI"
+          },
+          "description": {
+            "en": "Launch flags, native resume, non-destructive rule injection, and hooks across all six harnesses.",
+            "zh-CN": "六大编程 CLI 与纯终端的默认免审批参数、原生 Resume、无损规则注入与 Hooks 适配对照。"
+          }
+        },
+        {
+          "slug": "cli-reference",
+          "file": "cli-reference.md",
+          "title": {
+            "en": "CLI Reference",
+            "zh-CN": "CLI 命令参考"
+          },
+          "description": {
+            "en": "Practical reference for Operator Mode and Managed Node Mode muho CLI commands.",
+            "zh-CN": "按 Operator 模式与受管 Node 模式整理的 muho 统一命令行实用参考与示例。"
+          }
+        },
+        {
+          "slug": "architecture-and-adrs",
+          "file": "architecture-and-adrs.md",
+          "title": {
+            "en": "Architecture & ADRs",
+            "zh-CN": "架构设计与 ADR"
+          },
+          "description": {
+            "en": "Muho's 3-layer stack, core engineering principles, and directory of Living Specs and ADRs.",
+            "zh-CN": "深入理解 Muho 严格三层架构、核心工程原则，以及全部活架构文档与 ADR 索引。"
+          }
+        }
+      ]
+    }
+  ]
+}
