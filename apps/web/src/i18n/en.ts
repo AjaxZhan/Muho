@@ -2589,6 +2589,7 @@ export const english = {
   '正在核验 batch=32 与 batch=64 在 4k 序列下的 p50/p99 一致性': 'Comparing p50 and p99 at batch sizes 32 and 64 on 4k inputs',
   '终稿验收：将所有 \\draft{} 替换为 \\major{} 并核对 Overleaf 编译': 'Replace \\draft{} with \\major{} and check the Overleaf build',
   '待 R2 与 R3 全部数据入稿并经用户验收后执行': 'Waiting for R2 and R3 results and approval',
+  '跨机同步核验报告：已将 R2 复现报告写入 shared/reviews/r2_verification_report.md': 'Shared verified R2 report from dev-box to writer (shared/reviews/r2_verification_report.md)',
   '状态感知暂存队列：exp_verifier 正处于 working，追加复核有效数字位数的指示已入队': 'Queued a precision check while exp_verifier is busy',
   '排队消息已空闲直达：通知 writer R2 消融数据已通过核验，可动笔撰写 Sec 4.3': 'Told writer that verified R2 results are ready for Section 4.3',
   '纵向阻塞上报：8192 序列在 batch_size=64 触发 A100-80GB CUDA OOM': 'Reported memory exhaustion on the A100 (80 GB) at 8,192 tokens and batch size 64',

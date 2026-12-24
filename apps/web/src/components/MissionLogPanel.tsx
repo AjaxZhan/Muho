@@ -25,7 +25,7 @@ import {
   ExternalLink,
   Bot,
 } from 'lucide-react';
-import { AuditEvent, InboxItem, Mission, MuhoNode, NodeStatus } from '../types/muho';
+import { AuditEvent, InboxItem, Mission, MuhoNode, nodeDisplayName, NodeStatus } from '../types/muho';
 import { StatusDot } from './StatusBadge';
 
 type StreamFilter = 'all' | 'comm' | 'diff';
@@ -199,7 +199,10 @@ function isHumanActor(raw: string): boolean {
   );
 }
 
-function formatActor(raw: string): { label: string; kind: 'human' | 'system' | 'node' } {
+function formatActor(
+  raw: string,
+  nodeMap?: Map<string, MuhoNode>,
+): { label: string; kind: 'human' | 'system' | 'node' } {
   if (raw === 'human (Web 工作台)' || raw === 'operator:web' || raw === 'user:web') {
     return { label: tr('你'), kind: 'human' };
   }
@@ -209,7 +212,8 @@ function formatActor(raw: string): { label: string; kind: 'human' | 'system' | '
   if (SYSTEM_ACTORS.has(raw) || raw.startsWith('system:')) {
     return { label: 'System', kind: 'system' };
   }
-  return { label: raw, kind: 'node' };
+  const matched = nodeMap?.get(raw);
+  return { label: matched ? nodeDisplayName(matched) : raw, kind: 'node' };
 }
 
 function extractEventMessageIds(ev: AuditEvent): string[] {
@@ -665,7 +669,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         sortTime: normalizeTime(latestLineTime) + '1',
         time: formatEventTime(latestLineTime, latestEpoch ?? undefined),
         actor: node.id,
-        actorDisplay: node.id,
+        actorDisplay: nodeDisplayName(node),
         actorIsMono: true,
         actorStatus: node.status,
         badge: STATUS_CHIP[node.status],
@@ -720,7 +724,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       const wasSchedulerWakeup = msgIds.some((id) => schedulerWakeupMessageIds.has(id));
       const isSystemSender = SYSTEM_ACTORS.has(ev.from) || wasSchedulerWakeup;
       const fromNode = nodeMap.get(ev.from);
-      const actorInfo = formatActor(ev.from);
+      const actorInfo = formatActor(ev.from, nodeMap);
       const showTarget =
         Boolean(ev.to) &&
         ev.to !== 'shared/kanban/' &&
@@ -1319,7 +1323,10 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                             }}
                             className="truncate font-mono-code text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
                           >
-                            {item.target}
+                            {(() => {
+                              const tNode = nodeMap.get(item.target!);
+                              return tNode ? nodeDisplayName(tNode) : item.target;
+                            })()}
                           </button>
                         ) : (
                           <span className="truncate font-mono-code text-[12px] text-secondary">

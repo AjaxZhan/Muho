@@ -35,11 +35,11 @@ export const SEED_MISSIONS: Mission[] = [
           get description() { return tr('论文 LaTeX 原文、源码备份与 rebuttal.md'); },
         },
         agent: {
-          client: 'codex',
-          sessionId: 'cdx_w8a9f2',
+          client: 'claude',
+          sessionId: 'cld_w8a9f2',
           get role() { return tr('负责论文修订与 Rebuttal 撰写，在用户确认后编写并验收后更新看板'); },
           config: {
-            model: 'gemini-4-neno',
+            model: 'claude-4.5-sonnet',
             effort: 'high',
           },
         },
@@ -208,6 +208,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_manager',
+        name: 'lead',
         get description() { return tr('实验总管节点（对接看板、调度并行实验、迭代决策与结果核验）'); },
         parent: null,
         hc: {
@@ -305,6 +306,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_executor_r2',
+        name: 'r2-ablation',
         get description() { return tr('远端 R2 消融实验执行节点'); },
         parent: 'exp_manager',
         hc: {
@@ -320,8 +322,8 @@ export const SEED_MISSIONS: Mission[] = [
           get description() { return tr('论文实验代码主仓库（隔离 worktree: muho/acl-rebuttal/exp_executor_r2）'); },
         },
         agent: {
-          client: 'codex',
-          sessionId: 'cdx_r2b7d1',
+          client: 'opencode',
+          sessionId: 'oc_r2b7d1',
           get role() { return tr('负责 R2 核心消融实验代码修改与运行，定期向 exp_manager 回传进度'); },
           config: {
             model: 'gpt-5-codex',
@@ -444,6 +446,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_runner_r2',
+        name: 'r2-train',
         get description() { return tr('R2 消融训练纯终端节点（继承父节点 Worktree 跑训练脚本与实时看日志）'); },
         parent: 'exp_executor_r2',
         hc: {
@@ -512,6 +515,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_executor_r3',
+        name: 'r3-latency',
         get description() { return tr('远端 R3 长序列推理延迟与显存评测执行节点'); },
         parent: 'exp_manager',
         hc: {
@@ -647,10 +651,11 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_verifier',
+        name: 'verifier',
         get description() { return tr('远端实验验证与指导节点（按需由 exp_manager 派发）'); },
         parent: 'exp_manager',
         hc: {
-          machine: 'gpu1.tailnet',
+          machine: 'dev-box.tailnet',
           space: 'acl-rebuttal',
           tag: 'verify',
           paneId: 't9',
@@ -662,11 +667,11 @@ export const SEED_MISSIONS: Mission[] = [
           get description() { return tr('核查实验代码改动、运行日志与结果产出'); },
         },
         agent: {
-          client: 'codex',
-          sessionId: 'cdx_v9d2c4',
+          client: 'kimi',
+          sessionId: 'kmi_v9d2c4',
           get role() { return tr('验证 executor 实验结果是否正确、总结执行是否符合预期并提出指导建议'); },
           config: {
-            model: 'gpt-5-codex',
+            model: 'kimi-k2',
             effort: 'high',
           },
         },
@@ -849,6 +854,26 @@ export const SEED_MISSIONS: Mission[] = [
     ],
     auditEvents: [
       {
+        id: 'ev-11',
+        timestamp: '14:32:55',
+        from: 'exp_verifier',
+        to: 'writer',
+        deliveryType: 'delivered',
+        get summary() { return tr('跨机同步核验报告：已将 R2 复现报告写入 shared/reviews/r2_verification_report.md'); },
+        payload: {
+          from_harness: 'kimi',
+          to_harness: 'claude',
+          artifact: 'shared/reviews/r2_verification_report.md',
+        },
+        hcTrace: {
+          machine: 'local',
+          pane: 'acl-rebuttal / writing / t1',
+          statusAtSend: 'done',
+          action: 'message.delivered',
+        },
+        relatedNodeId: 'writer',
+      },
+      {
         id: 'ev-10',
         timestamp: '14:32:40',
         from: 'exp_manager',
@@ -861,10 +886,10 @@ export const SEED_MISSIONS: Mission[] = [
           queued_count: 1,
         },
         hcTrace: {
-          machine: 'gpu1.tailnet',
+          machine: 'dev-box.tailnet',
           pane: 'acl-rebuttal / verify / t9',
           statusAtSend: 'working',
-          action: 'muho.mailbox.enqueue (auto-flush on idle/done)',
+          action: 'message.queued',
         },
         relatedNodeId: 'exp_verifier',
       },
@@ -886,7 +911,7 @@ export const SEED_MISSIONS: Mission[] = [
           machine: 'local',
           pane: 'acl-rebuttal / writing / t1',
           statusAtSend: 'done (dequeued after working finished)',
-          action: 'hc terminal.send (<muho_inbox> batch, no if=idle deadlock)',
+          action: 'message.delivered',
         },
         relatedNodeId: 'writer',
       },
@@ -907,7 +932,7 @@ export const SEED_MISSIONS: Mission[] = [
           machine: 'local',
           pane: 'acl-rebuttal / exp-mgmt / t2',
           statusAtSend: 'idle',
-          action: 'hc terminal.send (parent subscription callback)',
+          action: 'message.delivered',
         },
         relatedNodeId: 'exp_executor_r3',
       },
@@ -989,10 +1014,10 @@ export const SEED_MISSIONS: Mission[] = [
           auto_subscribe: true,
         },
         hcTrace: {
-          machine: 'gpu1.tailnet',
+          machine: 'dev-box.tailnet',
           pane: 'acl-rebuttal / verify / t9',
           statusAtSend: 'spawned',
-          action: 'hc terminal.run + muho_delegate',
+          action: 'node.delegated',
         },
         relatedNodeId: 'exp_verifier',
       },
