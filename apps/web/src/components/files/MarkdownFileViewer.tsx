@@ -49,6 +49,7 @@ import { isMermaidLanguage } from './mermaidRenderer';
 
 interface MarkdownFileViewerProps {
   content: string;
+  imageCache?: MarkdownImageCache;
   missionId: string;
   scope: MissionFileScope;
   currentRelPath: string;
@@ -100,28 +101,30 @@ const GITHUB_ALERT_META: Record<
   caution: { label: 'Caution', Icon: OctagonAlert, className: 'muho-gh-alert-caution' },
 };
 
-// Cache winning resolved paths and raw Blobs across re-renders & source/preview toggles
-// so large images over SSH tunnels are downloaded once instead of restarted on every parent tick.
-const resolvedCandidateCache = new Map<string, string>();
-const noteAttachmentDirCache = new Map<string, string>();
-const imageBlobCache = new Map<string, Blob>();
+// One cache per loaded document. Source/preview toggles can reuse large SSH
+// downloads, but a previous load cannot populate the next one's cache.
+export class MarkdownImageCache {
+  readonly resolvedPaths = new Map<string, string>();
+  attachmentDir?: string;
+  private readonly blobs = new Map<string, Blob>();
 
-function getCachedBlob(key: string): Blob | null {
-  const hit = imageBlobCache.get(key);
-  if (!hit) return null;
-  imageBlobCache.delete(key);
-  imageBlobCache.set(key, hit);
-  return hit;
-}
+  get(path: string): Blob | undefined {
+    const blob = this.blobs.get(path);
+    if (blob) {
+      this.blobs.delete(path);
+      this.blobs.set(path, blob);
+    }
+    return blob;
+  }
 
-function setCachedBlob(key: string, blob: Blob): void {
-  if (blob.size > 8 * 1024 * 1024) return;
-  if (imageBlobCache.has(key)) imageBlobCache.delete(key);
-  imageBlobCache.set(key, blob);
-  while (imageBlobCache.size > MAX_IMAGE_BLOB_CACHE) {
-    const oldest = imageBlobCache.keys().next().value;
-    if (oldest) imageBlobCache.delete(oldest);
-    else break;
+  set(path: string, blob: Blob): void {
+    if (blob.size > 8 * 1024 * 1024) return;
+    this.blobs.delete(path);
+    this.blobs.set(path, blob);
+    if (this.blobs.size > MAX_IMAGE_BLOB_CACHE) {
+      const oldest = this.blobs.keys().next().value;
+      if (oldest !== undefined) this.blobs.delete(oldest);
+    }
   }
 }
 
@@ -185,6 +188,7 @@ function buildTimedSignal(outer: AbortSignal, timeoutMs: number): {
 }
 
 const SandboxedMarkdownImage: React.FC<{
+  cache: MarkdownImageCache;
   src: string;
   alt?: string;
   title?: string;
@@ -199,6 +203,7 @@ const SandboxedMarkdownImage: React.FC<{
   liveMode: boolean;
 }> = React.memo(
   ({
+    cache,
     src,
     alt,
     title,
@@ -219,8 +224,6 @@ const SandboxedMarkdownImage: React.FC<{
     const parsedHeight = parseSafeHtmlDimension(height);
     const safeAlign = sanitizeAlignAttr(align);
     const badgeOrIcon = isBadgeOrIconImage(src, parsedWidth?.px, parsedHeight?.px);
-    const noteCacheKey = `${missionId}|${scope}|${isExternalFile ? 'ext' : 'sb'}|${currentRelPath}`;
-    const imgCacheKey = `${noteCacheKey}|${src}`;
 
     const candidates = useMemo(() => {
       if (!visibleForTheme || isExternalUrl) return [];
@@ -234,17 +237,16 @@ const SandboxedMarkdownImage: React.FC<{
         }
       };
 
-      const remembered = resolvedCandidateCache.get(imgCacheKey);
-      if (remembered) push(remembered);
+      push(cache.resolvedPaths.get(src));
 
-      const hintedDir = noteAttachmentDirCache.get(noteCacheKey);
+      const hintedDir = cache.attachmentDir;
       if (hintedDir && !src.includes('/') && !src.includes('\\') && !src.startsWith('.')) {
         push(`${hintedDir}/${src.trim()}`);
       }
 
       for (const c of base) push(c);
       return preferred;
-    }, [visibleForTheme, isExternalUrl, src, currentRelPath, isExternalFile, noteCacheKey, imgCacheKey]);
+    }, [visibleForTheme, isExternalUrl, src, currentRelPath, isExternalFile, cache]);
 
     const primaryPath = candidates[0] ?? null;
     const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -261,30 +263,14 @@ const SandboxedMarkdownImage: React.FC<{
       let activeUrl: string | null = null;
       setFailed(false);
 
-      // Immediate hit from raw Blob cache (e.g. toggling preview <-> source or theme switch)
-      const knownCandidate = resolvedCandidateCache.get(imgCacheKey);
-      if (knownCandidate) {
-        const blobKey = `${missionId}|${scope}|${isExternalFile ? 'ext' : 'sb'}|${knownCandidate}`;
-        const cachedBlob = getCachedBlob(blobKey);
-        if (cachedBlob) {
-          activeUrl = URL.createObjectURL(cachedBlob);
-          setBlobUrl(activeUrl);
-          return () => {
-            controller.abort();
-            if (activeUrl) URL.revokeObjectURL(activeUrl);
-          };
-        }
-      }
-
       setBlobUrl(null);
 
       (async () => {
         for (const candidate of candidates) {
           if (controller.signal.aborted) return;
-          const blobKey = `${missionId}|${scope}|${isExternalFile ? 'ext' : 'sb'}|${candidate}`;
-          const cachedBlob = getCachedBlob(blobKey);
+          const cachedBlob = cache.get(candidate);
           if (cachedBlob) {
-            resolvedCandidateCache.set(imgCacheKey, candidate);
+            cache.resolvedPaths.set(src, candidate);
             activeUrl = URL.createObjectURL(cachedBlob);
             setBlobUrl(activeUrl);
             return;
@@ -320,11 +306,11 @@ const SandboxedMarkdownImage: React.FC<{
             timed.cleanup();
             if (controller.signal.aborted) return;
             if (blob) {
-              setCachedBlob(blobKey, blob);
-              resolvedCandidateCache.set(imgCacheKey, candidate);
+              cache.set(candidate, blob);
+              cache.resolvedPaths.set(src, candidate);
               const winDir = dirOfPath(candidate);
               if (winDir && !src.includes('/') && !src.includes('\\') && !src.startsWith('.')) {
-                noteAttachmentDirCache.set(noteCacheKey, winDir);
+                cache.attachmentDir = winDir;
               }
               activeUrl = URL.createObjectURL(blob);
               setBlobUrl(activeUrl);
@@ -355,8 +341,7 @@ const SandboxedMarkdownImage: React.FC<{
       scope,
       src,
       candidates,
-      imgCacheKey,
-      noteCacheKey,
+      cache,
     ]);
 
     if (!visibleForTheme) {
@@ -498,6 +483,7 @@ function extractText(node: React.ReactNode): string {
 export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
   ({
     content,
+    imageCache,
     missionId,
     scope,
     currentRelPath,
@@ -531,6 +517,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
     }, [anchor, anchorNonce, content]);
 
     const markdownComponents = useMemo(() => {
+      const cache = imageCache ?? new MarkdownImageCache();
       const handleExternalClick = async (href: string) => {
         if (!isSafeExternalHref(href)) return;
         if (isTauriDesktop() && /^https?:\/\//i.test(href)) {
@@ -559,6 +546,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
         if (!rawSrc) return null;
         return (
           <SandboxedMarkdownImage
+            cache={cache}
             src={rawSrc}
             alt={alt}
             title={title}
@@ -608,6 +596,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
         return (
           <picture className={isPercentWidth ? 'block w-full' : 'inline-block max-w-full'}>
             <SandboxedMarkdownImage
+              cache={cache}
               src={selectedSrc}
               alt={fallbackImgProps?.alt}
               title={fallbackImgProps?.title}
@@ -780,7 +769,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
         picture: MarkdownPicture,
         img: MarkdownImg,
       };
-    }, [locale, isDark, missionId, scope, currentRelPath, isExternal, liveMode]);
+    }, [locale, isDark, missionId, scope, currentRelPath, isExternal, liveMode, imageCache]);
 
     return (
       <div className="h-full w-full overflow-y-auto bg-canvas px-6 py-6 sm:px-10">

@@ -63,7 +63,7 @@ import { CodeTextViewer } from './CodeTextViewer';
 import { GitDiffViewer, gitStatusBadgeMeta } from './GitDiffViewer';
 import { HTML_EXT_RE, openHtmlInBrowser } from '../../utils/openHtml';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
-import { MarkdownFileViewer } from './MarkdownFileViewer';
+import { MarkdownFileViewer, MarkdownImageCache } from './MarkdownFileViewer';
 import {
   invokeLocalOpenPath,
   invokeOpenTempImage,
@@ -74,6 +74,7 @@ import {
 
 interface FilesTabProps {
   mission: Mission;
+  active?: boolean;
   selectedNodeId: string;
   liveMode?: boolean;
   jumpTarget?: MissionFileJumpTarget | null;
@@ -396,13 +397,10 @@ async function openOriginalImage(load: ImageMenu['load']) {
 const SandboxedStandaloneImage: React.FC<{
   missionId: string;
   scope: MissionFileScope;
-  relPath: string;
-  externalPath?: string;
-  name: string;
-  size: number;
+  file: MissionFileReadResponse;
   liveMode: boolean;
   onImageMenu: (event: React.MouseEvent, load: ImageMenu['load']) => void;
-}> = ({ missionId, scope, relPath, externalPath, name, size, liveMode, onImageMenu }) => {
+}> = ({ missionId, scope, file, liveMode, onImageMenu }) => {
   const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -415,11 +413,18 @@ const SandboxedStandaloneImage: React.FC<{
     }
     const controller = new AbortController();
     let activeUrl: string | null = null;
+    setPreview(null);
     setLoading(true);
     setFailed(false);
 
     daemonApi
-      .fetchMissionFileImageBlob(missionId, scope, relPath, controller.signal, externalPath)
+      .fetchMissionFileImageBlob(
+        missionId,
+        scope,
+        file.isExternal ? '' : file.path,
+        controller.signal,
+        file.isExternal ? file.absPath : undefined,
+      )
       .then((blob) => {
         if (controller.signal.aborted) return;
         if (!blob) {
@@ -442,7 +447,7 @@ const SandboxedStandaloneImage: React.FC<{
       controller.abort();
       if (activeUrl) URL.revokeObjectURL(activeUrl);
     };
-  }, [missionId, scope, relPath, externalPath, liveMode]);
+  }, [missionId, scope, file, liveMode]);
 
   if (loading) {
     return (
@@ -468,13 +473,13 @@ const SandboxedStandaloneImage: React.FC<{
       >
         <img
           src={preview.url}
-          alt={name}
+          alt={file.name}
           title={tr('右键在本机打开原图')}
           className="max-h-[70vh] max-w-full object-contain rounded"
         />
       </div>
       <div className="mt-3 font-mono-code text-[11.5px] text-muted">
-        {name} · {formatByteSize(size)}
+        {file.name} · {formatByteSize(file.size)}
       </div>
     </div>
   );
@@ -482,6 +487,7 @@ const SandboxedStandaloneImage: React.FC<{
 
 export const FilesTab: React.FC<FilesTabProps> = ({
   mission,
+  active = true,
   selectedNodeId,
   liveMode = false,
   jumpTarget = null,
@@ -524,6 +530,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<{ kind: string; message: string } | null>(null);
   const [fileData, setFileData] = useState<MissionFileReadResponse | null>(null);
+  // The Markdown text and its dependencies can change independently. A new
+  // read owns fresh images even when the text and file metadata are identical.
+  const markdownImages = useMemo(
+    () => fileData?.isMarkdown ? new MarkdownImageCache() : undefined,
+    [fileData, mission.id, scope],
+  );
   const [mdViewMode, setMdViewMode] = useState<'preview' | 'source'>('preview');
   const [softWrap, setSoftWrap] = useState(false);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
@@ -561,7 +573,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
   const [rawHtmlState, setRawHtmlState] = useState<{
-    key: string;
+    file: MissionFileReadResponse;
     loading: boolean;
     html: string | null;
     error: string | null;
@@ -591,7 +603,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   useEffect(() => {
     setImageMenu(null);
-  }, [mission.id, scope, viewMode, selectedFilePath]);
+  }, [mission.id, scope, viewMode, selectedFilePath, fileData]);
 
   const syncDirCacheSnapshot = useCallback(() => {
     const next: Record<string, DirCacheRecord> = {};
@@ -954,7 +966,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           {
             signal: ctrl.signal,
             externalPath: options?.externalPath,
-            ifNoneMatch: cached?.etag,
+            ifNoneMatch: options?.force ? undefined : cached?.etag,
           },
         );
         if (ctrl.signal.aborted || reqSeq !== fileReqSeqRef.current) return;
@@ -1027,13 +1039,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           return;
         }
         if (
+          options?.force ||
           kind === 'not_found' ||
           kind === 'permission_denied' ||
           kind === 'symlink_outside_root' ||
           kind === 'broken_symlink'
         ) {
           fileCacheRef.current.delete(fileCacheKey);
-        } else if (cached && !options?.force) {
+        } else if (cached) {
           // Transient error during silent SWR revalidation: keep cached preview intact
           setFileLoading(false);
           return;
@@ -1477,6 +1490,23 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
   };
 
+  // App keeps Files mounted while another tab is visible. Refresh on return,
+  // without polling the remote machine or overriding a new terminal jump.
+  const hiddenTab = useRef<{ missionId: string; since: number } | null>(null);
+  useEffect(() => {
+    const previous = hiddenTab.current;
+    hiddenTab.current = active ? null : { missionId: mission.id, since: Date.now() };
+    if (
+      active && liveMode && !jumpTarget &&
+      previous?.missionId === mission.id &&
+      Date.now() - previous.since >= FILE_REVALIDATE_MS
+    ) {
+      handleRefreshAll();
+    }
+    // Read the current selection only on a visibility transition.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, mission.id]);
+
   const handleCopyText = (flag: 'path' | 'content' | 'cmd', text: string) => {
     navigator.clipboard?.writeText(text);
     setCopiedFlag(flag);
@@ -1657,7 +1687,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   if (isDir) {
                     handleToggleDir(entry.path);
                   } else {
-                    void openFile(scope, entry.path);
+                    void openFile(scope, entry.path, { force: isSelected });
                   }
                 }}
                 style={{ paddingLeft: `${depth * 14 + 8}px` }}
@@ -1789,7 +1819,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const htmlFileKey = fileData
     ? `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`
     : '';
-  const activeRawHtml = rawHtmlState?.key === htmlFileKey ? rawHtmlState : null;
+  const activeRawHtml = rawHtmlState?.file === fileData ? rawHtmlState : null;
   const effectiveHtmlContent =
     isHtmlFile && fileData?.status === 'ok'
       ? (fileData.content ?? null)
@@ -1858,11 +1888,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     ) {
       return;
     }
-    setHtmlViewMode('preview');
     const ctrl = new AbortController();
     htmlControllerRef.current = ctrl;
-    const key = `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`;
-    setRawHtmlState({ key, loading: true, html: null, error: null });
+    setRawHtmlState({ file: fileData, loading: true, html: null, error: null });
     void daemonApi
       .readMissionFileRawHtml(
         mission.id,
@@ -1875,12 +1903,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       )
       .then((res) => {
         if (ctrl.signal.aborted) return;
-        setRawHtmlState({ key, loading: false, html: res.html, error: null });
+        setRawHtmlState({ file: fileData, loading: false, html: res.html, error: null });
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
         setRawHtmlState({
-          key,
+          file: fileData,
           loading: false,
           html: null,
           error: err instanceof Error ? err.message : String(err),
@@ -1889,17 +1917,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     return () => {
       ctrl.abort();
     };
-  }, [
-    liveMode,
-    mission.id,
-    scope,
-    fileData?.name,
-    fileData?.status,
-    fileData?.size,
-    fileData?.path,
-    fileData?.absPath,
-    fileData?.isExternal,
-  ]);
+  }, [liveMode, mission.id, scope, fileData]);
 
   // Reset HTML mode to preview whenever switching to another HTML file
   useEffect(() => {
@@ -1921,7 +1939,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           fileData.isExternal ? '' : fileData.path,
           { externalPath: fileData.isExternal ? fileData.absPath : undefined },
         );
-        setRawHtmlState({ key: htmlFileKey, loading: false, html: fetched.html, error: null });
+        setRawHtmlState((current) => current?.file === fileData
+          ? { file: fileData, loading: false, html: fetched.html, error: null }
+          : current);
         return fetched;
       }, fileData);
       flashBrowserNotice(notice);
@@ -1936,7 +1956,6 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     effectiveHtmlContent,
     fileData,
     flashBrowserNotice,
-    htmlFileKey,
     liveMode,
     mission.id,
     openingInBrowser,
@@ -3157,6 +3176,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       onClick={() =>
                         void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
                           externalPath: selectedFileIsExternal ? selectedFilePath : undefined,
+                          force: true,
                         })
                       }
                       className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
@@ -3302,10 +3322,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               onImageMenu={showImageMenu}
               missionId={mission.id}
               scope={scope}
-              relPath={fileData.isExternal ? '' : fileData.path}
-              externalPath={fileData.isExternal ? fileData.absPath : undefined}
-              name={fileData.name}
-              size={fileData.size}
+              file={fileData}
               liveMode={liveMode}
             />
           ) : isSensitiveLocked ? (
@@ -3336,6 +3353,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           ) : fileData.isMarkdown && mdViewMode === 'preview' ? (
             <MarkdownFileViewer
               content={fileData.content ?? ''}
+              imageCache={markdownImages}
               missionId={mission.id}
               scope={scope}
               currentRelPath={fileData.isExternal ? fileData.absPath : fileData.path}

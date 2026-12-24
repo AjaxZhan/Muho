@@ -5114,6 +5114,7 @@ export const App: React.FC<AppProps> = ({
                   >
                     <LazyFilesTab
                       mission={displayActiveMission}
+                      active={displayActiveTab === 'files'}
                       selectedNodeId={displaySelectedNodeId}
                       liveMode={displayLiveMode}
                       jumpTarget={isTourActive ? null : filesJumpTarget}

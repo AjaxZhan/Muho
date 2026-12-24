@@ -1787,7 +1787,7 @@ export const daemonApi = {
     if (options?.showHidden) qs.set('hidden', '1');
     const raw = await daemonFetch<unknown>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/list?${qs.toString()}`,
-      { signal: options?.signal },
+      { signal: options?.signal, cache: 'no-store' },
     );
     return normalizeMissionFileList(raw, scope, path);
   },
@@ -1828,6 +1828,8 @@ export const daemonApi = {
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/read?${qs.toString()}`,
       {
         credentials: 'include',
+        // FilesTab owns revalidation. Use only its explicit If-None-Match.
+        cache: 'no-store',
         signal: options?.signal,
         headers,
       },
@@ -1874,6 +1876,8 @@ export const daemonApi = {
       `/api/ui/missions/${encodeURIComponent(missionId)}/files/raw-image?${qs.toString()}`,
       {
         credentials: 'include',
+        // A path can be overwritten while the Server's max-age is still fresh.
+        cache: 'no-store',
         signal,
       },
     );

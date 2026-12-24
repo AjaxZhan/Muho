@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import {
+  daemonApi,
   DaemonTurnDiffResponse,
   mapDaemonSnapshotToMission,
   normalizeGitCommitDetail,
@@ -20,6 +21,33 @@ import {
 import { extractMentionsFromText } from '../components/superagent/MentionComposer';
 import { buildLocalhostForwardUrl, parseLoopbackHttpUrl } from '../utils/desktopBridge';
 import { Mission } from '../types/muho';
+
+test('file previews bypass the browser cache and revalidate only with the supplied ETag', async () => {
+  const request = spyOn(globalThis, 'fetch');
+  try {
+    request
+      .mockResolvedValueOnce(Response.json({ entries: [] }))
+      .mockResolvedValueOnce(Response.json({ status: 'ok', content: 'new' }))
+      .mockResolvedValueOnce(new Response('new image'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+
+    await daemonApi.listMissionFiles('demo', 'shared');
+    await daemonApi.readMissionFile('demo', 'shared', 'README.md');
+    await daemonApi.fetchMissionFileImageBlob('demo', 'shared', 'demo.png');
+    const result = await daemonApi.readMissionFileWithEtag('demo', 'shared', 'README.md', {
+      ifNoneMatch: '"revision"',
+    });
+
+    expect(request.mock.calls.map(([, init]) => init?.cache)).toEqual([
+      'no-store', 'no-store', 'no-store', 'no-store',
+    ]);
+    expect(new Headers(request.mock.calls[1]?.[1]?.headers).has('If-None-Match')).toBe(false);
+    expect(new Headers(request.mock.calls[3]?.[1]?.headers).get('If-None-Match')).toBe('"revision"');
+    expect(result.notModified).toBe(true);
+  } finally {
+    request.mockRestore();
+  }
+});
 
 describe('daemonClient defensive mapping & malformed payload resilience', () => {
   test('Feishu status tolerates older Servers and exposes only known states and counts', () => {
