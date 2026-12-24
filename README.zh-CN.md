@@ -4,10 +4,10 @@
 
 # Muho
 
-**在一个工作台里，调度多台机器上的编程智能体和终端。**
+**让不同机器上的编程 Agent 分工协作。**
 
-笔记本上的 Codex 写代码，开发机上的 Claude Code 做审查，GPU 服务器跑基准测试。<br />
-打开一个窗口，就能跟进进度、审阅改动，随时接手任意终端。
+Codex 在 GPU 服务器上跑基准测试，笔记本上的 Claude Code 接着把结果写进报告。<br />
+各个 Agent 的问题汇到同一个收件箱。你可以逐行审阅改动，也可以随时接管终端。
 
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [快速开始](#快速开始) · [工作原理](#工作原理) · [文档](./docs/README.md) · [English](./README.md)
 
@@ -16,25 +16,25 @@
   <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho 按机器展示六个节点。GPU 延迟测试遇到显存不足，审查节点正在核对记录，主控节点等待用户决定。" />
 </picture>
 
-<em>演示数据 · 两台机器、五个编程智能体和一个终端</em>
+<em>演示数据 · 两台机器、五个 Agent 和一个终端</em>
 
 </div>
 
 ## 实验跑到一半，显存不够了
 
-图里的基线测试已经完成，延迟测试却在批大小为 64 时耗尽了显存。如果把批大小减半，测出来的结果还能和基线直接比较吗？
+图中 `gpu-01` 上的基线测试已经完成，延迟测试却在 batch size 为 64 时耗尽了显存。如果 Codex 改用 32 重跑，结果还能和基线直接比较吗？
 
-- **先看现场。** 点开 `gpu-01` 上的终端，对照基线检查运行记录。切到节点树，还能看出这轮实验是谁派发的。
-- **在收件箱里做决定。** 智能体可以用 `muho ask-human` 提问。你在 Inbox 里答复，意见就会回到提问的节点。发给忙碌节点的普通消息会排队等候。
-- **把结果交给下一位。** 审查节点把核验过的数字写进 `shared/metrics.md`，另一台机器上的写作节点就能据此更新报告。在「文件」中查看差异，点击具体代码行即可把意见发给对应的智能体。
+- **查看运行记录。** 打开 `gpu-01` 上的 `latency` 终端，对照基线检查日志。
+- **决定怎么重跑。** Agent 可以用 `muho ask-human` 提问。你在 Inbox 里的答复会发回提问的节点。节点忙碌时，普通消息会排队等候。
+- **交接测试结果。** `review` 把核验过的数字写入 `shared/metrics.md`，另一台机器上的 `report` 就能读取并更新报告。在「文件」中查看差异，点击具体行即可把意见发给负责修改的 Agent。
 
-Muho 把共同目标、智能体、终端、共享文件和看板组织成一个 **Mission**。你可以直接操作其中一个节点，也可以在侧栏里让 **Muho Bot** 跨 Mission 协调工作。
+在 Muho 里，这轮实验就是一个 **Mission**，有自己的 Agent、终端、共享文件和看板。侧栏里的 **Muho Bot** 可以跨 Mission 协调工作，也能帮你安排这次重跑。
 
-> 哪些实验在等我做决定？先让审查节点确认两种批大小下的数据能不能直接比较，再决定要不要重跑。
+> 让审查节点确认 batch size 为 32 和 64 时的结果能不能直接比较。如果需要重跑基线，先问我。
 
 ## 快速开始
 
-在运行 Muho Server 的机器上安装 [Herdr Core](https://herdr.dev/core/)（`hc`）。在哪台机器上跑智能体，就在哪台机器上装好相应的 CLI 并登录。
+先在运行 Muho Server 的机器上安装 [Herdr Core](https://herdr.dev/core/)（`hc`），用它来托管终端。使用桌面版内置的 Server 时，装在本机即可。在哪台机器上跑 Agent，就在哪台机器上装好相应的 CLI 并登录。
 
 **支持的 CLI** · Codex（`codex`）· Claude Code（`claude`）· OpenCode（`opencode`）· Kimi Code（`kimi`）· Antigravity（`agy`）· Pi（`pi`）
 
@@ -56,9 +56,9 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 3. 在自动打开的终端里输入「找到项目的测试命令，跑一个有代表性的测试，告诉我结果」。也可以再加一个纯终端节点，同时查看日志。
 
 <details>
-<summary><strong>CLI 和 Web 工作台</strong> · 适用于 macOS 和 Linux 的 x64、arm64 机器</summary>
+<summary><strong>CLI 和 Web 界面</strong> · 适用于 macOS 和 Linux 的 x64、arm64 机器</summary>
 
-在准备运行 Muho Server 的主机上安装 CLI 和 Web 工作台。[安装脚本](./scripts/install.sh) 会校验发布包，默认把 `muho` 安装到 `~/.local/bin`。
+在准备运行 Muho Server 的主机上安装 CLI 和 Web 界面。[安装脚本](./scripts/install.sh) 会校验发布包，默认把 `muho` 安装到 `~/.local/bin`。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
@@ -75,7 +75,7 @@ muho reconcile -m first-run --apply
 muho send lead -m first-run "找到项目的测试命令，跑一个有代表性的测试，告诉我结果。"
 ```
 
-在工作台打开 `first-run → lead` 就能跟进会话。想先预览 Muho 将启动哪些终端，可以把 `--apply` 换成 `--dry-run`。
+在浏览器中打开 `first-run → lead` 就能跟进会话。想先预览 Muho 将启动哪些终端，可以把 `--apply` 换成 `--dry-run`。
 
 </details>
 
@@ -84,15 +84,15 @@ muho send lead -m first-run "找到项目的测试命令，跑一个有代表性
 ```mermaid
 flowchart LR
     client["桌面端 · Web · CLI"] --> server["Muho Server"]
-    server --> local["本机 · 智能体和终端"]
-    server -->|SSH| remote["远端 · 智能体和终端"]
+    server --> local["本机 · Agent 和终端"]
+    server -->|SSH| remote["远端 · Agent 和终端"]
 ```
 
-**Muho Server** 保存 Mission 状态、消息队列和共享文件。**Herdr Core** 在各台执行机上托管终端。只要主机和进程持续运行，关掉工作台之后再连回来，就能接着看原来的会话。
+**Muho Server** 保存 Mission 状态、消息队列和共享文件。**Herdr Core** 在各台执行机上托管终端。只要主机和进程持续运行，关闭浏览器标签页后再连回来，就能接着看原来的会话。
 
 | 想做什么 | 在 Muho 里怎么做 |
 | --- | --- |
-| 同时修两个问题 | 为每个智能体分配独立的 Git worktree，在「文件」里对比分支改动。 |
+| 同时修两个问题 | 为每个 Agent 分配独立的 Git worktree，在「文件」里对比分支改动。 |
 | 接手已有工作 | 把正在运行的 Herdr 终端纳入 Mission，延续原来的会话。 |
 | 跨机器交接 | 各台机器使用自己的代码目录，通过 `shared/` 传递选定的文件，用看板上的依赖关系安排先后顺序。 |
 | 换台设备继续工作 | 把 Muho Server 放在常开主机上，通过 SSH 接入，还能把远端开发服务的端口转发到本机。 |
@@ -122,7 +122,7 @@ bun install
 bun run dev:web
 ```
 
-打开 Vite 输出的地址。工作台连不上本机 Muho Server 时会展示演示数据。要使用真实会话，在另一个终端运行 `bun run packages/cli/src/bin.ts serve`，再到工作台输入一次性登录码。
+打开 Vite 输出的地址。如果连不上本机 Muho Server，页面会展示演示数据。要使用真实会话，在另一个终端运行 `bun run packages/cli/src/bin.ts serve`，再到浏览器里输入一次性登录码。
 
 ## 参与贡献
 

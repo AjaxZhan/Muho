@@ -4,10 +4,10 @@
 
 # Muho
 
-**One workbench for coding agents and terminals across machines.**
+**Coordinate coding agents across machines.**
 
-Run Codex on your laptop, Claude Code on a dev server, and a benchmark on a GPU box.<br />
-Follow the work, review the diff, and take over any terminal from one window.
+Codex runs a benchmark on a GPU server. Claude Code uses the results to update the report on your laptop.<br />
+Answer questions in one inbox, review diffs line by line, or step into any live terminal.
 
 [**Download**](https://github.com/AjaxZhan/muho/releases/latest) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Docs](./docs/README.md) · [简体中文](./README.zh-CN.md)
 
@@ -20,21 +20,21 @@ Follow the work, review the diff, and take over any terminal from one window.
 
 </div>
 
-## What happens when a run stalls?
+## When the GPU runs out of memory
 
-In the example above, the baseline is done. The latency test ran out of GPU memory at batch size 64. Should the agent halve the batch size, or would that invalidate the comparison?
+On `gpu-01`, the baseline is done but the latency test failed at batch size 64. If Codex retries at 32, can you still compare the two runs?
 
-- **See the failure in context.** Open the live terminal on `gpu-01` and inspect the run alongside the baseline. Switch from machine view to the Node Tree to see who delegated the work.
-- **Make the call once.** An agent can ask through `muho ask-human`. Reply in the Inbox and the answer goes back to the requesting agent. Routine messages queue while an agent is busy.
-- **Review the result.** The reviewer can put verified numbers in `shared/metrics.md` for the report writer. Open **Files**, compare the changes, and send a line comment straight to the agent.
+- **Inspect the run.** Open the `latency` terminal on `gpu-01` and compare its logs with the baseline.
+- **Decide how to retry.** An agent can ask you through `muho ask-human`. Your Inbox reply goes back to that agent. Routine messages queue while it’s busy.
+- **Hand off the results.** Once `review` writes the verified numbers to `shared/metrics.md`, `report` can read them on the other machine. Open **Files** to review the diff and send a line comment directly to the author.
 
-Muho groups the goal, agents, terminals, shared files and Kanban board into a **Mission**. You can work directly in a node or ask **Muho Bot** in the sidebar to coordinate across Missions.
+This experiment is a **Mission** with its own agents, terminals, shared files and Kanban board. **Muho Bot** can coordinate work across Missions or handle a request about this run.
 
-> Which runs are waiting on me? Ask the reviewer to check whether the two batches are comparable before we rerun anything.
+> Ask the reviewer whether we can compare batch sizes 32 and 64. If we need to rerun the baseline, check with me first.
 
 ## Quick start
 
-Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho Server. Sign in to your preferred coding CLI on each machine where it will run.
+[Herdr Core](https://herdr.dev/core/) (`hc`) keeps your terminals running. Install it on the machine running Muho Server. For a local Desktop setup, that’s your own computer. Install and sign in to each coding CLI where you plan to run it.
 
 **Supported CLIs** · Codex (`codex`) · Claude Code (`claude`) · OpenCode (`opencode`) · Kimi Code (`kimi`) · Antigravity (`agy`) · Pi (`pi`)
 
@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 3. In the terminal that opens, ask the agent to **find the test command, run one focused test and summarize the result**. Add a terminal node to watch logs alongside it.
 
 <details>
-<summary><strong>CLI + web workbench</strong> · macOS and Linux, x64 and arm64</summary>
+<summary><strong>CLI + web interface</strong> · macOS and Linux, x64 and arm64</summary>
 
 Install the CLI and web bundle on the host that will run the Server. The [installer](./scripts/install.sh) checks the release checksum and puts `muho` in `~/.local/bin` by default.
 
@@ -75,7 +75,7 @@ muho reconcile -m first-run --apply
 muho send lead -m first-run "Find the test command, run one focused test and summarize the result."
 ```
 
-Open `first-run → lead` in the workbench to follow the session. To preview which terminals Muho will start, use `--dry-run` in place of `--apply`.
+Open `first-run → lead` in your browser to follow the session. To preview which terminals Muho will start, use `--dry-run` in place of `--apply`.
 
 </details>
 
@@ -88,7 +88,7 @@ flowchart LR
     server -->|SSH| remote["Remote · Agents and shells"]
 ```
 
-**Muho Server** keeps the Mission state, message queues and shared files. **Herdr Core** hosts the live terminals on each execution machine. You can close the workbench and reconnect to running sessions while the hosts stay online.
+**Muho Server** keeps the Mission state, message queues and shared files. **Herdr Core** hosts the live terminals on each execution machine. You can close the browser tab and reconnect to running sessions while the hosts stay online.
 
 | When you want to… | Use Muho to… |
 | --- | --- |
@@ -122,7 +122,7 @@ bun install
 bun run dev:web
 ```
 
-Open the URL printed by Vite. The workbench uses demo data when it cannot reach a local Muho Server. For live sessions, start `bun run packages/cli/src/bin.ts serve` in a second terminal and use the one-time login code in the workbench.
+Open the URL printed by Vite. The web interface shows demo data when it cannot reach a local Muho Server. For live sessions, start `bun run packages/cli/src/bin.ts serve` in a second terminal and enter the one-time login code in your browser.
 
 ## Contributing
 
