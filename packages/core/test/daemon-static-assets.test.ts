@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -13,9 +14,11 @@ describe('Daemon static Web Workbench serving', () => {
     while (daemons.length > 0) {
       await daemons.pop()?.stop();
     }
+    // Windows cannot unlink SQLite files until the last statement handle is released.
+    if (process.platform === 'win32') Bun.gc(true);
     while (tmpDirs.length > 0) {
       const dir = tmpDirs.pop();
-      if (dir) rmSync(dir, { recursive: true, force: true });
+      if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   });
 
@@ -44,10 +47,12 @@ describe('Daemon static Web Workbench serving', () => {
 
     const missingCss = await fetch(`${info.url}/assets/missing.css`);
     expect(missingCss.status).toBe(404);
+    expect(await missingCss.text()).not.toContain('MUHO_SPA');
 
     const existingChunk = await fetch(`${info.url}/assets/FilesTab-new.js`);
     expect(existingChunk.status).toBe(200);
     expect(existingChunk.headers.get('content-type') ?? '').toContain('javascript');
+    expect(await existingChunk.text()).toBe('export default 1;\n');
 
     const spaRoute = await fetch(`${info.url}/missions/demo`);
     expect(spaRoute.status).toBe(200);
