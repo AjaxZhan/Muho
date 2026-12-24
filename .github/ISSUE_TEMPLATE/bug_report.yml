@@ -1,29 +1,65 @@
-name: Bug Report
-description: Something isn't working as expected
+name: Bug report
+description: Something in Muho does not work as expected.
 title: "[Bug]: "
-labels: ["bug"]
+labels: [bug]
 body:
-  - type: textarea
-    id: description
+  - type: markdown
     attributes:
-      label: What happened?
-      description: Tell us what broke, what you expected instead, and how to reproduce it.
+      value: |
+        Thanks for the report. Please redact any tokens, API keys, hostnames, or private paths before attaching logs.
+        For security vulnerabilities, report privately via [GitHub Security Advisories](https://github.com/AjaxZhan/muho/security/advisories/new).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the bug and what you expected to happen instead. Include screenshots if helpful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran or clicks you made in the workbench.
+      placeholder: |
+        1. Open Mission '...'
+        2. Run `muho ...` or click '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Muho Desktop (macOS / Linux)
+        - Web Workbench
+        - CLI (`muho`)
+        - Muho Server / Reconcile
+        - Remote Machines / SSH Tunnel / Port Forward
+        - Muho Bot / Live Attention / Feishu
+        - Shared Space / Kanban / Files
+        - Mobile App (Beta)
+        - Other
     validations:
       required: true
 
   - type: input
-    id: env
+    id: environment
     attributes:
       label: Environment
-      description: OS, client (Desktop / CLI / Web / Mobile Beta), Muho & `hc` versions, and coding CLI if relevant.
-      placeholder: "macOS 15 arm64 · Desktop v1.1.7 · hc 0.1.23 · Codex"
+      description: OS/arch, Muho version (`muho --version`), `hc` version (`hc --version`), and coding CLI if relevant.
+      placeholder: "macOS 15 arm64 · Desktop v1.1.7 · hc 0.1.23 · Codex -> Ubuntu 24.04"
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots (optional)
-      description: Paste relevant errors or `Diagnostics -> Copy Diagnostic Logs` (`⌘⇧D`). Please remove tokens or private paths first.
+      label: Logs
+      description: Relevant terminal output or sanitized Desktop logs (`Diagnostics -> Copy Diagnostic Logs` / `⌘⇧D`).
+      render: shell
     validations:
       required: false
