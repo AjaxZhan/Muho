@@ -1,3 +1,5 @@
+<!-- Please select dev as the base branch for contributions. The repository owner handles releases from main. -->
+
 ## Summary
 
 <!-- What does this change do, and why? -->
