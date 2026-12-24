@@ -28,7 +28,7 @@ function readDocumentTheme(): ThemeId {
   return normalizeThemeId(document.documentElement.getAttribute('data-theme'));
 }
 
-function useDocumentTheme(): ThemeId {
+export function useDocumentTheme(): ThemeId {
   const [theme, setTheme] = useState<ThemeId>(() => readDocumentTheme());
 
   useEffect(() => {

@@ -838,11 +838,38 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(gitDiffPatchHtml).toContain('const a = 2;');
     expect(gitDiffPatchHtml).toContain('const b = 3;');
 
-    // 4. MarkdownFileViewer renders GFM tables/code/mermaid and blocks raw HTML/script XSS & javascript: links
+    // 4. MarkdownFileViewer renders GitHub-style HTML/alerts/details/picture/tables/code/mermaid and blocks XSS
     const mdHtml = renderToStaticMarkup(
       React.createElement(MarkdownFileViewer, {
         content: [
+          '<div align="center">',
+          '',
+          '<img src="./apps/desktop/icon.svg" width="88" height="88" alt="Muho Logo" />',
+          '',
           '# Heading',
+          '',
+          'Line one.<br />Line two.',
+          '',
+          '<picture>',
+          '  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />',
+          '  <img src="./docs/assets/workbench-light.png" width="100%" alt="Workbench" />',
+          '</picture>',
+          '',
+          '<em>Caption text</em>',
+          '',
+          '</div>',
+          '',
+          '> [!IMPORTANT]',
+          '> Trust the workspace before enabling yolo flags.',
+          '',
+          '<details>',
+          '<summary><strong>CLI Details</strong></summary>',
+          '',
+          '```sh',
+          'muho serve',
+          '```',
+          '',
+          '</details>',
           '',
           '| Col A | Col B |',
           '| --- | --- |',
@@ -858,23 +885,44 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
           '```',
           '',
           '<script>alert("xss")</script>',
+          '<style>body { display: none; }</style>',
+          '<iframe src="https://evil.example"></iframe>',
+          '<img src="https://example.com/a.png" onerror="alert(1)" />',
+          '<div onclick="alert(1)">Safe inner text</div>',
           '',
           '[evil](javascript:alert(1)) [local](./other.md)',
         ].join('\n'),
         missionId: 'm-multi',
         scope: 'node:dev',
-        currentRelPath: 'docs/readme.md',
+        currentRelPath: 'README.zh-CN.md',
         liveMode: false,
         onNavigateRelativeFile: noop,
       }),
     );
+    expect(mdHtml).toContain('<div align="center">');
+    expect(mdHtml).toContain('<br/>');
+    expect(mdHtml).toContain('<em>Caption text</em>');
+    expect(mdHtml).toContain('<picture');
+    expect(mdHtml).not.toContain('<source');
+    expect(mdHtml).not.toContain('&lt;div align=');
+    expect(mdHtml).not.toContain('&lt;picture&gt;');
+    expect(mdHtml).toContain('data-gh-alert="important"');
+    expect(mdHtml).toContain('Important');
+    expect(mdHtml).not.toContain('[!IMPORTANT]');
+    expect(mdHtml).toContain('<details>');
+    expect(mdHtml).toContain('<summary><strong>CLI Details</strong></summary>');
     expect(mdHtml).toContain('<table');
     expect(mdHtml).toContain('data-mermaid-block="true"');
     expect(mdHtml).toContain('图表');
     expect(mdHtml).toContain('源码');
     expect(mdHtml).toContain('const');
     expect(mdHtml).not.toContain('<script>');
+    expect(mdHtml).not.toContain('display: none');
+    expect(mdHtml).not.toContain('<iframe');
+    expect(mdHtml).not.toContain('onerror=');
+    expect(mdHtml).not.toContain('onclick=');
     expect(mdHtml).not.toContain('javascript:alert');
+    expect(mdHtml).toContain('Safe inner text');
     expect(mdHtml).toContain('other.md');
 
     // 5. CodeTextViewer renders line numbers, highlights target line, and escapes raw HTML

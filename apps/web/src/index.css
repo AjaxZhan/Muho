@@ -668,6 +668,205 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   accent-color: var(--accent);
 }
 
+/* GitHub/VSCode HTML elements & alignment inside Markdown previews */
+.muho-md-prose [align="center"] {
+  text-align: center;
+}
+
+.muho-md-prose [align="right"] {
+  text-align: right;
+}
+
+.muho-md-prose [align="left"] {
+  text-align: left;
+}
+
+.muho-md-prose [align="center"] > h1:first-of-type {
+  margin-top: 0.45em;
+}
+
+.muho-md-prose details {
+  margin: 0.9em 0;
+  padding: 0.65em 0.95em;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background-color: var(--bg-elevated);
+}
+
+.muho-md-prose details > summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-primary);
+  list-style-position: outside;
+  margin-left: 1.1em;
+  user-select: none;
+}
+
+.muho-md-prose details[open] > summary {
+  margin-bottom: 0.7em;
+  padding-bottom: 0.55em;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.muho-md-prose details > :last-child {
+  margin-bottom: 0;
+}
+
+.muho-md-prose kbd {
+  display: inline-block;
+  padding: 0.12em 0.42em;
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  line-height: 1.35;
+  color: var(--text-primary);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  vertical-align: middle;
+}
+
+.muho-md-prose sub,
+.muho-md-prose sup {
+  font-size: 0.78em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.muho-md-prose sup {
+  top: -0.45em;
+}
+
+.muho-md-prose sub {
+  bottom: -0.25em;
+}
+
+.muho-md-prose mark {
+  padding: 0.05em 0.25em;
+  border-radius: 4px;
+  background-color: rgba(250, 204, 21, 0.28);
+  color: inherit;
+}
+
+.muho-md-prose figure {
+  margin: 1em 0;
+}
+
+.muho-md-prose figcaption {
+  margin-top: 0.4em;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.muho-md-prose dl {
+  margin: 0.75em 0;
+}
+
+.muho-md-prose dt {
+  font-weight: 600;
+  margin-top: 0.55em;
+}
+
+.muho-md-prose dd {
+  margin-left: 1.25em;
+  color: var(--text-secondary);
+}
+
+/* GitHub Alerts ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) */
+.muho-md-prose .muho-gh-alert {
+  margin: 0.95em 0;
+  padding: 0.72em 1em;
+  border-left: 3.5px solid var(--gh-alert-accent, var(--border-strong));
+  border-radius: 0 10px 10px 0;
+  background-color: var(--gh-alert-bg, var(--bg-elevated));
+  text-align: left;
+}
+
+.muho-md-prose .muho-gh-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--gh-alert-accent, var(--text-primary));
+  margin-bottom: 0.35em;
+}
+
+.muho-md-prose .muho-gh-alert-body > :first-child {
+  margin-top: 0;
+}
+
+.muho-md-prose .muho-gh-alert-body > :last-child {
+  margin-bottom: 0;
+}
+
+.muho-md-prose .muho-gh-alert-note {
+  --gh-alert-accent: #2563eb;
+  --gh-alert-bg: rgba(37, 99, 235, 0.08);
+}
+
+.muho-md-prose .muho-gh-alert-tip {
+  --gh-alert-accent: #059669;
+  --gh-alert-bg: rgba(5, 150, 105, 0.08);
+}
+
+.muho-md-prose .muho-gh-alert-important {
+  --gh-alert-accent: #7c3aed;
+  --gh-alert-bg: rgba(124, 58, 237, 0.08);
+}
+
+.muho-md-prose .muho-gh-alert-warning {
+  --gh-alert-accent: #d97706;
+  --gh-alert-bg: rgba(217, 119, 6, 0.09);
+}
+
+.muho-md-prose .muho-gh-alert-caution {
+  --gh-alert-accent: #dc2626;
+  --gh-alert-bg: rgba(220, 38, 38, 0.08);
+}
+
+[data-theme="obsidian"] .muho-md-prose .muho-gh-alert-note,
+[data-theme="espresso"] .muho-md-prose .muho-gh-alert-note,
+[data-theme="nordic"] .muho-md-prose .muho-gh-alert-note,
+.dark .muho-md-prose .muho-gh-alert-note {
+  --gh-alert-accent: #60a5fa;
+  --gh-alert-bg: rgba(96, 165, 250, 0.12);
+}
+
+[data-theme="obsidian"] .muho-md-prose .muho-gh-alert-tip,
+[data-theme="espresso"] .muho-md-prose .muho-gh-alert-tip,
+[data-theme="nordic"] .muho-md-prose .muho-gh-alert-tip,
+.dark .muho-md-prose .muho-gh-alert-tip {
+  --gh-alert-accent: #34d399;
+  --gh-alert-bg: rgba(52, 211, 153, 0.12);
+}
+
+[data-theme="obsidian"] .muho-md-prose .muho-gh-alert-important,
+[data-theme="espresso"] .muho-md-prose .muho-gh-alert-important,
+[data-theme="nordic"] .muho-md-prose .muho-gh-alert-important,
+.dark .muho-md-prose .muho-gh-alert-important {
+  --gh-alert-accent: #a78bfa;
+  --gh-alert-bg: rgba(167, 139, 250, 0.12);
+}
+
+[data-theme="obsidian"] .muho-md-prose .muho-gh-alert-warning,
+[data-theme="espresso"] .muho-md-prose .muho-gh-alert-warning,
+[data-theme="nordic"] .muho-md-prose .muho-gh-alert-warning,
+.dark .muho-md-prose .muho-gh-alert-warning {
+  --gh-alert-accent: #fbbf24;
+  --gh-alert-bg: rgba(251, 191, 36, 0.12);
+}
+
+[data-theme="obsidian"] .muho-md-prose .muho-gh-alert-caution,
+[data-theme="espresso"] .muho-md-prose .muho-gh-alert-caution,
+[data-theme="nordic"] .muho-md-prose .muho-gh-alert-caution,
+.dark .muho-md-prose .muho-gh-alert-caution {
+  --gh-alert-accent: #f87171;
+  --gh-alert-bg: rgba(248, 113, 113, 0.12);
+}
+
 /* Mermaid diagrams inside Markdown previews */
 .muho-mermaid-svg {
   display: flex;

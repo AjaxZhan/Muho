@@ -3,7 +3,7 @@ import {
   resolveRelativeSandboxPath,
 } from '../../utils/fileSandbox';
 
-const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
+const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const OBSIDIAN_EMBED_RE = /!\[\[([^[\]\n]+?)\]\]/g;
 const WIDTH_PARAM_RE = /^(\d{2,4})(?:x\d{2,4})?$/i;
 const MUHO_WIDTH_TITLE_RE = /^muho-w:(\d{2,4})$/;
