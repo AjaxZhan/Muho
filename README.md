@@ -4,78 +4,75 @@
 
 # Muho
 
-**Connect your harnesses, machines, and scattered context.**
+**Turn scattered coding agents across machines into one team.**
 
-Turn **Claude Code** on your laptop, **Codex, OpenCode, and Kimi Code** on remote GPU/dev servers, and live shells into one **Mission** —<br />
-with a visual node tree, state-aware messaging, a central **Muho Bot**, and instant terminal glossary learning.
+Stop being the human clipboard between **Claude Code** on your laptop, **Codex & OpenCode** on GPU servers, and a dozen SSH tabs.<br />
+Muho unites your coding CLIs, remote machines, and messy context into one **Mission** —<br />
+with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and instant terminal glossary learning.
 
-[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [Why Muho](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
+[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
   <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho Workbench showing a branching top-down Node Tree across local, gpu1, and dev-box running Claude Code, Codex, OpenCode, Kimi Code, and a pure terminal, with dashed cross-machine communication arrows and a live Activity panel." />
 </picture>
 
-<em>One Mission · Three machines (<code>local</code>, <code>gpu1</code>, <code>dev-box</code>) · Four coding harnesses + a live shell · Branching Node Tree &amp; live cross-node messages</em>
+<em>One Mission · Three machines (<code>local</code>, <code>gpu1</code>, <code>dev-box</code>) · Four coding CLIs + a live shell · Branching Node Tree &amp; live cross-node messages</em>
 
 </div>
 
 ## Why Muho
 
-Real research and systems work rarely fits on one machine or inside one coding CLI.
+Picture a real deadline — a paper rebuttal, a distributed benchmark, or a cross-repo systems refactor.
 
-During a paper rebuttal, a distributed benchmark, or a cross-repo refactor, you might use **Claude Code** on your laptop to write and review, **Codex** and **OpenCode** on a remote GPU server to run parallel experiments in Git worktrees, **Kimi Code** on a dev box to audit results, and plain shells to watch training logs.
+**Claude Code** on your laptop is drafting the write-up. **Codex** and **OpenCode** on a remote GPU server are running parallel experiments in separate Git worktrees while a shell tails CUDA logs. **Kimi Code** on a dev box is verifying numbers across seeds.
 
-Terminal multiplexers (like tmux or [Herdr](https://herdr.dev/core/)) keep remote panes alive and let you send raw text between windows, while single-machine agent tools assume *1 local repo → 1 branch → 1 PR*. Neither solves the real bottleneck: **fragmented Agent Context**.
+Terminal multiplexers like tmux or [Herdr](https://herdr.dev/core/) keep those remote sessions alive — a huge step forward — while single-machine orchestrators work well for *one local repo → one branch → one PR*. Yet neither solves what actually drains your day: **your agent context is shattered across machines**.
 
-- Every new agent starts blind — you repeat the same project background, paths, and rules across machines.
-- Machine A has no structured way to hand off verified results to Machine B without you copy-pasting.
-- Pinging a busy agent in a terminal interrupts active tool calls mid-flight.
-- Your attention fractures across ten tabs, stale alerts, and unsearchable session histories.
+- Every new session wakes up blind, forcing you to repeat the same background, paths, and rules.
+- Remote results stay trapped on remote hosts until you copy-paste them back to your laptop.
+- Sending raw text to a busy terminal hijacks active tool calls mid-flight.
+- Your attention splits across ten windows, stale alerts, and unsearchable histories.
 
-**Muho bridges that gap.** Built natively on top of `hc-core` and your existing CLI coding harnesses (with zero wrapper lock-in), Muho turns scattered agents and shells across machines into **one Mission with one shared context**.
+**Muho is the missing context and coordination layer.** Built natively on `hc-core` and the CLI coding harnesses you already pay for — zero wrapper lock-in, zero rewritten agent loops — it turns isolated agents and shells across machines into **one Mission that shares one brain**.
 
-In the workbench above:
-- `lead` (**Codex** on `local`) spawns isolated Git worktrees on `gpu1` (`r2-ablation` in **OpenCode** + a live shell `r2-train`, `r3-latency` in **Codex**) and an independent verifier on `dev-box` (`verifier` in **Kimi Code**).
-- Verified results flow through `shared/` and **state-aware queues** directly to `writer` (**Claude Code** on `local`) — never interrupting active tool calls.
-- When `r3-latency` hits CUDA OOM, the escalation bubbles up to **Inbox** (and **Feishu Bot** if bound). Decide once, or click any node to step straight into its live terminal.
+In the screenshot above, `lead` (**Codex**, `local`) fans out parallel worktrees on `gpu1` (`r2-ablation` in **OpenCode** + a live shell `r2-train`, `r3-latency` in **Codex**) and dispatches independent verification to `dev-box` (`verifier`, **Kimi Code**). Verified results flow straight through `shared/` and queued messages to `writer` (**Claude Code**, `local`). When `r3-latency` hits CUDA OOM, the blocker bubbles up to **Inbox** (or **Feishu**) — decide once, or click any node to step directly into its live terminal.
 
 ## What Makes Muho Different
 
-### 1. Unified Agent Context & Mission-Centric Orchestration
-Instead of managing isolated chats or raw panes, organize everything around a **Mission**. Every Mission bundles shared background, `knowledge[]` pointers, team rules (`AGENTS.md`), a shared workspace (`shared/`), a 1-card-1-file DAG task board (`shared/kanban/`), and readable cross-machine session mirrors (`muho session read`). Every newly spawned or resumed agent wakes up knowing the full picture — **no FUSE mounts, no repeated briefings**.
+### 1. One Mission, One Shared Context
+Stop babysitting ad-hoc chat tabs. Organize your project around a **Mission** that bundles shared background, reference links, team rules (`AGENTS.md`), a shared artifact directory (`shared/`), a DAG task board (`shared/kanban/`), and readable cross-machine session mirrors (`muho session read`). Every new or resumed agent wakes up aligned — **no FUSE mounts, no repeated briefings**.
 
-### 2. Cross-Machine, Cross-Harness Execution
-Use the best coding CLI for each role — **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi**, and **Pure Terminals** — across your laptop, always-on Mac Mini, and remote SSH GPU/dev servers. Each machine keeps its own local checkout and isolated **Git Worktrees**; Muho automatically pushes a zero-dependency POSIX `muho` Thin Client and curated skills to remote hosts.
+### 2. Mix the Best CLI Across Any Machine
+Run **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi**, and **Pure Terminals** together across your laptop, always-on Mac Mini, and remote SSH GPU/dev servers. Each machine keeps its own local checkout and isolated **Git Worktrees**; Muho automatically pushes a zero-dependency POSIX `muho` Thin Client and curated skills to every remote host.
 
-### 3. Visual Node Tree & Non-Destructive Reconcile
-See every agent and shell across all machines in a live **Node Tree** (`Hierarchy`, `Constellation`, or `Flight Deck`) with real-time status, worktree badges, inline file diffs, and cross-node message flows. Declarative **Reconcile** aligns `mission.yaml` with live terminals (`--dry-run` preview, zero silent kills, sleep/network auto-resume, and one-click adoption of existing Herdr terminals).
+### 3. Live Visual Node Tree & Safe Reconcile
+See every agent and shell across machines in a live **Node Tree** (`Hierarchy`, `Constellation`, or `Flight Deck`) with parent-child delegations, cross-node message flows, worktree badges, and inline file diffs. Declarative **Reconcile** keeps `mission.yaml` aligned with live terminals (`--dry-run` preview, zero silent kills, sleep/network auto-resume, and one-click adoption of running Herdr terminals).
 
-### 4. State-Aware Cross-Node Communication
-Agents delegate, report, and hand off work across machines via `muho send` and `shared/`. Because Muho inherits `hc-core`'s native 5-state lifecycle (`idle | working | done | blocked | error`), routine messages **queue and coalesce into `<muho_inbox>` while a node is busy** instead of interrupting tool calls — with full audit logs, one-click withdrawal before delivery, urgent Steer, and structured `muho ask-human` escalations.
+### 4. Messaging That Never Interrupts Work
+Agents delegate, report, and hand off results across machines via `muho send` and `shared/`. Because Muho reads each terminal's native lifecycle (`idle | working | done | blocked | error`), routine messages **automatically queue and coalesce into one `<muho_inbox>` delivery** when a busy agent finishes its turn — with full audit trails, pre-delivery withdrawal, urgent Steer, and structured `ask-human` escalations.
 
-### 5. Central Orchestrator Bot (`Muho Bot` & Feishu)
-Coordinate across Missions from the always-on **Muho Bot** (right sidebar or full console) or **Feishu private chat**. Describe a goal and Muho Bot selects or reuses the right node, tracks completion, suppresses noise with `[SILENT_ACK]`, and surfaces real decisions in **Live Attention** (with `2.5s` debounce and millisecond auto-resolve on recovery). Unlike black-box bots, Muho keeps **dual-track control**: your full Mission tree and every live PTY terminal stay one click away.
+### 5. Central Muho Bot + Direct Terminal Control
+Delegate across Missions in plain language via **Muho Bot** (right sidebar or **Feishu private chat**). It picks or reuses the right idle node, tracks completion, silences routine chatter with `[SILENT_ACK]`, and pins only real blockers in **Live Attention** (auto-resolving the millisecond a node recovers). Unlike black-box bots, Muho keeps **dual-track control**: your full Mission tree and every live PTY terminal are always one click away.
 
-### 6. Instant Terminal Glossary Learning
-Spot an unfamiliar paper term, flag, or system concept inside any live agent terminal? Capture it straight from the terminal into your **Glossary Basket**, batch-explain terms in read-only mode using your current Mission context, and sync a clean `shared/glossary.md` knowledge base that both you and your agents can reference.
+### 6. Learn Unfamiliar Terms Right From the Terminal
+Spot an unfamiliar paper term, CUDA flag, or system acronym scrolling through live agent output? Capture it with surrounding terminal context into your **Glossary Basket**, batch-explain terms in read-only mode tailored to your current Mission, and sync a reusable `shared/glossary.md` that both you and your agents can reference.
 
 ## Architecture
 
-<div align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
-    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Muho 3-Layer Acyclic Architecture: Pure Clients (Desktop, Web, Mobile, CLI, Feishu Bot) connected via SSH Tunnel or Direct HTTPS to a single-process Muho Server (SuperAgent Router, Two-Tier Event Gate & Live Attention, State-Aware Delivery, Declarative Reconciler, DAG Kanban, Zero-FUSE .muho/ Control Tree), driving local and remote machines downstream via Herdr (hc-core) and receiving upstream callbacks via an auto-pushed POSIX muho Thin Client over Direct, SSH Reverse Tunnel, or hc-relay." />
+    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Desktop, web, mobile, CLI and Feishu connect to Muho Server. Herdr Core hosts agents and shells on local, gpu1 and dev-box." />
   </picture>
-</div>
+</p>
 
-### Engineering Design Under the Hood
+### The Craft Under the Hood
 
-- **Strict 3-Layer Acyclic Stack (`Pure Clients → Muho Server → Execution Machines`)** — Clients (Desktop, Web, Mobile, CLI, Feishu Bot) hold zero business truth. Desktop runs an isolated per-Server `LoopbackProxy` with multi-window switching, zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and built-in **raw TCP-over-WS client port forwarding** (`WS /ws/ports/tunnel`).
-- **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI logins and subscriptions. Upstream callbacks run through an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
-- **Prefix-Cache-Safe SuperAgent & Zero-Zombie Live Attention** — Muho Bot rotates long sessions cleanly into `MEMORY.md` without mutating in-flight prefixes (preserving prompt cache hits), recalls worker/router history on demand by ID, and auto-resolves transient `blocked`/`error` alerts the millisecond a node recovers.
-- **1-Card-1-File DAG Kanban & Pre-Dispatch Review** — Cards live as standalone `cards/*.yaml` files with optimistic version locks (eliminating multi-agent write conflicts), `depends_on` DAG checks, and an independent pre-dispatch review gate so agent-written drafts never jump the gun when auto-dispatch is enabled.
+- **Strict 3-Layer Acyclic Stack (`Pure Clients → Muho Server → Execution Machines`)** — Clients (Desktop, Web, Mobile, CLI, Feishu) hold zero business state. Desktop isolates each Server behind a per-window `LoopbackProxy`, connects over zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and forwards remote dev servers to localhost via raw TCP-over-WS (`WS /ws/ports/tunnel`).
+- **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI logins. Upstream callbacks use an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
+- **Prefix-Cache-Safe SuperAgent & Zero-Zombie Live Attention** — Muho Bot rotates long threads cleanly into `MEMORY.md` without mutating active prefixes (preserving prompt cache hits), recalls worker or router history on demand by ID, and debounces (`2.5s`) + auto-resolves transient `blocked`/`error` alerts on recovery.
+- **1-Card-1-File DAG Kanban & Pre-Dispatch Review** — Cards live as standalone `cards/*.yaml` files with optimistic version locks (zero multi-agent write conflicts), `depends_on` cycle checks, and an independent pre-dispatch review gate so agent drafts never jump the gun when auto-dispatch is enabled.
 
 ## Quick start
 
