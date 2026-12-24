@@ -13,44 +13,36 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-zh-CN-dark.png" />
-  <img src="./docs/assets/workbench-zh-CN-light.png" width="100%" alt="Muho 工作台展示跨越 local、gpu1 和 dev-box 三台机器的多节点拓扑图，同时运行 Claude Code、Codex、OpenCode、Kimi Code 与纯终端，并带有跨节点横向通信流与实时动态面板。" />
+  <img src="./docs/assets/workbench-zh-CN-light.png" width="100%" alt="Muho 的节点树显示三台机器上的任务分工，右侧动态栏显示节点间的消息和文件改动。" />
 </picture>
 
-<em>一个 Mission · 三台机器（<code>local</code>、<code>gpu1</code>、<code>dev-box</code>）· 四种编程 Harness + 纯终端 · 跨机拓扑与实时通信流</em>
+<em>一个 Mission · 三台机器 · 四种编程 Agent 和一个终端</em>
 
 </div>
 
-每个 **Mission** 都将分散在不同机器上的编程 Agent 与纯终端组织在同一棵声明式**节点树（Node Tree）**下，配套共享文件区（`shared/`）与 DAG 任务看板（`shared/kanban/`）。如上图所示：
-
-- 本机的 `lead`（**Codex**）向远端 `gpu1` 并行派发隔离 Git Worktree 任务（**OpenCode** 节点 `r2-ablation` + 纯终端 `r2-train`，以及 **Codex** 节点 `r3-latency`），并在 `dev-box` 启动独立核验节点 `verifier`（**Kimi Code**）。
-- 通过核验的实验数据经 `shared/` 与**状态感知消息队列**自动汇总给本机的 `writer`（**Claude Code**）—— 目标忙碌时安全排队合并，绝不打断正在执行的工具调用。
-- 当 `r3-latency` 触发显存不足（CUDA OOM）时，异常会自动冒泡至**收件箱（Inbox）**（及已绑定的**飞书机器人**），你可以直接拍板回复，或一键切入远端终端查看日志。
+在这个 **Mission** 里，Codex 把实验派到 `gpu1` 上运行。`dev-box` 上的 Kimi Code 核验结果，把报告放进共享目录 `shared/`。本机的 Claude Code 随后就能根据报告更新论文。
 
 ## 架构设计
 
-<div align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-zh-CN-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-zh-CN-light.svg" />
-    <img src="./docs/assets/architecture-zh-CN-light.svg" width="100%" alt="Muho 三层无环系统架构图：Layer 1 纯客户端层（Desktop、Web、Mobile、CLI、飞书私聊）经 SSH 隧道或 Direct HTTPS 连接 Layer 2 单进程 Muho Server（全局 SuperAgent 总控路由、两档事件门禁与活体待办、状态感知投递、声明式 Reconciler、DAG 看板与零 FUSE .muho/ 控制树），Layer 3 下行经 Herdr (hc-core) 统一纳管本机与远端异构执行机，上行经自动下发的零依赖 POSIX muho 薄客户端与三模式自适应隧道回连。" />
+    <img src="./docs/assets/architecture-zh-CN-light.svg" width="100%" alt="桌面端、浏览器、移动端、CLI 和飞书接入 Muho Server。Herdr Core 在 local、gpu1 和 dev-box 上托管编程 Agent 与终端。" />
   </picture>
-</div>
+</p>
 
-Muho 采用**严格无环三层控制面架构**（`纯客户端 → Muho Server → 执行机`）—— 零内核依赖、零厂商锁定、唯一状态真源：
+**Muho Server** 管理任务、消息和共享文件。**Herdr Core**（`hc-core`）在各台机器上托管终端。关掉浏览器，远端任务仍会继续运行。
 
-- **纯客户端层 · 多 Server 切换与客户端端口转发**：桌面端（Tauri 每 Server 独立 `LoopbackProxy` 三重安全门禁 + 多窗口并行）、Web、移动端（Beta）、`muho` CLI（`--server`）与飞书私聊均不存业务真值；经零公网暴露的 `ssh -L` 隧道或可吊销 `muho-pair://` HTTPS 令牌接入本机或常开远端 Server，并支持基于 Raw TCP-over-WS（`WS /ws/ports/tunnel`）的远端开发端口转发。
-- **统筹与直控双轨并存（`SuperAgent + 原生 PTY 直控`）**：既可在 **Muho Bot**（后台常驻本机 CLI Harness 投影的纯净对话流，具备保 Prefix Cache 周期轮转、`MEMORY.md` 长期记忆与按 ID 链式召回）中跨 Mission 统筹派活，也完整保留左侧 Mission 节点树与随时接管任意单节点终端的一级入口。
-- **状态感知投递 & 活体待办（Live Attention）**：直接继承 `hc-core` 原生五态生命周期（`idle | working | done | blocked | error`）。节点忙碌时自动入队并在回合结束合并为 `<muho_inbox>` 无损送达；`2.5s` 入站防抖 + 状态恢复毫秒级自动消解彻底终结幽灵审批，`[SILENT_ACK]` 自动折叠无意义通知。
-- **零侵入执行底座（`零 ACP · 零 FUSE · 绝不覆盖 CODEX_HOME`）**：下行通过 **Herdr（`hc-core`）** 单条 Framed JSON-RPC + CREDIT 流控连接直接驱动各 CLI 原生订阅；上行自动推送零依赖 POSIX `muho` 薄客户端至远端机器，自适应协商 **Direct / SSH `-R`（TCP 或 Unix Socket）/ `hc-relay`** 并以节点级 `MUHO_NODE_TOKEN` 鉴权回连。
-- **声明式 Reconciler 对账 & 单卡单文件 DAG 看板**：非破坏性 Reconcile 将 `mission.yaml` 与实时 PTY 对齐（支持 `--dry-run` 预览、零静默误杀、断网/休眠自愈与会话级归档恢复）。各台机器保持各自本地代码目录与隔离 Git Worktree，通过 `shared/` 和乐观锁 `cards/*.yaml` 协作，并支持开工前独立需求审核与可选自动调度。
+<details>
+<summary>跨机器协作细节</summary>
 
-| 想做什么 | 在 Muho 里怎么做 |
-| --- | --- |
-| 让不同 CLI 各展所长 | 在同一棵节点树里混用 Claude Code 写稿/审查、Codex 统筹、OpenCode / Kimi Code 跑远端实验、纯终端跑训练与看日志。 |
-| 并行推进多个改动 | 为每个 Agent 分配独立的 Git Worktree，在「文件」里逐行审阅 Diff 并把批注直接回注给对应节点。 |
-| 跨机器无痛交接 | 各台机器使用各自的代码目录，通过 `shared/` 传递产物文件，用看板 `depends_on` 依赖链编排先后顺序。 |
-| 接手已有终端会话 | 将正在运行的 Herdr 终端无损纳入 Mission，保留原进程与历史上下文。 |
-| 换台设备继续工作 | 在常开 Mac Mini 或 Linux 服务器运行 `muho serve --headless`，经 SSH 接入或通过飞书私聊随时查进度与派活。 |
+- **并行开发时**，可以给每个 Agent 分配独立的 Git worktree。在「文件」中逐行批注，意见会发回对应的 Agent。
+- **交接任务时**，可以在看板里标明依赖，通过 `shared/` 传递结果。Agent 忙碌时，普通消息会排队。需要你做决定时，可以在收件箱里回复。
+- **接手已有会话时**，把正在运行的 Herdr 终端加入 Mission，就能查看日志或接管操作。也可以把远端开发服务的端口转发到本机。
+
+[系统架构](./docs/architecture/00-system-overview.md) · [消息与隧道](./docs/architecture/03-comm-mcp-and-tunnel.md) · [共享目录与看板](./docs/architecture/05-shared-and-kanban.md)
+
+</details>
 
 ## 快速开始
 

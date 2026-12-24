@@ -13,44 +13,36 @@ Delegate through **Muho Bot** or Feishu, inspect cross-machine topology & diffs,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
-  <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho Workbench showing a cross-machine Mission topology across local, gpu1, and dev-box running Claude Code, Codex, OpenCode, Kimi Code, and a pure terminal, with dashed cross-node communication arrows and a live Activity feed." />
+  <img src="./docs/assets/workbench-light.png" width="100%" alt="The Mission tree shows agents and a shell on three machines. The activity feed shows messages and file changes." />
 </picture>
 
-<em>One Mission · Three machines (<code>local</code>, <code>gpu1</code>, <code>dev-box</code>) · Four coding harnesses + a live shell · Cross-machine topology &amp; message flow</em>
+<em>One Mission · Three machines · Four coding CLIs and a shell</em>
 
 </div>
 
-Each **Mission** organizes coding agents and pure terminals into a declarative cross-machine **Node Tree** backed by a shared file space (`shared/`) and a DAG task board (`shared/kanban/`). In the example above:
-
-- `lead` (**Codex** on `local`) delegates isolated Git worktrees on `gpu1` (`r2-ablation` in **OpenCode** + a pure shell `r2-train`, `r3-latency` in **Codex**) and independent verification on `dev-box` (`verifier` in **Kimi Code**).
-- Verified results flow through `shared/` and **state-aware message queues** directly to `writer` (**Claude Code** on `local`) — queuing cleanly while a node is busy so active tool calls are never interrupted.
-- When `r3-latency` hits CUDA OOM, the escalation bubbles up to **Inbox** (and **Feishu Bot** if bound). Decide inline or open the remote terminal to inspect logs directly.
+In this **Mission**, Codex delegates experiments to `gpu1`. Kimi Code on `dev-box` verifies the results and saves a report in `shared/`. Claude Code on `local` uses it to update the paper.
 
 ## Architecture
 
-<div align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
-    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Muho 3-Layer Acyclic Architecture: Pure Clients (Desktop, Web, Mobile, CLI, Feishu Bot) connected via SSH Tunnel or Direct HTTPS to a single-process Muho Server (SuperAgent Router, Two-Tier Event Gate & Live Attention, State-Aware Delivery, Declarative Reconciler, DAG Kanban, Zero-FUSE .muho/ Control Tree), driving local and remote machines downstream via Herdr (hc-core) and receiving upstream callbacks via an auto-pushed POSIX muho Thin Client over Direct, SSH Reverse Tunnel, or hc-relay." />
+    <img src="./docs/assets/architecture-light.svg" width="100%" alt="Desktop, web, mobile, CLI and Feishu connect to Muho Server. Herdr Core hosts agents and shells on local, gpu1 and dev-box." />
   </picture>
-</div>
+</p>
 
-Muho is built as a **strict 3-layer acyclic control plane** (`Pure Clients → Muho Server → Execution Machines`) — zero kernel extensions, zero vendor lock-in, and zero duplicated truth:
+**Muho Server** manages tasks, messages, and shared files. **Herdr Core** (`hc-core`) hosts the terminals on each machine, so remote jobs keep running when you close your browser.
 
-- **Pure Clients · Multi-Server & Port Forwarding** — Desktop (Tauri with per-Server `LoopbackProxy` and multi-window isolation), Web, Mobile (Beta), `muho` CLI (`--server`), and Feishu P2P Bot hold zero business state. Connect to local or always-on headless Servers over zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and forward remote dev servers to localhost over raw TCP-over-WS (`WS /ws/ports/tunnel`).
-- **Dual-Track Orchestration (`SuperAgent + Direct PTY`)** — Coordinate across Missions via **Muho Bot** (an always-on native CLI Harness projected into a clean chat stream with Prefix-Cache-safe epoch compaction, `MEMORY.md`, and on-demand session recall), while keeping the full Mission tree and every live terminal one click away.
-- **State-Aware Delivery & Live Attention** — Inherits `hc-core`'s native 5-state lifecycle (`idle | working | done | blocked | error`). Routine messages queue and coalesce into `<muho_inbox>` while a node is busy; `2.5s` debounce + millisecond auto-resolve on recovery eliminate zombie alerts, while `[SILENT_ACK]` suppresses noise.
-- **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI subscriptions. Upstream callbacks run through an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
-- **Declarative Reconcile & 1-Card-1-File DAG Kanban** — Non-destructive Reconcile aligns `mission.yaml` with live PTYs (with `--dry-run` preview, zero silent kills, sleep/network auto-resume, and session archive/resume). Each machine keeps its own local checkout and isolated Git worktrees while collaborating via `shared/` and optimistic-locked `cards/*.yaml` with pre-dispatch independent review and optional auto-dispatch.
+<details>
+<summary>More about working across machines</summary>
 
-| When you want to… | Use Muho to… |
-| --- | --- |
-| Mix the best CLI for each job | Run Claude Code for writing/review, Codex for orchestration, OpenCode or Kimi Code on remote hosts, and pure shells for training/logs in one tree. |
-| Work on parallel fixes safely | Give each agent its own isolated Git worktree, then review diffs line by line in **Files** and send inline comments back to the node. |
-| Hand off work across machines | Keep each machine on its own checkout, exchange selected artifacts via `shared/`, and chain Kanban cards with `depends_on`. |
-| Adopt an existing session | Bring a running Herdr terminal into a Mission without restarting its process or losing session history. |
-| Work from another device | Run `muho serve --headless` on an always-on Mac Mini or Linux server, connect over SSH, or delegate from Feishu private chat. |
+- **Parallel changes.** Each machine has its own checkout. Give agents separate Git worktrees and send line comments back to them from **Files**.
+- **Task handoffs.** Link tasks on the Kanban board and exchange results through `shared/`. Routine messages queue while an agent is busy. When it needs a decision, reply in your **Inbox**.
+- **Live sessions.** Bring an existing Herdr terminal into a Mission, inspect its logs, or take over the session. You can also forward a remote development port to your laptop.
+
+[System architecture](./docs/architecture/00-system-overview.md) · [Messaging and tunnels](./docs/architecture/03-comm-mcp-and-tunnel.md) · [Shared files and Kanban](./docs/architecture/05-shared-and-kanban.md)
+
+</details>
 
 ## Quick start
 

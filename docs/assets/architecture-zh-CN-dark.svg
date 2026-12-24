@@ -1,393 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 880" width="1200" height="880" role="img" aria-label="Muho 三层无环系统架构图">
-  <defs>
-    <style>
-      .sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
-      .layer-label { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: #8b949e; }
-      .card-title { font-size: 13.5px; font-weight: 700; fill: #f4f4f6; }
-      .card-sub { font-size: 11.2px; fill: #a1a1aa; }
-      .card-muted { font-size: 10.5px; fill: #71717a; }
-    </style>
-    <filter id="shadow" x="-4%" y="-6%" width="108%" height="116%">
-      <feDropShadow dx="0" dy="2" stdDeviation="3.5" flood-color="#000000" flood-opacity="0.35"/>
-    </filter>
-    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#71717a"/>
-    </marker>
-    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60a5fa"/>
-    </marker>
-    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399"/>
-    </marker>
-    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#f59e0b"/>
-    </marker>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 448" width="960" height="448" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">Muho 如何协调三台机器</title>
+  <desc id="description">客户端向 Muho Server 分派任务，Herdr Core 在 local、gpu1 和 dev-box 上托管 Agent 和终端。</desc>
+  <style>
+    text { fill: #eeeae4; font: 600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; text-anchor: middle; }
+    .line, .icon, .device, .service { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+    .line { stroke: #878583; stroke-width: 2; }
+    .icon { stroke: #eeeae4; stroke-width: 2.2; fill: #272729; }
+    .device { stroke: #eeeae4; stroke-width: 2.6; fill: #272729; }
+    .icon path, .device path { fill: none; }
+    .signal { stroke: #ff895e; stroke-width: 3; }
+    .service { stroke: #ff9975; stroke-width: 2; }
+    .bar text { fill: #fffaf4; text-anchor: start; font-size: 19px; }
+    .bar .brand { font-size: 24px; font-weight: 700; }
+    .host, .engine { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .host { font-size: 22px; }
+    .engine { font-size: 18px; }
+    .tools { fill: #c0bcb8; font-size: 19px; font-weight: 500; }
+  </style>
+  <rect x="1" y="1" width="958" height="446" rx="20" fill="#181819" stroke="#514c49"/>
 
-  <!-- Outer Canvas -->
-  <rect width="1200" height="880" rx="16" fill="#0d0e11" stroke="#252830" stroke-width="1"/>
-
-  <!-- ==================== LAYER 1: PURE CLIENTS ==================== -->
-  <rect x="24" y="20" width="1152" height="116" rx="14" fill="#12141a" stroke="#232732" stroke-width="1.2"/>
-  <text x="44" y="42" class="sans layer-label">LAYER 1 · 纯客户端层（零业务真值 · 多 Server 切换）</text>
-  <g>
-    <rect x="900" y="27" width="256" height="21" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="1028" y="41.3" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#cbd5e1">可单窗切换或多窗并行连接不同 Server</text>
+  <!-- Entry points -->
+  <g transform="translate(120 39)">
+    <g class="icon"><rect x="-17" y="-14" width="34" height="23" rx="3"/><path d="M0 9v6m-8 0H8M-17 3h34"/></g>
+    <text y="42">桌面端</text>
   </g>
-
-  <!-- Client Card 1: Desktop -->
-  <g filter="url(#shadow)">
-    <rect x="44" y="56" width="266" height="66" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <circle cx="62" cy="79" r="4.5" fill="#60a5fa"/>
-    <text x="74" y="83" class="sans card-title">Muho 桌面端 (Tauri)</text>
-    <text x="60" y="105" class="sans card-sub">多窗口 · LoopbackProxy · 客户端端口转发</text>
+  <g transform="translate(300 39)">
+    <g class="icon"><rect x="-17" y="-13" width="34" height="26" rx="3"/><path d="M-17-5h34m-28-4h.4m5 0h.4"/></g>
+    <text y="42">浏览器</text>
   </g>
-
-  <!-- Client Card 2: Web & Mobile -->
-  <g filter="url(#shadow)">
-    <rect x="326" y="56" width="266" height="66" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <circle cx="344" cy="79" r="4.5" fill="#38bdf8"/>
-    <text x="356" y="83" class="sans card-title">Web 工作台 &amp; 移动端</text>
-    <text x="342" y="105" class="sans card-sub">拓扑图 · 实时 PTY · 逐行 Diff · Flutter</text>
+  <g transform="translate(480 39)">
+    <g class="icon"><rect x="-10" y="-17" width="20" height="34" rx="4"/><path d="M-3-13h6M-2 12h4"/></g>
+    <text y="42">移动端</text>
   </g>
-
-  <!-- Client Card 3: CLI -->
-  <g filter="url(#shadow)">
-    <rect x="608" y="56" width="266" height="66" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <circle cx="626" cy="79" r="4.5" fill="#a78bfa"/>
-    <text x="638" y="83" class="sans card-title">统一 muho CLI (--server)</text>
-    <text x="624" y="105" class="sans card-sub">Operator 运维 · 脚本自动化 · Meta Agent</text>
+  <g transform="translate(660 39)">
+    <g class="icon"><rect x="-17" y="-13" width="34" height="26" rx="3"/><path d="m-10-5 5 5-5 5M0 5h8"/></g>
+    <text y="42">CLI</text>
   </g>
-
-  <!-- Client Card 4: Feishu Bot -->
-  <g filter="url(#shadow)">
-    <rect x="890" y="56" width="266" height="66" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <circle cx="908" cy="79" r="4.5" fill="#fb923c"/>
-    <text x="920" y="83" class="sans card-title">飞书私聊机器人</text>
-    <text x="906" y="105" class="sans card-sub">移动端派活 · 引用续办 · 人工拍板回传</text>
+  <g transform="translate(840 39)">
+    <g class="icon"><path d="M-4-14h8a12 12 0 0 1 0 24h-8l-10 5 2-8a12 12 0 0 1 8-21Z"/><path d="M-7-4H7M-7 2h9"/></g>
+    <text y="42">飞书</text>
   </g>
+  <path class="line" d="M120 97v4q0 12 12 12h696q12 0 12-12v-4M300 97v16M480 97v43M660 97v16"/>
+  <circle cx="480" cy="113" r="4.5" fill="#ff895e"/>
 
-  <!-- ==================== CONNECTORS 1 <-> 2 ==================== -->
-  <line x1="177" y1="138" x2="177" y2="190" stroke="#60a5fa" stroke-width="1.5" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
-  <line x1="600" y1="138" x2="600" y2="190" stroke="#60a5fa" stroke-width="1.5" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
-  <line x1="1023" y1="138" x2="1023" y2="190" stroke="#71717a" stroke-width="1.5" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
-
-  <g>
-    <rect x="59" y="153" width="236" height="22" rx="6" fill="#12141a" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="177" y="167.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">SSH 隧道 (ssh -L · 零公网暴露)</text>
-  </g>
-  <g>
-    <rect x="422" y="153" width="356" height="22" rx="6" fill="#12141a" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="600" y="167.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">Direct HTTPS / Tailscale (muho-pair:// · 可吊销令牌)</text>
-  </g>
-  <g>
-    <rect x="885" y="153" width="276" height="22" rx="6" fill="#12141a" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="1023" y="167.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#cbd5e1">Raw TCP-over-WS 端口转发 · 飞书长连接</text>
+  <!-- One server per Mission -->
+  <g class="bar">
+    <rect x="60" y="138" width="840" height="82" rx="16" fill="#302d2b" stroke="#625a53"/>
+    <g transform="translate(88 160)">
+      <rect width="38" height="38" rx="10" fill="#f7ecdc"/>
+      <path d="M10 0H30L18 38H10Q0 38 0 28V10Q0 0 10 0Z" fill="#161513"/>
+      <path d="M24 0h6L18 38h-6Z" fill="#fb5524"/>
+      <circle cx="24" cy="19" r="2.5" fill="#fff"/>
+    </g>
+    <text x="140" y="187" class="brand">Muho Server</text>
+    <path d="M305 157v44" stroke="#635d57" stroke-width="1.5"/>
+    <g transform="translate(334 179)">
+      <g class="service"><path d="M0-9v-4m-3 0h6M-12-2h-2m26 0h2"/><rect x="-11" y="-8" width="22" height="17" rx="5"/><path d="M-4-2v3m8-3v3"/></g>
+      <text x="22" y="7">Muho Bot</text>
+    </g>
+    <g transform="translate(491 179)">
+      <g class="service"><rect x="-11" y="-11" width="22" height="22" rx="3"/><path d="M-6-5v8m6-8v12m6-12v5"/></g>
+      <text x="22" y="7">看板</text>
+    </g>
+    <g transform="translate(631 179)">
+      <g class="service"><path d="m-12 2 5-11H7l5 11v7h-24ZM-12 2h7l2 3h6l2-3h7"/></g>
+      <text x="22" y="7">收件箱</text>
+    </g>
+    <g transform="translate(758 179)">
+      <g class="service"><path d="M-12-7q0-3 3-3h6l4 4h8q3 0 3 3v10q0 3-3 3H-9q-3 0-3-3ZM-12-2h24"/></g>
+      <text x="22" y="7">shared/</text>
+    </g>
   </g>
 
-  <!-- ==================== LAYER 2: MUHO SERVER ==================== -->
-  <rect x="24" y="192" width="1152" height="288" rx="14" fill="#12141a" stroke="#232732" stroke-width="1.2"/>
-  <text x="44" y="214" class="sans layer-label">LAYER 2 · MUHO SERVER（单进程控制面大脑）</text>
-  <g>
-    <rect x="822" y="199" width="334" height="21" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="989" y="213.3" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#cbd5e1">muho serve [--headless] · Hono HTTP + WebSocket</text>
+  <!-- Herdr Core runs the terminals on each machine -->
+  <path class="line" d="M480 221v81M166 302v-26q0-12 12-12h604q12 0 12 12v26"/>
+  <rect x="423" y="246" width="114" height="36" rx="18" fill="#272729" stroke="#878583" stroke-width="1.5"/>
+  <text x="480" y="270" class="engine">hc-core</text>
+  <g transform="translate(166 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-26" y="-20" width="52" height="35" rx="4"/><path d="M-34 15h68l-3 5h-62Z"/><path class="signal" d="m-8-9-7 6 7 6m16-12 7 6-7 6M2-11-2 5"/></g>
+    <text y="55" class="host">local</text>
+    <text y="83" class="tools">Codex · Claude Code</text>
   </g>
-
-  <!-- SuperAgent Router Card -->
-  <g filter="url(#shadow)">
-    <rect x="44" y="228" width="374" height="106" rx="10" fill="#1e1412" stroke="#c2410c" stroke-width="1.4"/>
-    <circle cx="62" cy="250" r="4.5" fill="#fb923c"/>
-    <text x="74" y="254" class="sans card-title" fill="#fed7aa">全局 SuperAgent 总控路由 (Muho Bot)</text>
-    <text x="58" y="274" class="sans card-sub">复用本机 CLI Harness 投影为纯净会话流（保留 &gt;_ 逃生终端）</text>
-    <text x="58" y="291" class="sans card-sub">统筹与直控双轨并存：既可 Bot 派活，也可随时接管任意节点</text>
-    <g>
-    <rect x="58" y="301" width="112" height="22" rx="6" fill="#2a1813" stroke="#9a3412" stroke-width="1"/>
-    
-    <text x="114" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fdba74">保缓存周期轮转</text>
+  <g transform="translate(480 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-28" y="-22" width="56" height="20" rx="4"/><rect x="-28" y="2" width="56" height="20" rx="4"/><path d="M-19-15v6m5-6v6m5-6v6m-10 18v6m5-6v6m5-6v6"/><path class="signal" d="M12-12h1m5 0h1M12 12h1m5 0h1"/></g>
+    <text y="55" class="host">gpu1</text>
+    <text y="83" class="tools">OpenCode · Codex · 终端</text>
   </g>
-  <g>
-    <rect x="178" y="301" width="92" height="22" rx="6" fill="#2a1813" stroke="#9a3412" stroke-width="1"/>
-    
-    <text x="224" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fdba74">MEMORY.md</text>
+  <g transform="translate(794 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-26" y="-18" width="36" height="29" rx="3"/><path d="M-26 4h36M-8 11v8m-9 0H1"/><rect x="15" y="-22" width="15" height="42" rx="3"/><path d="M20 10h5m-5 4h5"/><path class="signal" d="M22-14h1"/></g>
+    <text y="55" class="host">dev-box</text>
+    <text y="83" class="tools">Kimi Code</text>
   </g>
-  <g>
-    <rect x="278" y="301" width="112" height="22" rx="6" fill="#2a1813" stroke="#9a3412" stroke-width="1"/>
-    
-    <text x="334" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fdba74">按 ID 链式召回</text>
-  </g>
-  </g>
-
-  <!-- Event Gate & Live Attention Card -->
-  <g filter="url(#shadow)">
-    <rect x="434" y="228" width="374" height="106" rx="10" fill="#111829" stroke="#2563eb" stroke-width="1.4"/>
-    <circle cx="452" cy="250" r="4.5" fill="#60a5fa"/>
-    <text x="464" y="254" class="sans card-title" fill="#dbeafe">两档事件门禁 &amp; 活体待办 (Live Attention)</text>
-    <text x="448" y="274" class="sans card-sub">2.5s 防抖 + 状态恢复毫秒级自动消解（零幽灵审批）</text>
-    <text x="448" y="291" class="sans card-sub">终态批次回调 · [SILENT_ACK] 静默折叠 · ask-human 冒泡</text>
-    <g>
-    <rect x="448" y="301" width="84" height="22" rx="6" fill="#13203b" stroke="#1d4ed8" stroke-width="1"/>
-    
-    <text x="490" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">自动消解</text>
-  </g>
-  <g>
-    <rect x="540" y="301" width="100" height="22" rx="6" fill="#13203b" stroke="#1d4ed8" stroke-width="1"/>
-    
-    <text x="590" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">[SILENT_ACK]</text>
-  </g>
-  <g>
-    <rect x="648" y="301" width="96" height="22" rx="6" fill="#13203b" stroke="#1d4ed8" stroke-width="1"/>
-    
-    <text x="696" y="315.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">活体收件箱</text>
-  </g>
-  </g>
-
-  <!-- Deterministic Core Engine 1: State-Aware Delivery -->
-  <g filter="url(#shadow)">
-    <rect x="44" y="348" width="244" height="114" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="60" y="371" class="sans card-title">状态感知投递引擎</text>
-    <text x="60" y="391" class="sans card-sub">继承 hc 原生五态生命周期</text>
-    <text x="60" y="408" class="sans card-sub">working/blocked 自动安全入队</text>
-    <text x="60" y="425" class="mono" font-size="10.5" fill="#a1a1aa">&lt;muho_inbox&gt; 合并 · 撤回/Steer</text>
-    <g>
-    <rect x="60" y="434" width="152" height="20" rx="6" fill="#0d2921" stroke="#047857" stroke-width="1"/>
-    
-    <text x="136" y="447.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">绝不打断工具调用</text>
-  </g>
-  </g>
-
-  <!-- Deterministic Core Engine 2: Reconciler -->
-  <g filter="url(#shadow)">
-    <rect x="304" y="348" width="244" height="114" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="320" y="371" class="sans card-title">声明式 Reconciler 对账</text>
-    <text x="320" y="391" class="mono" font-size="10.5" fill="#a1a1aa">mission.yaml ↔ 实时 hc PTY</text>
-    <text x="320" y="408" class="sans card-sub">零静默误杀 · Dry-run 预览</text>
-    <text x="320" y="425" class="sans card-sub">断网/休眠自愈 · 原生 Resume</text>
-    <g>
-    <rect x="320" y="434" width="134" height="20" rx="6" fill="#13203b" stroke="#1d4ed8" stroke-width="1"/>
-    
-    <text x="387" y="447.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#93c5fd">非破坏性收敛</text>
-  </g>
-  </g>
-
-  <!-- Deterministic Core Engine 3: DAG Kanban & Review -->
-  <g filter="url(#shadow)">
-    <rect x="564" y="348" width="244" height="114" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="580" y="371" class="sans card-title">DAG 看板 &amp; 需求审核</text>
-    <text x="580" y="391" class="mono" font-size="10.5" fill="#a1a1aa">单卡单文件 (cards/*.yaml)</text>
-    <text x="580" y="408" class="sans card-sub">depends_on 环检测 + 乐观锁</text>
-    <text x="580" y="425" class="sans card-sub">开工前独立审核 · 自动 Dispatcher</text>
-    <g>
-    <rect x="580" y="434" width="126" height="20" rx="6" fill="#2c1f0e" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="643" y="447.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">版本绑定派发</text>
-  </g>
-  </g>
-
-  <!-- Bidirectional Sync Arrow between Server Engines & .muho/ Control Tree -->
-  <line x1="812" y1="344" x2="824" y2="344" stroke="#60a5fa" stroke-width="1.6"/>
-  <circle cx="818" cy="344" r="3" fill="#60a5fa"/>
-
-  <!-- Zero-FUSE Control Tree (.muho/) -->
-  <g filter="url(#shadow)">
-    <rect x="826" y="228" width="330" height="234" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <path d="M 836 228 H 1146 Q 1156 228 1156 238 V 262 H 826 V 238 Q 826 228 836 228 Z" fill="#171a22"/>
-    <line x1="826" y1="262" x2="1156" y2="262" stroke="#272b36" stroke-width="1"/>
-    <text x="844" y="250" class="sans card-title">零 FUSE 控制树  <tspan class="mono" fill="#60a5fa">.muho/</tspan></text>
-
-    
-    <text x="844" y="286" class="mono" font-size="11.2" font-weight="600" fill="#f4f4f6">muho.db (SQLite WAL) + events.jsonl</text>
-    <text x="844" y="302" class="sans card-sub">审计账本、投递队列、客户端令牌与总控时间线</text>
-    <text x="844" y="331" class="mono" font-size="11.2" font-weight="600" fill="#f4f4f6">missions/&lt;id&gt;/mission.yaml</text>
-    <text x="844" y="347" class="sans card-sub">声明式节点树、自动调度器与断网自愈规则</text>
-    <text x="844" y="376" class="mono" font-size="11.2" font-weight="600" fill="#f4f4f6">shared/  &amp;  shared/kanban/cards/*.yaml</text>
-    <text x="844" y="392" class="sans card-sub">跨机共享文件区与单卡单文件并发 DAG 看板</text>
-    <text x="844" y="421" class="mono" font-size="11.2" font-weight="600" fill="#f4f4f6">superagent/MEMORY.md · models · skills/</text>
-    <text x="844" y="437" class="sans card-sub">跨周期长期记忆、全局模型目录与精选 Skill</text>
-  </g>
-
-  <!-- ==================== CONNECTORS 2 <-> 3 ==================== -->
-  <!-- Downstream Server <-> hc-core -->
-  <line x1="318" y1="482" x2="318" y2="534" stroke="#34d399" stroke-width="1.8" marker-start="url(#arr-emerald)" marker-end="url(#arr-emerald)"/>
-  <g>
-    <rect x="136" y="497" width="364" height="22" rx="6" fill="#12141a" stroke="#047857" stroke-width="1"/>
-    
-    <text x="318" y="511.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">下行控制 · Framed JSON-RPC + 五态 OSC 流 + CREDIT 流控</text>
-  </g>
-
-  <!-- Upstream Callback Tunnel -> Server -->
-  <line x1="882" y1="534" x2="882" y2="483" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
-  <g>
-    <rect x="704" y="497" width="356" height="22" rx="6" fill="#12141a" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="882" y="511.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">上行回连 · /api/agent/* · MUHO_NODE_TOKEN 节点级鉴权</text>
-  </g>
-
-  <!-- ==================== LAYER 3: TRANSPORT & EXECUTION ==================== -->
-  <rect x="24" y="536" width="1152" height="324" rx="14" fill="#12141a" stroke="#232732" stroke-width="1.2"/>
-  <text x="44" y="558" class="sans layer-label">LAYER 3 · 运行时传输与跨机异构执行面</text>
-  <g>
-    <rect x="870" y="543" width="286" height="21" rx="6" fill="#0d2921" stroke="#047857" stroke-width="1"/>
-    
-    <text x="1013" y="557.3" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">零 ACP · 零 FUSE · 绝不覆盖 CODEX_HOME</text>
-  </g>
-
-  <!-- Transport Card Left: hc-core -->
-  <g filter="url(#shadow)">
-    <rect x="44" y="572" width="548" height="60" rx="10" fill="#0d1f1a" stroke="#059669" stroke-width="1.4"/>
-    <circle cx="62" cy="594" r="4.5" fill="#34d399"/>
-    <text x="74" y="598" class="sans card-title" fill="#a7f3d0">Herdr (hc-core) · 下行终端多路复用底座</text>
-    <text x="60" y="618" class="sans card-sub">单条 Framed JSON-RPC 长连接 · 原生五态状态流 · 统一纳管本机与 SSH 远端</text>
-  </g>
-
-  <!-- Transport Card Right: Adaptive Callback Tunnel -->
-  <g filter="url(#shadow)">
-    <rect x="608" y="572" width="548" height="60" rx="10" fill="#20180d" stroke="#d97706" stroke-width="1.4"/>
-    <circle cx="626" cy="594" r="4.5" fill="#fbbf24"/>
-    <text x="638" y="598" class="sans card-title" fill="#fde68a">三模式自适应控制面隧道 · 节点上行回连</text>
-    <text x="624" y="618" class="sans card-sub">自动下发零依赖 POSIX muho 薄客户端 · Direct · SSH -R (TCP/Unix Sock) · hc-relay</text>
-  </g>
-
-  <!-- Routing Lines between Transport Strip and 3 Machines -->
-  <!-- hc-core -> Local (x=180), GPU (x=540), Dev Cluster (x=900) -->
-  <path d="M 180 632 V 672" fill="none" stroke="#34d399" stroke-width="1.6" marker-start="url(#arr-emerald)" marker-end="url(#arr-emerald)"/>
-  <path d="M 410 632 V 652 H 540 V 672" fill="none" stroke="#34d399" stroke-width="1.6" marker-end="url(#arr-emerald)"/>
-  <path d="M 470 632 V 645 H 900 V 672" fill="none" stroke="#34d399" stroke-width="1.6" marker-end="url(#arr-emerald)"/>
-
-  <!-- Machines -> Adaptive Callback Tunnel (dashed amber upward) -->
-  <path d="M 320 674 V 660 H 720 V 634" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
-  <path d="M 680 674 V 634" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
-  <path d="M 1030 674 V 634" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
-
-  <!-- Machine 1: Local Host -->
-  <g filter="url(#shadow)">
-    <rect x="44" y="674" width="360" height="142" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="62" y="698" class="sans card-title">本机执行机</text>
-    <g>
-    <rect x="204" y="682" width="184" height="21" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="296" y="696.3" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#a1a1aa">studio · 笔记本 / 宿主机</text>
-  </g>
-    <text x="62" y="718" class="sans card-sub">架构拆解、论文写作、代码审阅与本地 Worktree</text>
-    <g>
-    <rect x="62" y="729" width="102" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="73" cy="741" r="3.2" fill="#e89172"/>
-    <text x="121" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Claude Code</text>
-  </g>
-  <g>
-    <rect x="171" y="729" width="72" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="182" cy="741" r="3.2" fill="#34d399"/>
-    <text x="215" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Codex</text>
-  </g>
-  <g>
-    <rect x="250" y="729" width="124" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="261" cy="741" r="3.2" fill="#60a5fa"/>
-    <text x="320" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Antigravity (agy)</text>
-  </g>
-    <g>
-    <rect x="62" y="759" width="50" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="73" cy="771" r="3.2" fill="#a78bfa"/>
-    <text x="95" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Pi</text>
-  </g>
-  <g>
-    <rect x="119" y="759" width="74" height="24" rx="6" fill="#0d2921" stroke="#047857" stroke-width="1"/>
-    
-    <text x="156" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">纯终端</text>
-  </g>
-  <g>
-    <rect x="200" y="759" width="128" height="24" rx="6" fill="#2c1f0e" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="264" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">Git Worktree 隔离</text>
-  </g>
-    <text x="62" y="802" class="mono" font-size="10.2" fill="#71717a">1:1 可恢复原生会话 · 直接复用本地 CLI 订阅</text>
-  </g>
-
-  <!-- Machine 2: Remote GPU Server -->
-  <g filter="url(#shadow)">
-    <rect x="420" y="674" width="360" height="142" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="438" y="698" class="sans card-title">远端 GPU 服务器</text>
-    <g>
-    <rect x="586" y="682" width="178" height="21" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="675" y="696.3" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#a1a1aa">gpu-01 · SSH / Tailnet</text>
-  </g>
-    <text x="438" y="718" class="sans card-sub">模型训练、延迟压测与隔离分支并行实验</text>
-    <g>
-    <rect x="438" y="729" width="74" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="449" cy="741" r="3.2" fill="#34d399"/>
-    <text x="483" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Codex</text>
-  </g>
-  <g>
-    <rect x="519" y="729" width="94" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="530" cy="741" r="3.2" fill="#38bdf8"/>
-    <text x="574" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">OpenCode</text>
-  </g>
-  <g>
-    <rect x="620" y="729" width="102" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="631" cy="741" r="3.2" fill="#e89172"/>
-    <text x="679" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Claude Code</text>
-  </g>
-    <g>
-    <rect x="438" y="759" width="72" height="24" rx="6" fill="#0d2921" stroke="#047857" stroke-width="1"/>
-    
-    <text x="474" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">纯终端</text>
-  </g>
-  <g>
-    <rect x="517" y="759" width="126" height="24" rx="6" fill="#2c1f0e" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="580" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">Git Worktree 隔离</text>
-  </g>
-  <g>
-    <rect x="650" y="759" width="108" height="24" rx="6" fill="#2c1f0e" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="704" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">零依赖薄客户端</text>
-  </g>
-    <text x="438" y="802" class="mono" font-size="10.2" fill="#71717a">零 FUSE 挂载 · 自动推送 ~/.muho/bin/muho</text>
-  </g>
-
-  <!-- Machine 3: Cloud / Dev Cluster -->
-  <g filter="url(#shadow)">
-    <rect x="796" y="674" width="360" height="142" rx="10" fill="#0f1116" stroke="#272b36" stroke-width="1.2"/>
-    <text x="814" y="698" class="sans card-title">云端 / 研发集群</text>
-    <g>
-    <rect x="962" y="682" width="178" height="21" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    
-    <text x="1051" y="696.3" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#a1a1aa">dev-box · SSH / Relay</text>
-  </g>
-    <text x="814" y="718" class="sans card-sub">跨仓构建、独立核验与长时常驻作业</text>
-    <g>
-    <rect x="814" y="729" width="92" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="825" cy="741" r="3.2" fill="#818cf8"/>
-    <text x="868" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Kimi Code</text>
-  </g>
-  <g>
-    <rect x="913" y="729" width="102" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="924" cy="741" r="3.2" fill="#e89172"/>
-    <text x="972" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Claude Code</text>
-  </g>
-  <g>
-    <rect x="1022" y="729" width="74" height="24" rx="6" fill="#171a22" stroke="#2b303c" stroke-width="1"/>
-    <circle cx="1033" cy="741" r="3.2" fill="#34d399"/>
-    <text x="1067" y="744.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#e4e4e7">Codex</text>
-  </g>
-    <g>
-    <rect x="814" y="759" width="72" height="24" rx="6" fill="#0d2921" stroke="#047857" stroke-width="1"/>
-    
-    <text x="850" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#6ee7b7">纯终端</text>
-  </g>
-  <g>
-    <rect x="893" y="759" width="108" height="24" rx="6" fill="#2c1f0e" stroke="#b45309" stroke-width="1"/>
-    
-    <text x="947" y="774.8" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#fcd34d">零依赖薄客户端</text>
-  </g>
-    <text x="814" y="802" class="mono" font-size="10.2" fill="#71717a">精选 Skill 跨机同步 · 最小权限节点令牌</text>
-  </g>
-
-  <!-- Bottom Collaboration Summary Strip -->
-  <text x="600" y="844" text-anchor="middle" class="sans" font-size="11.2" font-weight="500" fill="#a1a1aa">跨机器、跨 Harness 通过 muho send + shared/ + shared/kanban/ 无缝协作 —— 每台机器各自使用本地代码目录</text>
 </svg>
