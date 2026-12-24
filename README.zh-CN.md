@@ -12,8 +12,8 @@ Codex 在 GPU 服务器上跑基准测试，笔记本上的 Claude Code 接着�
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [快速开始](#快速开始) · [工作原理](#工作原理) · [文档](./docs/README.md) · [English](./README.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
-  <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho 按机器展示六个节点。GPU 延迟测试遇到显存不足，审查节点正在核对记录，主控节点等待用户决定。" />
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-zh-CN-dark.png" />
+  <img src="./docs/assets/workbench-zh-CN-light.png" width="100%" alt="Muho 按机器展示六个节点。GPU 延迟测试遇到显存不足，审查节点正在核对记录，主控节点等待用户决定。" />
 </picture>
 
 <em>演示数据 · 两台机器、五个 Agent 和一个终端</em>
@@ -26,7 +26,7 @@ Codex 在 GPU 服务器上跑基准测试，笔记本上的 Claude Code 接着�
 
 - **查看运行记录。** 打开 `gpu-01` 上的 `latency` 终端，对照基线检查日志。
 - **决定怎么重跑。** Agent 可以用 `muho ask-human` 提问。你在 Inbox 里的答复会发回提问的节点。节点忙碌时，普通消息会排队等候。
-- **交接测试结果。** `review` 把核验过的数字写入 `shared/metrics.md`，另一台机器上的 `report` 就能读取并更新报告。在「文件」中查看差异，点击具体行即可把意见发给负责修改的 Agent。
+- **交接测试结果。** GPU 服务器上的 `latency` 把结果写入 `shared/metrics.md`，`studio` 上的 `review` 和 `report` 就能读取数据、核验并更新报告。在「文件」中查看差异，点击具体行即可把意见发给负责修改的 Agent。
 
 在 Muho 里，这轮实验就是一个 **Mission**，有自己的 Agent、终端、共享文件和看板。侧栏里的 **Muho Bot** 可以跨 Mission 协调工作，也能帮你安排这次重跑。
 
@@ -78,6 +78,8 @@ muho send lead -m first-run "找到项目的测试命令，跑一个有代表性
 在浏览器中打开 `first-run → lead` 就能跟进会话。想先预览 Muho 将启动哪些终端，可以把 `--apply` 换成 `--dry-run`。
 
 </details>
+
+**界面语言** · 当前分支构建的 Muho 默认跟随系统语言。点击侧栏的语言图标，或打开「设置 → 外观」，即可切换简体中文和 English。移动端的语言图标在首页顶部。
 
 ## 工作原理
 

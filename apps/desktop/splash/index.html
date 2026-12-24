@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -261,10 +261,10 @@
       <div class="title">MUHO</div>
       <div class="status" id="status">
         <span class="spinner"></span>
-        <span id="status-text">正在连接本机 Server…</span>
+        <span id="status-text">Connecting to the local Server…</span>
       </div>
       <div class="error-card" id="error-card">
-        <div class="error-head" id="error-title">启动失败</div>
+        <div class="error-head" id="error-title">Startup failed</div>
         <p class="error-msg" id="error-msg"></p>
         <div class="diag-pills" id="diag-pills"></div>
         <pre class="stderr-box" id="stderr-box"></pre>
@@ -283,19 +283,25 @@
       const actionsEl = document.getElementById('actions');
       const hintEl = document.getElementById('hint');
 
+      const locale = window.__MUHO_SPLASH_LOCALE__ ||
+        (/^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en');
+      document.documentElement.lang = locale;
+      const tr = (zh, en) => locale === 'zh-CN' ? zh : en;
+      const connecting = tr('正在连接本机 Server…', 'Connecting to the local Server…');
+      statusTextEl.textContent = connecting;
       let lastPayload = null;
 
       function invokeTauri(cmd, args) {
         const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
         if (typeof invoke !== 'function') {
-          return Promise.reject(new Error('桌面端桥接未就绪'));
+          return Promise.reject(new Error(tr('桌面端桥接未就绪', 'The desktop bridge is not ready.')));
         }
         return invoke(cmd, args || {});
       }
 
       function showLoading(text) {
         errorCardEl.style.display = 'none';
-        statusTextEl.textContent = text || '正在连接本机 Server…';
+        statusTextEl.textContent = text || connecting;
         statusEl.style.display = 'inline-flex';
       }
 
@@ -306,7 +312,7 @@
         } catch (err) {
           window.__muhoSplashError({
             kind: 'spawn_failed',
-            title: '触发恢复失败',
+            title: tr('触发恢复失败', 'Could not start recovery'),
             message: String(err && err.message ? err.message : err),
             hcInstalled: lastPayload ? lastPayload.hcInstalled : false,
             hcRunning: lastPayload ? lastPayload.hcRunning : false,
@@ -352,12 +358,12 @@
             await navigator.clipboard.writeText(text);
             copied = true;
           }
-          btn.textContent = copied ? (doneLabel || '已复制') : '复制失败';
+          btn.textContent = copied ? (doneLabel || tr('已复制', 'Copied')) : tr('复制失败', 'Copy failed');
           setTimeout(() => {
             btn.textContent = orig;
           }, 1600);
         } catch {
-          btn.textContent = '复制失败';
+          btn.textContent = tr('复制失败', 'Copy failed');
           setTimeout(() => {
             btn.textContent = orig;
           }, 1600);
@@ -373,8 +379,8 @@
           !input || typeof input !== 'object'
             ? {
                 kind: 'daemon_timeout',
-                title: '本机 Muho Server 启动失败',
-                message: typeof input === 'string' && input.trim() ? input : '未知启动错误，请重试或查看诊断日志。',
+                title: tr('本机 Muho Server 启动失败', 'Local Muho Server failed to start'),
+                message: typeof input === 'string' && input.trim() ? input : tr('未知启动错误，请重试或查看诊断日志。', 'Unknown startup error. Try again or check the diagnostic logs.'),
                 hcInstalled: true,
                 hcRunning: false,
                 hcVersion: null,
@@ -388,21 +394,21 @@
         lastPayload = payload;
         statusEl.style.display = 'none';
         errorCardEl.style.display = 'block';
-        errorTitleEl.textContent = payload.title || '启动失败';
-        errorMsgEl.textContent = payload.message || '请重试或查看诊断信息。';
+        errorTitleEl.textContent = payload.title || tr('启动失败', 'Startup failed');
+        errorMsgEl.textContent = payload.message || tr('请重试或查看诊断信息。', 'Try again or check the diagnostics.');
 
         diagPillsEl.innerHTML = '';
         if (!payload.hcInstalled) {
-          diagPillsEl.appendChild(makePill('hc-core: 未安装', 'err'));
+          diagPillsEl.appendChild(makePill(tr('hc-core: 未安装', 'hc-core: not installed'), 'err'));
         } else if (payload.hcRunning) {
           const ver = payload.hcVersion ? ' (v' + payload.hcVersion + ')' : '';
-          diagPillsEl.appendChild(makePill('hc-core: 运行中' + ver, 'ok'));
+          diagPillsEl.appendChild(makePill(tr('hc-core: 运行中', 'hc-core: running') + ver, 'ok'));
         } else {
-          diagPillsEl.appendChild(makePill('hc-core: 未运行', 'warn'));
+          diagPillsEl.appendChild(makePill(tr('hc-core: 未运行', 'hc-core: stopped'), 'warn'));
         }
         diagPillsEl.appendChild(
           makePill(
-            '本地端口 ' + (payload.daemonPort || 3721) + ': ' + (payload.portInUse ? '已占用' : '空闲'),
+            tr('本地端口 ', 'Local port ') + (payload.daemonPort || 3721) + ': ' + (payload.portInUse ? tr('已占用', 'in use') : tr('空闲', 'available')),
             payload.portInUse ? 'warn' : 'ok',
           ),
         );
@@ -420,74 +426,80 @@
 
         if (payload.kind && payload.kind.startsWith('remote_')) {
           actionsEl.appendChild(
-            makeBtn('重试连接远端 Server', 'primary', () =>
-              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重新连接远端 Server…'),
+            makeBtn(tr('重试连接远端 Server', 'Retry remote connection'), 'primary', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, tr('正在重新连接远端 Server…', 'Reconnecting to the remote Server…')),
             ),
           );
           actionsEl.appendChild(
-            makeBtn('一键切回本机 (Local)', '', () => {
-              showLoading('正在切回本机 Muho Server…');
+            makeBtn(tr('一键切回本机 (Local)', 'Switch to local Server'), '', () => {
+              showLoading(tr('正在切回本机 Muho Server…', 'Switching to the local Muho Server…'));
               invokeTauri('switch_server', { serverId: 'local' }).catch((err) => {
                 window.__muhoSplashError(String(err));
               });
             }),
           );
-          hintEl.innerHTML =
-            '远端 Muho Server 当前不可达或需要重新配对。可随时点击「一键切回本机 (Local)」或通过顶部菜单栏 <code>Server → 切回本机 Server</code> 离线自治。';
+          hintEl.innerHTML = tr(
+            '远端 Muho Server 当前不可达或需要重新配对。可随时点击「一键切回本机 (Local)」或通过顶部菜单栏 <code>Server → 切回本机 Server</code> 离线自治。',
+            'The remote Muho Server is unreachable or requires pairing again. To work offline, click “Switch to local Server” or choose <code>Server → Switch to Local Server</code>.',
+          );
         } else if (payload.kind === 'hc_stopped' || (payload.hcInstalled && !payload.hcRunning)) {
           actionsEl.appendChild(
-            makeBtn('启动 hc-core 并重试', 'primary', () =>
-              triggerRecovery({ restartDaemon: true, hcAction: 'start' }, '正在启动 hc-core 并重连…'),
+            makeBtn(tr('启动 hc-core 并重试', 'Start hc-core and retry'), 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: 'start' }, tr('正在启动 hc-core 并重连…', 'Starting hc-core and reconnecting…')),
             ),
           );
           actionsEl.appendChild(
-            makeBtn('仅重试连接', '', () =>
-              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本机 Server…'),
+            makeBtn(tr('仅重试连接', 'Retry connection only'), '', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, tr('正在重试连接本机 Server…', 'Reconnecting to the local Server…')),
             ),
           );
         } else if (payload.kind === 'hc_missing') {
           actionsEl.appendChild(
-            makeBtn('重新检测并启动', 'primary', () =>
-              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重新检测环境并启动…'),
+            makeBtn(tr('重新检测并启动', 'Check again and start'), 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: null }, tr('正在重新检测环境并启动…', 'Checking the environment and starting…')),
             ),
           );
-          const copyInstallBtn = makeBtn('复制安装指引', '', () =>
+          const copyInstallBtn = makeBtn(tr('复制安装指引', 'Copy installation instructions'), '', () =>
             copyText(
-              '请安装 Herdr (hc-core): https://github.com/AjaxZhan/herdr ，安装后执行 hc server start',
+              tr(
+                '请安装 Herdr (hc-core): https://github.com/AjaxZhan/herdr ，安装后执行 hc server start',
+                'Install Herdr (hc-core) from https://github.com/AjaxZhan/herdr and run hc server start',
+              ),
               copyInstallBtn,
-              '已复制指引',
+              tr('已复制指引', 'Instructions copied'),
             ),
           );
           actionsEl.appendChild(copyInstallBtn);
-          hintEl.innerHTML =
-            '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://github.com/AjaxZhan/herdr</code>)，确保 <code>hc</code> 位于 <code>~/.local/bin</code> 或 <code>PATH</code> 中后点击「重新检测并启动」。';
+          hintEl.innerHTML = tr(
+            '未检测到 <code>hc</code> 命令。请先安装 Herdr (<code>https://github.com/AjaxZhan/herdr</code>)，确保 <code>hc</code> 位于 <code>~/.local/bin</code> 或 <code>PATH</code> 中后点击「重新检测并启动」。',
+            'Could not find <code>hc</code>. Install Herdr from <code>https://github.com/AjaxZhan/herdr</code>, make sure <code>hc</code> is in <code>~/.local/bin</code> or on your <code>PATH</code>, then click “Check again and start”.',
+          );
         } else {
           actionsEl.appendChild(
-            makeBtn('重启本机 Server 并重试', 'primary', () =>
-              triggerRecovery({ restartDaemon: true, hcAction: null }, '正在重启本机 Muho Server…'),
+            makeBtn(tr('重启本机 Server 并重试', 'Restart local Server and retry'), 'primary', () =>
+              triggerRecovery({ restartDaemon: true, hcAction: null }, tr('正在重启本机 Muho Server…', 'Restarting the local Muho Server…')),
             ),
           );
           actionsEl.appendChild(
-            makeBtn('重试连接', '', () =>
-              triggerRecovery({ restartDaemon: false, hcAction: null }, '正在重试连接本机 Server…'),
+            makeBtn(tr('重试连接', 'Retry connection'), '', () =>
+              triggerRecovery({ restartDaemon: false, hcAction: null }, tr('正在重试连接本机 Server…', 'Reconnecting to the local Server…')),
             ),
           );
           if (payload.hcInstalled) {
             actionsEl.appendChild(
-              makeBtn('重启 hc-core 并重试', '', () =>
-                triggerRecovery({ restartDaemon: true, hcAction: 'restart' }, '正在重启 hc-core 与本机 Server…'),
+              makeBtn(tr('重启 hc-core 并重试', 'Restart hc-core and retry'), '', () =>
+                triggerRecovery({ restartDaemon: true, hcAction: 'restart' }, tr('正在重启 hc-core 与本机 Server…', 'Restarting hc-core and the local Server…')),
               ),
             );
           }
           if (payload.kind === 'port_in_use') {
             hintEl.innerHTML =
-              '若重启后仍提示端口占用，可在终端运行 <code>lsof -iTCP:' +
-              (payload.daemonPort || 3721) +
-              ' -sTCP:LISTEN</code> 排查占用进程。';
+              tr('若重启后仍提示端口占用，可在终端运行以下命令排查占用进程。', 'If the port is still in use after restarting, run this command to identify the process.') +
+              ' <code>lsof -iTCP:' + (Number(payload.daemonPort) || 3721) + ' -sTCP:LISTEN</code>';
           }
         }
 
-        const copyDiagBtn = makeBtn('复制诊断信息', 'ghost', () => {
+        const copyDiagBtn = makeBtn(tr('复制诊断信息', 'Copy diagnostics'), 'ghost', () => {
           const lines = [
             'Muho Desktop Startup Diagnostics',
             'kind: ' + payload.kind,
@@ -503,7 +515,7 @@
           if (payload.stderr) {
             lines.push('stderr:\n' + payload.stderr);
           }
-          copyText(lines.join('\n'), copyDiagBtn, '已复制诊断');
+          copyText(lines.join('\n'), copyDiagBtn, tr('已复制诊断', 'Diagnostics copied'));
         });
         actionsEl.appendChild(copyDiagBtn);
       };

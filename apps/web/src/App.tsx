@@ -1,3 +1,4 @@
+import { tr, useLanguage } from './i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
 import {
@@ -39,6 +40,7 @@ import {
   getCachedDesktopBridge,
   isRemoteServerContext,
   isTauriDesktop,
+  syncDesktopLocale,
   setRuntimeServerDisplayName,
 } from './utils/desktopBridge';
 import { StatusBar } from './components/StatusBar';
@@ -146,6 +148,12 @@ export const App: React.FC<AppProps> = ({
   initialMissions,
   initialView = 'console',
 }) => {
+  const { locale } = useLanguage();
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = tr('Muho — 跨机多智能体任务控制面');
+    void syncDesktopLocale(locale);
+  }, [locale]);
   const resolvedInitialMissions = initialMissions ?? SEED_MISSIONS;
   const [missions, setMissions] = useState<Mission[]>(resolvedInitialMissions);
   const [initialConnecting, setInitialConnecting] = useState<boolean>(
@@ -416,7 +424,7 @@ export const App: React.FC<AppProps> = ({
           const ok = await daemonApi.exchangeBootstrap(bootCode);
           if (!ok) {
             if (manualBootstrapCode) {
-              throw new Error('一次性登录码无效或已过期，请从 `muho serve` 输出重新复制');
+              throw new Error(tr('一次性登录码无效或已过期，请从 `muho serve` 输出重新复制'));
             }
             urlBootstrapFailed = true;
           }
@@ -468,12 +476,12 @@ export const App: React.FC<AppProps> = ({
             tone: 'success',
             title: wasReconnecting
               ? isRemoteServerContext()
-                ? `已重新连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
-                : '已重新连接本机 Muho Server'
+                ? tr('已重新连接远端 Muho Server{0}', remoteSrvName ? ` (${remoteSrvName})` : '')
+                : tr('已重新连接本机 Muho Server')
               : isRemoteServerContext()
-                ? `已连接远端 Muho Server${remoteSrvName ? ` (${remoteSrvName})` : ''}`
-                : '已连接本机 Muho Server',
-            description: `hc-core ${health.hc?.version ?? 'online'} · 共加载 ${liveMissions.length} 个 Mission`,
+                ? tr('已连接远端 Muho Server{0}', remoteSrvName ? ` (${remoteSrvName})` : '')
+                : tr('已连接本机 Muho Server'),
+            description: tr('hc-core {0} · 共加载 {1} 个 Mission', health.hc?.version ?? 'online', liveMissions.length),
           });
         }
       } catch (err) {
@@ -492,36 +500,36 @@ export const App: React.FC<AppProps> = ({
         if (urlBootstrapFailed) {
           pushToast({
             tone: 'warning',
-            title: '一次性登录链接已过期或无效',
-            description: '请重新从终端 `muho serve` 输出复制最新链接，或点击左下角粘贴登录码',
+            title: tr('一次性登录链接已过期或无效'),
+            description: tr('请重新从终端 `muho serve` 输出复制最新链接，或点击左下角粘贴登录码'),
           });
         } else if (!silent) {
           if (nextState === 'reconnecting') {
             pushToast({
               tone: 'info',
-              title: '暂时无法连接 Muho Server，正在后台自动重连…',
+              title: tr('暂时无法连接 Muho Server，正在后台自动重连…'),
               description:
-                err instanceof Error ? err.message : '服务端恢复后将自动重连并恢复终端',
+                err instanceof Error ? err.message : tr('服务端恢复后将自动重连并恢复终端'),
             });
           } else if (nextState === 'revoked') {
             pushToast({
               tone: 'warning',
-              title: '客户端认证已失效',
+              title: tr('客户端认证已失效'),
               description:
                 manualBootstrapCode && err instanceof Error
                   ? err.message
-                  : '请重新配对或粘贴新的一次性登录码',
+                  : tr('请重新配对或粘贴新的一次性登录码'),
             });
           } else {
             pushToast({
               tone: 'info',
               title: manualBootstrapCode
-                ? '连接 Muho Server 失败'
-                : '未检测到本机 Muho Server，保持 Demo 模式',
+                ? tr('连接 Muho Server 失败')
+                : tr('未检测到本机 Muho Server，保持 Demo 模式'),
               description:
                 manualBootstrapCode && err instanceof Error
                   ? err.message
-                  : '在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境',
+                  : tr('在终端运行 `muho serve` 并通过打印的一键登录链接访问即可接入真实环境'),
             });
           }
         }
@@ -537,8 +545,8 @@ export const App: React.FC<AppProps> = ({
     setRestartingDaemon(true);
     pushToast({
       tone: 'info',
-      title: '正在重启 Muho Server…',
-      description: '运行中的 hc 终端与 Agent 会话不会中断，重启完成后将自动重连',
+      title: tr('正在重启 Muho Server…'),
+      description: tr('运行中的 hc 终端与 Agent 会话不会中断，重启完成后将自动重连'),
     });
     try {
       const prevInfo = await daemonApi.getSystemInfo().catch(() => null);
@@ -578,19 +586,19 @@ export const App: React.FC<AppProps> = ({
         await connectToDaemon(true);
         pushToast({
           tone: 'success',
-          title: 'Muho Server 已重启并重新连接',
+          title: tr('Muho Server 已重启并重新连接'),
         });
       } else {
         pushToast({
           tone: 'warning',
-          title: '等待 Muho Server 重启超时',
-          description: '请检查后台服务状态后点击左下角刷新重连',
+          title: tr('等待 Muho Server 重启超时'),
+          description: tr('请检查后台服务状态后点击左下角刷新重连'),
         });
       }
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '重启 Muho Server 失败',
+        title: tr('重启 Muho Server 失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -658,8 +666,8 @@ export const App: React.FC<AppProps> = ({
           setDaemonHealth(null);
           pushToast({
             tone: 'warning',
-            title: '客户端认证已失效',
-            description: '当前令牌已被远端 Server 拒绝或吊销，请重新配对或输入新登录码',
+            title: tr('客户端认证已失效'),
+            description: tr('当前令牌已被远端 Server 拒绝或吊销，请重新配对或输入新登录码'),
           });
           return;
         }
@@ -819,7 +827,7 @@ export const App: React.FC<AppProps> = ({
         return { byNode: nextByNode, byMission: nextByMission };
       });
     } catch {
-      pushToast({ tone: 'warning', title: 'Git 状态刷新失败，仍显示上次结果' });
+      pushToast({ tone: 'warning', title: tr('Git 状态刷新失败，仍显示上次结果') });
     } finally {
       setGitSyncRefreshingMissionId((cur) => (cur === missionId ? null : cur));
     }
@@ -917,8 +925,8 @@ export const App: React.FC<AppProps> = ({
             setDaemonHealth(null);
             pushToast({
               tone: 'warning',
-              title: '客户端令牌已被远端 Server 吊销',
-              description: ev.reason || '连接已终止，请重新配对或切换至其他 Muho Server',
+              title: tr('客户端令牌已被远端 Server 吊销'),
+              description: ev.reason || tr('连接已终止，请重新配对或切换至其他 Muho Server'),
             });
           }
           return;
@@ -1110,8 +1118,8 @@ export const App: React.FC<AppProps> = ({
             setDaemonHealth(null);
             pushToast({
               tone: 'warning',
-              title: '客户端令牌已被远端 Server 吊销',
-              description: ev.reason || '连接已终止，请重新配对或切换至其他 Muho Server',
+              title: tr('客户端令牌已被远端 Server 吊销'),
+              description: ev.reason || tr('连接已终止，请重新配对或切换至其他 Muho Server'),
             });
           }
           return;
@@ -1317,11 +1325,11 @@ export const App: React.FC<AppProps> = ({
           setSelectedNodeId(synced.nodes[0]?.id ?? '');
           pushToast({
             tone: 'success',
-            title: `Mission ${synced.id} 已创建`,
+            title: tr('Mission {0} 已创建', synced.id),
             description:
               synced.nodes.length > 0
-                ? `已启动 ${synced.nodes.length} 个受管节点`
-                : '可在拓扑画布中添加首个节点',
+                ? tr('已启动 {0} 个受管节点', synced.nodes.length)
+                : tr('可在拓扑画布中添加首个节点'),
           });
         } catch (err) {
           if (created) {
@@ -1331,7 +1339,7 @@ export const App: React.FC<AppProps> = ({
           }
           pushToast({
             tone: 'warning',
-            title: created ? `Mission ${created.id} 已创建，但 Reconcile 部分失败` : '创建 Mission 失败',
+            title: created ? tr('Mission {0} 已创建，但 Reconcile 部分失败', created.id) : tr('创建 Mission 失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -1347,8 +1355,8 @@ export const App: React.FC<AppProps> = ({
     setSelectedNodeId(newMission.nodes[0]?.id ?? '');
     pushToast({
       tone: 'success',
-      title: `Mission ${newMission.id} 已创建`,
-      description: '可在拓扑画布中添加首个节点',
+      title: tr('Mission {0} 已创建', newMission.id),
+      description: tr('可在拓扑画布中添加首个节点'),
     });
   };
 
@@ -1632,16 +1640,16 @@ export const App: React.FC<AppProps> = ({
             setShowReconcileModal(false);
             pushToast({
               tone: 'success',
-              title: `Reconcile 已执行（对齐 ${res.applied.length} 个节点）`,
+              title: tr('Reconcile 已执行（对齐 {0} 个节点）', res.applied.length),
               description:
                 res.applied.length > 0
                   ? res.applied.map((a) => `${a.nodeId}(${a.action})`).join(', ')
-                  : '所有节点均已处于最新对齐状态',
+                  : tr('所有节点均已处于最新对齐状态'),
             });
           } catch (err) {
             pushToast({
               tone: 'warning',
-              title: 'Reconcile 执行失败',
+              title: tr('Reconcile 执行失败'),
               description: err instanceof Error ? err.message : String(err),
             });
           }
@@ -1668,7 +1676,7 @@ export const App: React.FC<AppProps> = ({
             from: 'muho-reconciler',
             to: issues.map((i) => i.nodeId).join(', '),
             deliveryType: 'reconcile',
-            summary: `Reconcile 完成（${issues.length} 项对齐）：${recoveredSummary}`,
+            summary: tr('Reconcile 完成（{0} 项对齐）：{1}', issues.length, recoveredSummary),
             payload: {
               mission_id: m.id,
               resolved_issues: issues.map((i) => ({
@@ -1698,14 +1706,14 @@ export const App: React.FC<AppProps> = ({
             let recLine = '';
             if (prevState === 'stopped') {
               recLine = n.agent
-                ? `[muho-reconcile] ✓ 原坐标重建 Pane ${n.hc.paneId} 并执行 ${n.agent.client} --resume ${n.agent.sessionId}。`
-                : `[muho-reconcile] ✓ 原坐标重建纯 Terminal Pane ${n.hc.paneId}。`;
+                ? tr('[muho-reconcile] ✓ 原坐标重建 Pane {0} 并执行 {1} --resume {2}。', n.hc.paneId, n.agent.client, n.agent.sessionId)
+                : tr('[muho-reconcile] ✓ 原坐标重建纯 Terminal Pane {0}。', n.hc.paneId);
             } else if (prevState === 'drifted') {
-              recLine = `[muho-reconcile] ✓ 热更新 hc terminal.label(${n.hc.paneId})：muho.tag=${n.hc.tag}, muho.parent=${n.parent ?? 'null'}（零重启对齐）。`;
+              recLine = tr('[muho-reconcile] ✓ 热更新 hc terminal.label({0})：muho.tag={1}, muho.parent={2}（零重启对齐）。', n.hc.paneId, n.hc.tag, n.parent ?? 'null');
             } else if (prevState === 'machine_offline') {
-              recLine = `[muho-reconcile] ✓ hc machine login ${n.hc.machine} 凭据已续签，SSH -R 反向隧道与会话镜像已自动恢复。`;
+              recLine = tr('[muho-reconcile] ✓ hc machine login {0} 凭据已续签，SSH -R 反向隧道与会话镜像已自动恢复。', n.hc.machine);
             } else {
-              recLine = `[muho-reconcile] ✓ 节点状态已重新对齐 (synced)。`;
+              recLine = tr('[muho-reconcile] ✓ 节点状态已重新对齐 (synced)。');
             }
 
             return {
@@ -1716,7 +1724,7 @@ export const App: React.FC<AppProps> = ({
                 n.status === 'disconnected' ? (n.agent ? 'done' : 'idle') : n.status,
               statusReason:
                 prevState === 'stopped' && n.agent
-                  ? `已通过 --resume ${n.agent.sessionId} 恢复`
+                  ? tr('已通过 --resume {0} 恢复', n.agent.sessionId)
                   : n.statusReason,
               terminalLines: [
                 ...n.terminalLines,
@@ -1736,7 +1744,7 @@ export const App: React.FC<AppProps> = ({
               ? {
                   ...item,
                   resolved: true,
-                  resolvedNote: '已通过 Reconcile 完成 hc machine login 并恢复连接',
+                  resolvedNote: tr('已通过 Reconcile 完成 hc machine login 并恢复连接'),
                 }
               : item
           );
@@ -1753,8 +1761,8 @@ export const App: React.FC<AppProps> = ({
       setShowReconcileModal(false);
       pushToast({
         tone: 'success',
-        title: 'hc-core 拓扑已完成 Reconcile 对齐',
-        description: recoveredSummary || '所有受管节点均已恢复 synced 状态',
+        title: tr('hc-core 拓扑已完成 Reconcile 对齐'),
+        description: recoveredSummary || tr('所有受管节点均已恢复 synced 状态'),
       });
     },
     [daemonConnected, pushToast, refreshActiveMissionFromDaemon]
@@ -1781,8 +1789,8 @@ export const App: React.FC<AppProps> = ({
                 ...n,
                 status: 'disconnected',
                 reconcileState: 'stopped',
-                reconcileNote: `Pane ${n.hc.paneId} 意外退出`,
-                statusReason: 'hc-core Pane 意外退出（reconcile_state=stopped）',
+                reconcileNote: tr('Pane {0} 意外退出', n.hc.paneId),
+                statusReason: tr('hc-core Pane 意外退出（reconcile_state=stopped）'),
                 terminalLines: [
                   ...n.terminalLines,
                   {
@@ -1799,9 +1807,9 @@ export const App: React.FC<AppProps> = ({
 
       pushToast({
         tone: 'warning',
-        title: `模拟 Pane 退出 (stopped)：${target.id}`,
-        description: '可打开 Dry-Run Reconcile 预览原坐标 --resume 计划',
-        actionLabel: '查看 Dry-Run',
+        title: tr('模拟 Pane 退出 (stopped)：{0}', target.id),
+        description: tr('可打开 Dry-Run Reconcile 预览原坐标 --resume 计划'),
+        actionLabel: tr('查看 Dry-Run'),
         onAction: () => {
           closeAllOverlays();
           setShowReconcileModal(true);
@@ -1826,7 +1834,7 @@ export const App: React.FC<AppProps> = ({
                     id: `hdrift-${Date.now()}`,
                     time: t,
                     kind: 'warning',
-                    text: `[muho-reconciler] 检测到热漂移 (drifted)：hc terminal labels (muho.tag/muho.parent) 与 mission.yaml 不一致，可通过 terminal.label 零重启对齐。`,
+                    text: tr('[muho-reconciler] 检测到热漂移 (drifted)：hc terminal labels (muho.tag/muho.parent) 与 mission.yaml 不一致，可通过 terminal.label 零重启对齐。'),
                   },
                 ],
               }
@@ -1836,9 +1844,9 @@ export const App: React.FC<AppProps> = ({
 
       pushToast({
         tone: 'warning',
-        title: `模拟标签热漂移 (drifted)：${target.id}`,
-        description: '支持零重启热更新 hc terminal.label 对齐',
-        actionLabel: '打开 Dry-Run',
+        title: tr('模拟标签热漂移 (drifted)：{0}', target.id),
+        description: tr('支持零重启热更新 hc terminal.label 对齐'),
+        actionLabel: tr('打开 Dry-Run'),
         onAction: () => {
           closeAllOverlays();
           setShowReconcileModal(true);
@@ -1863,20 +1871,20 @@ export const App: React.FC<AppProps> = ({
           id: offlineInboxId,
           nodeId: remoteMachine,
           kind: 'machine_offline',
-          title: `远端机器 ${remoteMachine} SSH/2FA 凭据过期 (needs_login)`,
-          summary: `影响 ${affectedNodes.length} 个受管节点（${affectedNodes
+          title: tr('远端机器 {0} SSH/2FA 凭据过期 (needs_login)', remoteMachine),
+          summary: tr('影响 {0} 个受管节点（{1}）。已按 v1.0 设计标记为 machine_offline，绝不误标 stopped。', affectedNodes.length, affectedNodes
             .map((n) => n.id)
-            .join(', ')}）。已按 v1.0 设计标记为 machine_offline，绝不误标 stopped。`,
-          detail: `控制面已暂停向 ${remoteMachine} 的消息投递与 line_offset 会话镜像，防止 Reconciler 重复创建节点。请执行 hc machine login ${remoteMachine} 续签后自动恢复 SSH -R 反向隧道。`,
+            .join(', ')),
+          detail: tr('控制面已暂停向 {0} 的消息投递与 line_offset 会话镜像，防止 Reconciler 重复创建节点。请执行 hc machine login {1} 续签后自动恢复 SSH -R 反向隧道。', remoteMachine, remoteMachine),
           severity: 'urgent',
           timestamp: t.slice(0, 5),
           resolved: false,
           quickActions: [
             {
               id: `login-${remoteMachine}`,
-              label: `执行 hc machine login ${remoteMachine}`,
+              label: tr('执行 hc machine login {0}', remoteMachine),
               primary: true,
-              replyText: `已完成 hc machine login ${remoteMachine}，恢复 SSH -R 反向隧道与所有节点连接。`,
+              replyText: tr('已完成 hc machine login {0}，恢复 SSH -R 反向隧道与所有节点连接。', remoteMachine),
               machineLoginTarget: remoteMachine,
             },
           ],
@@ -1889,7 +1897,7 @@ export const App: React.FC<AppProps> = ({
               ? {
                   ...n,
                   reconcileState: 'machine_offline',
-                  reconcileNote: `${remoteMachine} needs_login（SSH/2FA 过期）`,
+                  reconcileNote: tr('{0} needs_login（SSH/2FA 过期）', remoteMachine),
                   terminalLines: [
                     ...n.terminalLines,
                     {
@@ -1908,9 +1916,9 @@ export const App: React.FC<AppProps> = ({
 
       pushToast({
         tone: 'warning',
-        title: `远端机器 ${remoteMachine} 进入 needs_login (machine_offline)`,
-        description: '已向 Priority Inbox 推送 hc machine login 操作卡（未误标 stopped）',
-        actionLabel: '打开 Inbox',
+        title: tr('远端机器 {0} 进入 needs_login (machine_offline)', remoteMachine),
+        description: tr('已向 Priority Inbox 推送 hc machine login 操作卡（未误标 stopped）'),
+        actionLabel: tr('打开 Inbox'),
         onAction: () => {
           closeAllOverlays();
           setShowInbox(true);
@@ -1938,14 +1946,14 @@ export const App: React.FC<AppProps> = ({
             tone: receipt.delivery_mode === 'steer' ? 'warning' : 'success',
             title:
               receipt.delivery_mode === 'steer'
-                ? `已通过紧急 Steer 注入 ${nodeId}`
-                : `消息已进入 ${nodeId} 状态感知投递通道`,
+                ? tr('已通过紧急 Steer 注入 {0}', nodeId)
+                : tr('消息已进入 {0} 状态感知投递通道', nodeId),
             description: `ID: ${receipt.message_id} · ${receipt.status}`,
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: `发送至 ${nodeId} 失败`,
+            title: tr('发送至 {0} 失败', nodeId),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -1960,15 +1968,15 @@ export const App: React.FC<AppProps> = ({
     const auditEv: AuditEvent = {
       id: `ev-msg-${Date.now()}`,
       timestamp: t,
-      from: 'human (Web 工作台)',
+      from: tr('human (Web 工作台)'),
       to: nodeId,
       deliveryType,
       summary:
         mode === 'steer'
-          ? `紧急 Steer 直注：${text}`
+          ? tr('紧急 Steer 直注：{0}', text)
           : isQueued
-          ? `状态感知入队（目标 ${targetNode.status}，未打断）：${text}`
-          : `状态感知直达（目标 ${targetNode.status}）：${text}`,
+          ? tr('状态感知入队（目标 {0}，未打断）：{1}', targetNode.status, text)
+          : tr('状态感知直达（目标 {0}）：{1}', targetNode.status, text),
       payload: {
         mode,
         expects_reply: true,
@@ -2006,7 +2014,7 @@ export const App: React.FC<AppProps> = ({
             id: `u-${Date.now()}-1`,
             time: t,
             kind: 'muho' as const,
-            text: `[muho-mailbox] 检测到 ${nodeId} 当前处于 ${targetNode.status}，消息已安全入队（未打断执行）。点击上方“模拟完成回合 → done”即可查看 <muho_inbox> 自动合并投递。`,
+            text: tr('[muho-mailbox] 检测到 {0} 当前处于 {1}，消息已安全入队（未打断执行）。点击上方“模拟完成回合 → done”即可查看 <muho_inbox> 自动合并投递。', nodeId, targetNode.status),
           },
         ]
       : [
@@ -2016,14 +2024,14 @@ export const App: React.FC<AppProps> = ({
             kind: 'human' as const,
             text:
               mode === 'steer'
-                ? `[人类 · 紧急 Steer] ${text}`
-                : `[人类 · 状态感知直达] ${text}`,
+                ? tr('[人类 · 紧急 Steer] {0}', text)
+                : tr('[人类 · 状态感知直达] {0}', text),
           },
           {
             id: `u-${Date.now()}-2`,
             time: t,
             kind: 'agent' as const,
-            text: `收到指令，正在结合当前 Mission 上下文与 shared/ 状态执行更新，完成后同步回填看板与审计账本。`,
+            text: tr('收到指令，正在结合当前 Mission 上下文与 shared/ 状态执行更新，完成后同步回填看板与审计账本。'),
           },
         ];
 
@@ -2051,13 +2059,13 @@ export const App: React.FC<AppProps> = ({
       tone: mode === 'steer' ? 'warning' : 'info',
       title:
         mode === 'steer'
-          ? `已向 ${nodeId} 发送紧急 Steer`
+          ? tr('已向 {0} 发送紧急 Steer', nodeId)
           : isQueued
-          ? `消息已安全入队（未打断 ${nodeId}）`
-          : `已直达投递至 ${nodeId} 的 hc 窗口`,
+          ? tr('消息已安全入队（未打断 {0}）', nodeId)
+          : tr('已直达投递至 {0} 的 hc 窗口', nodeId),
       description: isQueued
-        ? '可点击“模拟完成回合 → done”验证自动合并投递'
-        : '已同步落盘至通信记录 (Audit)',
+        ? tr('可点击“模拟完成回合 → done”验证自动合并投递')
+        : tr('已同步落盘至通信记录 (Audit)'),
     });
   };
 
@@ -2083,18 +2091,18 @@ export const App: React.FC<AppProps> = ({
               id: `fl-${Date.now()}-2`,
               time: t,
               kind: 'muho' as const,
-              text: `[muho-delivery] 自动合并刷新 ${queued.length} 条排队消息为单个 <muho_inbox> 块（无 done 死锁）：\n<muho_inbox count="${queued.length}">\n${queued
+              text: tr('[muho-delivery] 自动合并刷新 {0} 条排队消息为单个 <muho_inbox> 块（无 done 死锁）：\n<muho_inbox count="{1}">\n{2}\n</muho_inbox>', queued.length, queued.length, queued
                 .map(
                   (q, idx) =>
                     `  ${idx + 1}. [from=${q.from} expects_reply=${q.expectsReply}] ${q.text}`
                 )
-                .join('\n')}\n</muho_inbox>`,
+                .join('\n')),
             },
             {
               id: `fl-${Date.now()}-3`,
               time: t,
               kind: 'agent' as const,
-              text: `已收到 <muho_inbox> 全部 ${queued.length} 条消息，立即按优先级逐项处理并更新 shared/kanban/。`,
+              text: tr('已收到 <muho_inbox> 全部 {0} 条消息，立即按优先级逐项处理并更新 shared/kanban/。', queued.length),
             },
           ]
         : [
@@ -2102,7 +2110,7 @@ export const App: React.FC<AppProps> = ({
               id: `fl-${Date.now()}-1`,
               time: t,
               kind: 'success' as const,
-              text: `[hc-core status] ${nodeId} turn finished: working → done（当前无待投递队列）。`,
+              text: tr('[hc-core status] {0} turn finished: working → done（当前无待投递队列）。', nodeId),
             },
           ];
 
@@ -2114,7 +2122,7 @@ export const App: React.FC<AppProps> = ({
             from: 'muho-delivery',
             to: nodeId,
             deliveryType: 'delivered',
-            summary: `回合完成自动投递：合并刷新 ${queued.length} 条排队消息为 <muho_inbox>`,
+            summary: tr('回合完成自动投递：合并刷新 {0} 条排队消息为 <muho_inbox>', queued.length),
             payload: {
               coalesced_count: queued.length,
               messages: queued.map((q) => ({
@@ -2142,8 +2150,8 @@ export const App: React.FC<AppProps> = ({
               status: 'done',
               statusReason:
                 queued.length > 0
-                  ? `回合完成，已自动投递 ${queued.length} 条排队消息`
-                  : '当前回合已完成 (done)',
+                  ? tr('回合完成，已自动投递 {0} 条排队消息', queued.length)
+                  : tr('当前回合已完成 (done)'),
               queuedMessages: [],
               terminalLines: [...n.terminalLines, ...inboxBlockLines],
             }
@@ -2156,11 +2164,11 @@ export const App: React.FC<AppProps> = ({
       tone: 'success',
       title:
         queued.length > 0
-          ? `${nodeId} → done，已自动刷新 ${queued.length} 条排队消息`
-          : `${nodeId} 已切换至 done 状态`,
+          ? tr('{0} → done，已自动刷新 {1} 条排队消息', nodeId, queued.length)
+          : tr('{0} 已切换至 done 状态', nodeId),
       description:
         queued.length > 0
-          ? '已合并为 <muho_inbox> 块注入并记录 delivered 审计事件'
+          ? tr('已合并为 <muho_inbox> 块注入并记录 delivered 审计事件')
           : undefined,
     });
   };
@@ -2177,10 +2185,10 @@ export const App: React.FC<AppProps> = ({
     const steerEvent: AuditEvent = {
       id: `ev-stq-${Date.now()}`,
       timestamp: t,
-      from: 'human (Web 工作台)',
+      from: tr('human (Web 工作台)'),
       to: nodeId,
       deliveryType: 'steer',
-      summary: `紧急 Steer 强推全部 ${queued.length} 条排队消息`,
+      summary: tr('紧急 Steer 强推全部 {0} 条排队消息', queued.length),
       payload: {
         forced_count: queued.length,
         messages: queued.map((q) => q.text),
@@ -2207,9 +2215,9 @@ export const App: React.FC<AppProps> = ({
                   id: `stq-${Date.now()}`,
                   time: t,
                   kind: 'human',
-                  text: `[紧急 Steer 强推 ${queued.length} 条队列消息]\n${queued
+                  text: tr('[紧急 Steer 强推 {0} 条队列消息]\n{1}', queued.length, queued
                     .map((q, i) => `  ${i + 1}. [${q.from}] ${q.text}`)
-                    .join('\n')}`,
+                    .join('\n')),
                 },
               ],
             }
@@ -2220,7 +2228,7 @@ export const App: React.FC<AppProps> = ({
 
     pushToast({
       tone: 'warning',
-      title: `已紧急 Steer 强推 ${queued.length} 条排队消息至 ${nodeId}`,
+      title: tr('已紧急 Steer 强推 {0} 条排队消息至 {1}', queued.length, nodeId),
     });
   };
 
@@ -2313,13 +2321,13 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
-            title: 'Mission AGENTS.md 已保存并广播',
-            description: '已落盘至 .muho/missions/<id>/AGENTS.md 并推送通知至活跃节点',
+            title: tr('Mission AGENTS.md 已保存并广播'),
+            description: tr('已落盘至 .muho/missions/<id>/AGENTS.md 并推送通知至活跃节点'),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '保存 AGENTS.md 失败',
+            title: tr('保存 AGENTS.md 失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -2334,10 +2342,10 @@ export const App: React.FC<AppProps> = ({
     const syncEv: AuditEvent = {
       id: `ev-ag-${Date.now()}`,
       timestamp: t,
-      from: 'human (.muho/ 编辑器)',
+      from: tr('human (.muho/ 编辑器)'),
       to: activeAgents.map((n) => n.id).join(', ') || 'all-agents',
       deliveryType: 'delivered',
-      summary: `更新 Mission AGENTS.md 并向 ${activeAgents.length} 个活跃节点推送规则更新通知`,
+      summary: tr('更新 Mission AGENTS.md 并向 {0} 个活跃节点推送规则更新通知', activeAgents.length),
       payload: {
         file: `.muho/missions/${missionId}/AGENTS.md`,
         notified_nodes: activeAgents.map((n) => n.id),
@@ -2364,7 +2372,7 @@ export const App: React.FC<AppProps> = ({
                   id: `ag-sync-${Date.now()}-${n.id}`,
                   time: t,
                   kind: 'muho',
-                  text: `[muho-sync] Mission AGENTS.md 已更新并推送至当前节点（新规则立即生效，将在后续执行中遵循）。`,
+                  text: tr('[muho-sync] Mission AGENTS.md 已更新并推送至当前节点（新规则立即生效，将在后续执行中遵循）。'),
                 },
               ],
             }
@@ -2375,8 +2383,8 @@ export const App: React.FC<AppProps> = ({
 
     pushToast({
       tone: 'success',
-      title: 'Mission AGENTS.md 已保存并推送',
-      description: `已向 ${activeAgents.length} 个活跃智能体节点下发规则更新通知`,
+      title: tr('Mission AGENTS.md 已保存并推送'),
+      description: tr('已向 {0} 个活跃智能体节点下发规则更新通知', activeAgents.length),
     });
   };
 
@@ -2390,19 +2398,19 @@ export const App: React.FC<AppProps> = ({
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
-          title: res.restarted ? `已更新并重启节点 ${nodeId}` : `已更新节点 ${nodeId}`,
+          title: res.restarted ? tr('已更新并重启节点 {0}', nodeId) : tr('已更新节点 {0}', nodeId),
           description: res.restarted
             ? res.clientChanged
-              ? '已清空原会话并以新 Harness 启动'
-              : '新模型/参数已重启生效'
+              ? tr('已清空原会话并以新 Harness 启动')
+              : tr('新模型/参数已重启生效')
             : res.needsRestart
-              ? '已写入 mission.yaml；请重启该节点使新 Harness/模型生效'
-              : '已同步写入 mission.yaml',
+              ? tr('已写入 mission.yaml；请重启该节点使新 Harness/模型生效')
+              : tr('已同步写入 mission.yaml'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `更新节点 ${nodeId} 失败`,
+          title: tr('更新节点 {0} 失败', nodeId),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -2446,7 +2454,7 @@ export const App: React.FC<AppProps> = ({
       ),
     }));
     setEditTargetNodeId(null);
-    pushToast({ tone: 'success', title: `已更新节点 ${nodeId}` });
+    pushToast({ tone: 'success', title: tr('已更新节点 {0}', nodeId) });
   };
 
   const requestDeleteNode = (nodeId: string) => {
@@ -2474,13 +2482,13 @@ export const App: React.FC<AppProps> = ({
         setDeleteTargetNodeId(null);
         pushToast({
           tone: 'success',
-          title: `已删除节点 ${nodeId}`,
-          description: deleteKillTerminal ? '已同步关闭 hc-core 终端进程' : '已从 mission.yaml 移除',
+          title: tr('已删除节点 {0}', nodeId),
+          description: deleteKillTerminal ? tr('已同步关闭 hc-core 终端进程') : tr('已从 mission.yaml 移除'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `删除节点 ${nodeId} 失败`,
+          title: tr('删除节点 {0} 失败', nodeId),
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
@@ -2497,7 +2505,7 @@ export const App: React.FC<AppProps> = ({
     if (activePane === nodeId) setActivePane('topology');
     if (selectedNodeId === nodeId) setSelectedNodeId('');
     setDeleteTargetNodeId(null);
-    pushToast({ tone: 'success', title: `已删除节点 ${nodeId}` });
+    pushToast({ tone: 'success', title: tr('已删除节点 {0}', nodeId) });
   };
 
   // Adopt one or more existing live hc terminals into the Mission without restarting them
@@ -2524,13 +2532,13 @@ export const App: React.FC<AppProps> = ({
       }
       pushToast({
         tone: 'success',
-        title: `已无损接入 ${adoptedIds.length || items.length} 个现有终端`,
-        description: `原进程保持运行并保留原 Herdr 分组：${adoptedIds.join(', ')}`,
+        title: tr('已无损接入 {0} 个现有终端', adoptedIds.length || items.length),
+        description: tr('原进程保持运行并保留原 Herdr 分组：{0}', adoptedIds.join(', ')),
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '接入已有终端失败',
+        title: tr('接入已有终端失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -2551,15 +2559,15 @@ export const App: React.FC<AppProps> = ({
         const offline = res.node?.reconcileState === 'machine_offline';
         pushToast({
           tone: offline ? 'warning' : 'success',
-          title: offline ? `节点 ${newNode.id} 已写入配置，但目标机器离线` : `已派生并拉起节点 ${newNode.id}`,
+          title: offline ? tr('节点 {0} 已写入配置，但目标机器离线', newNode.id) : tr('已派生并拉起节点 {0}', newNode.id),
           description: offline
-            ? `请先执行 hc machine login ${newNode.hc.machine}，再点击 Reconcile 拉起`
-            : `已写入 mission.yaml 并在 ${newNode.hc.machine} 创建 hc 窗口`,
+            ? tr('请先执行 hc machine login {0}，再点击 Reconcile 拉起', newNode.hc.machine)
+            : tr('已写入 mission.yaml 并在 {0} 创建 hc 窗口', newNode.hc.machine),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `派生节点 ${newNode.id} 失败`,
+          title: tr('派生节点 {0} 失败', newNode.id),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -2569,10 +2577,10 @@ export const App: React.FC<AppProps> = ({
     const ev: AuditEvent = {
       id: `ev-sp-${Date.now()}`,
       timestamp: t,
-      from: newNode.parent ?? 'human (Web 工作台)',
+      from: newNode.parent ?? tr('human (Web 工作台)'),
       to: newNode.id,
       deliveryType: 'delegate',
-      summary: `派生新${newNode.agent ? '智能体' : '纯 Terminal '}节点 ${newNode.id} (${newNode.hc.machine}) 并同步更新 mission.yaml`,
+      summary: tr('派生新{0}节点 {1} ({2}) 并同步更新 mission.yaml', newNode.agent ? tr('智能体') : tr('纯 Terminal '), newNode.id, newNode.hc.machine),
       payload: {
         node_id: newNode.id,
         parent: newNode.parent,
@@ -2604,8 +2612,8 @@ export const App: React.FC<AppProps> = ({
     setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
     pushToast({
       tone: 'success',
-      title: `已派生节点 ${newNode.id}`,
-      description: `已实时写入 mission.yaml 并对齐 hc-core 窗口 ${newNode.hc.paneId}`,
+      title: tr('已派生节点 {0}', newNode.id),
+      description: tr('已实时写入 mission.yaml 并对齐 hc-core 窗口 {0}', newNode.hc.paneId),
     });
   };
 
@@ -2645,7 +2653,7 @@ export const App: React.FC<AppProps> = ({
       }));
       pushToast({
         tone: 'success',
-        title: `已切换节点 ${nodeId} 至 ${nextLabel}`,
+        title: tr('已切换节点 {0} 至 {1}', nodeId, nextLabel),
       });
       return;
     }
@@ -2668,15 +2676,15 @@ export const App: React.FC<AppProps> = ({
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
-          title: `已切换节点 ${nodeId} 至 ${nextLabel}`,
+          title: tr('已切换节点 {0} 至 {1}', nodeId, nextLabel),
           description: res.restarted
-            ? '已清空原会话并以新 Harness 启动'
-            : '已写入 mission.yaml；机器上线或重启后生效',
+            ? tr('已清空原会话并以新 Harness 启动')
+            : tr('已写入 mission.yaml；机器上线或重启后生效'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `切换节点 ${nodeId} Harness 失败`,
+          title: tr('切换节点 {0} Harness 失败', nodeId),
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
@@ -2713,19 +2721,19 @@ export const App: React.FC<AppProps> = ({
           tone: 'success',
           title: node.agent
             ? options?.fresh
-              ? `节点 ${nodeId} 已全新重启`
+              ? tr('节点 {0} 已全新重启', nodeId)
               : resumed
-                ? `节点 ${nodeId} 已重启并恢复会话`
-                : `节点 ${nodeId} 已重启`
-            : `终端 ${nodeId} 已重启`,
+                ? tr('节点 {0} 已重启并恢复会话', nodeId)
+                : tr('节点 {0} 已重启', nodeId)
+            : tr('终端 {0} 已重启', nodeId),
           description: resumed
-            ? `会话: ${res.session_id} · 新 hc 地址: ${res.address}`
-            : `新 hc 地址: ${res.address}`,
+            ? tr('会话: {0} · 新 hc 地址: {1}', res.session_id, res.address)
+            : tr('新 hc 地址: {0}', res.address),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `重启节点 ${nodeId} 失败`,
+          title: tr('重启节点 {0} 失败', nodeId),
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
@@ -2743,7 +2751,7 @@ export const App: React.FC<AppProps> = ({
     async (nodeId: string) => {
       const missionId = activeMissionIdSafe;
       if (!missionId) {
-        return { ok: false, status: 'failed', error: '当前未选择 Mission' };
+        return { ok: false, status: 'failed', error: tr('当前未选择 Mission') };
       }
       if (!daemonConnected) {
         return { ok: true, status: 'alive' };
@@ -2754,17 +2762,17 @@ export const App: React.FC<AppProps> = ({
         const resumed = res.action === 'resume' && Boolean(res.session_id);
         pushToast({
           tone: 'success',
-          title: resumed ? `已自动恢复节点 ${nodeId} 会话` : `已自动拉起节点 ${nodeId}`,
+          title: resumed ? tr('已自动恢复节点 {0} 会话', nodeId) : tr('已自动拉起节点 {0}', nodeId),
           description: resumed
-            ? `会话: ${res.session_id} · 新 hc 地址: ${res.address ?? ''}`
-            : `新 hc 地址: ${res.address ?? ''}`,
+            ? tr('会话: {0} · 新 hc 地址: {1}', res.session_id, res.address ?? '')
+            : tr('新 hc 地址: {0}', res.address ?? ''),
         });
       } else if (res.status === 'circuit_open' || res.status === 'failed') {
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'warning',
-          title: `节点 ${nodeId} 自动恢复未成功`,
-          description: res.error ?? '请手动重试或全新启动会话',
+          title: tr('节点 {0} 自动恢复未成功', nodeId),
+          description: res.error ?? tr('请手动重试或全新启动会话'),
         });
       }
       return res;
@@ -2792,8 +2800,8 @@ export const App: React.FC<AppProps> = ({
         to: node.id,
         deliveryType: 'reconcile',
         summary: node.agent
-          ? `原坐标重建 ${node.id} 并执行 ${node.agent.client} --resume ${node.agent.sessionId}`
-          : `原坐标重建纯 Terminal 节点 ${node.id}`,
+          ? tr('原坐标重建 {0} 并执行 {1} --resume {2}', node.id, node.agent.client, node.agent.sessionId)
+          : tr('原坐标重建纯 Terminal 节点 {0}', node.id),
         payload: {
           node_id: node.id,
           coordinate: node.hc,
@@ -2820,8 +2828,8 @@ export const App: React.FC<AppProps> = ({
                 reconcileState: 'synced',
                 reconcileNote: undefined,
                 statusReason: n.agent
-                  ? `已通过 --resume ${n.agent.sessionId} 恢复原会话`
-                  : '纯 Terminal 已重建',
+                  ? tr('已通过 --resume {0} 恢复原会话', n.agent.sessionId)
+                  : tr('纯 Terminal 已重建'),
                 terminalLines: [
                   ...n.terminalLines,
                   {
@@ -2829,8 +2837,8 @@ export const App: React.FC<AppProps> = ({
                     time: t,
                     kind: 'success',
                     text: n.agent
-                      ? `[muho-resume] ✓ 已在 (${n.hc.machine}, ${n.hc.space}, ${n.hc.tag}) 重建窗口 ${n.hc.paneId}，并原生恢复 ${n.agent.client} session ${n.agent.sessionId}（历史上下文零丢失）。`
-                      : `[muho-resume] ✓ 已在原坐标重建纯 Terminal 窗口 ${n.hc.paneId}。`,
+                      ? tr('[muho-resume] ✓ 已在 ({0}, {1}, {2}) 重建窗口 {3}，并原生恢复 {4} session {5}（历史上下文零丢失）。', n.hc.machine, n.hc.space, n.hc.tag, n.hc.paneId, n.agent.client, n.agent.sessionId)
+                      : tr('[muho-resume] ✓ 已在原坐标重建纯 Terminal 窗口 {0}。', n.hc.paneId),
                   },
                 ],
               }
@@ -2841,8 +2849,8 @@ export const App: React.FC<AppProps> = ({
 
       pushToast({
         tone: 'success',
-        title: node.agent ? `${node.id} 会话已一键恢复 (--resume)` : `${node.id} 窗口已重建`,
-        description: node.agent ? `Session ${node.agent.sessionId} 上下文完整衔接` : undefined,
+        title: node.agent ? tr('{0} 会话已一键恢复 (--resume)', node.id) : tr('{0} 窗口已重建', node.id),
+        description: node.agent ? tr('Session {0} 上下文完整衔接', node.agent.sessionId) : undefined,
       });
     } else {
       updateMissionById(missionId, (m) => ({
@@ -2853,8 +2861,8 @@ export const App: React.FC<AppProps> = ({
                 ...n,
                 status: 'disconnected',
                 reconcileState: 'stopped',
-                reconcileNote: `${nodeId} 窗口已关闭`,
-                statusReason: 'hc 窗口已关闭（reconcile_state=stopped）',
+                reconcileNote: tr('{0} 窗口已关闭', nodeId),
+                statusReason: tr('hc 窗口已关闭（reconcile_state=stopped）'),
                 terminalLines: [
                   ...n.terminalLines,
                   {
@@ -2871,8 +2879,8 @@ export const App: React.FC<AppProps> = ({
 
       pushToast({
         tone: 'warning',
-        title: `已模拟关闭 ${nodeId} 的 hc 窗口`,
-        description: '可点击“一键恢复会话 (--resume)”或通过顶部 Dry-Run Reconcile 恢复',
+        title: tr('已模拟关闭 {0} 的 hc 窗口', nodeId),
+        description: tr('可点击“一键恢复会话 (--resume)”或通过顶部 Dry-Run Reconcile 恢复'),
       });
     }
   };
@@ -2918,7 +2926,7 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'warning',
-            title: `更新看板卡片 ${cardId} 冲突/失败`,
+            title: tr('更新看板卡片 {0} 冲突/失败', cardId),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -2935,16 +2943,12 @@ export const App: React.FC<AppProps> = ({
         ? {
             id: `ev-kb-${Date.now()}`,
             timestamp: t,
-            from: 'human (Web 看板)',
+            from: tr('human (Web 看板)'),
             to: 'shared/kanban/',
             deliveryType: 'kanban',
-            summary: `更新看板 ${cardId}「${existing.title}」：${
-              patch.status ? `状态 → ${patch.status}` : ''
-            }${
-              patch.assigneeNodeId !== undefined
-                ? ` 认领节点 → ${patch.assigneeNodeId || '未指派'}`
-                : ''
-            }`,
+            summary: tr('更新看板 {0}「{1}」：{2}{3}', cardId, existing.title, patch.status ? tr('状态 → {0}', patch.status) : '', patch.assigneeNodeId !== undefined
+                ? tr(' 认领节点 → {0}', patch.assigneeNodeId || tr('未指派'))
+                : ''),
             payload: { card_id: cardId, version: patch.version ?? existing.version + 1, patch },
             hcTrace: {
               machine: 'local',
@@ -2990,13 +2994,13 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
-            title: `已新增看板任务「${card.title}」`,
-            description: '已写入 shared/kanban/cards/*.yaml 并同步 SQLite',
+            title: tr('已新增看板任务「{0}」', card.title),
+            description: tr('已写入 shared/kanban/cards/*.yaml 并同步 SQLite'),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '新建看板任务失败',
+            title: tr('新建看板任务失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -3007,10 +3011,10 @@ export const App: React.FC<AppProps> = ({
     const ev: AuditEvent = {
       id: `ev-kbc-${Date.now()}`,
       timestamp: t,
-      from: 'human (Web 看板)',
+      from: tr('human (Web 看板)'),
       to: 'shared/kanban/',
       deliveryType: 'kanban',
-      summary: `新建看板任务 ${card.id}「${card.title}」（指派给 ${card.assigneeNodeId ?? '待认领'}）`,
+      summary: tr('新建看板任务 {0}「{1}」（指派给 {2}）', card.id, card.title, card.assigneeNodeId ?? tr('待认领')),
       payload: { card },
       hcTrace: {
         machine: 'local',
@@ -3029,8 +3033,8 @@ export const App: React.FC<AppProps> = ({
 
     pushToast({
       tone: 'success',
-      title: `已新增看板任务 ${card.id}`,
-      description: `已写入 shared/kanban/cards/${card.id}.yaml`,
+      title: tr('已新增看板任务 {0}', card.id),
+      description: tr('已写入 shared/kanban/cards/{0}.yaml', card.id),
     });
   };
 
@@ -3044,12 +3048,12 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'info',
-            title: `已删除看板卡片 ${cardId}`,
+            title: tr('已删除看板卡片 {0}', cardId),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: `删除看板卡片 ${cardId} 失败`,
+            title: tr('删除看板卡片 {0} 失败', cardId),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -3076,13 +3080,13 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
-            title: `已扩展自定义字段「${field.label}」`,
-            description: '已原子更新 shared/kanban/_schema.yaml',
+            title: tr('已扩展自定义字段「{0}」', field.label),
+            description: tr('已原子更新 shared/kanban/_schema.yaml'),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '扩展字段失败',
+            title: tr('扩展字段失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -3095,8 +3099,8 @@ export const App: React.FC<AppProps> = ({
     }));
     pushToast({
       tone: 'success',
-      title: `已扩展自定义字段「${field.label}」`,
-      description: '已同步更新 shared/kanban/_schema.yaml',
+      title: tr('已扩展自定义字段「{0}」', field.label),
+      description: tr('已同步更新 shared/kanban/_schema.yaml'),
     });
   };
 
@@ -3139,15 +3143,15 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
-            title: `Diff 批注已投递至 ${nodeId}`,
-            description: `${filePath}:L${lineNumber} · 已落盘审计`,
-            actionLabel: '打开节点终端',
+            title: tr('Diff 批注已投递至 {0}', nodeId),
+            description: tr('{0}:L{1} · 已落盘审计', filePath, lineNumber),
+            actionLabel: tr('打开节点终端'),
             onAction: () => handleJumpToNode(nodeId),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '发送 Diff 批注失败',
+            title: tr('发送 Diff 批注失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -3183,10 +3187,10 @@ export const App: React.FC<AppProps> = ({
     const ev: AuditEvent = {
       id: `ev-diff-${Date.now()}`,
       timestamp: t,
-      from: 'human (Diff 审查)',
+      from: tr('human (Diff 审查)'),
       to: nodeId,
       deliveryType: deliveryStatus,
-      summary: `行级批注 (${filePath}:L${lineNumber}, ${deliveryStatus})：${content}`,
+      summary: tr('行级批注 ({0}:L{1}, {2})：{3}', filePath, lineNumber, deliveryStatus, content),
       payload: {
         file: filePath,
         side,
@@ -3235,7 +3239,7 @@ export const App: React.FC<AppProps> = ({
                         id: `dc-q-${Date.now()}`,
                         time: t,
                         kind: 'muho' as const,
-                        text: `[muho-mailbox] 收到行级 Diff 批注 (${filePath}:L${lineNumber})，因 ${nodeId} 正处于 ${n.status} 已安全排队待空闲投递。`,
+                        text: tr('[muho-mailbox] 收到行级 Diff 批注 ({0}:L{1})，因 {2} 正处于 {3} 已安全排队待空闲投递。', filePath, lineNumber, nodeId, n.status),
                       },
                     ]
                   : [
@@ -3249,7 +3253,7 @@ export const App: React.FC<AppProps> = ({
                         id: `dc-line-${Date.now()}-2`,
                         time: t,
                         kind: 'agent' as const,
-                        text: `已收到 ${filePath}:L${lineNumber} 行级审查意见，正在按批注定向修订对应代码段...`,
+                        text: tr('已收到 {0}:L{1} 行级审查意见，正在按批注定向修订对应代码段...', filePath, lineNumber),
                       },
                     ]),
               ],
@@ -3262,10 +3266,10 @@ export const App: React.FC<AppProps> = ({
     pushToast({
       tone: isQueued ? 'info' : 'success',
       title: isQueued
-        ? `Diff 批注已安全入队（未打断 ${nodeId}）`
-        : `批注已回注至 ${nodeId} 的 hc 窗口`,
-      description: `${filePath}:L${lineNumber} · 已写入通信记录`,
-      actionLabel: '查看 hc 窗口',
+        ? tr('Diff 批注已安全入队（未打断 {0}）', nodeId)
+        : tr('批注已回注至 {0} 的 hc 窗口', nodeId),
+      description: tr('{0}:L{1} · 已写入通信记录', filePath, lineNumber),
+      actionLabel: tr('查看 hc 窗口'),
       onAction: () => handleJumpToNode(nodeId),
     });
   };
@@ -3294,15 +3298,15 @@ export const App: React.FC<AppProps> = ({
           await refreshActiveMissionFromDaemon(missionId);
           pushToast({
             tone: 'success',
-            title: `已处理 ${item.nodeId} 的待拍板事项`,
+            title: tr('已处理 {0} 的待拍板事项', item.nodeId),
             description: appendAgentsMd
-              ? '回复已投递并同步更新项目 AGENTS.md'
-              : '回复已通过状态感知通道投递至对应节点',
+              ? tr('回复已投递并同步更新项目 AGENTS.md')
+              : tr('回复已通过状态感知通道投递至对应节点'),
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '处理 Inbox 事项失败',
+            title: tr('处理 Inbox 事项失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -3319,7 +3323,7 @@ export const App: React.FC<AppProps> = ({
       from: 'human (Priority Inbox)',
       to: item.escalatedFrom ? `${item.nodeId} → ${item.escalatedFrom}` : item.nodeId,
       deliveryType: 'steer',
-      summary: `Priority Inbox 决策回注：${replyText}`,
+      summary: tr('Priority Inbox 决策回注：{0}', replyText),
       payload: {
         inbox_id: item.id,
         decision: replyText,
@@ -3347,22 +3351,22 @@ export const App: React.FC<AppProps> = ({
           return {
             ...n,
             status: 'working',
-            statusReason: '已获用户确认，正在继续执行',
+            statusReason: tr('已获用户确认，正在继续执行'),
             terminalLines: [
               ...n.terminalLines,
               {
                 id: `inb-l-${Date.now()}-1`,
                 time: t,
                 kind: 'human',
-                text: `[Priority Inbox 回复] ${replyText}`,
+                text: tr('[Priority Inbox 回复] {0}', replyText),
               },
               {
                 id: `inb-l-${Date.now()}-2`,
                 time: t,
                 kind: 'success',
                 text: appendAgentsMd
-                  ? `[muho-sync] 已将新约束写入 missions/${m.id}/AGENTS.md 并同步给所有节点；正在按决策恢复执行...`
-                  : `收到确认！立即按您的指示继续推进并实时同步 shared/kanban/。`,
+                  ? tr('[muho-sync] 已将新约束写入 missions/{0}/AGENTS.md 并同步给所有节点；正在按决策恢复执行...', m.id)
+                  : tr('收到确认！立即按您的指示继续推进并实时同步 shared/kanban/。'),
               },
             ],
           };
@@ -3371,20 +3375,20 @@ export const App: React.FC<AppProps> = ({
           return {
             ...n,
             status: 'working',
-            statusReason: '已收到父节点转发的人类决策，恢复执行中',
+            statusReason: tr('已收到父节点转发的人类决策，恢复执行中'),
             terminalLines: [
               ...n.terminalLines,
               {
                 id: `esc-l-${Date.now()}-1`,
                 time: t,
                 kind: 'muho',
-                text: `[muho_send_message] 收到父节点 ${item.nodeId} 转发的人类决策：「${replyText}」`,
+                text: tr('[muho_send_message] 收到父节点 {0} 转发的人类决策：「{1}」', item.nodeId, replyText),
               },
               {
                 id: `esc-l-${Date.now()}-2`,
                 time: t,
                 kind: 'agent',
-                text: `已按最新决策解除阻塞并重新执行当前实验任务，完成后将及时向 ${item.nodeId} 回报。`,
+                text: tr('已按最新决策解除阻塞并重新执行当前实验任务，完成后将及时向 {0} 回报。', item.nodeId),
               },
             ],
           };
@@ -3396,10 +3400,10 @@ export const App: React.FC<AppProps> = ({
 
     pushToast({
       tone: 'success',
-      title: `已处理 ${item.nodeId} 的 need_human 事项`,
+      title: tr('已处理 {0} 的 need_human 事项', item.nodeId),
       description: appendAgentsMd
-        ? '节点已恢复 working，且新规则已写入 Mission AGENTS.md'
-        : '回复已经 hc-core 回注对应窗口，节点已切回 working',
+        ? tr('节点已恢复 working，且新规则已写入 Mission AGENTS.md')
+        : tr('回复已经 hc-core 回注对应窗口，节点已切回 working'),
     });
   };
 
@@ -3414,7 +3418,7 @@ export const App: React.FC<AppProps> = ({
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '标为已读失败',
+          title: tr('标为已读失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -3440,13 +3444,13 @@ export const App: React.FC<AppProps> = ({
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
-          title: `已将 ${res.updatedCount} 条事项全部标为已读`,
-          description: '未向任何终端发送额外消息',
+          title: tr('已将 {0} 条事项全部标为已读', res.updatedCount),
+          description: tr('未向任何终端发送额外消息'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '全部已读失败',
+          title: tr('全部已读失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -3460,8 +3464,8 @@ export const App: React.FC<AppProps> = ({
     }));
     pushToast({
       tone: 'success',
-      title: `已将 ${openCount} 条事项全部标为已读`,
-      description: '未向任何终端发送额外消息',
+      title: tr('已将 {0} 条事项全部标为已读', openCount),
+      description: tr('未向任何终端发送额外消息'),
     });
   };
 
@@ -3476,7 +3480,7 @@ export const App: React.FC<AppProps> = ({
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '删除事项失败',
+          title: tr('删除事项失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -3501,14 +3505,14 @@ export const App: React.FC<AppProps> = ({
             tone: 'success',
             title:
               scope === 'all'
-                ? `已清空全部 ${res.deletedCount} 条 Inbox 记录`
-                : `已清空 ${res.deletedCount} 条已处理记录`,
+                ? tr('已清空全部 {0} 条 Inbox 记录', res.deletedCount)
+                : tr('已清空 {0} 条已处理记录', res.deletedCount),
           });
         }
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '清空 Inbox 失败',
+          title: tr('清空 Inbox 失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -3527,8 +3531,8 @@ export const App: React.FC<AppProps> = ({
         tone: 'success',
         title:
           scope === 'all'
-            ? `已清空全部 ${deletedCount} 条 Inbox 记录`
-            : `已清空 ${deletedCount} 条已处理记录`,
+            ? tr('已清空全部 {0} 条 Inbox 记录', deletedCount)
+            : tr('已清空 {0} 条已处理记录', deletedCount),
       });
     }
   };
@@ -3839,11 +3843,11 @@ export const App: React.FC<AppProps> = ({
               return {
                 ...item,
                 status: 'done',
-                summary: `${item.term} 的演示释义：连接 Muho Server 后将调用 ${glossaryDefaults.client} 单轮只读模型结合终端上下文生成真实解释。`,
+                summary: tr('{0} 的演示释义：连接 Muho Server 后将调用 {1} 单轮只读模型结合终端上下文生成真实解释。', item.term, glossaryDefaults.client),
                 context_meaning: item.context_snippet
-                  ? '已携带你划选位置的终端上下文切片。'
-                  : '当前未附带终端上下文切片。',
-                example: `例如在当前工程中遇到 ${item.term} 时，可对照这里快速理解其职责。`,
+                  ? tr('已携带你划选位置的终端上下文切片。')
+                  : tr('当前未附带终端上下文切片。'),
+                example: tr('例如在当前工程中遇到 {0} 时，可对照这里快速理解其职责。', item.term),
                 explained_by_client: glossaryDefaults.client,
                 explained_by_model: glossaryDefaults.model ?? null,
                 error_message: null,
@@ -3855,7 +3859,7 @@ export const App: React.FC<AppProps> = ({
           setGlossaryDrawerTab('library');
           pushToast({
             tone: 'success',
-            title: '已完成批量解释（演示模式）',
+            title: tr('已完成批量解释（演示模式）'),
           });
           return;
         }
@@ -3871,20 +3875,20 @@ export const App: React.FC<AppProps> = ({
         if (res.failed.length > 0) {
           pushToast({
             tone: 'warning',
-            title: `完成 ${res.explained.length} 条，失败 ${res.failed.length} 条`,
-            description: res.failed[0]?.error_message ?? '可在待解释清单中查看错误并重试',
+            title: tr('完成 {0} 条，失败 {1} 条', res.explained.length, res.failed.length),
+            description: res.failed[0]?.error_message ?? tr('可在待解释清单中查看错误并重试'),
           });
         } else if (res.explained.length > 0) {
           pushToast({
             tone: 'success',
-            title: `已批量解释 ${res.explained.length} 个术语`,
-            description: `由 ${res.client}${res.model ? `/${res.model}` : ''} 只读生成（${(res.durationMs / 1000).toFixed(1)}s），已同步至词库`,
+            title: tr('已批量解释 {0} 个术语', res.explained.length),
+            description: tr('由 {0}{1} 只读生成（{2}s），已同步至词库', res.client, res.model ? `/${res.model}` : '', (res.durationMs / 1000).toFixed(1)),
           });
         }
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '批量解释请求失败',
+          title: tr('批量解释请求失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
@@ -3966,14 +3970,14 @@ export const App: React.FC<AppProps> = ({
         } else if (res.existingMatch) {
           pushToast({
             tone: 'info',
-            title: `「${term}」已入篮（词库已有旧释义）`,
+            title: tr('「{0}」已入篮（词库已有旧释义）', term),
             description: res.existingMatch.summary.slice(0, 80),
           });
         }
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '加入术语清单失败',
+          title: tr('加入术语清单失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -4122,7 +4126,7 @@ export const App: React.FC<AppProps> = ({
             ...params,
             idempotencyKey: botSendAttempt.current.key,
           });
-          if (!res.ok) throw new Error('未收到发送回执，请重试');
+          if (!res.ok) throw new Error(tr('未收到发送回执，请重试'));
           botSendAttempt.current = null;
           setBotReplyId(null);
           setSuperAgentBackendMissing(false);
@@ -4165,7 +4169,7 @@ export const App: React.FC<AppProps> = ({
               role: 'action',
               kind: 'delivery_track',
               visibility: 'visible',
-              content: `已将指令加入 @${firstMention.mission_id}/${firstMention.node_id} 状态感知队列`,
+              content: tr('已将指令加入 @{0}/{1} 状态感知队列', firstMention.mission_id, firstMention.node_id),
               focus_mission_id: firstMention.mission_id,
               focus_node_id: firstMention.node_id,
               linked_message_id: msgId,
@@ -4188,8 +4192,8 @@ export const App: React.FC<AppProps> = ({
           visibility: 'visible',
           content:
             params.mentions.length > 0
-              ? `演示模式：已先静默读取提及节点上下文并生成协同投递卡片（可在送达前一键点击 **撤回**）。连接本地 Muho Server 后将由底层 **${superAgentState.client}** 进程实时执行。`
-              : `演示模式：已收到指令。连接本地 Muho Server 后，SuperAgent 将复用你本机的 **${superAgentState.client}** CLI 进行轻量直答与跨 Mission 异步委派。`,
+              ? tr('演示模式：已先静默读取提及节点上下文并生成协同投递卡片（可在送达前一键点击 **撤回**）。连接本地 Muho Server 后将由底层 **{0}** 进程实时执行。', superAgentState.client)
+              : tr('演示模式：已收到指令。连接本地 Muho Server 后，SuperAgent 将复用你本机的 **{0}** CLI 进行轻量直答与跨 Mission 异步委派。', superAgentState.client),
           focus_mission_id: params.focusMissionId,
           focus_node_id: params.focusNodeId,
           linked_message_id: null,
@@ -4205,13 +4209,13 @@ export const App: React.FC<AppProps> = ({
           setSuperAgentBackendMissing(true);
           pushToast({
             tone: 'warning',
-            title: '后台 Muho Server 尚未重启加载 SuperAgent 接口 (404)',
-            description: '输入框内容已为你保留，请点击侧栏上方「一键重启 Server 启用」后再按回车发送',
+            title: tr('后台 Muho Server 尚未重启加载 SuperAgent 接口 (404)'),
+            description: tr('输入框内容已为你保留，请点击侧栏上方「一键重启 Server 启用」后再按回车发送'),
           });
         } else {
           pushToast({
             tone: 'warning',
-            title: '发送给 SuperAgent 失败（输入框内容已保留）',
+            title: tr('发送给 SuperAgent 失败（输入框内容已保留）'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -4242,13 +4246,13 @@ export const App: React.FC<AppProps> = ({
             }
             pushToast({
               tone: 'success',
-              title: '消息已撤回',
+              title: tr('消息已撤回'),
             });
           } else {
             pushToast({
               tone: 'info',
-              title: '消息状态已变化，无法撤回',
-              description: res.currentStatus ? `当前状态：${res.currentStatus}` : undefined,
+              title: tr('消息状态已变化，无法撤回'),
+              description: res.currentStatus ? tr('当前状态：{0}', res.currentStatus) : undefined,
             });
           }
           return;
@@ -4260,19 +4264,19 @@ export const App: React.FC<AppProps> = ({
               : e,
           ),
         );
-        pushToast({ tone: 'success', title: '已撤回协同指令（演示模式）' });
+        pushToast({ tone: 'success', title: tr('已撤回协同指令（演示模式）') });
       } catch (err) {
         if ((err as { status?: number })?.status === 409) {
           if (missionId && missionId === activeMissionId) {
             await refreshActiveMissionFromDaemon(missionId);
           }
           void refreshSuperAgentData();
-          pushToast({ tone: 'info', title: '消息状态已变化，无法撤回' });
+          pushToast({ tone: 'info', title: tr('消息状态已变化，无法撤回') });
           return;
         }
         pushToast({
           tone: 'warning',
-          title: '撤回消息失败',
+          title: tr('撤回消息失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       } finally {
@@ -4290,13 +4294,13 @@ export const App: React.FC<AppProps> = ({
           setSuperAgentState(res.state);
           pushToast({
             tone: 'success',
-            title: '已更新 SuperAgent 路由配置',
+            title: tr('已更新 SuperAgent 路由配置'),
             description: `${res.config.client}${res.config.model ? ` · ${res.config.model}` : ''}`,
           });
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '更新 SuperAgent 配置失败',
+            title: tr('更新 SuperAgent 配置失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -4326,7 +4330,7 @@ export const App: React.FC<AppProps> = ({
           role: 'event',
           kind: 'system',
           visibility: 'visible',
-          content: '已新开会话（演示模式）',
+          content: tr('已新开会话（演示模式）'),
           focus_mission_id: null,
           focus_node_id: null,
           linked_message_id: null,
@@ -4344,13 +4348,13 @@ export const App: React.FC<AppProps> = ({
       setSuperAgentEntries((prev) => mergeSuperAgentEntries(prev, entries));
       pushToast({
         tone: 'success',
-        title: 'Muho Bot 已新开会话',
-        description: '对话历史和任务已保留',
+        title: tr('Muho Bot 已新开会话'),
+        description: tr('对话历史和任务已保留'),
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '新开会话失败',
+        title: tr('新开会话失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -4363,7 +4367,7 @@ export const App: React.FC<AppProps> = ({
     } catch (error) {
       pushToast({
         tone: 'warning',
-        title: action === 'stop' ? '未能确认 Bot 已停止' : '恢复 Bot 失败',
+        title: action === 'stop' ? tr('未能确认 Bot 已停止') : tr('恢复 Bot 失败'),
         description: error instanceof Error ? error.message : String(error),
       });
       const latest = await daemonApi.getSuperAgentState().catch(() => null);
@@ -4382,12 +4386,12 @@ export const App: React.FC<AppProps> = ({
         setSuperAgentState(res.state);
         pushToast({
           tone: 'success',
-          title: options?.fresh ? '已全新启动 Muho Bot 进程' : '已重启 Muho Bot 进程',
+          title: options?.fresh ? tr('已全新启动 Muho Bot 进程') : tr('已重启 Muho Bot 进程'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '重启 Muho Bot 失败',
+          title: tr('重启 Muho Bot 失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -4424,7 +4428,7 @@ export const App: React.FC<AppProps> = ({
           }
           pushToast({
             tone: 'warning',
-            title: '处理待关注事项失败',
+            title: tr('处理待关注事项失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -4455,7 +4459,7 @@ export const App: React.FC<AppProps> = ({
         } catch (err) {
           pushToast({
             tone: 'warning',
-            title: '全部标为已读失败',
+            title: tr('全部标为已读失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         }
@@ -4526,7 +4530,7 @@ export const App: React.FC<AppProps> = ({
           }
           pushToast({
             tone: 'warning',
-            title: '节点排序保存失败',
+            title: tr('节点排序保存失败'),
             description: err instanceof Error ? err.message : String(err),
           });
         });
@@ -4560,15 +4564,15 @@ export const App: React.FC<AppProps> = ({
       }
       pushToast({
         tone: nextEnabled ? 'success' : 'info',
-        title: nextEnabled ? '已恢复自动调度' : '已暂停自动调度',
+        title: nextEnabled ? tr('已恢复自动调度') : tr('已暂停自动调度'),
         description: nextEnabled
-          ? '有已核准的 Todo 卡片且配额可用时将通知 Dispatcher'
-          : '已撤销所有未投递的 system:scheduler 唤醒消息，不会再自动叫醒 Agent',
+          ? tr('有已核准的 Todo 卡片且配额可用时将通知 Dispatcher')
+          : tr('已撤销所有未投递的 system:scheduler 唤醒消息，不会再自动叫醒 Agent'),
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '切换自动调度失败',
+        title: tr('切换自动调度失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -4607,16 +4611,16 @@ export const App: React.FC<AppProps> = ({
         pushToast({
           tone: 'success',
           title: dispatcherNewlyCreated
-            ? `已开启自动调度并创建节点「${dispatcherId}」`
-            : `已更新 Mission「${missionId}」`,
+            ? tr('已开启自动调度并创建节点「{0}」', dispatcherId)
+            : tr('已更新 Mission「{0}」', missionId),
           description: dispatcherNewlyCreated
-            ? '已自动启动常驻 dispatcher 节点并写入 mission.yaml'
-            : '已保留注释写回 mission.yaml 并同步 SQLite',
+            ? tr('已自动启动常驻 dispatcher 节点并写入 mission.yaml')
+            : tr('已保留注释写回 mission.yaml 并同步 SQLite'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '更新 Mission 失败',
+          title: tr('更新 Mission 失败'),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -4630,7 +4634,7 @@ export const App: React.FC<AppProps> = ({
       scheduler: payload.scheduler,
       recovery: payload.recovery,
     }));
-    pushToast({ tone: 'success', title: `已更新 Mission「${missionId}」` });
+    pushToast({ tone: 'success', title: tr('已更新 Mission「{0}」', missionId) });
   };
 
   const handleConfirmDeleteMission = async (missionId: string, options: DeleteMissionOptions) => {
@@ -4640,7 +4644,7 @@ export const App: React.FC<AppProps> = ({
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: '删除 Mission 失败',
+          title: tr('删除 Mission 失败'),
           description: err instanceof Error ? err.message : String(err),
         });
         return;
@@ -4656,16 +4660,16 @@ export const App: React.FC<AppProps> = ({
     });
     pushToast({
       tone: 'info',
-      title: `已删除 Mission「${missionId}」`,
+      title: tr('已删除 Mission「{0}」', missionId),
       description: options.purgeFiles
-        ? '已清除控制目录（未触碰业务工作区）'
-        : '控制目录已安全移入 .muho/.trash/',
+        ? tr('已清除控制目录（未触碰业务工作区）')
+        : tr('控制目录已安全移入 .muho/.trash/'),
     });
   };
 
   const handleTickScheduler = async (missionId: string) => {
     if (!daemonConnected) {
-      pushToast({ tone: 'info', title: '演示模式', description: '连接 Muho Server 后可触发真实调度巡检' });
+      pushToast({ tone: 'info', title: tr('演示模式'), description: tr('连接 Muho Server 后可触发真实调度巡检') });
       return;
     }
     try {
@@ -4674,20 +4678,20 @@ export const App: React.FC<AppProps> = ({
       pushToast({
         tone: res.woke || res.dispatcherProvisioned ? 'success' : 'info',
         title: res.woke
-          ? '已唤醒 dispatcher_node'
+          ? tr('已唤醒 dispatcher_node')
           : res.dispatcherProvisioned
-            ? '已自动创建并启动 dispatcher_node'
-            : '暂无可调度任务',
+            ? tr('已自动创建并启动 dispatcher_node')
+            : tr('暂无可调度任务'),
         description: res.woke
-          ? '已通过状态感知投递队列发送待办清单'
+          ? tr('已通过状态感知投递队列发送待办清单')
           : res.dispatcherProvisioned
-            ? '常驻调度节点已就绪，已核准的 Todo 卡片可自动派发'
+            ? tr('常驻调度节点已就绪，已核准的 Todo 卡片可自动派发')
             : res.skippedReason,
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '调度巡检失败',
+        title: tr('调度巡检失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -4706,15 +4710,15 @@ export const App: React.FC<AppProps> = ({
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
-          title: `已归档会话「${res.archive.title}」`,
-          description: `归档号 ${res.archive.archive_id}（已释放活跃节点，可在设置中一键恢复）`,
-          actionLabel: '查看归档',
+          title: tr('已归档会话「{0}」', res.archive.title),
+          description: tr('归档号 {0}（已释放活跃节点，可在设置中一键恢复）', res.archive.archive_id),
+          actionLabel: tr('查看归档'),
           onAction: () => openSettings('archives'),
         });
       } catch (err) {
         pushToast({
           tone: 'warning',
-          title: `归档节点 ${nodeId} 失败`,
+          title: tr('归档节点 {0} 失败', nodeId),
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -4724,7 +4728,7 @@ export const App: React.FC<AppProps> = ({
       ...m,
       nodes: m.nodes.filter((n) => n.id !== nodeId),
     }));
-    pushToast({ tone: 'success', title: `已归档会话 ${nodeId}` });
+    pushToast({ tone: 'success', title: tr('已归档会话 {0}', nodeId) });
   };
 
   const handleConfirmRestoreArchive = async (
@@ -4732,7 +4736,7 @@ export const App: React.FC<AppProps> = ({
     payload: RestoreArchivePayload,
   ) => {
     if (!daemonConnected) {
-      pushToast({ tone: 'info', title: '演示模式', description: '连接 Muho Server 后可真实重建并 Resume 节点' });
+      pushToast({ tone: 'info', title: tr('演示模式'), description: tr('连接 Muho Server 后可真实重建并 Resume 节点') });
       return;
     }
     try {
@@ -4744,16 +4748,16 @@ export const App: React.FC<AppProps> = ({
       handleJumpToNode(res.node.id);
       pushToast({
         tone: 'success',
-        title: `已恢复节点 ${res.node.id}`,
+        title: tr('已恢复节点 {0}', res.node.id),
         description:
           res.restoreMode === 'native'
-            ? `已按 ${payload.client} 原生 CLI 语法恢复同一会话`
-            : `已采用 Context-Bootstrap 降级恢复（${res.fallbackReason ?? 'fallback'}）`,
+            ? tr('已按 {0} 原生 CLI 语法恢复同一会话', payload.client)
+            : tr('已采用 Context-Bootstrap 降级恢复（{0}）', res.fallbackReason ?? 'fallback'),
       });
     } catch (err) {
       pushToast({
         tone: 'warning',
-        title: '恢复归档会话失败',
+        title: tr('恢复归档会话失败'),
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -4816,7 +4820,7 @@ export const App: React.FC<AppProps> = ({
         <div className="text-[20px] font-bold tracking-[0.08em] text-primary">MUHO</div>
         <div className="inline-flex items-center gap-2 text-[13px] text-muted">
           <span className="h-3.5 w-3.5 rounded-full border-2 border-strong border-t-primary animate-spin" />
-          <span>正在同步 {targetName} 工作台…</span>
+          <span>{tr('正在同步')} {targetName} {tr('工作台…')}</span>
         </div>
       </div>
     );
@@ -4904,7 +4908,7 @@ export const App: React.FC<AppProps> = ({
           <div
             onMouseDown={startRailResize}
             onDoubleClick={resetRailWidth}
-            title="拖拽调整侧边栏宽度（双击恢复默认）"
+            title={tr('拖拽调整侧边栏宽度（双击恢复默认）')}
             className="w-1 -ml-0.5 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/35 transition-colors z-10"
           />
         )}
@@ -5104,7 +5108,7 @@ export const App: React.FC<AppProps> = ({
                   <React.Suspense
                     fallback={
                       <div className="flex h-full items-center justify-center bg-canvas text-[13px] text-muted">
-                        正在加载文件浏览器…
+                        {tr('正在加载文件浏览器…')}
                       </div>
                     }
                   >
@@ -5137,7 +5141,7 @@ export const App: React.FC<AppProps> = ({
         {!isTourActive && displayEffectiveView !== 'operator' && operatorDrawerOpen && (
           <div
             onMouseDown={startOperatorDrawerResize}
-            title="拖拽调整 SuperAgent 侧边栏宽度"
+            title={tr('拖拽调整 SuperAgent 侧边栏宽度')}
             className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/40 transition-colors"
           />
         )}
@@ -5216,7 +5220,7 @@ export const App: React.FC<AppProps> = ({
           <>
             <div
               onMouseDown={startGlossaryDrawerResize}
-              title="拖拽调整术语抽屉宽度"
+              title={tr('拖拽调整术语抽屉宽度')}
               className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-amber-500/40 transition-colors"
             />
             <section
@@ -5432,12 +5436,12 @@ export const App: React.FC<AppProps> = ({
             <div className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden">
               <div className="px-6 pt-5 pb-4 space-y-3">
                 <h3 className="text-[16px] font-semibold text-primary">
-                  {targetNode.ownership === 'adopted' ? '解绑接入终端' : '删除节点'}{' '}
+                  {targetNode.ownership === 'adopted' ? tr('解绑接入终端') : tr('删除节点')}{' '}
                   <code className="font-mono-code">{targetNode.id}</code>
                 </h3>
                 {childNodes.length > 0 ? (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[13px] text-amber-800 dark:text-amber-300">
-                    请先删除其子节点：
+                    {tr('请先删除其子节点：')}
                     <span className="font-mono-code font-medium">
                       {childNodes.map((c) => c.id).join(', ')}
                     </span>
@@ -5447,12 +5451,12 @@ export const App: React.FC<AppProps> = ({
                     <p className="text-[13.5px] text-secondary">
                       {targetNode.ownership === 'adopted' ? (
                         <>
-                          将从 <code className="font-mono-code">mission.yaml</code>{' '}
-                          移除该节点并剥离 Muho 标签，默认保留原进程在 Herdr 中继续运行。
+                          {tr('将从')} <code className="font-mono-code">mission.yaml</code>{' '}
+                          {tr('移除该节点并剥离 Muho 标签，默认保留原进程在 Herdr 中继续运行。')}
                         </>
                       ) : (
                         <>
-                          将从 <code className="font-mono-code">mission.yaml</code> 中移除该节点。
+                          {tr('将从')} <code className="font-mono-code">mission.yaml</code> {tr('中移除该节点。')}
                         </>
                       )}
                     </p>
@@ -5465,7 +5469,7 @@ export const App: React.FC<AppProps> = ({
                           className="accent-rose-600"
                         />
                         <span>
-                          同时终止终端进程{' '}
+                          {tr('同时终止终端进程')}{' '}
                           <code className="font-mono-code text-muted">{targetNode.hc.paneId}</code>
                         </span>
                       </label>
@@ -5480,7 +5484,7 @@ export const App: React.FC<AppProps> = ({
                   onClick={() => setDeleteTargetNodeId(null)}
                   className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:text-primary cursor-pointer disabled:opacity-50"
                 >
-                  取消
+                  {tr('取消')}
                 </button>
                 <button
                   type="button"
@@ -5489,10 +5493,10 @@ export const App: React.FC<AppProps> = ({
                   className="h-9 rounded-lg bg-rose-600 px-4 text-[13.5px] font-medium text-white hover:bg-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {deletingNode
-                    ? '处理中…'
+                    ? tr('处理中…')
                     : targetNode.ownership === 'adopted' && !deleteKillTerminal
-                      ? '解绑节点'
-                      : '删除节点'}
+                      ? tr('解绑节点')
+                      : tr('删除节点')}
                 </button>
               </div>
             </div>

@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -200,14 +201,24 @@ enum BindAttemptError {
 /// `http://localhost:<port>` from our remote forward (ADR-0014 P1-7).
 async fn try_bind_loopback(port: u16) -> Result<BoundLoopback, BindAttemptError> {
     let v4_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let v4 = TcpListener::bind(v4_addr).await.map_err(|e| match e.kind() {
-        ErrorKind::AddrInUse => BindAttemptError::AddrInUse,
-        ErrorKind::PermissionDenied => BindAttemptError::PermissionDenied,
-        _ => BindAttemptError::Other(format!("绑定 127.0.0.1:{port} 失败: {e}")),
-    })?;
+    let v4 = TcpListener::bind(v4_addr)
+        .await
+        .map_err(|e| match e.kind() {
+            ErrorKind::AddrInUse => BindAttemptError::AddrInUse,
+            ErrorKind::PermissionDenied => BindAttemptError::PermissionDenied,
+            _ => BindAttemptError::Other(tr_format!(
+                "绑定 127.0.0.1:{port} 失败: {e}",
+                "Could not bind 127.0.0.1:{port}: {e}"
+            )),
+        })?;
     let actual_port = v4
         .local_addr()
-        .map_err(|e| BindAttemptError::Other(format!("读取本机绑定端口失败: {e}")))?
+        .map_err(|e| {
+            BindAttemptError::Other(tr_format!(
+                "读取本机绑定端口失败: {e}",
+                "Could not read the bound local port: {e}"
+            ))
+        })?
         .port();
 
     let v6_addr = SocketAddr::from((Ipv6Addr::LOCALHOST, actual_port));
@@ -249,8 +260,12 @@ fn build_tunnel_ws_url(
     target_machine: &str,
     target_port: u16,
 ) -> Result<(String, bool), String> {
-    let mut parsed =
-        url::Url::parse(base_url).map_err(|e| format!("无效的上游 Server URL: {e}"))?;
+    let mut parsed = url::Url::parse(base_url).map_err(|e| {
+        tr_format!(
+            "无效的上游 Server URL: {e}",
+            "Invalid upstream Server URL: {e}"
+        )
+    })?;
     let is_tls = match parsed.scheme().to_ascii_lowercase().as_str() {
         "https" | "wss" => {
             let _ = parsed.set_scheme("wss");
@@ -260,7 +275,12 @@ fn build_tunnel_ws_url(
             let _ = parsed.set_scheme("ws");
             false
         }
-        other => return Err(format!("不支持的上游协议: {other}")),
+        other => {
+            return Err(tr_format!(
+                "不支持的上游协议: {other}",
+                "Unsupported upstream protocol: {other}"
+            ))
+        }
     };
     parsed.set_path("/ws/ports/tunnel");
     parsed
@@ -335,16 +355,27 @@ impl PortForwardManager {
         let sid = server_id.trim();
         let machine = target_machine.trim();
         if sid.is_empty() {
-            return Err("server_id 不能为空".to_string());
+            return Err(tr("server_id 不能为空", "A server_id is required.").to_string());
         }
         if machine != "local" && !is_valid_machine_name(machine) {
-            return Err(format!("无效的执行机名称 \"{machine}\""));
+            return Err(tr_format!(
+                "无效的执行机名称 \"{machine}\"",
+                "Invalid Machine name “{machine}”"
+            ));
         }
         if sid == "local" && machine == "local" {
-            return Err("当前已连接本机 Server，无需对本机端口进行转发".to_string());
+            return Err(tr(
+                "当前已连接本机 Server，无需对本机端口进行转发",
+                "You are connected to the local Server. Local ports are already accessible.",
+            )
+            .to_string());
         }
         if target_port == 0 {
-            return Err("目标端口必须在 1–65535 之间".to_string());
+            return Err(tr(
+                "目标端口必须在 1–65535 之间",
+                "The target port must be between 1 and 65535.",
+            )
+            .to_string());
         }
 
         let key = ForwardKey {
@@ -366,7 +397,11 @@ impl PortForwardManager {
 
         let preferred_port = requested_local_port.unwrap_or(target_port);
         if preferred_port == 0 {
-            return Err("本地端口必须在 1–65535 之间".to_string());
+            return Err(tr(
+                "本地端口必须在 1–65535 之间",
+                "The local port must be between 1 and 65535.",
+            )
+            .to_string());
         }
 
         let extra_reserved = reserved_ports_fn();
@@ -396,23 +431,33 @@ impl PortForwardManager {
         let bound = self.runtime.block_on(async {
             if is_reserved_local_port(preferred_port, &extra_reserved) {
                 reassigned_from = Some(preferred_port);
-                conflict_reason = Some(format!("{preferred_port} 为 Muho 保留端口，已自动避让"));
+                conflict_reason = Some(tr_format!(
+                    "{preferred_port} 为 Muho 保留端口，已自动避让",
+                    "Muho reserves port {preferred_port}. Another port was selected."
+                ));
             } else if let Some(owner_name) = in_use_by_server {
                 reassigned_from = Some(preferred_port);
                 conflict_owner = Some(owner_name.clone());
-                conflict_reason = Some(format!("{preferred_port} 端口正被 {owner_name} 转发占用"));
+                conflict_reason = Some(tr_format!(
+                    "{preferred_port} 端口正被 {owner_name} 转发占用",
+                    "Port {preferred_port} is already forwarded by {owner_name}."
+                ));
             } else {
                 match try_bind_loopback(preferred_port).await {
                     Ok(b) => return Ok(b),
                     Err(BindAttemptError::AddrInUse) => {
                         reassigned_from = Some(preferred_port);
-                        conflict_reason =
-                            Some(format!("{preferred_port} 端口正被本机其他进程占用"));
+                        conflict_reason = Some(tr_format!(
+                            "{preferred_port} 端口正被本机其他进程占用",
+                            "Another local process is using port {preferred_port}."
+                        ));
                     }
                     Err(BindAttemptError::PermissionDenied) => {
                         reassigned_from = Some(preferred_port);
-                        conflict_reason =
-                            Some(format!("{preferred_port} 为系统特权端口，已自动避让"));
+                        conflict_reason = Some(tr_format!(
+                            "{preferred_port} 为系统特权端口，已自动避让",
+                            "Port {preferred_port} is privileged. Another port was selected."
+                        ));
                     }
                     Err(BindAttemptError::Other(msg)) => return Err(msg),
                 }
@@ -451,12 +496,20 @@ impl PortForwardManager {
                     }
                     Err(BindAttemptError::AddrInUse) => continue,
                     Err(BindAttemptError::PermissionDenied) => {
-                        return Err("无权限绑定本地回环端口".to_string());
+                        return Err(tr(
+                            "无权限绑定本地回环端口",
+                            "Permission denied when binding the local loopback port.",
+                        )
+                        .to_string());
                     }
                     Err(BindAttemptError::Other(m)) => return Err(m),
                 }
             }
-            Err("无法分配可用的本地回环端口".to_string())
+            Err(tr(
+                "无法分配可用的本地回环端口",
+                "Could not allocate a local loopback port.",
+            )
+            .to_string())
         })?;
 
         let id = format!("pf_{}", crate::servers::random_hex(6));
@@ -797,7 +850,10 @@ async fn relay_tcp_connection(
                 &cb,
                 &last_emit,
                 "error",
-                Some(format!("解析上游失败: {err}")),
+                Some(tr_format!(
+                    "解析上游失败: {err}",
+                    "Could not resolve the upstream Server: {err}"
+                )),
             );
             return;
         }
@@ -822,7 +878,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "error",
-                    Some(format!("初始化 TLS 失败: {err}")),
+                    Some(tr_format!(
+                        "初始化 TLS 失败: {err}",
+                        "Could not initialize TLS: {err}"
+                    )),
                 );
                 return;
             }
@@ -838,7 +897,7 @@ async fn relay_tcp_connection(
             &cb,
             &last_emit,
             "error",
-            Some("无效的上游 WebSocket URL".to_string()),
+            Some(tr("无效的上游 WebSocket URL", "Invalid upstream WebSocket URL").to_string()),
         );
         return;
     };
@@ -851,7 +910,13 @@ async fn relay_tcp_connection(
                 &cb,
                 &last_emit,
                 "auth_error",
-                Some("客户端令牌格式无效，请重新配对".to_string()),
+                Some(
+                    tr(
+                        "客户端令牌格式无效，请重新配对",
+                        "Invalid client token format. Pair again.",
+                    )
+                    .to_string(),
+                ),
             );
             return;
         }
@@ -886,7 +951,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     server_id,
-                    "客户端令牌已失效，请重新配对",
+                    tr(
+                        "客户端令牌已失效，请重新配对",
+                        "The client token has expired. Pair again.",
+                    ),
                 );
             } else if status == 403 {
                 update_runtime_status(
@@ -895,7 +963,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "error",
-                    Some("远端 Server 拒绝转发该端口（如 Server 自身控制端口）".to_string()),
+                    Some(tr(
+                        "远端 Server 拒绝转发该端口（如 Server 自身控制端口）",
+                        "The remote Server refused to forward this port. Its own control port is reserved.",
+                    ).to_string()),
                 );
             } else if status == 404 || err_kind.as_deref() == Some("machine_not_found") {
                 update_runtime_status(
@@ -904,7 +975,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "error",
-                    Some(format!("远端执行机 \"{target_machine}\" 不存在")),
+                    Some(tr_format!(
+                        "远端执行机 \"{target_machine}\" 不存在",
+                        "Remote Machine “{target_machine}” does not exist."
+                    )),
                 );
             } else if status == 503 || err_kind.as_deref() == Some("machine_offline") {
                 update_runtime_status(
@@ -913,7 +987,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "waiting",
-                    Some(format!("远端执行机 \"{target_machine}\" 当前离线")),
+                    Some(tr_format!(
+                        "远端执行机 \"{target_machine}\" 当前离线",
+                        "Remote Machine “{target_machine}” is offline."
+                    )),
                 );
             } else if err_kind.as_deref() == Some("unsupported_machine_transport") {
                 update_runtime_status(
@@ -922,8 +999,9 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "error",
-                    Some(format!(
-                        "执行机 \"{target_machine}\" 非 SSH 通道（--via），暂不支持端口转发"
+                    Some(tr_format!(
+                        "执行机 \"{target_machine}\" 非 SSH 通道（--via），暂不支持端口转发",
+                        "Machine “{target_machine}” uses a non-SSH connection (--via). Port forwarding requires SSH."
                     )),
                 );
             } else {
@@ -933,7 +1011,10 @@ async fn relay_tcp_connection(
                     &cb,
                     &last_emit,
                     "error",
-                    Some(format!("远端 Server 拒绝端口隧道握手（HTTP {status}）")),
+                    Some(tr_format!(
+                        "远端 Server 拒绝端口隧道握手（HTTP {status}）",
+                        "The remote Server rejected the tunnel handshake (HTTP {status})."
+                    )),
                 );
             }
             return;
@@ -945,7 +1026,10 @@ async fn relay_tcp_connection(
                 &cb,
                 &last_emit,
                 "error",
-                Some(format!("连接远端 Server 隧道失败: {err}")),
+                Some(tr_format!(
+                    "连接远端 Server 隧道失败: {err}",
+                    "Could not connect to the remote Server tunnel: {err}"
+                )),
             );
             return;
         }
@@ -956,7 +1040,13 @@ async fn relay_tcp_connection(
                 &cb,
                 &last_emit,
                 "error",
-                Some("连接远端 Server 隧道超时".to_string()),
+                Some(
+                    tr(
+                        "连接远端 Server 隧道超时",
+                        "The remote Server tunnel connection timed out.",
+                    )
+                    .to_string(),
+                ),
             );
             return;
         }
@@ -1093,7 +1183,10 @@ async fn relay_tcp_connection(
                                                 &cb,
                                                 &last_emit,
                                                 "waiting",
-                                                Some("远端端口暂未监听，等待服务启动".to_string()),
+                                                Some(tr(
+                                                    "远端端口暂未监听，等待服务启动",
+                                                    "Waiting for the service to start listening on the remote port.",
+                                                ).to_string()),
                                             );
                                         } else {
                                             update_runtime_status(&rt_state, &entries, &cb, &last_emit, "error", msg);
@@ -1116,7 +1209,10 @@ async fn relay_tcp_connection(
                                             &cb,
                                             &last_emit,
                                             &server_id_owned,
-                                            "客户端令牌已被吊销，请重新配对",
+                                            tr(
+                                                "客户端令牌已被吊销，请重新配对",
+                                                "The client token was revoked. Pair again.",
+                                            ),
                                         );
                                     }
                                     CloseCode::Library(4020) => {
@@ -1126,7 +1222,10 @@ async fn relay_tcp_connection(
                                             &cb,
                                             &last_emit,
                                             "waiting",
-                                            Some("远端端口暂未监听，等待服务启动".to_string()),
+                                            Some(tr(
+                                                "远端端口暂未监听，等待服务启动",
+                                                "Waiting for the service to start listening on the remote port.",
+                                            ).to_string()),
                                         );
                                     }
                                     _ => {}
@@ -1198,7 +1297,7 @@ mod tests {
                 empty_reserved(),
             )
             .unwrap_err();
-        assert!(err.contains("本机"));
+        assert!(err.contains(tr("本机", "local Server")));
 
         let bad_machine = mgr
             .start_forward(
@@ -1212,7 +1311,7 @@ mod tests {
                 empty_reserved(),
             )
             .unwrap_err();
-        assert!(bad_machine.contains("无效的执行机名称"));
+        assert!(bad_machine.contains(tr("无效的执行机名称", "Invalid Machine name")));
 
         // Layer 3: local Server -> remote execution machine gpu-1 is allowed!
         let l3_item = mgr
@@ -1345,7 +1444,7 @@ mod tests {
             .conflict_reason
             .as_deref()
             .unwrap_or("")
-            .contains("保留端口"));
+            .contains(tr("保留端口", "Muho reserves port")));
         mgr.stop_all();
     }
 

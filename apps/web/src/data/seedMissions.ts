@@ -1,26 +1,26 @@
+import { tr } from '../i18n';
 import { Mission } from '../types/muho';
 
 export const SEED_MISSIONS: Mission[] = [
   {
     id: 'acl-rebuttal',
     name: 'my-acl-rebuttal',
-    background:
-      '完成 ACL 2026 论文《Adaptive Sparse Routing for Long-Context Reasoning》的 Rebuttal 冲刺，最大化论文被接受的概率。\n投稿编号：#1024，目标在 72 小时内补齐 R2 核心消融、R3 长序列显存延迟评测并完成 Response Letter 与论文修订版。',
+    get background() { return tr('完成 ACL 2026 论文《Adaptive Sparse Routing for Long-Context Reasoning》的 Rebuttal 冲刺，最大化论文被接受的概率。\n投稿编号：#1024，目标在 72 小时内补齐 R2 核心消融、R3 长序列显存延迟评测并完成 Response Letter 与论文修订版。'); },
     agentsMd: `## 论文修订规则
 1. 修订分为两个阶段，首先使用 \`\\draft{}\` 包裹所有修订。当用户同意接受后，将 \`\\draft{}\` 改成 \`\\major{}\`。
 2. Response Letter 内的论文修订内容必须与论文修订版文件夹中保持一致。
 3. 所有进入论文表格的实验数字必须先经 \`exp_verifier\` 核验日志与随机种子复现性。`,
     knowledge: [
-      { name: '审稿评分与意见全文', location: 'shared/reviews/' },
-      { name: 'Overleaf 论文链接', location: 'https://www.overleaf.com/project/67a9f1c2acl26' },
-      { name: '实验代码 GitHub 仓库', location: 'https://github.com/org/acl-exp-code' },
-      { name: '参考论文目录', location: '~/papers/references/' },
+      { get name() { return tr('审稿评分与意见全文'); }, location: 'shared/reviews/' },
+      { get name() { return tr('Overleaf 论文链接'); }, location: 'https://www.overleaf.com/project/67a9f1c2acl26' },
+      { get name() { return tr('实验代码 GitHub 仓库'); }, location: 'https://github.com/org/acl-exp-code' },
+      { get name() { return tr('参考论文目录'); }, location: '~/papers/references/' },
     ],
     createdAt: '2026-12-08 09:15',
     nodes: [
       {
         id: 'writer',
-        description: '本机论文写作节点（专心论文修订与 Rebuttal 撰写）',
+        get description() { return tr('本机论文写作节点（专心论文修订与 Rebuttal 撰写）'); },
         parent: null,
         hc: {
           machine: 'local',
@@ -32,19 +32,19 @@ export const SEED_MISSIONS: Mission[] = [
           path: '~/papers/acl-rebuttal',
           effectivePath: '~/papers/acl-rebuttal',
           isolation: 'none',
-          description: '论文 LaTeX 原文、源码备份与 rebuttal.md',
+          get description() { return tr('论文 LaTeX 原文、源码备份与 rebuttal.md'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_w8a9f2',
-          role: '负责论文修订与 Rebuttal 撰写，在用户确认后编写并验收后更新看板',
+          get role() { return tr('负责论文修订与 Rebuttal 撰写，在用户确认后编写并验收后更新看板'); },
           config: {
             model: 'gemini-4-neno',
             effort: 'high',
           },
         },
         status: 'need_human',
-        statusReason: '已调用 muho_request_human 等待确认 R2 消融编写方案',
+        get statusReason() { return tr('已调用 muho_request_human 等待确认 R2 消融编写方案'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -129,7 +129,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 9,
               deletions: 2,
-              summary: '按 AGENTS.md 规范使用 \\draft{} 预留 Section 4.3 R2 消融段落并更新 Table 4 引用',
+              get summary() { return tr('按 AGENTS.md 规范使用 \\draft{} 预留 Section 4.3 R2 消融段落并更新 Table 4 引用'); },
               lines: [
                 { lineNumOld: 142, lineNumNew: 142, type: 'hunk', content: '@@ -142,8 +142,15 @@ \\subsection{Ablation Study}' },
                 { lineNumOld: 143, lineNumNew: 143, type: 'context', content: 'To evaluate the contribution of each module in \\toolname{}, we conduct' },
@@ -151,7 +151,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'untracked',
               additions: 11,
               deletions: 0,
-              summary: '新建未跟踪文件：草拟 Reviewer #2 Q2.1 回复结构，经 GIT_INDEX_FILE 临时索引快照捕获',
+              get summary() { return tr('新建未跟踪文件：草拟 Reviewer #2 Q2.1 回复结构，经 GIT_INDEX_FILE 临时索引快照捕获'); },
               lines: [
                 { lineNumOld: null, lineNumNew: 1, type: 'hunk', content: '@@ -0,0 +1,11 @@ ## Response to Reviewer #2 (NEW untracked file)' },
                 { lineNumOld: null, lineNumNew: 1, type: 'add', content: '### Q2.1 Missing component-wise ablation & statistical significance' },
@@ -175,7 +175,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 16,
               deletions: 4,
-              summary: '全量任务变更：包含 R1 Threats to Validity 修订与 R2 消融初稿',
+              get summary() { return tr('全量任务变更：包含 R1 Threats to Validity 修订与 R2 消融初稿'); },
               lines: [
                 { lineNumOld: 110, lineNumNew: 110, type: 'hunk', content: '@@ -110,5 +110,12 @@ \\subsection{Threats to Validity}' },
                 { lineNumOld: 111, lineNumNew: 111, type: 'context', content: '\\textbf{External Validity.} Our benchmark covers Java and Python projects.' },
@@ -193,7 +193,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'untracked',
               additions: 24,
               deletions: 0,
-              summary: '新建未跟踪文件：R1 全部回复 + R2 Q2.1 表格草稿',
+              get summary() { return tr('新建未跟踪文件：R1 全部回复 + R2 Q2.1 表格草稿'); },
               lines: [
                 { lineNumOld: null, lineNumNew: 1, type: 'hunk', content: '@@ -0,0 +1,24 @@ ## Response Letter Draft (NEW untracked file)' },
                 { lineNumOld: null, lineNumNew: 11, type: 'add', content: '### Q1.1 Generalizability beyond Java/Python' },
@@ -208,7 +208,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_manager',
-        description: '实验总管节点（对接看板、调度并行实验、迭代决策与结果核验）',
+        get description() { return tr('实验总管节点（对接看板、调度并行实验、迭代决策与结果核验）'); },
         parent: null,
         hc: {
           machine: 'local',
@@ -220,19 +220,19 @@ export const SEED_MISSIONS: Mission[] = [
           path: '~/papers/acl-rebuttal',
           effectivePath: '~/papers/acl-rebuttal',
           isolation: 'none',
-          description: '统筹实验计划、跟踪进度并同步看板与共享区结论',
+          get description() { return tr('统筹实验计划、跟踪进度并同步看板与共享区结论'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_m4c1e7',
-          role: '接收用户实验目标，分派并行 executor 执行并按需指派 verifier 验证指导，完成后更新看板并通知 writer',
+          get role() { return tr('接收用户实验目标，分派并行 executor 执行并按需指派 verifier 验证指导，完成后更新看板并通知 writer'); },
           config: {
             model: 'gpt-5-codex',
             effort: 'high',
           },
         },
         status: 'need_human',
-        statusReason: 'R3 长序列评测遇 CUDA OOM，已通过 muho_request_human 冒泡拍板',
+        get statusReason() { return tr('R3 长序列评测遇 CUDA OOM，已通过 muho_request_human 冒泡拍板'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -305,7 +305,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_executor_r2',
-        description: '远端 R2 消融实验执行节点',
+        get description() { return tr('远端 R2 消融实验执行节点'); },
         parent: 'exp_manager',
         hc: {
           machine: 'gpu1.tailnet',
@@ -317,19 +317,19 @@ export const SEED_MISSIONS: Mission[] = [
           path: '/data/work/acl-exp-code',
           effectivePath: '/data/work/acl-exp-code/.muho-worktrees/acl-rebuttal/exp_executor_r2',
           isolation: 'git-worktree',
-          description: '论文实验代码主仓库（隔离 worktree: muho/acl-rebuttal/exp_executor_r2）',
+          get description() { return tr('论文实验代码主仓库（隔离 worktree: muho/acl-rebuttal/exp_executor_r2）'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_r2b7d1',
-          role: '负责 R2 核心消融实验代码修改与运行，定期向 exp_manager 回传进度',
+          get role() { return tr('负责 R2 核心消融实验代码修改与运行，定期向 exp_manager 回传进度'); },
           config: {
             model: 'gpt-5-codex',
             effort: 'medium',
           },
         },
         status: 'done',
-        statusReason: 'R2 消融实验全部完成并通过核验',
+        get statusReason() { return tr('R2 消融实验全部完成并通过核验'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -388,7 +388,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 14,
               deletions: 2,
-              summary: '新增 Sparse-Routing 与 KV 缓存消融开关及 3-seed 统计汇总逻辑',
+              get summary() { return tr('新增 Sparse-Routing 与 KV 缓存消融开关及 3-seed 统计汇总逻辑'); },
               lines: [
                 { lineNumOld: 61, lineNumNew: 61, type: 'hunk', content: '@@ -61,8 +61,19 @@ def build_pipeline(cfg: AblationConfig):' },
                 { lineNumOld: 62, lineNumNew: 62, type: 'context', content: '    parser = TreeSitterIndex(cfg.language)' },
@@ -414,7 +414,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 14,
               deletions: 2,
-              summary: '新增消融开关与 3-seed Wilcoxon 统计导出',
+              get summary() { return tr('新增消融开关与 3-seed Wilcoxon 统计导出'); },
               lines: [
                 { lineNumOld: 61, lineNumNew: 61, type: 'hunk', content: '@@ -61,8 +61,19 @@ def build_pipeline(cfg: AblationConfig):' },
                 { lineNumOld: 63, lineNumNew: null, type: 'del', content: '    pruner = AdaptiveSparseRouter(threshold=cfg.prune_tau)' },
@@ -430,7 +430,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'added',
               additions: 4,
               deletions: 0,
-              summary: '固定 LongBench-v2 & RULER 评估配置',
+              get summary() { return tr('固定 LongBench-v2 & RULER 评估配置'); },
               lines: [
                 { lineNumOld: null, lineNumNew: 1, type: 'hunk', content: '@@ -0,0 +1,4 @@' },
                 { lineNumOld: null, lineNumNew: 1, type: 'add', content: 'datasets: [longbench_v2, ruler_8k]' },
@@ -444,7 +444,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_runner_r2',
-        description: 'R2 消融训练纯终端节点（继承父节点 Worktree 跑训练脚本与实时看日志）',
+        get description() { return tr('R2 消融训练纯终端节点（继承父节点 Worktree 跑训练脚本与实时看日志）'); },
         parent: 'exp_executor_r2',
         hc: {
           machine: 'gpu1.tailnet',
@@ -457,11 +457,11 @@ export const SEED_MISSIONS: Mission[] = [
           effectivePath: '/data/work/acl-exp-code/.muho-worktrees/acl-rebuttal/exp_executor_r2',
           inheritFrom: 'exp_executor_r2',
           isolation: 'none',
-          description: '自动继承 exp_executor_r2 的 effective_workspace_path',
+          get description() { return tr('自动继承 exp_executor_r2 的 effective_workspace_path'); },
         },
         agent: null,
         status: 'idle',
-        statusReason: '训练进程正常退出，hc PTY 空闲待命',
+        get statusReason() { return tr('训练进程正常退出，hc PTY 空闲待命'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -512,7 +512,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_executor_r3',
-        description: '远端 R3 长序列推理延迟与显存评测执行节点',
+        get description() { return tr('远端 R3 长序列推理延迟与显存评测执行节点'); },
         parent: 'exp_manager',
         hc: {
           machine: 'gpu1.tailnet',
@@ -524,12 +524,12 @@ export const SEED_MISSIONS: Mission[] = [
           path: '/data/work/acl-exp-code',
           effectivePath: '/data/work/acl-exp-code/.muho-worktrees/acl-rebuttal/exp_executor_r3',
           isolation: 'git-worktree',
-          description: '论文实验代码主仓库（隔离 worktree: muho/acl-rebuttal/exp_executor_r3）',
+          get description() { return tr('论文实验代码主仓库（隔离 worktree: muho/acl-rebuttal/exp_executor_r3）'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_r3e5a9',
-          role: '负责 R3 长序列推理延迟与显存评测，定期向 exp_manager 回传进度',
+          get role() { return tr('负责 R3 长序列推理延迟与显存评测，定期向 exp_manager 回传进度'); },
           config: {
             model: 'gpt-5-codex',
             effort: 'medium',
@@ -607,7 +607,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 11,
               deletions: 2,
-              summary: '新增 8192 长序列评测与峰值显存采集（当前 batch_size=64 触发 OOM）',
+              get summary() { return tr('新增 8192 长序列评测与峰值显存采集（当前 batch_size=64 触发 OOM）'); },
               lines: [
                 { lineNumOld: 72, lineNumNew: 72, type: 'hunk', content: '@@ -72,9 +72,17 @@ def parse_args():' },
                 { lineNumOld: 73, lineNumNew: 73, type: 'context', content: '    parser = argparse.ArgumentParser()' },
@@ -632,7 +632,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 11,
               deletions: 2,
-              summary: '全量改动：R3 长序列延迟与显存峰值评测脚本',
+              get summary() { return tr('全量改动：R3 长序列延迟与显存峰值评测脚本'); },
               lines: [
                 { lineNumOld: 72, lineNumNew: 72, type: 'hunk', content: '@@ -72,9 +72,17 @@ def parse_args():' },
                 { lineNumOld: 74, lineNumNew: null, type: 'del', content: '    parser.add_argument("--seq-lens", default="2048,4096")' },
@@ -647,7 +647,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'exp_verifier',
-        description: '远端实验验证与指导节点（按需由 exp_manager 派发）',
+        get description() { return tr('远端实验验证与指导节点（按需由 exp_manager 派发）'); },
         parent: 'exp_manager',
         hc: {
           machine: 'gpu1.tailnet',
@@ -659,19 +659,19 @@ export const SEED_MISSIONS: Mission[] = [
           path: '/data/work/acl-exp-code',
           effectivePath: '/data/work/acl-exp-code',
           isolation: 'none',
-          description: '核查实验代码改动、运行日志与结果产出',
+          get description() { return tr('核查实验代码改动、运行日志与结果产出'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_v9d2c4',
-          role: '验证 executor 实验结果是否正确、总结执行是否符合预期并提出指导建议',
+          get role() { return tr('验证 executor 实验结果是否正确、总结执行是否符合预期并提出指导建议'); },
           config: {
             model: 'gpt-5-codex',
             effort: 'high',
           },
         },
         status: 'working',
-        statusReason: '正在交叉审计 R3 OOM 显存配置与梯度检查点误差',
+        get statusReason() { return tr('正在交叉审计 R3 OOM 显存配置与梯度检查点误差'); },
         reconcileState: 'synced',
         queuedMessages: [
           {
@@ -733,7 +733,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'untracked',
               additions: 6,
               deletions: 0,
-              summary: '新建未跟踪文件：产出 R2 消融实验独立核验报告',
+              get summary() { return tr('新建未跟踪文件：产出 R2 消融实验独立核验报告'); },
               lines: [
                 { lineNumOld: null, lineNumNew: 1, type: 'hunk', content: '@@ -0,0 +1,6 @@ (NEW untracked file)' },
                 { lineNumOld: null, lineNumNew: 1, type: 'add', content: '# R2 Ablation Verification Report (by exp_verifier)' },
@@ -752,7 +752,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'untracked',
               additions: 6,
               deletions: 0,
-              summary: '产出 R2 消融实验独立核验报告',
+              get summary() { return tr('产出 R2 消融实验独立核验报告'); },
               lines: [
                 { lineNumOld: null, lineNumNew: 1, type: 'hunk', content: '@@ -0,0 +1,6 @@ (NEW untracked file)' },
                 { lineNumOld: null, lineNumNew: 1, type: 'add', content: '# R2 Ablation Verification Report (by exp_verifier)' },
@@ -765,86 +765,86 @@ export const SEED_MISSIONS: Mission[] = [
       },
     ],
     kanbanFields: [
-      { key: 'reviewer', label: '所属审稿人', options: ['R1', 'R2', 'R3', '通用'] },
-      { key: 'artifact', label: '关联产出' },
+      { key: 'reviewer', get label() { return tr('所属审稿人'); }, options: ['R1', 'R2', 'R3', 'R1–R3'] },
+      { key: 'artifact', get label() { return tr('关联产出'); } },
     ],
     kanbanCards: [
       {
         id: 'KB-01',
-        title: '补写 R1 Threats to Validity 与多领域长文本泛化说明',
+        get title() { return tr('补写 R1 Threats to Validity 与多领域长文本泛化说明'); },
         status: 'done',
         priority: 'P1',
         assigneeNodeId: 'writer',
-        summary: '已完成 \\draft{} 修订并同步到 rebuttal.md Q1.1',
+        get summary() { return tr('已完成 \\draft{} 修订并同步到 rebuttal.md Q1.1'); },
         updatedAt: '14:24',
         version: 2,
         customValues: { reviewer: 'R1', artifact: 'sections/sec4_experiments.tex' },
       },
       {
         id: 'KB-02',
-        title: '运行 R2 核心模块消融实验（3 seeds + Wilcoxon 检验）',
+        get title() { return tr('运行 R2 核心模块消融实验（3 seeds + Wilcoxon 检验）'); },
         status: 'done',
         priority: 'P0',
         assigneeNodeId: 'exp_executor_r2',
-        summary: 'Acc 91.4% (+3.2% vs w/o Routing)，经 exp_verifier 核验通过',
+        get summary() { return tr('Acc 91.4% (+3.2% vs w/o Routing)，经 exp_verifier 核验通过'); },
         updatedAt: '14:29',
         version: 3,
         customValues: { reviewer: 'R2', artifact: 'shared/artifacts/r2_ablation_table.tex' },
       },
       {
         id: 'KB-03',
-        title: '核验 R2 消融代码改动、随机种子与日志一致性',
+        get title() { return tr('核验 R2 消融代码改动、随机种子与日志一致性'); },
         status: 'done',
         priority: 'P0',
         assigneeNodeId: 'exp_verifier',
-        summary: '确认无数据泄露，已写入核验报告并通知 exp_manager',
+        get summary() { return tr('确认无数据泄露，已写入核验报告并通知 exp_manager'); },
         updatedAt: '14:28',
         version: 2,
         customValues: { reviewer: 'R2', artifact: 'shared/reviews/r2_verification_report.md' },
       },
       {
         id: 'KB-04',
-        title: '撰写 Section 4.3 R2 消融分析与 rebuttal.md Q2.1',
+        get title() { return tr('撰写 Section 4.3 R2 消融分析与 rebuttal.md Q2.1'); },
         status: 'review',
         priority: 'P0',
         assigneeNodeId: 'writer',
-        summary: '已收到 R2 核验数据，等待用户在 Priority Inbox 确认编写方案',
+        get summary() { return tr('已收到 R2 核验数据，等待用户在 Priority Inbox 确认编写方案'); },
         updatedAt: '14:33',
         version: 2,
         customValues: { reviewer: 'R2', artifact: 'rebuttal.md#Q2.1' },
       },
       {
         id: 'KB-05',
-        title: '运行 R3 长序列（2k/4k/8k）推理延迟与显存峰值评测',
+        get title() { return tr('运行 R3 长序列（2k/4k/8k）推理延迟与显存峰值评测'); },
         status: 'running',
         priority: 'P0',
         assigneeNodeId: 'exp_executor_r3',
-        summary: '2k/4k 已完成；8k 在 batch_size=64 时触发 CUDA OOM，等待口径确认',
+        get summary() { return tr('2k/4k 已完成；8k 在 batch_size=64 时触发 CUDA OOM，等待口径确认'); },
         updatedAt: '14:31',
         version: 2,
         customValues: { reviewer: 'R3', artifact: 'scripts/bench_latency.py' },
       },
       {
         id: 'KB-06',
-        title: '评估 R3 降 batch_size=32 后单样本延迟偏差',
+        get title() { return tr('评估 R3 降 batch_size=32 后单样本延迟偏差'); },
         status: 'running',
         priority: 'P1',
         assigneeNodeId: 'exp_verifier',
-        summary: '正在核验 batch=32 与 batch=64 在 4k 序列下的 p50/p99 一致性',
+        get summary() { return tr('正在核验 batch=32 与 batch=64 在 4k 序列下的 p50/p99 一致性'); },
         updatedAt: '14:32',
         version: 1,
         customValues: { reviewer: 'R3', artifact: 'logs/r3_batch_check.log' },
       },
       {
         id: 'KB-07',
-        title: '终稿验收：将所有 \\draft{} 替换为 \\major{} 并核对 Overleaf 编译',
+        get title() { return tr('终稿验收：将所有 \\draft{} 替换为 \\major{} 并核对 Overleaf 编译'); },
         status: 'todo',
         priority: 'P1',
         assigneeNodeId: 'writer',
-        summary: '待 R2 与 R3 全部数据入稿并经用户验收后执行',
+        get summary() { return tr('待 R2 与 R3 全部数据入稿并经用户验收后执行'); },
         updatedAt: '13:40',
         version: 1,
-        customValues: { reviewer: '通用', artifact: 'Overleaf main.pdf' },
+        customValues: { reviewer: 'R1–R3', artifact: 'Overleaf main.pdf' },
       },
     ],
     auditEvents: [
@@ -854,7 +854,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'exp_verifier',
         deliveryType: 'queued',
-        summary: '状态感知暂存队列：exp_verifier 正处于 working，追加复核有效数字位数的指示已入队',
+        get summary() { return tr('状态感知暂存队列：exp_verifier 正处于 working，追加复核有效数字位数的指示已入队'); },
         payload: {
           expects_reply: false,
           mode: 'status_aware',
@@ -874,7 +874,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'writer',
         deliveryType: 'delivered',
-        summary: '排队消息已空闲直达：通知 writer R2 消融数据已通过核验，可动笔撰写 Sec 4.3',
+        get summary() { return tr('排队消息已空闲直达：通知 writer R2 消融数据已通过核验，可动笔撰写 Sec 4.3'); },
         payload: {
           message_id: 'msg_9914',
           expects_reply: false,
@@ -896,7 +896,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_executor_r3',
         to: 'exp_manager',
         deliveryType: 'delivered',
-        summary: '纵向阻塞上报：8192 序列在 batch_size=64 触发 A100-80GB CUDA OOM',
+        get summary() { return tr('纵向阻塞上报：8192 序列在 batch_size=64 触发 A100-80GB CUDA OOM'); },
         payload: {
           error: 'torch.OutOfMemoryError',
           gpu: 'NVIDIA A100-SXM4-80GB (GPU 2)',
@@ -917,7 +917,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'writer',
         deliveryType: 'queued',
-        summary: '横向通知暂存队列：检测到 writer 正在执行文件编辑（working），避免打断工具调用',
+        get summary() { return tr('横向通知暂存队列：检测到 writer 正在执行文件编辑（working），避免打断工具调用'); },
         payload: {
           message_id: 'msg_9914',
           mode: 'status_aware',
@@ -939,7 +939,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'shared/kanban/',
         deliveryType: 'kanban',
-        summary: '看板回填：将 KB-02 (R2 消融实验) 状态更新为 Done 并绑定产物路径 (v3)',
+        get summary() { return tr('看板回填：将 KB-02 (R2 消融实验) 状态更新为 Done 并绑定产物路径 (v3)'); },
         payload: {
           card_id: 'KB-02',
           version: 3,
@@ -961,7 +961,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_verifier',
         to: 'exp_manager',
         deliveryType: 'delivered',
-        summary: '核验结论汇报：R2 消融无数据泄露，3 组随机种子可复现，准予入稿',
+        get summary() { return tr('核验结论汇报：R2 消融无数据泄露，3 组随机种子可复现，准予入稿'); },
         payload: {
           verdict: 'PASS',
           checked_session: 'cdx_r2b7d1',
@@ -981,7 +981,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'exp_verifier',
         deliveryType: 'delegate',
-        summary: '派发独立核验任务：交叉审阅 exp_executor_r2 的 worktree diff、日志与会话镜像 cdx_r2b7d1',
+        get summary() { return tr('派发独立核验任务：交叉审阅 exp_executor_r2 的 worktree diff、日志与会话镜像 cdx_r2b7d1'); },
         payload: {
           parent: 'exp_manager',
           target_node: 'exp_verifier',
@@ -1002,7 +1002,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_executor_r2',
         to: 'exp_manager',
         deliveryType: 'delivered',
-        summary: '纵向完工汇报：R2 消融 9 组实验全部收敛，Acc 91.4% (+3.2%)',
+        get summary() { return tr('纵向完工汇报：R2 消融 9 组实验全部收敛，Acc 91.4% (+3.2%)'); },
         payload: {
           card_id: 'KB-02',
           runs_completed: 9,
@@ -1023,7 +1023,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_executor_r2',
         to: 'exp_runner_r2',
         deliveryType: 'delegate',
-        summary: '派生纯 Terminal 子节点（agent: null，自动继承父节点 effective_workspace_path）',
+        get summary() { return tr('派生纯 Terminal 子节点（agent: null，自动继承父节点 effective_workspace_path）'); },
         payload: {
           node_type: 'pure_terminal',
           parent: 'exp_executor_r2',
@@ -1044,7 +1044,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'exp_manager',
         to: 'exp_executor_r2, exp_executor_r3',
         deliveryType: 'delegate',
-        summary: '跨机并行委托：在 gpu1.tailnet 启动 R2 消融与 R3 长序列评测并启用 git-worktree 隔离',
+        get summary() { return tr('跨机并行委托：在 gpu1.tailnet 启动 R2 消融与 R3 长序列评测并启用 git-worktree 隔离'); },
         payload: {
           machine: 'gpu1.tailnet',
           isolation: 'git-worktree',
@@ -1065,8 +1065,8 @@ export const SEED_MISSIONS: Mission[] = [
         nodeId: 'exp_manager',
         escalatedFrom: 'exp_executor_r3',
         kind: 'need_human',
-        title: 'R3 长序列评测触发 CUDA OOM，请求确认降 batch_size 口径',
-        summary: 'exp_executor_r3 在 A100-80GB 运行 seq_len=8192、batch_size=64 时峰值显存超限（81.4 GiB）。',
+        get title() { return tr('R3 长序列评测触发 CUDA OOM，请求确认降 batch_size 口径'); },
+        get summary() { return tr('exp_executor_r3 在 A100-80GB 运行 seq_len=8192、batch_size=64 时峰值显存超限（81.4 GiB）。'); },
         detail:
           'exp_manager 已通过 muho_request_human 冒泡并联合 exp_verifier 评估：将 batch_size 从 64 降至 32 并开启 gradient_checkpointing 可稳定在 54 GiB 内，且单样本延迟指标口径不变。建议批准并将该显存规范沉淀至本 Mission 的 AGENTS.md。',
         severity: 'urgent',
@@ -1075,7 +1075,7 @@ export const SEED_MISSIONS: Mission[] = [
         quickActions: [
           {
             id: 'approve-batch32',
-            label: '批准改 batch=32 并写入 AGENTS.md',
+            get label() { return tr('批准改 batch=32 并写入 AGENTS.md'); },
             primary: true,
             replyText:
               '批准将 R3 长序列评测（seq_len=8192）的 batch_size 从 64 调整为 32 并启用 gradient_checkpointing，同时在论文脚注中注明批次设置。该显存约束已同步写入 Mission AGENTS.md。',
@@ -1084,7 +1084,7 @@ export const SEED_MISSIONS: Mission[] = [
           },
           {
             id: 'inspect-r3-diff',
-            label: '审查 Diff',
+            get label() { return tr('审查 Diff'); },
             replyText: '',
             openDiffNodeId: 'exp_executor_r3',
           },
@@ -1094,8 +1094,8 @@ export const SEED_MISSIONS: Mission[] = [
         id: 'inbox-2',
         nodeId: 'writer',
         kind: 'need_human',
-        title: 'R2 消融数据已核验送达，确认 Section 4.3 与 rebuttal.md 编写方案',
-        summary: 'writer 已接收经 exp_verifier 验证的 R2 消融指标，通过 muho_request_human 等待您拍板后动笔。',
+        get title() { return tr('R2 消融数据已核验送达，确认 Section 4.3 与 rebuttal.md 编写方案'); },
+        get summary() { return tr('writer 已接收经 exp_verifier 验证的 R2 消融指标，通过 muho_request_human 等待您拍板后动笔。'); },
         detail:
           '拟在 sections/sec4_experiments.tex Section 4.3 中新增 Table 4（3-seed 消融对比，Full 91.4% vs w/o Routing 88.2%）并用 \\draft{} 包裹；同时更新 rebuttal.md Q2.1，确保数字与正文严格一致。',
         severity: 'confirm',
@@ -1104,14 +1104,14 @@ export const SEED_MISSIONS: Mission[] = [
         quickActions: [
           {
             id: 'confirm-write',
-            label: '确认开始编写',
+            get label() { return tr('确认开始编写'); },
             primary: true,
             replyText:
               '方案确认无误，请按 \\draft{} 规范完成 Section 4.3 与 rebuttal.md Q2.1 的撰写，完成后同步更新看板 KB-04 并通知我验收。',
           },
           {
             id: 'inspect-writer-diff',
-            label: '先看当前草稿 Diff',
+            get label() { return tr('先看当前草稿 Diff'); },
             replyText: '',
             openDiffNodeId: 'writer',
           },
@@ -1123,20 +1123,19 @@ export const SEED_MISSIONS: Mission[] = [
   {
     id: 'llm-serving-bench',
     name: 'vllm-kvcache-serving-bench',
-    background:
-      '评估新一代 Paged KV-Cache 压缩算子在 H100 集群上的 TTFT / TPOT 吞吐表现，本地 Mac 产出架构评审 RFC，远端 H100 节点并行执行压测与显存监控。',
+    get background() { return tr('评估新一代 Paged KV-Cache 压缩算子在 H100 集群上的 TTFT / TPOT 吞吐表现，本地 Mac 产出架构评审 RFC，远端 H100 节点并行执行压测与显存监控。'); },
     agentsMd: `## 压测与文档规范
 1. 所有吞吐指标必须报告 P50 / P95 / P99，禁止只报均值。
 2. 每次压测前必须通过 \`nvtop_monitor\` 确认 GPU 无残留进程且显存占用 < 500 MiB。`,
     knowledge: [
-      { name: 'KV-Cache 压缩设计 RFC', location: 'shared/reports/kv_rfc_v2.md' },
-      { name: '压测脚本仓库', location: 'https://github.com/infra-team/vllm-bench' },
+      { get name() { return tr('KV-Cache 压缩设计 RFC'); }, location: 'shared/reports/kv_rfc_v2.md' },
+      { get name() { return tr('压测脚本仓库'); }, location: 'https://github.com/infra-team/vllm-bench' },
     ],
     createdAt: '2026-12-07 18:20',
     nodes: [
       {
         id: 'architect',
-        description: '本机架构文档与压测报告撰写节点',
+        get description() { return tr('本机架构文档与压测报告撰写节点'); },
         parent: null,
         hc: {
           machine: 'local',
@@ -1148,19 +1147,19 @@ export const SEED_MISSIONS: Mission[] = [
           path: '~/infra/vllm-kv-rfc',
           effectivePath: '~/infra/vllm-kv-rfc',
           isolation: 'none',
-          description: '本地架构设计 RFC 与图表目录',
+          get description() { return tr('本地架构设计 RFC 与图表目录'); },
         },
         agent: {
           client: 'claude',
           sessionId: 'cld_a3f8c2',
-          role: '整合远端压测结果，更新架构 RFC 与上线风险清单',
+          get role() { return tr('整合远端压测结果，更新架构 RFC 与上线风险清单'); },
           config: {
             model: 'claude-4.5-sonnet',
             effort: 'high',
           },
         },
         status: 'idle',
-        statusReason: '等待远端 128-concurrency 压测曲线',
+        get statusReason() { return tr('等待远端 128-concurrency 压测曲线'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -1194,7 +1193,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 2,
               deletions: 1,
-              summary: '补充 INT4 KV 量化块对齐策略说明',
+              get summary() { return tr('补充 INT4 KV 量化块对齐策略说明'); },
               lines: [
                 { lineNumOld: 52, lineNumNew: 52, type: 'hunk', content: '@@ -52,4 +52,6 @@ ## Block Alignment' },
                 { lineNumOld: 53, lineNumNew: null, type: 'del', content: 'Each KV block stores 16 tokens in FP16.' },
@@ -1210,7 +1209,7 @@ export const SEED_MISSIONS: Mission[] = [
               fileStatus: 'modified',
               additions: 2,
               deletions: 1,
-              summary: '补充 INT4 KV 量化块对齐策略说明',
+              get summary() { return tr('补充 INT4 KV 量化块对齐策略说明'); },
               lines: [
                 { lineNumOld: 52, lineNumNew: 52, type: 'hunk', content: '@@ -52,4 +52,6 @@ ## Block Alignment' },
                 { lineNumOld: null, lineNumNew: 53, type: 'add', content: 'Each KV block stores 32 tokens in group-wise INT4 (group_size=64, FP16 scale),' },
@@ -1221,7 +1220,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'bench_lead',
-        description: '压测调度总管（管理 H100 节点压测矩阵）',
+        get description() { return tr('压测调度总管（管理 H100 节点压测矩阵）'); },
         parent: null,
         hc: {
           machine: 'local',
@@ -1233,16 +1232,16 @@ export const SEED_MISSIONS: Mission[] = [
           path: '~/infra/vllm-kv-rfc',
           effectivePath: '~/infra/vllm-kv-rfc',
           isolation: 'none',
-          description: '压测参数矩阵与汇总脚本',
+          get description() { return tr('压测参数矩阵与汇总脚本'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_b7d4e1',
-          role: '编排不同并发度与上下文长度的压测任务，校验指标后通知 architect',
+          get role() { return tr('编排不同并发度与上下文长度的压测任务，校验指标后通知 architect'); },
           config: { model: 'gpt-5-codex', effort: 'medium' },
         },
         status: 'need_human',
-        statusReason: '确认是否启用 Speculative Decoding 联合压测',
+        get statusReason() { return tr('确认是否启用 Speculative Decoding 联合压测'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -1271,7 +1270,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'vllm_worker',
-        description: 'H100 远端 vLLM 压测执行节点',
+        get description() { return tr('H100 远端 vLLM 压测执行节点'); },
         parent: 'bench_lead',
         hc: {
           machine: 'h100-node1.tailnet',
@@ -1283,16 +1282,16 @@ export const SEED_MISSIONS: Mission[] = [
           path: '/srv/bench/vllm-kv',
           effectivePath: '/srv/bench/vllm-kv/.muho-worktrees/llm-serving-bench/vllm_worker',
           isolation: 'git-worktree',
-          description: 'vLLM 分支与压测 harness',
+          get description() { return tr('vLLM 分支与压测 harness'); },
         },
         agent: {
           client: 'codex',
           sessionId: 'cdx_h1e9a3',
-          role: '在 H100 上编译量化 kernel 并运行 ShareGPT 流量回放',
+          get role() { return tr('在 H100 上编译量化 kernel 并运行 ShareGPT 流量回放'); },
           config: { model: 'gpt-5-codex', effort: 'medium' },
         },
         status: 'working',
-        statusReason: '正在执行 QPS=128 长上下文流量回放 (64%)',
+        get statusReason() { return tr('正在执行 QPS=128 长上下文流量回放 (64%)'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -1321,7 +1320,7 @@ export const SEED_MISSIONS: Mission[] = [
       },
       {
         id: 'nvtop_monitor',
-        description: 'H100 GPU 显存与 NVLink 实时观测纯终端节点',
+        get description() { return tr('H100 GPU 显存与 NVLink 实时观测纯终端节点'); },
         parent: 'vllm_worker',
         hc: {
           machine: 'h100-node1.tailnet',
@@ -1334,11 +1333,11 @@ export const SEED_MISSIONS: Mission[] = [
           effectivePath: '/srv/bench/vllm-kv/.muho-worktrees/llm-serving-bench/vllm_worker',
           inheritFrom: 'vllm_worker',
           isolation: 'none',
-          description: '远端 GPU 监控窗口（继承 vllm_worker worktree）',
+          get description() { return tr('远端 GPU 监控窗口（继承 vllm_worker worktree）'); },
         },
         agent: null,
         status: 'working',
-        statusReason: '持续采集中 (nvidia-smi dmon)',
+        get statusReason() { return tr('持续采集中 (nvidia-smi dmon)'); },
         reconcileState: 'synced',
         queuedMessages: [],
         terminalLines: [
@@ -1365,28 +1364,28 @@ export const SEED_MISSIONS: Mission[] = [
       },
     ],
     kanbanFields: [
-      { key: 'cluster', label: '目标集群', options: ['local', 'h100-node1'] },
-      { key: 'artifact', label: '关联产出' },
+      { key: 'cluster', get label() { return tr('目标集群'); }, options: ['local', 'h100-node1'] },
+      { key: 'artifact', get label() { return tr('关联产出'); } },
     ],
     kanbanCards: [
       {
         id: 'BK-01',
-        title: '完成 INT4 KV-Cache 内存分页架构 RFC 第 2 节',
+        get title() { return tr('完成 INT4 KV-Cache 内存分页架构 RFC 第 2 节'); },
         status: 'done',
         priority: 'P1',
         assigneeNodeId: 'architect',
-        summary: '已合入 group_size=64 量化设计细节',
+        get summary() { return tr('已合入 group_size=64 量化设计细节'); },
         updatedAt: '11:42',
         version: 2,
         customValues: { cluster: 'local', artifact: 'docs/kv_cache_rfc.md' },
       },
       {
         id: 'BK-02',
-        title: 'H100 QPS=128 ShareGPT-16k 压测回放',
+        get title() { return tr('H100 QPS=128 ShareGPT-16k 压测回放'); },
         status: 'running',
         priority: 'P0',
         assigneeNodeId: 'vllm_worker',
-        summary: '当前吞吐 4,820 tok/s，进度 64%',
+        get summary() { return tr('当前吞吐 4,820 tok/s，进度 64%'); },
         updatedAt: '12:19',
         version: 1,
         customValues: { cluster: 'h100-node1', artifact: 'shared/reports/qps128.json' },
@@ -1399,7 +1398,7 @@ export const SEED_MISSIONS: Mission[] = [
         from: 'bench_lead',
         to: 'vllm_worker',
         deliveryType: 'delegate',
-        summary: '在 h100-node1.tailnet 派发 QPS=128 压测任务并挂载 nvtop_monitor',
+        get summary() { return tr('在 h100-node1.tailnet 派发 QPS=128 压测任务并挂载 nvtop_monitor'); },
         payload: { qps: 128, model: 'llama-3.3-70b-int4' },
         hcTrace: {
           machine: 'h100-node1.tailnet',
@@ -1415,8 +1414,8 @@ export const SEED_MISSIONS: Mission[] = [
         id: 'lsb-inbox-1',
         nodeId: 'bench_lead',
         kind: 'need_human',
-        title: '确认是否追加 Speculative Decoding 联合压测矩阵',
-        summary: '当前 QPS=64 基线 TPOT P99 18.4ms 已优于目标线 22ms。',
+        get title() { return tr('确认是否追加 Speculative Decoding 联合压测矩阵'); },
+        get summary() { return tr('当前 QPS=64 基线 TPOT P99 18.4ms 已优于目标线 22ms。'); },
         detail: '若追加 Speculative Decoding 预计需要额外 40 分钟 H100 机时，请确认是否纳入本次 RFC 对比。',
         severity: 'confirm',
         timestamp: '12:18',
@@ -1424,13 +1423,13 @@ export const SEED_MISSIONS: Mission[] = [
         quickActions: [
           {
             id: 'skip-spec',
-            label: '仅跑当前矩阵，尽早合入 RFC',
+            get label() { return tr('仅跑当前矩阵，尽早合入 RFC'); },
             primary: true,
             replyText: '暂不追加 Speculative Decoding，完成 QPS=128 后直接汇总数据发给 architect 更新 RFC。',
           },
           {
             id: 'add-spec',
-            label: '追加 Speculative 对比组',
+            get label() { return tr('追加 Speculative 对比组'); },
             replyText: '批准追加 Speculative Decoding 对比组，完成后一并写入 shared/reports/。',
           },
         ],

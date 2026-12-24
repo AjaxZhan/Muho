@@ -1,3 +1,4 @@
+import { getLocale, tr } from '../i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity24hBucket, Activity24hSummary, Mission } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
@@ -235,31 +236,31 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
   const healthMeta = useMemo(() => {
     if (liveCounts.attention > 0) {
       return {
-        label: `${liveCounts.attention} blocked`,
+        label: tr('{0} 个受阻', liveCounts.attention),
         dot: 'bg-rose-500',
         text: 'text-rose-600 dark:text-rose-400',
       };
     }
     if (summary.totals.errors > 0 || summary.totals.retries >= 5) {
       return {
-        label: 'Degraded',
+        label: tr('运行异常'),
         dot: 'bg-[#c49257] dark:bg-[#d6a163]',
         text: 'text-[#9e6f35] dark:text-[#e0b276]',
       };
     }
     if (liveCounts.working > 0) {
       return {
-        label: `${liveCounts.working} active`,
+        label: tr('{0} 个活跃', liveCounts.working),
         dot: 'bg-[#4f7261] dark:bg-[#73a28c] animate-pulse',
         text: 'text-[#425f51] dark:text-[#8eb9a4]',
       };
     }
     return {
-      label: 'Healthy',
+      label: tr('运行正常'),
       dot: 'bg-[#4f7261] dark:bg-[#73a28c]',
       text: 'text-[#425f51] dark:text-[#8eb9a4]',
     };
-  }, [liveCounts.attention, liveCounts.working, summary.totals.errors, summary.totals.retries]);
+  }, [getLocale(), liveCounts.attention, liveCounts.working, summary.totals.errors, summary.totals.retries]);
 
   const maxScore = useMemo(() => {
     let max = 0;
@@ -275,19 +276,11 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   const labelIndices = [0, 6, 12, 18, 23];
 
-  const leftSummaryLabel =
-    summary.totals.busyMs >= 60_000
-      ? `${formatActiveDuration(summary.totals.busyMs)} · ${summary.totals.runs} runs`
-      : summary.totals.runs === 1
-        ? '1 run'
-        : `${summary.totals.runs} runs`;
-
-  const rightSummaryLabel =
-    totalAlerts === 0
-      ? '0 retries'
-      : totalAlerts === 1
-        ? '1 retry'
-        : `${totalAlerts} retries`;
+  const runs = tr('{0} 次运行', summary.totals.runs);
+  const leftSummaryLabel = summary.totals.busyMs >= 60_000
+    ? `${formatActiveDuration(summary.totals.busyMs)} · ${runs}`
+    : runs;
+  const rightSummaryLabel = tr('{0} 次重试', totalAlerts);
 
   const canToggleScope = Boolean(activeMissionId && activeMissionId.trim());
 
@@ -314,18 +307,17 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
               {hoveredBucket.busyMs > 0
                 ? formatActiveDuration(hoveredBucket.busyMs)
                 : hoveredBucket.score > 0
-                  ? 'active'
-                  : 'idle'}
+                  ? tr('活跃')
+                  : tr('空闲')}
             </span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-secondary tabular-nums">
             <span>
-              {hoveredBucket.runs} runs · {hoveredBucket.events} events
+              {tr('{0} 次运行', hoveredBucket.runs)} · {tr('{0} 个事件', hoveredBucket.events)}
             </span>
             {hoveredBucket.retries + hoveredBucket.errors > 0 && (
               <span className="font-medium text-[#b57e3e] dark:text-[#e0b276]">
-                {hoveredBucket.retries + hoveredBucket.errors}{' '}
-                {hoveredBucket.retries + hoveredBucket.errors === 1 ? 'retry' : 'retries'}
+                {tr('{0} 次重试', hoveredBucket.retries + hoveredBucket.errors)}
               </span>
             )}
           </div>
@@ -342,15 +334,15 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
           title={
             canToggleScope
               ? effectiveMissionId
-                ? `当前仅显示 ${effectiveMissionId}（点击切换为全部）`
-                : '点击切换为仅显示当前 Mission'
-              : '过去 24 小时工作区活跃度'
+                ? tr('当前仅显示 {0}（点击切换为全部）', effectiveMissionId)
+                : tr('点击切换为仅显示当前 Mission')
+              : tr('过去 24 小时工作区活跃度')
           }
           className={`truncate font-mono-code text-[10px] font-medium tracking-[0.06em] uppercase text-muted ${
             canToggleScope ? 'hover:text-secondary transition-colors cursor-pointer' : 'cursor-default'
           }`}
         >
-          {effectiveMissionId ? `${effectiveMissionId} · 24H` : 'LAST 24 HOURS'}
+          {effectiveMissionId ? `${effectiveMissionId} · 24H` : tr('过去 24 小时')}
         </button>
 
         <span className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
@@ -362,7 +354,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
       {/* 24-Bar Activity Chart */}
       <div
         className="mt-2.5 flex h-[40px] items-end gap-[3px]"
-        aria-label="过去 24 小时活跃度"
+        aria-label={tr('过去 24 小时活跃度')}
       >
         {summary.buckets.map((bucket, idx) => {
           const effScore =
@@ -421,15 +413,15 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
       {backendMissing ? (
         <div
           className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#9e6f35] dark:text-[#e0b276]"
-          title="后台 Muho Server 尚未重启加载 /api/ui/activity/24h 接口，请重启 Server（不中断终端）"
+          title={tr('后台 Muho Server 尚未重启加载 /api/ui/activity/24h 接口，请重启 Server（不中断终端）')}
         >
-          <span className="truncate">Server 需重启以加载</span>
+          <span className="truncate">{tr('Server 需重启以加载')}</span>
           <span className="shrink-0 font-mono-code text-[10px] opacity-80">404</span>
         </div>
       ) : (
         <div
           className="mt-2 flex items-center justify-between gap-2 text-[11px] tabular-nums"
-          title={`活跃时长 ${formatActiveDuration(summary.totals.busyMs)} · ${summary.totals.runs} runs · ${summary.totals.events} events · ${summary.totals.retries} retries · ${summary.totals.errors} errors`}
+          title={tr('活跃时长 {0} · {1} runs · {2} events · {3} retries · {4} errors', formatActiveDuration(summary.totals.busyMs), summary.totals.runs, summary.totals.events, summary.totals.retries, summary.totals.errors)}
         >
           <span className="text-secondary truncate">{leftSummaryLabel}</span>
           <span

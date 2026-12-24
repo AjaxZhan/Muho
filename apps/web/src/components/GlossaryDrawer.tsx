@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -262,7 +263,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-4">
         <div className="flex items-center gap-2 min-w-0">
           <BookMarked className="h-4 w-4 text-amber-500 shrink-0" />
-          <span className="text-[13px] font-semibold truncate">术语清单与词库</span>
+          <span className="text-[13px] font-semibold truncate">{tr('术语清单与词库')}</span>
           {missionId && (
             <span
               title={missionName ?? missionId}
@@ -276,7 +277,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="配置术语解释 Harness、模型与划词快捷键"
+            title={tr('配置术语解释 Harness、模型与划词快捷键')}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             <Settings className="h-3.5 w-3.5" />
@@ -288,7 +289,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            title="关闭术语抽屉 (⌘⇧L)"
+            title={tr('关闭术语抽屉 (⌘⇧L)')}
             className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -308,7 +309,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 : 'text-secondary hover:text-primary'
             }`}
           >
-            <span>待解释</span>
+            <span>{tr('待解释')}</span>
             <span
               className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono-code ${
                 basketItems.length > 0
@@ -329,14 +330,14 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
             }`}
           >
             <BookOpen className="h-3.5 w-3.5" />
-            <span>词库</span>
+            <span>{tr('词库')}</span>
             <span className="rounded-full bg-elevated px-1.5 py-0.2 text-[10px] font-mono-code text-secondary">
               {doneItems.length}
             </span>
           </button>
         </div>
-        <span className="text-[11px] text-muted truncate" title="在终端里按住修饰键拖选文字即可自动入篮">
-          终端按住 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px] text-primary">{triggerLabel}</kbd> 拖选入篮
+        <span className="text-[11px] text-muted truncate" title={tr('在终端里按住修饰键拖选文字即可自动入篮')}>
+          {tr('终端按住')} <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px] text-primary">{triggerLabel}</kbd> {tr('拖选入篮')}
         </span>
       </div>
 
@@ -350,7 +351,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 type="text"
                 value={quickTerm}
                 onChange={(e) => setQuickTerm(e.target.value)}
-                placeholder="手动添加术语（如 CSWSH、WAL、worktree）…"
+                placeholder={tr('手动添加术语（如 CSWSH、WAL、worktree）…')}
                 className="flex-1 min-w-0 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
               />
               <button
@@ -359,7 +360,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-hairline bg-elevated px-2.5 text-[12px] font-medium text-primary hover:bg-hairline disabled:opacity-45 cursor-pointer shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                入篮
+                {tr('入篮')}
               </button>
             </div>
             {quickTerm.trim().length > 0 && (
@@ -367,7 +368,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 type="text"
                 value={quickNote}
                 onChange={(e) => setQuickNote(e.target.value)}
-                placeholder="可选：补充想问的侧重点（回车直接入篮）"
+                placeholder={tr('可选：补充想问的侧重点（回车直接入篮）')}
                 className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1 text-[11px] text-secondary placeholder:text-muted focus:border-strong focus:outline-none"
               />
             )}
@@ -378,13 +379,13 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
             {basketItems.length === 0 ? (
               <div className="rounded-xl border border-dashed border-hairline bg-elevated/25 px-4 py-8 text-center space-y-2">
                 <BookMarked className="mx-auto h-7 w-7 text-muted/70" />
-                <div className="text-[13px] font-medium text-primary">待解释清单为空</div>
+                <div className="text-[13px] font-medium text-primary">{tr('待解释清单为空')}</div>
                 <p className="text-[12px] text-secondary leading-relaxed">
-                  在任意 Muho 终端中按住{' '}
+                  {tr('在任意 Muho 终端中按住')}{' '}
                   <kbd className="rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono-code text-[11px] text-primary">
                     {triggerLabel}
                   </kbd>{' '}
-                  鼠标拖选术语（或选中后按 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[11px]">⌘E</kbd>），系统会自动截取前后 {defaults.context_lines} 行终端上下文并加入这里。
+                  {tr('鼠标拖选术语（或选中后按')} <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[11px]">⌘E</kbd>{tr('），系统会自动截取前后')} {defaults.context_lines} {tr('行终端上下文并加入这里。')}
                 </p>
               </div>
             ) : (
@@ -421,7 +422,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           {isExplainingItem && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                               <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              解释中
+                              {tr('解释中')}
                             </span>
                           )}
                         </div>
@@ -431,17 +432,17 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           type="button"
                           disabled={explaining || isExplainingItem}
                           onClick={() => void onExplainBatch([item.id])}
-                          title="单独立即解释这一条"
+                          title={tr('单独立即解释这一条')}
                           className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-1.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 cursor-pointer"
                         >
                           <Sparkles className="h-3 w-3 text-amber-500" />
-                          解释
+                          {tr('解释')}
                         </button>
                         <button
                           type="button"
                           disabled={isExplainingItem}
                           onClick={() => void onDeleteItem(item.id)}
-                          title="移出清单"
+                          title={tr('移出清单')}
                           className="rounded-md p-1 text-muted hover:bg-elevated hover:text-rose-500 disabled:opacity-45 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -453,7 +454,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                     {existing && (
                       <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-2.5 py-1.5 text-[11px] space-y-0.5">
                         <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300 font-medium">
-                          <span>词库已有记录（可按当前语境重解）</span>
+                          <span>{tr('词库已有记录（可按当前语境重解）')}</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -462,7 +463,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                             }}
                             className="underline hover:opacity-80 cursor-pointer"
                           >
-                            去查看
+                            {tr('去查看')}
                           </button>
                         </div>
                         <p className="text-secondary line-clamp-2">{existing.summary}</p>
@@ -494,7 +495,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                               setEditingNoteId(null);
                             }
                           }}
-                          placeholder="补充提问侧重点…"
+                          placeholder={tr('补充提问侧重点…')}
                           className="flex-1 rounded-md border border-strong bg-surface px-2 py-1 text-[11px] text-primary focus:outline-none"
                         />
                         <button
@@ -506,7 +507,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           }
                           className="rounded-md bg-elevated px-2 py-1 text-[11px] font-medium text-primary hover:bg-hairline cursor-pointer"
                         >
-                          保存
+                          {tr('保存')}
                         </button>
                       </div>
                     ) : (
@@ -520,7 +521,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                             }}
                             className="text-left text-secondary hover:text-primary truncate cursor-pointer"
                           >
-                            备注：{item.user_note}
+                            {tr('备注：')}{item.user_note}
                           </button>
                         ) : (
                           <button
@@ -531,7 +532,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                             }}
                             className="text-muted hover:text-secondary cursor-pointer"
                           >
-                            + 补充提问说明
+                            {tr('+ 补充提问说明')}
                           </button>
                         )}
                         {item.context_snippet && (
@@ -545,7 +546,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                             ) : (
                               <ChevronRight className="h-3 w-3" />
                             )}
-                            上下文切片
+                            {tr('上下文切片')}
                           </button>
                         )}
                       </div>
@@ -574,12 +575,12 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 {explaining ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    只读批处理解释中…
+                    {tr('只读批处理解释中…')}
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4" />
-                    批量解释全部 ({queuedExplainableCount})
+                    {tr('批量解释全部 (')}{queuedExplainableCount})
                   </>
                 )}
               </button>
@@ -588,16 +589,16 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                   type="button"
                   disabled={explaining}
                   onClick={() => void onClearBasket()}
-                  title="清空待解释清单"
+                  title={tr('清空待解释清单')}
                   className="inline-flex h-9 items-center justify-center rounded-lg border border-hairline bg-surface px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-45 cursor-pointer"
                 >
-                  清空
+                  {tr('清空')}
                 </button>
               )}
             </div>
             <div className="flex items-center justify-between text-[11px] text-muted">
               <span>
-                单轮只读 · {defaults.client}
+                {tr('单轮只读 ·')} {defaults.client}
                 {defaults.model ? ` / ${defaults.model}` : ''}
                 {defaults.effort ? ` (${defaults.effort})` : ''}
               </span>
@@ -606,7 +607,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 onClick={onOpenSettings}
                 className="text-secondary hover:text-primary underline cursor-pointer"
               >
-                切换模型
+                {tr('切换模型')}
               </button>
             </div>
           </div>
@@ -625,7 +626,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="检索术语、别名、释义或标签…"
+                  placeholder={tr('检索术语、别名、释义或标签…')}
                   className="w-full rounded-lg border border-hairline bg-canvas pl-8 pr-7 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                 />
                 {searchQuery && (
@@ -644,7 +645,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated cursor-pointer shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                收录
+                {tr('收录')}
               </button>
             </div>
 
@@ -662,11 +663,11 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         : 'text-secondary hover:text-primary'
                     }`}
                   >
-                    {s === 'all' ? '全部' : s === 'mission' ? '当前 Mission' : '全局词库'}
+                    {s === 'all' ? tr('全部') : s === 'mission' ? tr('当前 Mission') : tr('全局词库')}
                   </button>
                 ))}
               </div>
-              <span className="text-muted font-mono-code">共 {filteredLibrary.length} 条</span>
+              <span className="text-muted font-mono-code">{tr('共')} {filteredLibrary.length} {tr('条')}</span>
             </div>
 
             {/* Inline manual library entry form */}
@@ -676,7 +677,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 className="rounded-xl border border-strong bg-canvas p-3 space-y-2"
               >
                 <div className="flex items-center justify-between text-[11.5px] font-semibold">
-                  <span>手动收录术语</span>
+                  <span>{tr('手动收录术语')}</span>
                   <div className="inline-flex rounded-md border border-hairline bg-surface p-0.5 text-[10.5px]">
                     {missionId && (
                       <button
@@ -686,7 +687,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           manualScope === 'mission' ? 'bg-elevated text-primary font-medium' : 'text-secondary'
                         }`}
                       >
-                        当前 Mission
+                        {tr('当前 Mission')}
                       </button>
                     )}
                     <button
@@ -696,7 +697,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         manualScope === 'global' ? 'bg-elevated text-primary font-medium' : 'text-secondary'
                       }`}
                     >
-                      全局
+                      {tr('全局')}
                     </button>
                   </div>
                 </div>
@@ -705,7 +706,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                   required
                   value={manualTerm}
                   onChange={(e) => setManualTerm(e.target.value)}
-                  placeholder="术语名称（必填）"
+                  placeholder={tr('术语名称（必填）')}
                   className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary focus:border-strong focus:outline-none"
                 />
                 <textarea
@@ -713,28 +714,28 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                   rows={2}
                   value={manualSummary}
                   onChange={(e) => setManualSummary(e.target.value)}
-                  placeholder="一句话白话直觉（必填）"
+                  placeholder={tr('一句话白话直觉（必填）')}
                   className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary focus:border-strong focus:outline-none resize-none"
                 />
                 <textarea
                   rows={2}
                   value={manualMeaning}
                   onChange={(e) => setManualMeaning(e.target.value)}
-                  placeholder="在项目/语境中的具体含义（可选）"
+                  placeholder={tr('在项目/语境中的具体含义（可选）')}
                   className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary focus:border-strong focus:outline-none resize-none"
                 />
                 <input
                   type="text"
                   value={manualExample}
                   onChange={(e) => setManualExample(e.target.value)}
-                  placeholder="类比或简短示例（可选）"
+                  placeholder={tr('类比或简短示例（可选）')}
                   className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary focus:border-strong focus:outline-none"
                 />
                 <input
                   type="text"
                   value={manualTags}
                   onChange={(e) => setManualTags(e.target.value)}
-                  placeholder="标签，逗号分隔（如 rust, network）"
+                  placeholder={tr('标签，逗号分隔（如 rust, network）')}
                   className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[11.5px] text-primary focus:border-strong focus:outline-none"
                 />
                 <div className="flex items-center justify-end gap-1.5">
@@ -743,14 +744,14 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                     onClick={() => setShowManualCreate(false)}
                     className="rounded-lg border border-hairline px-2.5 py-1 text-[11.5px] text-secondary hover:bg-elevated cursor-pointer"
                   >
-                    取消
+                    {tr('取消')}
                   </button>
                   <button
                     type="submit"
                     disabled={savingManual || !manualTerm.trim() || !manualSummary.trim()}
                     className="rounded-lg bg-amber-500 px-3 py-1 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
                   >
-                    保存词条
+                    {tr('保存词条')}
                   </button>
                 </div>
               </form>
@@ -763,10 +764,10 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
               <div className="rounded-xl border border-dashed border-hairline bg-elevated/25 px-4 py-8 text-center space-y-2">
                 <BookOpen className="mx-auto h-7 w-7 text-muted/70" />
                 <div className="text-[13px] font-medium text-primary">
-                  {searchQuery ? '未匹配到相关术语' : '词库尚无已收录词条'}
+                  {searchQuery ? tr('未匹配到相关术语') : tr('词库尚无已收录词条')}
                 </div>
                 <p className="text-[12px] text-secondary">
-                  在终端划词收集后批量解释，结果会自动沉淀到这里，支持随时修订并供同 Mission Agent 检索。
+                  {tr('在终端划词收集后批量解释，结果会自动沉淀到这里，支持随时修订并供同 Mission Agent 检索。')}
                 </p>
               </div>
             ) : (
@@ -782,7 +783,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-[11.5px] font-semibold text-amber-600 dark:text-amber-400">
-                          修订术语词条
+                          {tr('修订术语词条')}
                         </span>
                         <div className="inline-flex rounded-md border border-hairline bg-surface p-0.5 text-[10.5px]">
                           {missionId && (
@@ -795,7 +796,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                                   : 'text-secondary'
                               }`}
                             >
-                              当前 Mission
+                              {tr('当前 Mission')}
                             </button>
                           )}
                           <button
@@ -807,13 +808,13 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                                 : 'text-secondary'
                             }`}
                           >
-                            全局词库
+                            {tr('全局词库')}
                           </button>
                         </div>
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="block text-[10.5px] font-medium text-secondary">术语</label>
+                        <label className="block text-[10.5px] font-medium text-secondary">{tr('术语')}</label>
                         <input
                           type="text"
                           value={editTerm}
@@ -823,7 +824,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-[10.5px] font-medium text-secondary">
-                          一句话白话直觉
+                          {tr('一句话白话直觉')}
                         </label>
                         <textarea
                           rows={2}
@@ -834,7 +835,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-[10.5px] font-medium text-secondary">
-                          项目/上下文含义
+                          {tr('项目/上下文含义')}
                         </label>
                         <textarea
                           rows={2}
@@ -845,7 +846,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-[10.5px] font-medium text-secondary">
-                          类比 / 示例
+                          {tr('类比 / 示例')}
                         </label>
                         <textarea
                           rows={2}
@@ -857,7 +858,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <label className="block text-[10.5px] font-medium text-secondary">
-                            标签（逗号分隔）
+                            {tr('标签（逗号分隔）')}
                           </label>
                           <input
                             type="text"
@@ -868,7 +869,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         </div>
                         <div className="space-y-1">
                           <label className="block text-[10.5px] font-medium text-secondary">
-                            别名/缩写
+                            {tr('别名/缩写')}
                           </label>
                           <input
                             type="text"
@@ -879,7 +880,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         </div>
                       </div>
                       <div className="space-y-1">
-                        <label className="block text-[10.5px] font-medium text-secondary">个人备注</label>
+                        <label className="block text-[10.5px] font-medium text-secondary">{tr('个人备注')}</label>
                         <input
                           type="text"
                           value={editNote}
@@ -894,7 +895,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           onClick={() => setEditingItemId(null)}
                           className="rounded-lg border border-hairline px-2.5 py-1 text-[11.5px] text-secondary hover:bg-elevated cursor-pointer"
                         >
-                          取消
+                          {tr('取消')}
                         </button>
                         <button
                           type="button"
@@ -903,7 +904,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
                         >
                           <Check className="h-3.5 w-3.5" />
-                          保存修订
+                          {tr('保存修订')}
                         </button>
                       </div>
                     </div>
@@ -930,18 +931,18 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           ) : (
                             <span className="inline-flex items-center gap-0.5 rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
                               <Globe className="h-2.5 w-2.5" />
-                              全局
+                              {tr('全局')}
                             </span>
                           )}
                           {item.user_edited && (
                             <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                              已修订
+                              {tr('已修订')}
                             </span>
                           )}
                         </div>
                         {item.aliases.length > 0 && (
                           <div className="text-[11px] text-muted">
-                            别称：{item.aliases.join(' · ')}
+                            {tr('别称：')}{item.aliases.join(' · ')}
                           </div>
                         )}
                       </div>
@@ -949,7 +950,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => startEditItem(item)}
-                          title="修订词条内容或作用域"
+                          title={tr('修订词条内容或作用域')}
                           className="rounded-md p-1.5 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -958,7 +959,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           type="button"
                           disabled={explaining}
                           onClick={() => void onExplainBatch([item.id])}
-                          title="用当前配置的解释模型重新生成"
+                          title={tr('用当前配置的解释模型重新生成')}
                           className="rounded-md p-1.5 text-secondary hover:bg-elevated hover:text-amber-500 disabled:opacity-45 cursor-pointer"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
@@ -966,7 +967,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => void onDeleteItem(item.id)}
-                          title="删除词条"
+                          title={tr('删除词条')}
                           className="rounded-md p-1.5 text-secondary hover:bg-elevated hover:text-rose-500 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -979,7 +980,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       {item.summary && (
                         <div>
                           <div className="text-[10.5px] font-semibold uppercase tracking-wide text-muted mb-0.5">
-                            白话直觉
+                            {tr('白话直觉')}
                           </div>
                           <p className="text-primary">{item.summary}</p>
                         </div>
@@ -987,7 +988,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       {item.context_meaning && (
                         <div>
                           <div className="text-[10.5px] font-semibold uppercase tracking-wide text-muted mb-0.5">
-                            语境含义
+                            {tr('语境含义')}
                           </div>
                           <p className="text-secondary">{item.context_meaning}</p>
                         </div>
@@ -995,14 +996,14 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                       {item.example && (
                         <div className="rounded-lg border border-hairline bg-surface px-2.5 py-2">
                           <div className="text-[10px] font-semibold uppercase tracking-wide text-muted mb-0.5">
-                            类比 / 示例
+                            {tr('类比 / 示例')}
                           </div>
                           <p className="text-[11.5px] text-secondary whitespace-pre-wrap">{item.example}</p>
                         </div>
                       )}
                       {item.user_note && (
                         <div className="text-[11.5px] text-amber-700 dark:text-amber-300">
-                          备注：{item.user_note}
+                          {tr('备注：')}{item.user_note}
                         </div>
                       )}
                     </div>
@@ -1036,7 +1037,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                           ) : (
                             <ChevronRight className="h-3 w-3" />
                           )}
-                          原终端上下文
+                          {tr('原终端上下文')}
                         </button>
                       )}
                     </div>
@@ -1054,15 +1055,15 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
 
           {/* Agent Retrieval Hint Footer */}
           <div className="shrink-0 border-t border-hairline bg-elevated/35 px-4 py-2 text-[11px] text-secondary">
-            同 Mission 下的 Agent 可通过{' '}
+            {tr('同 Mission 下的 Agent 可通过')}{' '}
             <code className="rounded bg-surface px-1 py-0.5 font-mono-code text-[10.5px] text-primary">
               muho glossary search
             </code>{' '}
-            或{' '}
+            {tr('或')}{' '}
             <code className="rounded bg-surface px-1 py-0.5 font-mono-code text-[10.5px] text-primary">
               shared/glossary.md
             </code>{' '}
-            实时检索此词库。
+            {tr('实时检索此词库。')}
           </div>
         </>
       )}

@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
   Search,
@@ -20,17 +21,17 @@ const DELIVERY_META: Record<
   { label: string; dot: string; badge: string }
 > = {
   delegate: {
-    label: '委托',
+    get label() { return tr('委托'); },
     dot: 'bg-sky-500',
     badge: 'text-sky-700 dark:text-sky-300 bg-sky-500/12 border-sky-500/25',
   },
   queued: {
-    label: '排队',
+    get label() { return tr('排队'); },
     dot: 'bg-violet-500',
     badge: 'text-violet-700 dark:text-violet-300 bg-violet-500/12 border-violet-500/25',
   },
   delivered: {
-    label: '直达',
+    get label() { return tr('直达'); },
     dot: 'bg-emerald-500',
     badge: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12 border-emerald-500/25',
   },
@@ -40,17 +41,17 @@ const DELIVERY_META: Record<
     badge: 'text-amber-800 dark:text-amber-300 bg-amber-500/14 border-amber-500/30',
   },
   kanban: {
-    label: '看板',
+    get label() { return tr('看板'); },
     dot: 'bg-zinc-400',
     badge: 'text-zinc-700 dark:text-zinc-300 bg-zinc-500/12 border-zinc-500/25',
   },
   reconcile: {
-    label: '对齐',
+    get label() { return tr('对齐'); },
     dot: 'bg-cyan-500',
     badge: 'text-cyan-800 dark:text-cyan-300 bg-cyan-500/12 border-cyan-500/25',
   },
   system: {
-    label: '系统',
+    get label() { return tr('系统'); },
     dot: 'bg-slate-400',
     badge: 'text-slate-700 dark:text-slate-300 bg-slate-500/12 border-slate-500/25',
   },
@@ -103,7 +104,7 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
                 : 'border-hairline bg-surface text-secondary hover:text-primary'
             }`}
           >
-            全部 {mission.auditEvents.length}
+            {tr('全部')} {mission.auditEvents.length}
           </button>
           {(Object.keys(DELIVERY_META) as DeliveryType[]).map((t) => {
             const count = mission.auditEvents.filter((e) => e.deliveryType === t).length;
@@ -133,7 +134,7 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索记录…"
+              placeholder={tr('搜索记录…')}
               className="h-7 w-40 sm:w-48 rounded-lg border border-hairline bg-surface pl-7 pr-6 text-[11.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
             />
             {searchQuery && (
@@ -151,7 +152,7 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
             mono
             value={senderFilter}
             options={[
-              { value: 'ALL', label: 'from: 全部' },
+              { value: 'ALL', label: tr('from: 全部') },
               ...senders.map((s) => ({ value: s, label: s })),
             ]}
             onChange={setSenderFilter}
@@ -164,7 +165,7 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
             mono
             value={receiverFilter}
             options={[
-              { value: 'ALL', label: 'to: 全部' },
+              { value: 'ALL', label: tr('to: 全部') },
               ...receivers.map((r) => ({ value: r, label: r })),
             ]}
             onChange={setReceiverFilter}
@@ -178,7 +179,7 @@ export const AuditTab: React.FC<AuditTabProps> = ({ mission, onJumpToNode }) => 
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
         <div className="mx-auto max-w-5xl rounded-xl border border-hairline bg-surface divide-y divide-[var(--border-hairline)] overflow-hidden">
           {filteredEvents.length === 0 ? (
-            <div className="p-8 text-center text-[12.5px] text-muted">无匹配记录</div>
+            <div className="p-8 text-center text-[12.5px] text-muted">{tr('无匹配记录')}</div>
           ) : (
             filteredEvents.map((ev) => {
               const meta = DELIVERY_META[ev.deliveryType];

@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, GitFork, Grid2X2, Layers, Server } from 'lucide-react';
 import { type MuhoNode, nodeDisplayName } from '../../types/muho';
@@ -35,7 +36,7 @@ function groupNodes(nodes: MuhoNode[], byMachine: boolean) {
   return [
     {
       key: 'roots',
-      title: center && leads.length ? '根节点与直属节点' : '根节点',
+      title: center && leads.length ? tr('根节点与直属节点') : tr('根节点'),
       items: center ? [center, ...leads] : leads,
       icon: Layers,
     },
@@ -60,7 +61,7 @@ export function FlightDeckView({
 }: TopologyViewProps) {
   const [byMachine, setByMachine] = useState(false);
   const [matrix, setMatrix] = useState(false);
-  const groups = useMemo(() => groupNodes(mission.nodes, byMachine), [mission.nodes, byMachine]);
+  const groups = useMemo(() => groupNodes(mission.nodes, byMachine), [mission.nodes, byMachine, getLocale()]);
 
   return (
     <>
@@ -71,28 +72,28 @@ export function FlightDeckView({
         onOpenSpawnModal={onOpenSpawnModal}
       >
         <ToolButton
-          label="按层级"
+          label={tr('按层级')}
           icon={Layers}
           active={!byMachine}
           onClick={() => setByMachine(false)}
         >
-          <span className="hidden @[640px]:inline">按层级</span>
+          <span className="hidden @[640px]:inline">{tr('按层级')}</span>
         </ToolButton>
         <ToolButton
-          label="按机器"
+          label={tr('按机器')}
           icon={Server}
           active={byMachine}
           onClick={() => setByMachine(true)}
         >
-          <span className="hidden @[640px]:inline">按机器</span>
+          <span className="hidden @[640px]:inline">{tr('按机器')}</span>
         </ToolButton>
         <ToolButton
-          label="热力矩阵"
+          label={tr('热力矩阵')}
           icon={Grid2X2}
           active={matrix}
           onClick={() => setMatrix(!matrix)}
         >
-          <span className="hidden @[640px]:inline">热力矩阵</span>
+          <span className="hidden @[640px]:inline">{tr('热力矩阵')}</span>
         </ToolButton>
       </TopologyToolbar>
       <div className="@container flex-1 overflow-y-auto px-4 pb-6">
@@ -103,7 +104,7 @@ export function FlightDeckView({
               <span className="truncate">{title}</span>
               <span className="font-normal tabular-nums text-muted">{items.length}</span>
               <span className="ml-auto shrink-0 text-[12px] font-normal tabular-nums text-secondary">
-                已完成 {items.filter((node) => node.status === 'done').length} / {items.length}
+                {tr('已完成')} {items.filter((node) => node.status === 'done').length} / {items.length}
               </span>
             </h3>
             <div
@@ -152,7 +153,7 @@ export function FlightDeckView({
                           {nodeDisplayName(node)}
                         </span>
                         <span className="block truncate text-[12px] text-secondary">
-                          {node.agent?.client ?? '终端'} · {shortHost(node.hc.machine)}
+                          {node.agent?.client ?? tr('终端')} · {shortHost(node.hc.machine)}
                         </span>
                       </span>
                       <NodeState status={node.status} />

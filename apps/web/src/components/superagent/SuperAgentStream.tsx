@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../../i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -239,8 +240,8 @@ function renderInlineTokens(
             onClick={() => onJumpToNode(targetMissionId, targetNodeId)}
             title={
               targetNodeId
-                ? `跳转到节点 ${targetMissionId}/${targetNodeId}`
-                : `跳转到 Mission ${resolvedMissionName ?? targetMissionId}`
+                ? tr('跳转到节点 {0}/{1}', targetMissionId, targetNodeId)
+                : tr('跳转到 Mission {0}', resolvedMissionName ?? targetMissionId)
             }
             className={mentionCls}
           >
@@ -298,7 +299,7 @@ const CodeFenceBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100 transition-colors cursor-pointer"
         >
           {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? tr('已复制') : tr('复制')}</span>
         </button>
       </div>
       <pre className="overflow-x-auto p-3 font-mono-code text-[12px] leading-relaxed">
@@ -458,7 +459,7 @@ function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
   const status = typeof statusRaw === 'string' ? statusRaw : 'pending';
   if (status === 'cancelled') {
     return {
-      label: '已撤回',
+      label: tr('已撤回'),
       textClass: 'text-muted line-through',
       cancellable: false,
       delivered: false,
@@ -466,7 +467,7 @@ function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
   }
   if (status === 'unconfirmed' || status === 'failed') {
     return {
-      label: status === 'failed' ? '投递失败' : '已写入终端，启动未确认',
+      label: status === 'failed' ? tr('投递失败') : tr('已写入终端，启动未确认'),
       textClass: 'text-orange-600 dark:text-orange-400',
       cancellable: false,
       delivered: false,
@@ -474,7 +475,7 @@ function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
   }
   if (status === 'delivered' || status === 'read' || status === 'completed') {
     return {
-      label: status === 'completed' ? '节点回合已结束' : '已送达',
+      label: status === 'completed' ? tr('节点回合已结束') : tr('已送达'),
       textClass: 'text-emerald-600 dark:text-emerald-400',
       cancellable: false,
       delivered: true,
@@ -482,7 +483,7 @@ function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
   }
   if (status === 'delivering') {
     return {
-      label: '投递中',
+      label: tr('投递中'),
       textClass: 'text-sky-600 dark:text-sky-400',
       cancellable: false,
       delivered: false,
@@ -497,7 +498,7 @@ function getDeliveryStatusMeta(statusRaw: unknown, target?: MuhoNode): {
     };
   }
   return {
-    label: '待投递',
+    label: tr('待投递'),
     textClass: 'text-muted',
     cancellable: status === 'pending',
     delivered: false,
@@ -581,27 +582,27 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
     const list: Array<{ label: string; prompt: string }> = [];
     if (focusMission && focusNode) {
       list.push({
-        label: `看看 @${focusNode.id} 进度`,
-        prompt: `帮我看一下 @${focusNode.id} 最近在做什么、有没有遇到阻塞？`,
+        label: tr('看看 @{0} 进度', focusNode.id),
+        prompt: tr('帮我看一下 @{0} 最近在做什么、有没有遇到阻塞？', focusNode.id),
       });
     } else if (focusMission) {
       list.push({
-        label: `盘点 ${focusMission.name}`,
-        prompt: `帮我盘点一下当前 Mission (${focusMission.id}) 各节点与看板的最新进度。`,
+        label: tr('盘点 {0}', focusMission.name),
+        prompt: tr('帮我盘点一下当前 Mission ({0}) 各节点与看板的最新进度。', focusMission.id),
       });
     }
     if (missions.length > 0) {
       list.push({
-        label: '巡检所有 Mission',
-        prompt: '帮我快速巡检所有 Mission 的活跃节点与待处理事项，给出简明汇报。',
+        label: tr('巡检所有 Mission'),
+        prompt: tr('帮我快速巡检所有 Mission 的活跃节点与待处理事项，给出简明汇报。'),
       });
     }
     list.push({
-      label: '拆解新任务',
-      prompt: '我想规划一项新开发任务，请先帮我梳理拆分方案与节点分工建议。',
+      label: tr('拆解新任务'),
+      prompt: tr('我想规划一项新开发任务，请先帮我梳理拆分方案与节点分工建议。'),
     });
     return list;
-  }, [missions.length, focusMission?.id, focusMission?.name, focusNode?.id]);
+  }, [getLocale(), missions.length, focusMission?.id, focusMission?.name, focusNode?.id]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
@@ -616,10 +617,10 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
               <Sparkles className="h-5 w-5" />
             </div>
             <h3 className="mt-4 text-[16px] font-semibold tracking-tight text-primary">
-              Muho Bot 全局总管
+              {tr('Muho Bot 全局总管')}
             </h3>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
-              直接发消息问进度，或用 @节点 委派任务。
+              {tr('直接发消息问进度，或用 @节点 委派任务。')}
             </p>
 
             {onSelectStarterPrompt && (
@@ -650,12 +651,12 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                 const toolSteps = seg.entries.filter((e) => e.kind === 'tool_loop').length;
                 const silentAcks = seg.entries.filter((e) => e.kind === 'silent_ack').length;
                 const summaryParts: string[] = [];
-                if (toolSteps > 0) summaryParts.push(`${toolSteps} 步静默只读巡检`);
-                if (silentAcks > 0) summaryParts.push(`${silentAcks} 次静默状态确认`);
+                if (toolSteps > 0) summaryParts.push(tr('{0} 步静默只读巡检', toolSteps));
+                if (silentAcks > 0) summaryParts.push(tr('{0} 次静默状态确认', silentAcks));
                 const label =
                   summaryParts.length > 0
                     ? summaryParts.join(' · ')
-                    : `${seg.entries.length} 条后台动作`;
+                    : tr('{0} 条后台动作', seg.entries.length);
 
                 return (
                   <div key={seg.id} className={spacingCls}>
@@ -706,7 +707,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                       )}
-                      <span>{isOpen ? '收起' : '查看'} {seg.entries.length} 条执行过程</span>
+                      <span>{isOpen ? tr('收起') : tr('查看')} {seg.entries.length} {tr('条执行过程')}</span>
                     </button>
 
                     {isOpen && (
@@ -742,8 +743,8 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
               const replyButton = onReply && (
                 <button
                   type="button"
-                  title="引用回复"
-                  aria-label="引用回复"
+                  title={tr('引用回复')}
+                  aria-label={tr('引用回复')}
                   onClick={() => onReply(entry.id)}
                   className="mx-0.5 shrink-0 self-end rounded-full p-2 text-muted hover:bg-elevated hover:text-primary focus-visible:text-primary"
                 >
@@ -816,14 +817,14 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                           <button
                             type="button"
                             onClick={() => onJumpToNode?.(missionId, toNode)}
-                            title={`跳转到节点 ${missionId}/${toNode}`}
+                            title={tr('跳转到节点 {0}/{1}', missionId, toNode)}
                             className="font-semibold text-sky-600 dark:text-sky-400 hover:underline underline-offset-2 cursor-pointer"
                           >
                             @{missionId}/{toNode}
                           </button>
                         ) : (
                           <span className="font-semibold text-primary">
-                            {toNode ? `@${toNode}` : '目标节点'}
+                            {toNode ? `@${toNode}` : tr('目标节点')}
                           </span>
                         )}
                         <span className="text-muted">→</span>
@@ -837,7 +838,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                             onClick={() =>
                               void onCancelMessage(messageId, missionId ?? undefined)
                             }
-                            title="该消息尚未送入目标终端，点击撤回"
+                            title={tr('该消息尚未送入目标终端，点击撤回')}
                             className="ml-1 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             {isCancelling ? (
@@ -845,7 +846,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                             ) : (
                               <Undo2 className="h-3 w-3" />
                             )}
-                            <span>撤回</span>
+                            <span>{tr('撤回')}</span>
                           </button>
                         )}
                       </div>
@@ -853,7 +854,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                         <button
                           type="button"
                           aria-expanded={Boolean(expandedGroups[entry.id])}
-                          title={expandedGroups[entry.id] ? '收起指令' : '展开指令'}
+                          title={expandedGroups[entry.id] ? tr('收起指令') : tr('展开指令')}
                           onClick={() => setExpandedGroups((prev) => ({
                             ...prev,
                             [entry.id]: !prev[entry.id],
@@ -891,7 +892,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
                     >
                       {quote}
                       {typeof entry.meta.source === 'string' && entry.meta.source.startsWith('feishu:') && (
-                        <div className="mb-1 text-[11px] opacity-80">飞书私聊</div>
+                        <div className="mb-1 text-[11px] opacity-80">{tr('飞书私聊')}</div>
                       )}
                       <p className="whitespace-pre-wrap break-words">
                         {renderInlineTokens(
@@ -932,7 +933,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
               <div className="mt-2 flex justify-start">
                 <div className="inline-flex items-center gap-2 rounded-[22px] bg-elevated px-4 py-2.5 text-[13.5px] text-secondary">
                   <WorkingSpinner size="sm" title="thinking" />
-                  <span>思考中…</span>
+                  <span>{tr('思考中…')}</span>
                 </div>
               </div>
             )}
@@ -948,7 +949,7 @@ export const SuperAgentStream: React.FC<SuperAgentStreamProps> = ({
           className="absolute bottom-3 right-5 inline-flex h-8 items-center gap-1 rounded-full border border-hairline bg-surface px-3 text-[12px] font-medium text-primary shadow-md hover:bg-elevated transition-colors cursor-pointer"
         >
           <ArrowDown className="h-3.5 w-3.5" />
-          <span>最新消息</span>
+          <span>{tr('最新消息')}</span>
         </button>
       )}
     </div>

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
 import '../../core/models.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 
 class CreateNodeSheetOutcome {
@@ -207,6 +208,14 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
             ? _selectedEffort
             : null;
 
+    final summary = [
+      machineSummary,
+      if (!_isPureTerminal)
+        effectiveModel == null
+            ? effectiveClient
+            : '$effectiveClient / $effectiveModel',
+    ].join(' · ');
+
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + bottomInset),
@@ -219,34 +228,36 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        '创建节点',
-                        style: TextStyle(
+                        context.strings.createNode,
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
                     IconButton(
-                      onPressed:
-                          _submitting ? null : () => Navigator.of(context).pop(),
+                      onPressed: _submitting
+                          ? null
+                          : () => Navigator.of(context).pop(),
+                      tooltip: context.strings.close,
                       icon: const Icon(Icons.close),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 SegmentedButton<bool>(
-                  segments: const [
+                  segments: [
                     ButtonSegment(
                       value: false,
-                      label: Text('Agent Node'),
-                      icon: Icon(Icons.smart_toy_outlined, size: 16),
+                      label: Text(context.strings.agentNode),
+                      icon: const Icon(Icons.smart_toy_outlined, size: 16),
                     ),
                     ButtonSegment(
                       value: true,
-                      label: Text('Pure Terminal'),
-                      icon: Icon(Icons.terminal, size: 16),
+                      label: Text(context.strings.pureTerminal),
+                      icon: const Icon(Icons.terminal, size: 16),
                     ),
                   ],
                   selected: {_isPureTerminal},
@@ -256,15 +267,15 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _idCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '节点 ID *',
-                    hintText: '如 subway_fix（字母/数字/_/-）',
+                  decoration: InputDecoration(
+                    labelText: context.strings.nodeId,
+                    hintText: context.strings.nodeIdHint,
                   ),
                   validator: (v) {
                     final s = (v ?? '').trim();
-                    if (s.isEmpty) return '请输入节点 ID';
+                    if (s.isEmpty) return context.strings.nodeIdRequired;
                     if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(s)) {
-                      return '仅允许字母、数字、下划线和短横线';
+                      return context.strings.idCharacters;
                     }
                     return null;
                   },
@@ -276,17 +287,18 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     Expanded(
                       child: TextFormField(
                         controller: _pathCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '工作目录 *',
+                        decoration: InputDecoration(
+                          labelText: context.strings.workspace,
                           hintText: '/path/to/repo',
                         ),
-                        validator: (v) =>
-                            (v ?? '').trim().isEmpty ? '请选择或输入工作目录' : null,
+                        validator: (v) => (v ?? '').trim().isEmpty
+                            ? context.strings.workspaceRequired
+                            : null,
                       ),
                     ),
                     const SizedBox(width: 8),
                     IconButton.filledTonal(
-                      tooltip: '浏览远端目录',
+                      tooltip: context.strings.browse,
                       onPressed: _pickRemoteDir,
                       icon: const Icon(Icons.folder_open),
                     ),
@@ -322,11 +334,11 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   maxLines: 4,
                   decoration: InputDecoration(
                     labelText: _isPureTerminal
-                        ? '创建后立即执行的命令（可选）'
-                        : '首条任务指令（可选，建完自动派活）',
+                        ? context.strings.firstCommand
+                        : context.strings.firstPrompt,
                     hintText: _isPureTerminal
-                        ? '如 tail -f train.log'
-                        : '如 帮我排查登录接口超时并补一个回归测试',
+                        ? context.strings.commandHint
+                        : context.strings.promptHint,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -347,7 +359,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '高级配置（执行机: $machineSummary${_isPureTerminal ? "" : " · $effectiveClient"}${!_isPureTerminal && effectiveModel != null ? " / $effectiveModel" : ""}）',
+                            context.strings.advanced(summary),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -365,7 +377,8 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   DropdownButtonFormField<String>(
                     key: ValueKey('machine_$effectiveMachine'),
                     initialValue: effectiveMachine,
-                    decoration: const InputDecoration(labelText: '执行机'),
+                    decoration:
+                        InputDecoration(labelText: context.strings.machine),
                     items: machines
                         .map(
                           (m) => DropdownMenuItem(
@@ -386,7 +399,8 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     DropdownButtonFormField<String>(
                       key: ValueKey('harness_$effectiveClient'),
                       initialValue: effectiveClient,
-                      decoration: const InputDecoration(labelText: 'Harness'),
+                      decoration:
+                          InputDecoration(labelText: context.strings.harness),
                       items: harnesses
                           .map((h) => DropdownMenuItem(value: h, child: Text(h)))
                           .toList(),
@@ -403,13 +417,15 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     if (modelsForClient.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String?>(
-                        key: ValueKey('model_${effectiveClient}_$effectiveModel'),
+                        key: ValueKey(
+                            'model_${effectiveClient}_$effectiveModel'),
                         initialValue: effectiveModel,
-                        decoration: const InputDecoration(labelText: '模型（可选）'),
+                        decoration:
+                            InputDecoration(labelText: context.strings.model),
                         items: [
-                          const DropdownMenuItem<String?>(
+                          DropdownMenuItem<String?>(
                             value: null,
-                            child: Text('使用默认模型'),
+                            child: Text(context.strings.defaultModel),
                           ),
                           ...modelsForClient.map(
                             (m) => DropdownMenuItem<String?>(
@@ -423,18 +439,20 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     ],
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
-                      key: ValueKey('effort_${effectiveClient}_$effectiveEffort'),
+                      key: ValueKey(
+                          'effort_${effectiveClient}_$effectiveEffort'),
                       initialValue: effectiveEffort,
-                      decoration: const InputDecoration(labelText: '推理强度（可选）'),
+                      decoration:
+                          InputDecoration(labelText: context.strings.effort),
                       items: [
-                        const DropdownMenuItem<String?>(
+                        DropdownMenuItem<String?>(
                           value: null,
-                          child: Text('默认'),
+                          child: Text(context.strings.defaultOption),
                         ),
                         ..._effortChoices.map(
                           (e) => DropdownMenuItem<String?>(
                             value: e,
-                            child: Text(e),
+                            child: Text(context.strings.effortLabel(e)),
                           ),
                         ),
                       ],
@@ -443,30 +461,33 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     const SizedBox(height: 10),
                     TextFormField(
                       controller: _roleCtrl,
-                      decoration: const InputDecoration(labelText: '节点角色'),
+                      decoration:
+                          InputDecoration(labelText: context.strings.role),
                     ),
                   ] else ...[
                     TextFormField(
                       controller: _cmdCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '启动命令（持久化）',
-                        hintText: '可选，如 bash',
+                      decoration: InputDecoration(
+                        labelText: context.strings.startupCommand,
+                        hintText: context.strings.startupHint,
                       ),
                     ),
                   ],
                   const SizedBox(height: 10),
                   TextFormField(
                     controller: _nameCtrl,
-                    decoration: const InputDecoration(labelText: '显示名称（可选）'),
+                    decoration:
+                        InputDecoration(labelText: context.strings.displayName),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String?>(
                     initialValue: _selectedParent,
-                    decoration: const InputDecoration(labelText: '父节点（可选）'),
+                    decoration:
+                        InputDecoration(labelText: context.strings.parent),
                     items: [
-                      const DropdownMenuItem<String?>(
+                      DropdownMenuItem<String?>(
                         value: null,
-                        child: Text('无（根节点）'),
+                        child: Text(context.strings.rootNode),
                       ),
                       ...widget.mission.nodes.map(
                         (n) => DropdownMenuItem<String?>(
@@ -479,8 +500,8 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('使用 git-worktree 隔离目录',
-                        style: TextStyle(fontSize: 13.5)),
+                    title: Text(context.strings.worktree,
+                        style: const TextStyle(fontSize: 13.5)),
                     value: _useWorktree,
                     onChanged: (v) => setState(() => _useWorktree = v),
                   ),
@@ -510,7 +531,9 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                             )
                           : const Icon(Icons.rocket_launch_outlined),
                       label: Text(
-                        hasPrompt ? '创建节点并派发任务' : '创建并启动节点',
+                        hasPrompt
+                            ? context.strings.createAndSend
+                            : context.strings.createAndStart,
                       ),
                     );
                   },
@@ -586,7 +609,7 @@ class _RemoteDirPickerDialogState extends State<_RemoteDirPickerDialog> {
     return AlertDialog(
       backgroundColor: MuhoColors.surface,
       title: Text(
-        '选择目录 · $machineLabel',
+        context.strings.chooseDirectory(machineLabel),
         style: const TextStyle(fontSize: 15),
       ),
       content: SizedBox(
@@ -613,11 +636,11 @@ class _RemoteDirPickerDialogState extends State<_RemoteDirPickerDialog> {
                           children: [
                             OutlinedButton(
                               onPressed: () => _load(null),
-                              child: const Text('返回主目录 (~)'),
+                              child: Text(context.strings.homeDirectory),
                             ),
                             FilledButton.tonal(
                               onPressed: () => _load(_lastRequestedPath),
-                              child: const Text('重试'),
+                              child: Text(context.strings.retry),
                             ),
                           ],
                         ),
@@ -642,8 +665,9 @@ class _RemoteDirPickerDialogState extends State<_RemoteDirPickerDialog> {
                             if (_listing?.parent != null)
                               ListTile(
                                 dense: true,
-                                leading: const Icon(Icons.arrow_upward, size: 18),
-                                title: const Text('..（上一级）'),
+                                leading:
+                                    const Icon(Icons.arrow_upward, size: 18),
+                                title: Text(context.strings.parentDirectory),
                                 onTap: () => _load(_listing!.parent),
                               ),
                             for (final d in _listing?.dirs ?? const <DirEntryModel>[])
@@ -664,13 +688,13 @@ class _RemoteDirPickerDialogState extends State<_RemoteDirPickerDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(context.strings.cancel),
         ),
         FilledButton(
           onPressed: _listing == null
               ? null
               : () => Navigator.of(context).pop(_listing!.path),
-          child: const Text('选择当前目录'),
+          child: Text(context.strings.selectDirectory),
         ),
       ],
     );

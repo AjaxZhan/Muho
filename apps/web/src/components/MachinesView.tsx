@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -100,50 +101,50 @@ function formatBytes(bytes: number): string {
 }
 
 function formatRelTime(iso: string | null | undefined): string {
-  if (!iso) return '未同步';
+  if (!iso) return tr('未同步');
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
+  if (diffSec < 60) return tr('刚刚');
+  if (diffSec < 3600) return tr('{0} 分钟前', Math.floor(diffSec / 60));
+  if (diffSec < 86400) return tr('{0} 小时前', Math.floor(diffSec / 3600));
+  return tr('{0} 天前', Math.floor(diffSec / 86400));
 }
 
 function skillStatusLabel(status: MachineSkillStatus): { label: string; className: string } {
   switch (status) {
     case 'synced':
       return {
-        label: '已同步',
+        label: tr('已同步'),
         className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
       };
     case 'outdated':
       return {
-        label: '待更新',
+        label: tr('待更新'),
         className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
       };
     case 'missing':
       return {
-        label: '未同步',
+        label: tr('未同步'),
         className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
       };
     case 'conflict':
       return {
-        label: '本机已有',
+        label: tr('本机已有'),
         className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
       };
     case 'offline':
       return {
-        label: '离线',
+        label: tr('离线'),
         className: 'bg-subtle text-muted',
       };
     case 'disabled':
       return {
-        label: '已停用',
+        label: tr('已停用'),
         className: 'bg-subtle text-muted',
       };
     case 'error':
     default:
       return {
-        label: '同步异常',
+        label: tr('同步异常'),
         className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300',
       };
   }
@@ -153,22 +154,22 @@ function harnessLinkLabel(h: HarnessSkillLinkState): { label: string; className:
   switch (h.status) {
     case 'synced':
       return {
-        label: '已同步',
+        label: tr('已同步'),
         className: 'text-emerald-700 dark:text-emerald-300',
       };
     case 'local_unmanaged':
       return {
-        label: '保留原目录',
+        label: tr('保留原目录'),
         className: 'text-amber-700 dark:text-amber-300',
       };
     case 'outdated':
       return {
-        label: '需更新',
+        label: tr('需更新'),
         className: 'text-amber-700 dark:text-amber-300',
       };
     case 'missing':
       return {
-        label: '未映射',
+        label: tr('未映射'),
         className: 'text-muted',
       };
     default:
@@ -290,7 +291,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         });
       } catch (err) {
         onNotifyRef.current?.(
-          '拉取设备与 Skill 状态失败',
+          tr('拉取设备与 Skill 状态失败'),
           err instanceof Error ? err.message : String(err),
           'warning',
         );
@@ -361,7 +362,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleAddMachine = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可添加远端执行机', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可添加远端执行机'), 'info');
       return;
     }
     setAddingMachine(true);
@@ -382,8 +383,8 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       await loadData(true);
       onMachinesChanged?.();
       onNotify?.(
-        `已添加设备 ${addedName}`,
-        res.synced_skills ? '已建立 hc 连接并同步全局 Skill' : '已加入 hc 设备清单',
+        tr('已添加设备 {0}', addedName),
+        res.synced_skills ? tr('已建立 hc 连接并同步全局 Skill') : tr('已加入 hc 设备清单'),
         'success',
       );
     } catch (err) {
@@ -395,7 +396,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleConnectMachine = async (name: string) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可重连执行机', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可重连执行机'), 'info');
       return;
     }
     setConnectingMachine(name);
@@ -404,14 +405,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       await loadData(true);
       onMachinesChanged?.();
       onNotify?.(
-        `设备 ${name} 状态已更新`,
+        tr('设备 {0} 状态已更新', name),
         res.machine.state === 'connected'
-          ? '已恢复在线连接'
-          : res.machine.why || `当前状态：${res.machine.state}`,
+          ? tr('已恢复在线连接')
+          : res.machine.why || tr('当前状态：{0}', res.machine.state),
         res.machine.state === 'connected' ? 'success' : 'warning',
       );
     } catch (err) {
-      onNotify?.('重连失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('重连失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setConnectingMachine(null);
     }
@@ -440,10 +441,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       await loadData(true);
       onMachinesChanged?.();
       onNotify?.(
-        `已将设备重命名为 ${nextName}`,
+        tr('已将设备重命名为 {0}', nextName),
         res.updated_nodes > 0 || res.updated_skills > 0
-          ? `已同步更新 ${res.updated_nodes} 个 Mission 节点与 ${res.updated_skills} 个 Skill 目标`
-          : '设备名称已更新',
+          ? tr('已同步更新 {0} 个 Mission 节点与 {1} 个 Skill 目标', res.updated_nodes, res.updated_skills)
+          : tr('设备名称已更新'),
         'success',
       );
     } catch (err) {
@@ -455,7 +456,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleUpdateMachineHc = async (name: string) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可更新远端 hc-core', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可更新远端 hc-core'), 'info');
       return;
     }
     setUpdatingHcMachine(name);
@@ -463,9 +464,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       await daemonApi.updateMachineHc(name);
       await loadData(true);
       onMachinesChanged?.();
-      onNotify?.(`已更新远端设备 ${name} 的 hc`, '远端 hc 已重启，已有终端保持运行', 'success');
+      onNotify?.(tr('已更新远端设备 {0} 的 hc', name), tr('远端 hc 已重启，已有终端保持运行'), 'success');
     } catch (err) {
-      onNotify?.('更新远端 hc 失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('更新远端 hc 失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setUpdatingHcMachine(null);
     }
@@ -490,7 +491,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       }
       await loadData(true);
       onMachinesChanged?.();
-      onNotify?.(`已移除设备 ${name}`, '已从本机 hc 清单移除，远端终端进程不受影响', 'info');
+      onNotify?.(tr('已移除设备 {0}', name), tr('已从本机 hc 清单移除，远端终端进程不受影响'), 'info');
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -533,7 +534,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       setSelectedSkillDetail(detail);
       setSkillMdDraft(detail.content);
     } catch (err) {
-      onNotify?.('读取 Skill 详情失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('读取 Skill 详情失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setLoadingSkillDetail(false);
     }
@@ -541,7 +542,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleSyncAll = async (options?: { machine?: string; skill_id?: string; force?: boolean }) => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可执行跨执行机同步', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可执行跨执行机同步'), 'info');
       return;
     }
     if (options?.machine) setSyncingMachine(options.machine);
@@ -558,12 +559,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         await openSkillDetail(selectedSkillDetail.skill.id);
       }
       onNotify?.(
-        options?.machine ? `已完成设备 ${options.machine} 同步` : '已完成全部在线设备同步',
-        options?.force ? '已按覆盖模式接管冲突目录' : '所有启用 Skill 已差量同步至设备与 Harness 目录',
+        options?.machine ? tr('已完成设备 {0} 同步', options.machine) : tr('已完成全部在线设备同步'),
+        options?.force ? tr('已按覆盖模式接管冲突目录') : tr('所有启用 Skill 已差量同步至设备与 Harness 目录'),
         'success',
       );
     } catch (err) {
-      onNotify?.('同步失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('同步失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setSyncingAll(false);
       setSyncingMachine(null);
@@ -577,12 +578,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       await daemonApi.updateSkill(skill.id, { enabled: !skill.enabled, sync: true });
       await loadData(true);
       onNotify?.(
-        !skill.enabled ? `已启用 ${skill.id}` : `已停用 ${skill.id}`,
-        !skill.enabled ? '已同步至所有在线设备' : '已安全移除各设备上的托管软链接',
+        !skill.enabled ? tr('已启用 {0}', skill.id) : tr('已停用 {0}', skill.id),
+        !skill.enabled ? tr('已同步至所有在线设备') : tr('已安全移除各设备上的托管软链接'),
         'success',
       );
     } catch (err) {
-      onNotify?.('更新状态失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('更新状态失败'), err instanceof Error ? err.message : String(err), 'warning');
     }
   };
 
@@ -596,14 +597,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         await openSkillDetail(skill.id);
       }
       onNotify?.(
-        `已更新 ${skill.id}`,
+        tr('已更新 {0}', skill.id),
         res.skill.source.commit
-          ? `最新提交 ${res.skill.source.commit.slice(0, 7)}，已增量同步至在线设备`
-          : '已重新拉取并同步',
+          ? tr('最新提交 {0}，已增量同步至在线设备', res.skill.source.commit.slice(0, 7))
+          : tr('已重新拉取并同步'),
         'success',
       );
     } catch (err) {
-      onNotify?.('拉取更新失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('拉取更新失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setUpdatingSkillId(null);
     }
@@ -618,9 +619,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         setSelectedSkillDetail(null);
       }
       await loadData(true);
-      onNotify?.(`已移除托管 Skill：${skill.id}`, '已安全清理托管副本与软链接，原本地目录未受影响', 'info');
+      onNotify?.(tr('已移除托管 Skill：{0}', skill.id), tr('已安全清理托管副本与软链接，原本地目录未受影响'), 'info');
     } catch (err) {
-      onNotify?.('删除失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('删除失败'), err instanceof Error ? err.message : String(err), 'warning');
     }
   };
 
@@ -634,9 +635,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       });
       await loadData(true);
       await openSkillDetail(selectedSkillDetail.skill.id);
-      onNotify?.('已保存并同步 SKILL.md', selectedSkillDetail.skill.id, 'success');
+      onNotify?.(tr('已保存并同步 SKILL.md'), selectedSkillDetail.skill.id, 'success');
     } catch (err) {
-      onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('保存失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setSavingSkillMd(false);
     }
@@ -645,7 +646,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
   const handleInspectGit = async () => {
     if (!gitUrl.trim()) return;
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可扫描 Git 仓库', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可扫描 Git 仓库'), 'info');
       return;
     }
     setInspectingGit(true);
@@ -690,7 +691,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
   const handleConfirmImport = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可导入 Skill', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可导入 Skill'), 'info');
       return;
     }
     setImporting(true);
@@ -708,7 +709,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           sync: true,
         });
         const names = res.skills.map((s) => s.id).join(', ');
-        onNotify?.('已导入并同步 Git Skill', names || '完成', 'success');
+        onNotify?.(tr('已导入并同步 Git Skill'), names || tr('完成'), 'success');
       } else if (addTab === 'local') {
         const paths = [
           ...selectedLocalPaths,
@@ -723,8 +724,8 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         });
         const names = res.skills.map((s) => s.id).join(', ');
         onNotify?.(
-          '已纯复制导入并同步本机 Skill',
-          `${names}（原本地目录保持不变）`,
+          tr('已纯复制导入并同步本机 Skill'),
+          tr('{0}（原本地目录保持不变）', names),
           'success',
         );
       } else {
@@ -737,13 +738,13 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           content: manualContent,
           sync: true,
         });
-        onNotify?.('已创建并同步空白 Skill', res.skill?.id ?? manualId.trim(), 'success');
+        onNotify?.(tr('已创建并同步空白 Skill'), res.skill?.id ?? manualId.trim(), 'success');
       }
       resetAddModal();
       setTab('skills');
       await loadData(true);
     } catch (err) {
-      onNotify?.('导入失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('导入失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setImporting(false);
     }
@@ -798,7 +799,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         <div className="flex items-center gap-4 min-w-0 h-full">
           <div className="flex items-center gap-2 min-w-0">
             <Server className="h-4 w-4 text-accent shrink-0" />
-            <span className="truncate text-[15px] font-semibold text-primary">设备</span>
+            <span className="truncate text-[15px] font-semibold text-primary">{tr('设备')}</span>
           </div>
 
           <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
@@ -815,7 +816,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               }`}
             >
               <Laptop className={`h-4 w-4 ${tab === 'overview' ? 'text-primary' : 'text-muted'}`} />
-              <span>设备概览</span>
+              <span>{tr('设备概览')}</span>
               <span className="text-[12px] text-muted">{machines.length}</span>
               {tab === 'overview' && (
                 <span
@@ -836,7 +837,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               }`}
             >
               <FileCode2 className={`h-4 w-4 ${tab === 'skills' ? 'text-primary' : 'text-muted'}`} />
-              <span>Skill 同步</span>
+              <span>{tr('Skill 同步')}</span>
               <span className="text-[12px] text-muted">{skills.length}</span>
               {tab === 'skills' && (
                 <span
@@ -856,7 +857,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>{tr('刷新')}</span>
           </button>
 
           <button
@@ -866,7 +867,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-            <span>{syncingAll ? '同步中…' : '同步全部'}</span>
+            <span>{syncingAll ? tr('同步中…') : tr('同步全部')}</span>
           </button>
 
           {tab === 'overview' ? (
@@ -876,7 +877,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>添加设备</span>
+              <span>{tr('添加设备')}</span>
             </button>
           ) : (
             <button
@@ -888,7 +889,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>添加 Skill</span>
+              <span>{tr('添加 Skill')}</span>
             </button>
           )}
         </div>
@@ -924,13 +925,13 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             <>
               <div className="flex items-end justify-between gap-4">
                 <div>
-                  <h1 className="text-[19px] font-semibold text-primary">设备概览</h1>
+                  <h1 className="text-[19px] font-semibold text-primary">{tr('设备概览')}</h1>
                   <p className="mt-0.5 text-[13px] text-secondary">
-                    管理主节点与远端 `hc` 设备，查看实时硬件/进程监控、已安装 Harness 与全局 Skill 同步健康度。
+                    {tr('管理主节点与远端 `hc` 设备，查看实时硬件/进程监控、已安装 Harness 与全局 Skill 同步健康度。')}
                   </p>
                 </div>
                 <div className="text-[12px] text-muted shrink-0">
-                  在线 {onlineMachines.length} / 共 {machines.length} 台设备
+                  {tr('在线')} {onlineMachines.length} {tr('/ 共')} {machines.length} {tr('台设备')}
                 </div>
               </div>
 
@@ -968,12 +969,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             </button>
                             {m.is_hub && (
                               <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                                主节点 · Hub
+                                {tr('主节点 · Hub')}
                               </span>
                             )}
                             {m.temporary && (
                               <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                临时沙箱
+                                {tr('临时沙箱')}
                               </span>
                             )}
                             <span
@@ -986,12 +987,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               }`}
                             >
                               {isOnline
-                                ? '在线'
+                                ? tr('在线')
                                 : m.state === 'needs_login'
-                                  ? '需登录'
+                                  ? tr('需登录')
                                   : m.state === 'connecting'
-                                    ? '连接中'
-                                    : '离线'}
+                                    ? tr('连接中')
+                                    : tr('离线')}
                             </span>
                             {m.platform && (
                               <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
@@ -1004,9 +1005,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               </span>
                             )}
                             <span className="text-[12px] text-muted">
-                              活跃节点 {m.active_node_count}
+                              {tr('活跃节点')} {m.active_node_count}
                               {m.total_node_count > m.active_node_count
-                                ? ` / 共 ${m.total_node_count}`
+                                ? tr(' / 共 {0}', m.total_node_count)
                                 : ''}
                             </span>
                           </div>
@@ -1019,7 +1020,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
                           {/* Detected Harnesses */}
                           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                            <span className="text-muted mr-1">已安装 Harness:</span>
+                            <span className="text-muted mr-1">{tr('已安装 Harness:')}</span>
                             {m.installed_harnesses.length > 0 ? (
                               m.installed_harnesses.map((h) => (
                                 <span
@@ -1031,40 +1032,40 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               ))
                             ) : (
                               <span className="text-muted">
-                                {isOnline ? '仅默认 ~/.agents/skills' : '离线未探测'}
+                                {isOnline ? tr('仅默认 ~/.agents/skills') : tr('离线未探测')}
                               </span>
                             )}
                           </div>
 
                           {/* Skill Sync Health Summary */}
                           <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                            <span className="text-muted">Skill 同步:</span>
+                            <span className="text-muted">{tr('Skill 同步:')}</span>
                             {isOnline ? (
                               <>
                                 <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
                                   <CheckCircle2 className="h-3.5 w-3.5" />
-                                  {sk.synced} / {sk.enabled} 已就绪
+                                  {sk.synced} / {sk.enabled} {tr('已就绪')}
                                 </span>
                                 {sk.pending > 0 && (
                                   <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                    {sk.pending} 待同步
+                                    {sk.pending} {tr('待同步')}
                                   </span>
                                 )}
                                 {sk.conflict > 0 && (
                                   <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                                    {sk.conflict} 项保留原目录
+                                    {sk.conflict} {tr('项保留原目录')}
                                   </span>
                                 )}
                                 {sk.error > 0 && (
                                   <span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                                    {sk.error} 异常
+                                    {sk.error} {tr('异常')}
                                   </span>
                                 )}
                               </>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-muted">
                                 <WifiOff className="h-3.5 w-3.5" />
-                                离线（上线或启动节点时自动补齐）
+                                {tr('离线（上线或启动节点时自动补齐）')}
                               </span>
                             )}
                             {m.last_probed_at && (
@@ -1086,7 +1087,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                           >
                             <Eye className="h-3.5 w-3.5" />
-                            <span>详情</span>
+                            <span>{tr('详情')}</span>
                           </button>
                           {!m.is_hub && !isOnline && (
                             <button
@@ -1096,7 +1097,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
                             >
                               <PlugZap className="h-3.5 w-3.5" />
-                              <span>{connectingMachine === m.name ? '重连中…' : '重连'}</span>
+                              <span>{connectingMachine === m.name ? tr('重连中…') : tr('重连')}</span>
                             </button>
                           )}
                           <button
@@ -1108,14 +1109,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             <RefreshCw
                               className={`h-3.5 w-3.5 ${isSyncingThis ? 'animate-spin' : ''}`}
                             />
-                            <span>{isSyncingThis ? '同步中…' : '立即同步'}</span>
+                            <span>{isSyncingThis ? tr('同步中…') : tr('立即同步')}</span>
                           </button>
                           {!m.is_hub && (
                             <>
                               <button
                                 type="button"
                                 onClick={() => openRenameModal(m)}
-                                title="重命名设备"
+                                title={tr('重命名设备')}
                                 className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
@@ -1125,7 +1126,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                   type="button"
                                   disabled={updatingHcMachine === m.name}
                                   onClick={() => void handleUpdateMachineHc(m.name)}
-                                  title="同步并重启远端 hc"
+                                  title={tr('同步并重启远端 hc')}
                                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
                                 >
                                   <ArrowUpCircle
@@ -1136,7 +1137,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openDeleteModal(m)}
-                                title="删除设备（远端终端继续运行）"
+                                title={tr('删除设备（远端终端继续运行）')}
                                 className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1153,7 +1154,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               <div className="rounded-xl border border-dashed border-hairline bg-surface/50 px-4 py-3 text-[12px] text-muted flex items-center gap-2">
                 <Cpu className="h-3.5 w-3.5 shrink-0" />
                 <span>
-                  点击任意设备名称或「详情」即可查看实时 CPU、内存、GPU 显卡/显存、磁盘与运行进程监控。
+                  {tr('点击任意设备名称或「详情」即可查看实时 CPU、内存、GPU 显卡/显存、磁盘与运行进程监控。')}
                 </span>
               </div>
             </>
@@ -1163,9 +1164,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           {tab === 'skills' && (
             <>
               <div>
-                <h1 className="text-[19px] font-semibold text-primary">全局 Skill 同步库</h1>
+                <h1 className="text-[19px] font-semibold text-primary">{tr('全局 Skill 同步库')}</h1>
                 <p className="mt-0.5 text-[13px] text-secondary">
-                  主节点精选托管（$MUHO_HOME/skills/），两段式差量推送至各设备 ~/.muho/skills/ 并软链至已安装 Harness 目录。
+                  {tr('主节点精选托管（$MUHO_HOME/skills/），两段式差量推送至各设备 ~/.muho/skills/ 并软链至已安装 Harness 目录。')}
                 </p>
               </div>
 
@@ -1193,7 +1194,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       <span className="font-mono-code font-medium text-primary">{m.name}</span>
                       {m.is_hub && <span className="text-[11px] text-muted">Hub</span>}
                       <span className="text-[11.5px] text-secondary">
-                        {online ? `${sk.synced}/${sk.enabled}` : '离线'}
+                        {online ? `${sk.synced}/${sk.enabled}` : tr('离线')}
                       </span>
                     </button>
                   );
@@ -1207,7 +1208,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   <input
                     value={skillQuery}
                     onChange={(e) => setSkillQuery(e.target.value)}
-                    placeholder="搜索已纳管的 Skill 名称或描述…"
+                    placeholder={tr('搜索已纳管的 Skill 名称或描述…')}
                     className="w-full bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
                   />
                   {skillQuery && (
@@ -1226,10 +1227,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   onChange={(e) => setSkillFilter(e.target.value as typeof skillFilter)}
                   className="h-9 rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                 >
-                  <option value="all">全部 Skill ({skills.length})</option>
-                  <option value="enabled">仅已启用</option>
-                  <option value="git">Git 仓库来源</option>
-                  <option value="attention">待同步 / 保留原目录</option>
+                  <option value="all">{tr('全部 Skill (')}{skills.length})</option>
+                  <option value="enabled">{tr('仅已启用')}</option>
+                  <option value="git">{tr('Git 仓库来源')}</option>
+                  <option value="attention">{tr('待同步 / 保留原目录')}</option>
                 </select>
               </div>
 
@@ -1265,7 +1266,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                           {sk.builtin ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
                               <ShieldCheck className="h-3 w-3" />
-                              内置
+                              {tr('内置')}
                             </span>
                           ) : sk.source.type === 'git' ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
@@ -1275,19 +1276,19 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                           ) : sk.source.type === 'local_copy' ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[11px] text-secondary">
                               <FolderOpen className="h-3 w-3" />
-                              本机复制
+                              {tr('本机复制')}
                             </span>
                           ) : (
                             <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] text-secondary">
-                              手动创建
+                              {tr('手动创建')}
                             </span>
                           )}
                           <span className="font-mono-code text-[11.5px] text-muted">
-                            {sk.file_count} 文件 · {formatBytes(sk.total_bytes)}
+                            {sk.file_count} {tr('文件 ·')} {formatBytes(sk.total_bytes)}
                           </span>
                           {!sk.enabled && (
                             <span className="rounded-full bg-subtle px-2 py-0.5 text-[11px] text-muted">
-                              已停用
+                              {tr('已停用')}
                             </span>
                           )}
                         </div>
@@ -1299,20 +1300,20 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted">
                           {sk.enabled ? (
                             <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-                              已同步 {syncedOnline}/{onlineMachines.length} 台在线设备
+                              {tr('已同步')} {syncedOnline}/{onlineMachines.length} {tr('台在线设备')}
                             </span>
                           ) : (
-                            <span>当前未分发至设备</span>
+                            <span>{tr('当前未分发至设备')}</span>
                           )}
                           {sk.enabled && pendingCount > 0 && (
                             <span className="text-sky-700 dark:text-sky-300">
-                              {pendingCount} 台待同步
+                              {pendingCount} {tr('台待同步')}
                             </span>
                           )}
                           {sk.enabled && conflictCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
                               <AlertTriangle className="h-3 w-3" />
-                              {conflictCount} 台保留原目录
+                              {conflictCount} {tr('台保留原目录')}
                             </span>
                           )}
                           {sk.source.type === 'git' && sk.source.subpath && (
@@ -1320,7 +1321,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               {sk.source.subpath}
                             </span>
                           )}
-                          <span>更新于 {formatRelTime(sk.updated_at)}</span>
+                          <span>{tr('更新于')} {formatRelTime(sk.updated_at)}</span>
                         </div>
                       </div>
 
@@ -1329,14 +1330,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleToggleSkillEnabled(sk)}
-                            title={sk.enabled ? '点击停用并移除托管软链接' : '点击启用并同步到在线设备'}
+                            title={sk.enabled ? tr('点击停用并移除托管软链接') : tr('点击启用并同步到在线设备')}
                             className={`h-7 rounded-full px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
                               sk.enabled
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
                                 : 'bg-subtle text-muted hover:bg-elevated hover:text-primary'
                             }`}
                           >
-                            {sk.enabled ? '已启用' : '已停用'}
+                            {sk.enabled ? tr('已启用') : tr('已停用')}
                           </button>
                         )}
 
@@ -1345,7 +1346,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             type="button"
                             disabled={isUpdatingThis}
                             onClick={() => void handleUpdateGitSkill(sk)}
-                            title="从上游 Git 拉取更新并增量同步"
+                            title={tr('从上游 Git 拉取更新并增量同步')}
                             className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
                           >
                             <RefreshCw
@@ -1357,10 +1358,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void openSkillDetail(sk.id)}
-                          title="查看同步明细与 SKILL.md"
+                          title={tr('查看同步明细与 SKILL.md')}
                           className="h-8 rounded-lg border border-hairline px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                         >
-                          详情
+                          {tr('详情')}
                         </button>
 
                         {!sk.builtin &&
@@ -1374,21 +1375,21 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                 }}
                                 className="h-7 rounded-md bg-rose-600 px-2 text-[11.5px] font-medium text-white hover:bg-rose-700 cursor-pointer"
                               >
-                                确认移除
+                                {tr('确认移除')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
                                 className="h-7 rounded-md border border-hairline px-2 text-[11.5px] text-muted hover:text-primary cursor-pointer"
                               >
-                                取消
+                                {tr('取消')}
                               </button>
                             </div>
                           ) : (
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(sk.id)}
-                              title="移除托管 Skill（仅清理托管副本与软链接）"
+                              title={tr('移除托管 Skill（仅清理托管副本与软链接）')}
                               className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1401,13 +1402,13 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
                 {filteredSkills.length === 0 && (
                   <div className="px-5 py-10 text-center text-[13px] text-muted">
-                    没有匹配的 Skill，点击右上角「添加 Skill」从 GitHub 或本机精选导入。
+                    {tr('没有匹配的 Skill，点击右上角「添加 Skill」从 GitHub 或本机精选导入。')}
                   </div>
                 )}
               </div>
 
               <p className="text-[12px] text-muted">
-                提示：同步后文件立即落盘到各设备；已在运行中的 Agent 会话通常在下次新建或 Resume 时加载新增 Skill。
+                {tr('提示：同步后文件立即落盘到各设备；已在运行中的 Agent 会话通常在下次新建或 Resume 时加载新增 Skill。')}
               </p>
             </>
           )}
@@ -1423,17 +1424,17 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h2 className="text-[15.5px] font-semibold text-primary truncate">
-                    {selectedSkillDetail?.skill.id ?? '加载中…'}
+                    {selectedSkillDetail?.skill.id ?? tr('加载中…')}
                   </h2>
                   {selectedSkillDetail?.skill.builtin && (
                     <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                      内置
+                      {tr('内置')}
                     </span>
                   )}
                 </div>
                 {selectedSkillDetail && (
                   <p className="text-[12px] text-muted mt-0.5 truncate font-mono-code">
-                    {selectedSkillDetail.skill.file_count} 文件 ·{' '}
+                    {selectedSkillDetail.skill.file_count} {tr('文件 ·')}{' '}
                     {formatBytes(selectedSkillDetail.skill.total_bytes)} · hash{' '}
                     {selectedSkillDetail.skill.tree_hash.slice(0, 12)}
                   </p>
@@ -1450,7 +1451,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${updatingSkillId === selectedSkillDetail.skill.id ? 'animate-spin' : ''}`}
                     />
-                    <span>拉取更新</span>
+                    <span>{tr('拉取更新')}</span>
                   </button>
                 )}
                 {selectedSkillDetail && (
@@ -1460,7 +1461,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-elevated px-2.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>同步此 Skill</span>
+                    <span>{tr('同步此 Skill')}</span>
                   </button>
                 )}
                 <button
@@ -1475,7 +1476,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
             {loadingSkillDetail && !selectedSkillDetail ? (
               <div className="flex-1 flex items-center justify-center text-[13px] text-muted">
-                加载 Skill 详情中…
+                {tr('加载 Skill 详情中…')}
               </div>
             ) : (
               selectedSkillDetail && (
@@ -1483,14 +1484,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   {/* Source Metadata */}
                   <div className="rounded-xl border border-hairline bg-canvas/50 p-3.5 text-[12.5px] space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-muted">来源类型</span>
+                      <span className="text-muted">{tr('来源类型')}</span>
                       <span className="font-mono-code text-primary">
                         {selectedSkillDetail.skill.source.type}
                       </span>
                     </div>
                     {selectedSkillDetail.skill.source.repo_url && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-muted">Git 仓库</span>
+                        <span className="text-muted">{tr('Git 仓库')}</span>
                         <span className="font-mono-code text-secondary truncate max-w-[360px]">
                           {selectedSkillDetail.skill.source.repo_url}
                         </span>
@@ -1498,7 +1499,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     )}
                     {selectedSkillDetail.skill.source.subpath && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-muted">仓库子路径</span>
+                        <span className="text-muted">{tr('仓库子路径')}</span>
                         <span className="font-mono-code text-secondary">
                           {selectedSkillDetail.skill.source.subpath}
                         </span>
@@ -1506,7 +1507,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     )}
                     {selectedSkillDetail.skill.source.local_origin && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-muted">原始本机路径（已保留）</span>
+                        <span className="text-muted">{tr('原始本机路径（已保留）')}</span>
                         <span className="font-mono-code text-secondary truncate max-w-[360px]">
                           {selectedSkillDetail.skill.source.local_origin}
                         </span>
@@ -1517,7 +1518,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   {/* Per-Machine & Per-Harness Sync Status */}
                   <div className="space-y-2.5">
                     <div className="text-[13px] font-semibold text-primary">
-                      各设备 × Harness 同步状态
+                      {tr('各设备 × Harness 同步状态')}
                     </div>
                     <div className="rounded-xl border border-hairline divide-y divide-[var(--border-hairline)]">
                       {selectedSkillDetail.machine_states.map((ms) => {
@@ -1550,7 +1551,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                   }
                                   className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                                 >
-                                  覆盖接管
+                                  {tr('覆盖接管')}
                                 </button>
                               )}
                             </div>
@@ -1591,7 +1592,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
                       >
                         <Save className="h-3 w-3" />
-                        <span>{savingSkillMd ? '保存中…' : '保存并同步'}</span>
+                        <span>{savingSkillMd ? tr('保存中…') : tr('保存并同步')}</span>
                       </button>
                     </div>
                     <textarea
@@ -1609,7 +1610,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       onClick={() => setShowFilesList((v) => !v)}
                       className="text-[12.5px] font-medium text-secondary hover:text-primary cursor-pointer"
                     >
-                      {showFilesList ? '▾' : '▸'} 文件清单（共 {selectedSkillDetail.files.length} 个文件）
+                      {showFilesList ? '▾' : '▸'} {tr('文件清单（共')} {selectedSkillDetail.files.length} {tr('个文件）')}
                     </button>
                     {showFilesList && (
                       <div className="max-h-56 overflow-y-auto rounded-xl border border-hairline bg-canvas/50 p-2.5 font-mono-code text-[11.5px] space-y-1">
@@ -1624,7 +1625,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         ))}
                         {selectedSkillDetail.files.length > 200 && (
                           <div className="text-muted pt-1">
-                            …其余 {selectedSkillDetail.files.length - 200} 个文件已省略
+                            {tr('…其余')} {selectedSkillDetail.files.length - 200} {tr('个文件已省略')}
                           </div>
                         )}
                       </div>
@@ -1644,9 +1645,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           <div className="flex w-full max-w-xl flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div>
-                <h2 className="text-[15.5px] font-semibold text-primary">添加远端设备</h2>
+                <h2 className="text-[15.5px] font-semibold text-primary">{tr('添加远端设备')}</h2>
                 <p className="text-[12px] text-muted mt-0.5">
-                  通过 SSH 或自定义命令将远端开发机 / GPU 服务器接入本机 `hc` 集群
+                  {tr('通过 SSH 或自定义命令将远端开发机 / GPU 服务器接入本机 `hc` 集群')}
                 </p>
               </div>
               <button
@@ -1661,8 +1662,8 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             <div className="flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
               {(
                 [
-                  { id: 'ssh', label: 'SSH 主机 / 地址', icon: <Server className="h-3.5 w-3.5" /> },
-                  { id: 'via', label: '自定义命令 (--via)', icon: <Terminal className="h-3.5 w-3.5" /> },
+                  { id: 'ssh', label: tr('SSH 主机 / 地址'), icon: <Server className="h-3.5 w-3.5" /> },
+                  { id: 'via', label: tr('自定义命令 (--via)'), icon: <Terminal className="h-3.5 w-3.5" /> },
                 ] as const
               ).map((t) => (
                 <button
@@ -1689,24 +1690,24 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <>
                   <div>
                     <label className="block text-[12px] font-medium text-secondary mb-1">
-                      SSH 目标 *
+                      {tr('SSH 目标 *')}
                     </label>
                     <input
                       value={newMachineTarget}
                       onChange={(e) => setNewMachineTarget(e.target.value)}
-                      placeholder="gpu-box 或 user@10.0.0.7 或 user@host:2222"
+                      placeholder={tr('gpu-box 或 user@10.0.0.7 或 user@host:2222')}
                       className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                     />
                     <p className="mt-1 text-[11.5px] text-muted">
-                      直接支持 <code className="font-mono-code">~/.ssh/config</code> 中的 Host 别名，或标准 SSH 目标。
+                      {tr('直接支持')} <code className="font-mono-code">~/.ssh/config</code> {tr('中的 Host 别名，或标准 SSH 目标。')}
                     </p>
                   </div>
 
                   {sshHosts.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11.5px] text-muted">
-                        <span>从 ~/.ssh/config 快速填入</span>
-                        {loadingSshHosts && <span>扫描中…</span>}
+                        <span>{tr('从 ~/.ssh/config 快速填入')}</span>
+                        {loadingSshHosts && <span>{tr('扫描中…')}</span>}
                       </div>
                       <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
                         {sshHosts.map((host) => (
@@ -1732,7 +1733,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                             }`}
                           >
                             <span>{host.alias}</span>
-                            {host.already_added && <span className="text-[10px]">已添加</span>}
+                            {host.already_added && <span className="text-[10px]">{tr('已添加')}</span>}
                           </button>
                         ))}
                       </div>
@@ -1742,16 +1743,16 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               ) : (
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1">
-                    传输命令 (--via) *
+                    {tr('传输命令 (--via) *')}
                   </label>
                   <input
                     value={newMachineVia}
                     onChange={(e) => setNewMachineVia(e.target.value)}
-                    placeholder="如 ssh -p 2222 -i ~/.ssh/id_ed25519 user@ip 或 fly ssh console -a app --pty=false -C"
+                    placeholder={tr('如 ssh -p 2222 -i ~/.ssh/id_ed25519 user@ip 或 fly ssh console -a app --pty=false -C')}
                     className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                   />
                   <p className="mt-1 text-[11.5px] text-muted">
-                    命令需以远端 Shell 指令作为最后一个参数并保持双向原样透传；使用 --via 时必须填写设备名称。
+                    {tr('命令需以远端 Shell 指令作为最后一个参数并保持双向原样透传；使用 --via 时必须填写设备名称。')}
                   </p>
                 </div>
               )}
@@ -1759,23 +1760,23 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1">
-                    设备名称 {addMachineMode === 'via' ? '*' : '(可选)'}
+                    {tr('设备名称')} {addMachineMode === 'via' ? '*' : tr('(可选)')}
                   </label>
                   <input
                     value={newMachineName}
                     onChange={(e) => setNewMachineName(e.target.value)}
-                    placeholder={addMachineMode === 'ssh' ? '留空默认使用主机名' : '如 sandbox-gpu'}
+                    placeholder={addMachineMode === 'ssh' ? tr('留空默认使用主机名') : tr('如 sandbox-gpu')}
                     className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-[12px] font-medium text-secondary mb-1">
-                    hc Session (可选)
+                    {tr('hc Session (可选)')}
                   </label>
                   <input
                     value={newMachineSession}
                     onChange={(e) => setNewMachineSession(e.target.value)}
-                    placeholder="留空使用远端默认 session"
+                    placeholder={tr('留空使用远端默认 session')}
                     className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                   />
                 </div>
@@ -1790,9 +1791,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     className="mt-0.5 accent-[var(--accent)]"
                   />
                   <span>
-                    <span className="font-medium text-primary">自动安装 / 升级远端 hc (--install)</span>
+                    <span className="font-medium text-primary">{tr('自动安装 / 升级远端 hc (--install)')}</span>
                     <span className="block text-[11.5px] text-muted">
-                      当远端尚未安装 hc 或版本过旧时，自动将本机 hc 推送到远端。
+                      {tr('当远端尚未安装 hc 或版本过旧时，自动将本机 hc 推送到远端。')}
                     </span>
                   </span>
                 </label>
@@ -1805,9 +1806,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     className="mt-0.5 accent-[var(--accent)]"
                   />
                   <span>
-                    <span className="font-medium text-primary">连接后自动同步全局 Skill</span>
+                    <span className="font-medium text-primary">{tr('连接后自动同步全局 Skill')}</span>
                     <span className="block text-[11.5px] text-muted">
-                      将已启用的全局 Skill 差量同步至新设备的 Harness 目录。
+                      {tr('将已启用的全局 Skill 差量同步至新设备的 Harness 目录。')}
                     </span>
                   </span>
                 </label>
@@ -1820,9 +1821,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     className="mt-0.5 accent-[var(--accent)]"
                   />
                   <span>
-                    <span className="font-medium text-primary">标记为临时沙箱设备 (--temp)</span>
+                    <span className="font-medium text-primary">{tr('标记为临时沙箱设备 (--temp)')}</span>
                     <span className="block text-[11.5px] text-muted">
-                      用于短期实验/容器节点，界面将以「临时沙箱」徽章区分。
+                      {tr('用于短期实验/容器节点，界面将以「临时沙箱」徽章区分。')}
                     </span>
                   </span>
                 </label>
@@ -1841,7 +1842,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={resetAddMachineModal}
                 className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="button"
@@ -1854,7 +1855,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${addingMachine ? 'animate-spin' : ''}`} />
-                <span>{addingMachine ? '连接中…' : '添加并连接'}</span>
+                <span>{addingMachine ? tr('连接中…') : tr('添加并连接')}</span>
               </button>
             </div>
           </div>
@@ -1866,7 +1867,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-              <h2 className="text-[15px] font-semibold text-primary">重命名设备</h2>
+              <h2 className="text-[15px] font-semibold text-primary">{tr('重命名设备')}</h2>
               <button
                 type="button"
                 onClick={() => setRenameTargetMachine(null)}
@@ -1877,14 +1878,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             </div>
             <div className="px-5 py-4 space-y-3.5">
               <div className="text-[12.5px] text-secondary">
-                当前名称：
+                {tr('当前名称：')}
                 <code className="ml-1 font-mono-code font-semibold text-primary">
                   {renameTargetMachine.name}
                 </code>
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-secondary mb-1">
-                  新设备名称 *
+                  {tr('新设备名称 *')}
                 </label>
                 <input
                   value={renameDraft}
@@ -1892,7 +1893,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleConfirmRename();
                   }}
-                  placeholder="仅支持字母、数字、.、_、-"
+                  placeholder={tr('仅支持字母、数字、.、_、-')}
                   className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary focus:border-strong focus:outline-none"
                 />
               </div>
@@ -1903,7 +1904,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   onChange={(e) => setRenameUpdateRefs(e.target.checked)}
                   className="mt-0.5 accent-[var(--accent)]"
                 />
-                <span>同步更新 Mission 节点配置与全局 Skill 目标设备中的旧名称引用</span>
+                <span>{tr('同步更新 Mission 节点配置与全局 Skill 目标设备中的旧名称引用')}</span>
               </label>
               {renameError && (
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
@@ -1917,7 +1918,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={() => setRenameTargetMachine(null)}
                 className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="button"
@@ -1929,7 +1930,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={() => void handleConfirmRename()}
                 className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
-                <span>{renamingMachine ? '重命名中…' : '确认重命名'}</span>
+                <span>{renamingMachine ? tr('重命名中…') : tr('确认重命名')}</span>
               </button>
             </div>
           </div>
@@ -1941,7 +1942,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-              <h2 className="text-[15px] font-semibold text-primary">移除远端设备</h2>
+              <h2 className="text-[15px] font-semibold text-primary">{tr('移除远端设备')}</h2>
               <button
                 type="button"
                 onClick={() => setDeleteTargetMachine(null)}
@@ -1952,20 +1953,20 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             </div>
             <div className="px-5 py-4 space-y-3">
               <p className="text-[13px] text-secondary">
-                确定从本机 <code className="font-mono-code">hc</code> 清单中移除设备{' '}
+                {tr('确定从本机')} <code className="font-mono-code">hc</code> {tr('清单中移除设备')}{' '}
                 <code className="font-mono-code font-semibold text-primary">
                   {deleteTargetMachine.name}
                 </code>{' '}
-                吗？
+                {tr('吗？')}
               </p>
               <p className="text-[12px] text-muted">
-                该操作仅解除连接记录，<strong>不会终止</strong>远端设备上正在运行的终端或进程，之后随时可以重新添加。
+                {tr('该操作仅解除连接记录，')}<strong>{tr('不会终止')}</strong>{tr('远端设备上正在运行的终端或进程，之后随时可以重新添加。')}
               </p>
 
               {deleteTargetMachine.total_node_count > 0 && (
                 <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 space-y-2 text-[12px]">
                   <div className="font-medium text-amber-800 dark:text-amber-300">
-                    注意：当前仍有 {deleteTargetMachine.total_node_count} 个 Mission 节点引用了该设备。
+                    {tr('注意：当前仍有')} {deleteTargetMachine.total_node_count} {tr('个 Mission 节点引用了该设备。')}
                   </div>
                   <label className="flex items-center gap-2 text-secondary cursor-pointer">
                     <input
@@ -1974,7 +1975,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       onChange={(e) => setDeleteForce(e.target.checked)}
                       className="accent-rose-600"
                     />
-                    <span>我已了解，仍然强制移除此设备</span>
+                    <span>{tr('我已了解，仍然强制移除此设备')}</span>
                   </label>
                 </div>
               )}
@@ -1991,7 +1992,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={() => setDeleteTargetMachine(null)}
                 className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="button"
@@ -2002,7 +2003,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={() => void handleConfirmDeleteMachine()}
                 className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-[12.5px] font-medium text-white hover:bg-rose-700 disabled:opacity-40 cursor-pointer"
               >
-                <span>{deletingMachine ? '移除中…' : '确认移除'}</span>
+                <span>{deletingMachine ? tr('移除中…') : tr('确认移除')}</span>
               </button>
             </div>
           </div>
@@ -2015,9 +2016,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           <div className="flex w-full max-w-2xl flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div>
-                <h2 className="text-[15.5px] font-semibold text-primary">添加全局 Skill</h2>
+                <h2 className="text-[15.5px] font-semibold text-primary">{tr('添加全局 Skill')}</h2>
                 <p className="text-[12px] text-muted mt-0.5">
-                  仅纳管你主动选择的 Skill，由主节点统一差量同步至所有在线设备
+                  {tr('仅纳管你主动选择的 Skill，由主节点统一差量同步至所有在线设备')}
                 </p>
               </div>
               <button
@@ -2033,9 +2034,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             <div className="flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
               {(
                 [
-                  { id: 'git', label: 'Git 仓库', icon: <GitBranch className="h-3.5 w-3.5" /> },
-                  { id: 'local', label: '从本机复制导入', icon: <FolderOpen className="h-3.5 w-3.5" /> },
-                  { id: 'manual', label: '新建空白', icon: <FileCode2 className="h-3.5 w-3.5" /> },
+                  { id: 'git', label: tr('Git 仓库'), icon: <GitBranch className="h-3.5 w-3.5" /> },
+                  { id: 'local', label: tr('从本机复制导入'), icon: <FolderOpen className="h-3.5 w-3.5" /> },
+                  { id: 'manual', label: tr('新建空白'), icon: <FileCode2 className="h-3.5 w-3.5" /> },
                 ] as const
               ).map((t) => (
                 <button
@@ -2060,7 +2061,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <>
                   <div className="space-y-2">
                     <label className="block text-[12px] font-medium text-secondary">
-                      仓库地址（SSH / HTTPS / owner/repo）
+                      {tr('仓库地址（SSH / HTTPS / owner/repo）')}
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -2072,7 +2073,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       <input
                         value={gitRef}
                         onChange={(e) => setGitRef(e.target.value)}
-                        placeholder="分支(可选)"
+                        placeholder={tr('分支(可选)')}
                         className="h-9 w-28 rounded-lg border border-hairline bg-canvas/50 px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                       />
                       <button
@@ -2082,11 +2083,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                         className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-elevated px-3.5 text-[12.5px] font-medium text-primary hover:bg-subtle disabled:opacity-40 cursor-pointer"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${inspectingGit ? 'animate-spin' : ''}`} />
-                        <span>{inspectingGit ? '扫描中…' : '扫描'}</span>
+                        <span>{inspectingGit ? tr('扫描中…') : tr('扫描')}</span>
                       </button>
                     </div>
                     <p className="text-[11.5px] text-muted">
-                      由主节点使用本机 SSH Key / 代理拉取并提取 SKILL 目录，远端设备无需访问 GitHub。
+                      {tr('由主节点使用本机 SSH Key / 代理拉取并提取 SKILL 目录，远端设备无需访问 GitHub。')}
                     </p>
                   </div>
 
@@ -2100,7 +2101,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between text-[12.5px]">
                         <span className="font-medium text-primary">
-                          发现 {gitInspect.skills.length} 个 Skill
+                          {tr('发现')} {gitInspect.skills.length} {tr('个 Skill')}
                         </span>
                         <span className="font-mono-code text-[11.5px] text-muted">
                           {gitInspect.ref} @ {gitInspect.commit.slice(0, 7)}
@@ -2109,7 +2110,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
                       {gitInspect.skills.length === 0 ? (
                         <div className="rounded-lg border border-hairline p-4 text-center text-[12.5px] text-muted">
-                          该仓库内未找到 SKILL.md 文件。
+                          {tr('该仓库内未找到 SKILL.md 文件。')}
                         </div>
                       ) : (
                         <div className="rounded-xl border border-hairline divide-y divide-[var(--border-hairline)]">
@@ -2138,11 +2139,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                       {sk.id}
                                     </span>
                                     <span className="font-mono-code text-[11.5px] text-muted">
-                                      {sk.subpath} · {sk.file_count} 文件 · {formatBytes(sk.total_bytes)}
+                                      {sk.subpath} · {sk.file_count} {tr('文件 ·')} {formatBytes(sk.total_bytes)}
                                     </span>
                                     {sk.already_managed && (
                                       <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
-                                        已纳管
+                                        {tr('已纳管')}
                                       </span>
                                     )}
                                   </div>
@@ -2161,7 +2162,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       {selectedSubpaths.length === 1 && (
                         <div className="flex flex-wrap items-center gap-3 pt-1">
                           <div className="flex items-center gap-2">
-                            <span className="text-[12px] text-muted">自定义 ID:</span>
+                            <span className="text-[12px] text-muted">{tr('自定义 ID:')}</span>
                             <input
                               value={gitCustomId}
                               onChange={(e) => setGitCustomId(e.target.value)}
@@ -2174,7 +2175,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                               checked={gitOverwrite}
                               onChange={(e) => setGitOverwrite(e.target.checked)}
                             />
-                            <span>若同名已存在则覆盖更新</span>
+                            <span>{tr('若同名已存在则覆盖更新')}</span>
                           </label>
                         </div>
                       )}
@@ -2189,9 +2190,9 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   <div className="rounded-lg border border-hairline bg-canvas/60 px-3.5 py-2.5 text-[12px] text-secondary flex items-start gap-2">
                     <Check className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>
-                      纯复制导入：所选 Skill 会整目录复制到{' '}
+                      {tr('纯复制导入：所选 Skill 会整目录复制到')}{' '}
                       <code className="font-mono-code">$MUHO_HOME/skills/</code>
-                      ，<strong>绝不修改或替换你的本机原始目录</strong>。
+                      ，<strong>{tr('绝不修改或替换你的本机原始目录')}</strong>。
                     </span>
                   </div>
 
@@ -2201,7 +2202,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       <input
                         value={localSearch}
                         onChange={(e) => setLocalSearch(e.target.value)}
-                        placeholder="筛选本机发现的 Skill…"
+                        placeholder={tr('筛选本机发现的 Skill…')}
                         className="w-full bg-transparent text-[12.5px] text-primary placeholder:text-muted focus:outline-none"
                       />
                     </div>
@@ -2211,16 +2212,16 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       className="inline-flex h-8.5 items-center gap-1 rounded-lg border border-hairline px-2.5 text-[12px] text-secondary hover:bg-elevated cursor-pointer"
                     >
                       <RefreshCw className={`h-3 w-3 ${loadingCandidates ? 'animate-spin' : ''}`} />
-                      <span>重扫</span>
+                      <span>{tr('重扫')}</span>
                     </button>
                   </div>
 
                   <div className="max-h-56 overflow-y-auto rounded-xl border border-hairline divide-y divide-[var(--border-hairline)]">
                     {loadingCandidates ? (
-                      <div className="p-6 text-center text-[12.5px] text-muted">扫描本机 Skill 目录中…</div>
+                      <div className="p-6 text-center text-[12.5px] text-muted">{tr('扫描本机 Skill 目录中…')}</div>
                     ) : filteredCandidates.length === 0 ? (
                       <div className="p-6 text-center text-[12.5px] text-muted">
-                        未发现未纳管的本机 Skill，也可在下方直接输入目录路径。
+                        {tr('未发现未纳管的本机 Skill，也可在下方直接输入目录路径。')}
                       </div>
                     ) : (
                       filteredCandidates.map((c) => {
@@ -2253,11 +2254,11 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                                   {c.id}
                                 </span>
                                 <span className="text-[11px] text-muted">
-                                  {c.source_dir} · {c.file_count} 文件 · {formatBytes(c.total_bytes)}
+                                  {c.source_dir} · {c.file_count} {tr('文件 ·')} {formatBytes(c.total_bytes)}
                                 </span>
                                 {c.already_managed && (
                                   <span className="rounded-full bg-subtle px-2 py-0.5 text-[10.5px] text-muted">
-                                    已在同步库
+                                    {tr('已在同步库')}
                                   </span>
                                 )}
                               </div>
@@ -2273,7 +2274,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
                   <div>
                     <label className="block text-[12px] text-muted mb-1">
-                      或手动指定包含 SKILL.md 的本机目录路径
+                      {tr('或手动指定包含 SKILL.md 的本机目录路径')}
                     </label>
                     <input
                       value={manualLocalPath}
@@ -2294,31 +2295,31 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                       <input
                         value={manualId}
                         onChange={(e) => setManualId(e.target.value)}
-                        placeholder="如 latex-review"
+                        placeholder={tr('如 latex-review')}
                         className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary focus:border-strong focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[12px] text-muted mb-1">显示名称</label>
+                      <label className="block text-[12px] text-muted mb-1">{tr('显示名称')}</label>
                       <input
                         value={manualName}
                         onChange={(e) => setManualName(e.target.value)}
-                        placeholder="留空默认与 ID 相同"
+                        placeholder={tr('留空默认与 ID 相同')}
                         className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[12px] text-muted mb-1">简介（触发条件说明）</label>
+                    <label className="block text-[12px] text-muted mb-1">{tr('简介（触发条件说明）')}</label>
                     <input
                       value={manualDesc}
                       onChange={(e) => setManualDesc(e.target.value)}
-                      placeholder="一句话说明 Agent 何时应该调用此 Skill"
+                      placeholder={tr('一句话说明 Agent 何时应该调用此 Skill')}
                       className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] text-muted mb-1">SKILL.md 内容 *</label>
+                    <label className="block text-[12px] text-muted mb-1">{tr('SKILL.md 内容 *')}</label>
                     <textarea
                       rows={8}
                       value={manualContent}
@@ -2336,7 +2337,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 onClick={resetAddModal}
                 className="h-8.5 rounded-lg border border-hairline px-3.5 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="button"
@@ -2352,12 +2353,12 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <RefreshCw className={`h-3.5 w-3.5 ${importing ? 'animate-spin' : ''}`} />
                 <span>
                   {importing
-                    ? '导入并同步中…'
+                    ? tr('导入并同步中…')
                     : addTab === 'git'
-                      ? '导入并同步到在线设备'
+                      ? tr('导入并同步到在线设备')
                       : addTab === 'local'
-                        ? '复制导入并同步'
-                        : '创建并同步'}
+                        ? tr('复制导入并同步')
+                        : tr('创建并同步')}
                 </span>
               </button>
             </div>

@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import { nodeDisplayName, type MuhoNode } from '../../types/muho';
 
 export function buildForest(nodes: MuhoNode[]) {
@@ -72,7 +73,7 @@ export function swarmGroups(nodes: MuhoNode[], byMachine: boolean) {
     }
     if (groups.length) {
       if (peers.length)
-        groups.push({ key: 'peers', title: center ? '其他直属节点' : '其他根节点', nodes: peers });
+        groups.push({ key: 'peers', title: center ? tr('其他直属节点') : tr('其他根节点'), nodes: peers });
       return { center, groups };
     }
   }
@@ -82,7 +83,7 @@ export function swarmGroups(nodes: MuhoNode[], byMachine: boolean) {
   const useHost = byMachine || hosts.size > 1;
   const buckets = new Map<string, MuhoNode[]>();
   for (const node of items) {
-    const label = useHost ? node.hc.machine : (node.agent?.client ?? '终端');
+    const label = useHost ? node.hc.machine : (node.agent?.client ?? tr('终端'));
     const bucket = buckets.get(label) ?? [];
     bucket.push(node);
     buckets.set(label, bucket);
@@ -90,7 +91,7 @@ export function swarmGroups(nodes: MuhoNode[], byMachine: boolean) {
   for (const [label, bucket] of buckets) {
     groups.push({
       key: (useHost ? 'host:' : 'client:') + label,
-      title: buckets.size === 1 && !useHost ? (center ? '直属节点' : '全部节点') : label,
+      title: buckets.size === 1 && !useHost ? (center ? tr('直属节点') : tr('全部节点')) : label,
       nodes: bucket,
     });
   }

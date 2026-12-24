@@ -8,6 +8,7 @@ import 'package:xterm/xterm.dart';
 import '../../core/app_state.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 
 /// Two-in-one Node Terminal & Task Composer screen:
@@ -62,7 +63,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
   bool _reconnecting = false;
   bool _sendingTask = false;
   bool _stopReconnectOnDone = false;
-  String? _statusBanner;
+  LocalizedMessage? _statusBanner;
   String? _sendError;
   bool _receivedAnyOutput = false;
   bool _disposed = false;
@@ -208,7 +209,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
 
     setState(() {
       _reconnecting = true;
-      _statusBanner = '正在连接终端…';
+      _statusBanner = (strings) => strings.connectingTerminal;
     });
 
     final cols = observe ? _virtualObserveCols : _phoneCols;
@@ -263,7 +264,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
             setState(() {
               _attached = false;
               _reconnecting = false;
-              _statusBanner = '客户端令牌已吊销，请重新配对';
+              _statusBanner = (strings) => strings.terminalRevoked;
             });
           case TerminalErrorEvent(:final message):
             // Stop reconnect storm on explicit terminal error (LESSONS_LEARNED §4)
@@ -271,13 +272,13 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
             setState(() {
               _attached = false;
               _reconnecting = false;
-              _statusBanner = '终端错误: $message';
+              _statusBanner = (strings) => strings.terminalError(message);
             });
           case TerminalClosedEvent(:final reason):
             _stopReconnectOnDone = true;
             setState(() {
               _attached = false;
-              _statusBanner = '连接已断开 ($reason)，准备重连…';
+              _statusBanner = (strings) => strings.closed(reason);
             });
             _scheduleReconnect();
         }
@@ -290,13 +291,13 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
           setState(() {
             _attached = false;
             _reconnecting = false;
-            _statusBanner = '令牌已失效，请重新配对';
+            _statusBanner = (strings) => strings.tokenExpired;
           });
           return;
         }
         setState(() {
           _attached = false;
-          _statusBanner = '网络抖动，正在重连…';
+          _statusBanner = (strings) => strings.networkInterrupted;
         });
         _scheduleReconnect();
       },
@@ -307,7 +308,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
         _termSub = null;
         setState(() {
           _attached = false;
-          _statusBanner = '终端流已中断，正在重连…';
+          _statusBanner = (strings) => strings.streamInterrupted;
         });
         _scheduleReconnect();
       },
@@ -344,7 +345,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
         return true;
       } catch (e) {
         widget.controller.checkAuthRevoked(e);
-        _showSnack('接管失败: $e');
+        _showSnack((strings) => strings.takeoverFailed(e));
         return false;
       }
     } else {
@@ -359,7 +360,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
         return true;
       } catch (e) {
         widget.controller.checkAuthRevoked(e);
-        _showSnack('释放控制权失败: $e');
+        _showSnack((strings) => strings.releaseFailed(e));
         return false;
       }
     }
@@ -375,7 +376,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
       await widget.controller.backend.terminalInput(_sessionId, effective);
     } catch (e) {
       widget.controller.checkAuthRevoked(e);
-      _showSnack('按键发送失败: $e');
+      _showSnack((strings) => strings.inputFailed(e));
     }
   }
 
@@ -397,7 +398,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
         widget.controller.clearDraft(widget.missionId, _node.id);
         if (mounted) {
           _taskCtrl.clear();
-          _showSnack('命令已发送至终端');
+          _showSnack((strings) => strings.commandSent);
         }
       } else {
         final receipt = await widget.controller.backend.sendNodeTask(
@@ -410,10 +411,9 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
         widget.controller.clearDraft(widget.missionId, _node.id);
         if (mounted) {
           _taskCtrl.clear();
-          final statusLabel = receipt.status == 'queued'
-              ? '已入队等待送达'
-              : (urgent ? '已紧急插队送达' : '已送达节点');
-          _showSnack(statusLabel);
+          _showSnack((strings) => receipt.status == 'queued'
+              ? strings.taskQueued
+              : (urgent ? strings.urgentDelivered : strings.delivered));
         }
       }
       unawaited(widget.controller.refreshMission(widget.missionId));
@@ -421,7 +421,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
       widget.controller.checkAuthRevoked(e);
       // Preserve draft in `_taskCtrl` so subway user can retry with 1 tap!
       if (mounted) {
-        setState(() => _sendError = '发送失败（草稿已保留，点击重试）: $e');
+        setState(() => _sendError = e.toString());
       }
     } finally {
       if (mounted) setState(() => _sendingTask = false);
@@ -440,36 +440,36 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
           _terminal.buffer.clear();
           _terminal.write('\x1b[2J\x1b[H');
           _terminal.write(text.replaceAll('\n', '\r\n'));
-          _showSnack('已刷新终端快照');
+          _showSnack((strings) => strings.snapshotRefreshed);
         case 'resume':
           await widget.controller.backend
               .resumeNode(missionId: widget.missionId, nodeId: _node.id);
           await widget.controller.refreshMission(widget.missionId);
           await _attach(observe: _observe);
-          _showSnack('已触发节点 Resume');
+          _showSnack((strings) => strings.resumeRequested);
         case 'ensure_alive':
           await widget.controller.backend
               .ensureNodeAlive(missionId: widget.missionId, nodeId: _node.id);
           await widget.controller.refreshMission(widget.missionId);
           await _attach(observe: _observe);
-          _showSnack('已触发节点健康恢复');
+          _showSnack((strings) => strings.recoverRequested);
         case 'delete':
           final confirm = await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
               backgroundColor: MuhoColors.surface,
-              title: Text('删除节点 ${_node.displayName}？'),
-              content: const Text('将从 Mission 中移除该节点并终止其远端终端。'),
+              title: Text(ctx.strings.confirmDelete(_node.displayName)),
+              content: Text(ctx.strings.deleteNodeInfo),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('取消'),
+                  child: Text(ctx.strings.cancel),
                 ),
                 FilledButton(
                   style: FilledButton.styleFrom(
                       backgroundColor: MuhoColors.statusError),
                   onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('删除'),
+                  child: Text(ctx.strings.delete),
                 ),
               ],
             ),
@@ -486,14 +486,16 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
       }
     } catch (e) {
       widget.controller.checkAuthRevoked(e);
-      _showSnack('操作失败: $e');
+      _showSnack((strings) => strings.operationFailed(e));
     }
   }
 
-  void _showSnack(String msg) {
+  void _showSnack(LocalizedMessage message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+      SnackBar(
+          content: Text(message(context.strings)),
+          duration: const Duration(seconds: 2)),
     );
   }
 
@@ -530,11 +532,15 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                       ),
                     ),
                     const SizedBox(width: 5),
-                    Text(
-                      '$status · ${node.isPureTerminal ? "Terminal" : (node.agentClient ?? "agent")}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: MuhoColors.textSecondary,
+                    Flexible(
+                      child: Text(
+                        '${context.strings.nodeStatus(status)} · ${context.strings.nodeKind(node)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: MuhoColors.textSecondary,
+                        ),
                       ),
                     ),
                   ],
@@ -546,7 +552,9 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                 padding: const EdgeInsets.only(right: 4),
                 child: ActionChip(
                   label: Text(
-                    _observe ? '只读观察' : '已接管',
+                    _observe
+                        ? context.strings.observe
+                        : context.strings.takenOver,
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
@@ -565,26 +573,26 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
               PopupMenuButton<String>(
                 onSelected: _handleMenuAction,
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'snapshot',
-                    child: Text('刷新终端快照'),
+                    child: Text(context.strings.snapshot),
                   ),
                   if (!node.isPureTerminal)
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'resume',
-                      child: Text('复活节点 (--resume)'),
+                      child: Text(context.strings.resume),
                     ),
                   if (!node.isPureTerminal)
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'ensure_alive',
-                      child: Text('健康检查并恢复'),
+                      child: Text(context.strings.recover),
                     ),
                   const PopupMenuDivider(),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'delete',
                     child: Text(
-                      '删除节点',
-                      style: TextStyle(color: MuhoColors.statusError),
+                      context.strings.deleteNode,
+                      style: const TextStyle(color: MuhoColors.statusError),
                     ),
                   ),
                 ],
@@ -613,15 +621,15 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          _statusBanner!,
+                          _statusBanner!(context.strings),
                           style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
                       if (!_attached)
                         TextButton(
                           onPressed: () => _attach(observe: _observe),
-                          child:
-                              const Text('重连', style: TextStyle(fontSize: 12)),
+                          child: Text(context.strings.reconnect,
+                              style: const TextStyle(fontSize: 12)),
                         ),
                     ],
                   ),
@@ -680,11 +688,15 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                     children: [
                       Padding(
                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-                        child: Row(
+                        child: Wrap(
+                          spacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             ChoiceChip(
                               label: Text(
-                                node.isPureTerminal ? '发命令' : '发任务',
+                                node.isPureTerminal
+                                    ? context.strings.sendCommand
+                                    : context.strings.sendTask,
                                 style: const TextStyle(fontSize: 12),
                               ),
                               selected: !_directKeyMode,
@@ -692,11 +704,10 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                               onSelected: (_) =>
                                   setState(() => _directKeyMode = false),
                             ),
-                            const SizedBox(width: 8),
                             ChoiceChip(
-                              label: const Text(
-                                '直敲终端',
-                                style: TextStyle(fontSize: 12),
+                              label: Text(
+                                context.strings.directInput,
+                                style: const TextStyle(fontSize: 12),
                               ),
                               selected: _directKeyMode,
                               visualDensity: VisualDensity.compact,
@@ -710,10 +721,9 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                                 _termFocusNode.requestFocus();
                               },
                             ),
-                            const Spacer(),
                             if (node.queuedMessages > 0)
                               Text(
-                                '队列 ${node.queuedMessages}',
+                                context.strings.queued(node.queuedMessages),
                                 style: const TextStyle(
                                   fontSize: 11.5,
                                   color: MuhoColors.statusBlocked,
@@ -747,7 +757,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                _sendError!,
+                context.strings.sendFailed(_sendError!),
                 style: const TextStyle(
                   fontSize: 11.5,
                   color: MuhoColors.statusError,
@@ -765,8 +775,8 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                   textInputAction: TextInputAction.newline,
                   decoration: InputDecoration(
                     hintText: node.isPureTerminal
-                        ? '输入 Shell 命令（自动回车执行）…'
-                        : '给 ${node.displayName} 发任务（支持中文/语音，断网保草稿）…',
+                        ? context.strings.shellHint
+                        : context.strings.taskHint(node.displayName),
                     hintStyle: const TextStyle(fontSize: 13),
                   ),
                 ),
@@ -774,10 +784,9 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
               const SizedBox(width: 6),
               if (!node.isPureTerminal)
                 IconButton.outlined(
-                  tooltip: '紧急 Steer 插队发送',
-                  onPressed: _sendingTask
-                      ? null
-                      : () => _sendTask(urgent: true),
+                  tooltip: context.strings.steer,
+                  onPressed:
+                      _sendingTask ? null : () => _sendTask(urgent: true),
                   icon: const Icon(Icons.bolt,
                       size: 18, color: MuhoColors.statusBlocked),
                 ),
@@ -825,7 +834,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
       ('|', () => _sendKeySequence('|'), false),
       ('↵', () => _sendKeySequence('\r'), false),
       (
-        '粘贴',
+        context.strings.paste,
         () async {
           final clip = await Clipboard.getData(Clipboard.kTextPlain);
           final txt = clip?.text;

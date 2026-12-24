@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   X,
@@ -36,13 +37,13 @@ interface DisplayIssue {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  none: '已对齐，无需变更',
-  spawn: '在目标机器创建受管 hc 窗口并启动',
-  resume: '原坐标重建退出窗口（Agent 节点执行 --resume 恢复会话）',
-  hot_label: '热更新 hc terminal labels（零重启对齐）',
-  cold_restart: '冷迁移重建（节点机器已变更，需显式确认后重建）',
-  prompt_login: '远端机器离线，暂停变更（请先执行 hc machine login）',
-  adopt_or_kill: '检测到重复孤立窗口，保留现场供人工确认（绝不静默 kill）',
+  get none() { return tr('已对齐，无需变更'); },
+  get spawn() { return tr('在目标机器创建受管 hc 窗口并启动'); },
+  get resume() { return tr('原坐标重建退出窗口（Agent 节点执行 --resume 恢复会话）'); },
+  get hot_label() { return tr('热更新 hc terminal labels（零重启对齐）'); },
+  get cold_restart() { return tr('冷迁移重建（节点机器已变更，需显式确认后重建）'); },
+  get prompt_login() { return tr('远端机器离线，暂停变更（请先执行 hc machine login）'); },
+  get adopt_or_kill() { return tr('检测到重复孤立窗口，保留现场供人工确认（绝不静默 kill）'); },
 };
 
 export const ReconcileModal: React.FC<ReconcileModalProps> = ({
@@ -96,7 +97,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           const n = nodeById.get(e.nodeId);
           const plannedAction =
             e.state === 'stopped' && !respawnStopped
-              ? '已退出（默认不自动复活；可按需单独重启或移除，或勾选 --respawn-stopped）'
+              ? tr('已退出（默认不自动复活；可按需单独重启或移除，或勾选 --respawn-stopped）')
               : (ACTION_LABELS[e.action] ?? e.action);
           return {
             nodeId: e.nodeId,
@@ -149,11 +150,11 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                 type="button"
                 onClick={() => void fetchLiveDryRun()}
                 disabled={loading}
-                title="重新检测 hc-core 实时状态"
+                title={tr('重新检测 hc-core 实时状态')}
                 className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`h-3 w-3 shrink-0 ${loading ? 'animate-spin' : ''}`} />
-                <span>刷新</span>
+                <span>{tr('刷新')}</span>
               </button>
             )}
             <button
@@ -176,7 +177,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                 className="accent-amber-500"
               />
               <span>
-                自动重建已退出节点（<code className="font-mono-code text-[11px]">--respawn-stopped</code>）
+                {tr('自动重建已退出节点（')}<code className="font-mono-code text-[11px]">--respawn-stopped</code>）
               </span>
             </label>
             <span className="font-mono-code text-[10.5px] text-muted">
@@ -190,14 +191,14 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-surface p-8 text-center gap-2.5">
               <Loader2 className="h-6 w-6 animate-spin text-sky-500" />
               <div className="text-[12.5px] text-secondary">
-                正在比对 mission.yaml 与 hc-core 实时运行态…
+                {tr('正在比对 mission.yaml 与 hc-core 实时运行态…')}
               </div>
             </div>
           ) : errorMsg ? (
             <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 flex items-start gap-2.5 text-[12px] text-rose-700 dark:text-rose-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <div>
-                <div className="font-semibold">Dry-Run 检测失败</div>
+                <div className="font-semibold">{tr('Dry-Run 检测失败')}</div>
                 <div className="mt-1 font-mono-code text-[11px] opacity-90">{errorMsg}</div>
               </div>
             </div>
@@ -205,7 +206,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-6 text-center space-y-1.5">
               <CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400 mx-auto" />
               <div className="text-[13.5px] font-semibold text-primary">
-                全部 {mission.nodes.length} 个受管节点均已对齐
+                {tr('全部')} {mission.nodes.length} {tr('个受管节点均已对齐')}
               </div>
             </div>
           ) : (
@@ -214,7 +215,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                 <Terminal className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span>
                   $ muho reconcile {mission.id} --dry-run
-                  {respawnStopped ? ' --respawn-stopped' : ''} → 发现 {issues.length} 个非对齐节点
+                  {respawnStopped ? ' --respawn-stopped' : ''} {tr('→ 发现')} {issues.length} {tr('个非对齐节点')}
                 </span>
               </div>
 
@@ -259,7 +260,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                       <div className="flex items-center gap-1.5">
                         <ArrowRight className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                         <span>
-                          <strong>计划动作：</strong>
+                          <strong>{tr('计划动作：')}</strong>
                           {issue.plannedAction}
                         </span>
                       </div>
@@ -276,7 +277,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                               className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
                             >
                               <RotateCcw className="h-3 w-3" />
-                              重启
+                              {tr('重启')}
                             </button>
                           )}
                           {onRemoveNode && (
@@ -286,7 +287,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                               className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                             >
                               <Trash2 className="h-3 w-3" />
-                              移除
+                              {tr('移除')}
                             </button>
                           )}
                         </div>
@@ -301,7 +302,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                           {copiedCmd === loginCmd ? (
                             <>
                               <Check className="h-3 w-3 text-emerald-500" />
-                              已复制
+                              {tr('已复制')}
                             </>
                           ) : (
                             <>
@@ -323,8 +324,8 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
           <span className="text-[11.5px] text-muted">
             {hasOffline
               ? liveMode
-                ? '离线机器需先在终端执行 hc machine login'
-                : '将模拟恢复离线机器连接'
+                ? tr('离线机器需先在终端执行 hc machine login')
+                : tr('将模拟恢复离线机器连接')
               : ''}
           </span>
           <div className="flex items-center gap-2">
@@ -332,7 +333,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
               onClick={onClose}
               className="rounded-lg border border-hairline bg-surface px-3.5 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
             >
-              关闭
+              {tr('关闭')}
             </button>
             {actionableCount > 0 && !loading && (
               <button
@@ -340,7 +341,7 @@ export const ReconcileModal: React.FC<ReconcileModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-[12px] font-semibold text-zinc-950 hover:bg-amber-400 transition-colors cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                执行 Reconcile ({actionableCount})
+                {tr('执行 Reconcile (')}{actionableCount})
               </button>
             )}
           </div>

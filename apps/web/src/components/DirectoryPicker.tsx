@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -64,7 +65,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   machine,
   liveMode = false,
   disabled = false,
-  placeholder = '选择工作目录…',
+  placeholder = tr('选择工作目录…'),
   size = 'md',
   onChange,
 }) => {
@@ -107,7 +108,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
         setListing(res);
         setFilterText('');
         if (res.fallback_from && res.fallback_from !== res.path) {
-          setNotice(`路径 ${shortenPath(res.fallback_from)} 不存在，已定位至 ${shortenPath(res.path)}`);
+          setNotice(tr('路径 {0} 不存在，已定位至 {1}', shortenPath(res.fallback_from), shortenPath(res.path)));
         } else {
           setNotice(null);
         }
@@ -120,10 +121,10 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
         const typedErr = err as Error & { kind?: string; status?: number };
         const msg =
           typedErr.kind === 'permission_denied' || typedErr.status === 403
-            ? typedErr.message || `无权限访问目录 ${targetPath ?? ''}`
+            ? typedErr.message || tr('无权限访问目录 {0}', targetPath ?? '')
             : typedErr instanceof Error
               ? typedErr.message
-              : '无法读取目录';
+              : tr('无法读取目录');
         setError(msg);
         setNotice(null);
         return null;
@@ -149,13 +150,13 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
       const result = await daemonApi.createDir(listing.machine, listing.path, newName);
       if (seq !== fetchSeqRef.current) return;
       if (result?.machine !== listing.machine || !result.path) {
-        throw new Error('未收到创建结果，请重新打开目录确认');
+        throw new Error(tr('未收到创建结果，请重新打开目录确认'));
       }
       onChange(result.path);
       setOpen(false);
     } catch (err) {
       if (seq === fetchSeqRef.current) {
-        setError(err instanceof Error ? err.message : '创建目录失败');
+        setError(err instanceof Error ? err.message : tr('创建目录失败'));
       }
     } finally {
       if (seq === fetchSeqRef.current) setCreating(false);
@@ -285,7 +286,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
           type="button"
           disabled={disabled}
           onClick={() => setOpen((v) => !v)}
-          title="浏览并选择目录"
+          title={tr('浏览并选择目录')}
           className="flex h-full items-center justify-center px-2 text-muted hover:text-primary cursor-pointer shrink-0"
         >
           <ChevronDown
@@ -317,7 +318,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                 <button
                   type="button"
                   onClick={() => void loadDirectory(listing.home!)}
-                  title="回到主目录 (~)"
+                  title={tr('回到主目录 (~)')}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <Home className="h-3.5 w-3.5" />
@@ -327,7 +328,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                 <button
                   type="button"
                   onClick={() => void loadDirectory(listing.parent!)}
-                  title="返回上一级"
+                  title={tr('返回上一级')}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <CornerLeftUp className="h-3.5 w-3.5" />
@@ -359,7 +360,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowHidden((v) => !v)}
-                title={showHidden ? '隐藏点目录' : '显示隐藏目录'}
+                title={showHidden ? tr('隐藏点目录') : tr('显示隐藏目录')}
                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer ${
                   showHidden
                     ? 'bg-elevated text-primary'
@@ -392,7 +393,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     }
                   }
                 }}
-                placeholder="筛选当前子目录…"
+                placeholder={tr('筛选当前子目录…')}
                 className="flex-1 bg-transparent text-[12.5px] text-primary placeholder:text-muted focus:outline-none"
               />
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted shrink-0" />}
@@ -440,13 +441,13 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-canvas px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                     >
                       <Home className="h-3.5 w-3.5" />
-                      <span>回到主目录 (~)</span>
+                      <span>{tr('回到主目录 (~)')}</span>
                     </button>
                   </div>
                 </div>
               ) : filteredDirs.length === 0 && !loading ? (
                 <div className="px-3 py-6 text-center text-[12.5px] text-muted">
-                  {filterText.trim() ? '无匹配子目录' : '当前目录下没有子文件夹'}
+                  {filterText.trim() ? tr('无匹配子目录') : tr('当前目录下没有子文件夹')}
                 </div>
               ) : (
                 filteredDirs.map((dir) => {
@@ -458,12 +459,12 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                       onClick={() => {
                         if (locked) {
                           setNotice(null);
-                          setError(`无权限访问目录 "${dir.path}"`);
+                          setError(tr('无权限访问目录 "{0}"', dir.path));
                           return;
                         }
                         void loadDirectory(dir.path, showHidden, { commitOnSuccess: true });
                       }}
-                      title={locked ? `无权限访问 ${dir.path}` : dir.path}
+                      title={locked ? tr('无权限访问 {0}', dir.path) : dir.path}
                       className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors cursor-pointer ${
                         locked
                           ? 'text-muted hover:bg-rose-500/8'
@@ -481,7 +482,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                       {locked ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-muted shrink-0">
                           <Lock className="h-3 w-3" />
-                          <span>无权限</span>
+                          <span>{tr('无权限')}</span>
                         </span>
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5 text-muted opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
@@ -511,7 +512,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer disabled:opacity-50"
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
-                    新建目录
+                    {tr('新建目录')}
                   </button>
                   <button
                     type="button"
@@ -523,15 +524,15 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
                   >
                     <Check className="h-3.5 w-3.5" />
-                    选择此目录
+                    {tr('选择此目录')}
                   </button>
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
                   <input
                     ref={nameInputRef}
-                    aria-label="新目录名称"
-                    placeholder="新目录名称"
+                    aria-label={tr('新目录名称')}
+                    placeholder={tr('新目录名称')}
                     value={newName}
                     onChange={(e) => {
                       setNewName(e.target.value);
@@ -554,7 +555,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     onClick={cancelCreate}
                     className="h-7 px-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
                   >
-                    取消
+                    {tr('取消')}
                   </button>
                   <button
                     type="button"
@@ -563,7 +564,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-[12px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
                   >
                     {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {creating ? '创建中…' : '创建并选择'}
+                    {creating ? tr('创建中…') : tr('创建并选择')}
                   </button>
                 </div>
               )}

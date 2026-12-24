@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
@@ -138,7 +139,8 @@ fn config_io_lock() -> &'static Mutex<()> {
 fn write_atomic_private(path: &Path, content: &str) -> Result<(), String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| tr_format!("创建目录失败: {e}", "Could not create directory: {e}"))?;
     }
     let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex(6)));
     let write_res: Result<(), String> = (|| {
@@ -150,27 +152,46 @@ fn write_atomic_private(path: &Path, content: &str) -> Result<(), String> {
                 .create_new(true)
                 .mode(0o600)
                 .open(&tmp)
-                .map_err(|e| format!("创建临时文件失败: {e}"))?
+                .map_err(|e| {
+                    tr_format!(
+                        "创建临时文件失败: {e}",
+                        "Could not create temporary file: {e}"
+                    )
+                })?
         };
         #[cfg(not(unix))]
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+            .map_err(|e| {
+                tr_format!(
+                    "创建临时文件失败: {e}",
+                    "Could not create temporary file: {e}"
+                )
+            })?;
 
         file.write_all(content.as_bytes())
-            .map_err(|e| format!("写入文件失败: {e}"))?;
+            .map_err(|e| tr_format!("写入文件失败: {e}", "Could not write file: {e}"))?;
         let _ = file.sync_data();
         drop(file);
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("设置文件权限 0600 失败: {e}"))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                tr_format!(
+                    "设置文件权限 0600 失败: {e}",
+                    "Could not set file permissions to 0600: {e}"
+                )
+            })?;
         }
-        fs::rename(&tmp, path).map_err(|e| format!("原子替换文件失败: {e}"))?;
+        fs::rename(&tmp, path).map_err(|e| {
+            tr_format!(
+                "原子替换文件失败: {e}",
+                "Could not replace file atomically: {e}"
+            )
+        })?;
         Ok(())
     })();
     if write_res.is_err() {
@@ -227,7 +248,12 @@ pub fn load_servers_config(muho_home: &Path) -> ServersConfig {
 pub fn save_servers_config(muho_home: &Path, cfg: ServersConfig) -> Result<ServersConfig, String> {
     let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     let normalized = normalize_servers_config(cfg);
-    let yaml = serde_yaml::to_string(&normalized).map_err(|e| format!("序列化 servers.yaml 失败: {e}"))?;
+    let yaml = serde_yaml::to_string(&normalized).map_err(|e| {
+        tr_format!(
+            "序列化 servers.yaml 失败: {e}",
+            "Could not serialize servers.yaml: {e}"
+        )
+    })?;
     write_atomic_private(&muho_home.join("servers.yaml"), &yaml)?;
     Ok(normalized)
 }
@@ -246,9 +272,14 @@ fn load_credentials_strict(muho_home: &Path) -> Result<HashMap<String, String>, 
     if !path.exists() {
         return Ok(HashMap::new());
     }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("读取凭据文件失败: {e}"))?;
-    let parsed: CredentialsFile =
-        serde_json::from_str(&raw).map_err(|e| format!("解析凭据文件失败（拒绝覆盖）: {e}"))?;
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| tr_format!("读取凭据文件失败: {e}", "Could not read credentials: {e}"))?;
+    let parsed: CredentialsFile = serde_json::from_str(&raw).map_err(|e| {
+        tr_format!(
+            "解析凭据文件失败（拒绝覆盖）: {e}",
+            "Could not parse credentials. Write canceled: {e}"
+        )
+    })?;
     Ok(parsed.credentials)
 }
 
@@ -260,8 +291,16 @@ pub fn save_credential(muho_home: &Path, key: &str, token: &str) -> Result<(), S
         version: 1,
         credentials: creds,
     };
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化凭据失败: {e}"))?;
-    write_atomic_private(&muho_home.join("server-credentials.json"), &format!("{json}\n"))
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| {
+        tr_format!(
+            "序列化凭据失败: {e}",
+            "Could not serialize credentials: {e}"
+        )
+    })?;
+    write_atomic_private(
+        &muho_home.join("server-credentials.json"),
+        &format!("{json}\n"),
+    )
 }
 
 pub fn delete_credential(muho_home: &Path, key: &str) -> Result<(), String> {
@@ -274,8 +313,16 @@ pub fn delete_credential(muho_home: &Path, key: &str) -> Result<(), String> {
         version: 1,
         credentials: creds,
     };
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化凭据失败: {e}"))?;
-    write_atomic_private(&muho_home.join("server-credentials.json"), &format!("{json}\n"))
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| {
+        tr_format!(
+            "序列化凭据失败: {e}",
+            "Could not serialize credentials: {e}"
+        )
+    })?;
+    write_atomic_private(
+        &muho_home.join("server-credentials.json"),
+        &format!("{json}\n"),
+    )
 }
 
 pub fn write_tunnels_file(muho_home: &Path, entries: &[ActiveTunnelEntry]) -> Result<(), String> {
@@ -288,7 +335,12 @@ pub fn write_tunnels_file(muho_home: &Path, entries: &[ActiveTunnelEntry]) -> Re
         version: 1,
         tunnels: entries,
     })
-    .map_err(|e| format!("序列化 tunnels.json 失败: {e}"))?;
+    .map_err(|e| {
+        tr_format!(
+            "序列化 tunnels.json 失败: {e}",
+            "Could not serialize tunnels.json: {e}"
+        )
+    })?;
     write_atomic_private(&muho_home.join("tunnels.json"), &format!("{json}\n"))
 }
 
@@ -307,21 +359,48 @@ pub fn parse_pairing_uri(raw: &str) -> Result<PairingPayload, String> {
     let trimmed = raw.trim();
     let encoded = trimmed
         .strip_prefix("muho-pair://")
-        .ok_or_else(|| "配对串必须以 muho-pair:// 开头".to_string())?
+        .ok_or_else(|| {
+            tr(
+                "配对串必须以 muho-pair:// 开头",
+                "The pairing link must start with muho-pair://",
+            )
+            .to_string()
+        })?
         .trim();
     let decoded = URL_SAFE_NO_PAD
         .decode(encoded)
         .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(encoded))
-        .map_err(|e| format!("配对串 Base64URL 解码失败: {e}"))?;
-    let payload: PairingPayload =
-        serde_json::from_slice(&decoded).map_err(|e| format!("配对串 JSON 格式无效: {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "配对串 Base64URL 解码失败: {e}",
+                "Could not decode the Base64URL pairing link: {e}"
+            )
+        })?;
+    let payload: PairingPayload = serde_json::from_slice(&decoded).map_err(|e| {
+        tr_format!(
+            "配对串 JSON 格式无效: {e}",
+            "Invalid pairing link JSON: {e}"
+        )
+    })?;
     if payload.code.len() < 16 || payload.server_id.trim().is_empty() {
-        return Err("配对串缺少必要字段（code/server_id）".to_string());
+        return Err(tr(
+            "配对串缺少必要字段（code/server_id）",
+            "The pairing link is missing code or server_id.",
+        )
+        .to_string());
     }
-    let parsed =
-        url::Url::parse(&payload.url).map_err(|e| format!("配对串中的 Server URL 无效: {e}"))?;
+    let parsed = url::Url::parse(&payload.url).map_err(|e| {
+        tr_format!(
+            "配对串中的 Server URL 无效: {e}",
+            "Invalid Server URL in the pairing link: {e}"
+        )
+    })?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("配对串中的 Server URL 必须使用 http:// 或 https://".to_string());
+        return Err(tr(
+            "配对串中的 Server URL 必须使用 http:// 或 https://",
+            "The Server URL in the pairing link must use http:// or https://",
+        )
+        .to_string());
     }
     Ok(payload)
 }

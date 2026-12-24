@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'models.dart';
+import 'strings.dart';
 import 'theme.dart';
 
 /// Shared SSH TOFU (Trust On First Use) & host-key mismatch confirmation dialog.
@@ -14,8 +15,9 @@ Future<bool?> showSshTofuDialog(
     barrierDismissible: false,
     builder: (ctx) => AlertDialog(
       backgroundColor: MuhoColors.surface,
+      scrollable: true,
       title: Text(
-        prompt.isMismatch ? '警告：SSH 主机指纹变更！' : '确认 SSH 主机指纹',
+        prompt.isMismatch ? ctx.strings.keyChanged : ctx.strings.verifyKey,
         style: TextStyle(
           color: prompt.isMismatch
               ? MuhoColors.statusError
@@ -28,15 +30,17 @@ Future<bool?> showSshTofuDialog(
         children: [
           Text(
             prompt.isMismatch
-                ? '主机 ${prompt.host}:${prompt.port} 返回的指纹与上次保存不一致，可能存在中间人攻击或目标机器重装系统：'
-                : '首次连接 ${prompt.host}:${prompt.port}（${prompt.keyType}），请核对 SHA-256 指纹：',
+                ? ctx.strings.keyMismatch(prompt.host, prompt.port)
+                : ctx.strings
+                    .firstConnection(prompt.host, prompt.port, prompt.keyType),
             style: const TextStyle(fontSize: 13),
           ),
           if (prompt.isMismatch) ...[
             const SizedBox(height: 10),
-            const Text(
-              '上次保存的指纹：',
-              style: TextStyle(fontSize: 11.5, color: MuhoColors.textSecondary),
+            Text(
+              ctx.strings.savedFingerprint,
+              style: const TextStyle(
+                  fontSize: 11.5, color: MuhoColors.textSecondary),
             ),
             const SizedBox(height: 4),
             Container(
@@ -53,9 +57,10 @@ Future<bool?> showSshTofuDialog(
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              '当前收到的新指纹：',
-              style: TextStyle(fontSize: 11.5, color: MuhoColors.statusError),
+            Text(
+              ctx.strings.newFingerprint,
+              style: const TextStyle(
+                  fontSize: 11.5, color: MuhoColors.statusError),
             ),
             const SizedBox(height: 4),
           ] else
@@ -82,14 +87,16 @@ Future<bool?> showSshTofuDialog(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('拒绝'),
+          child: Text(ctx.strings.reject),
         ),
         FilledButton(
           style: prompt.isMismatch
               ? FilledButton.styleFrom(backgroundColor: MuhoColors.statusError)
               : null,
           onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(prompt.isMismatch ? '确认替换并继续' : '信任并继续'),
+          child: Text(prompt.isMismatch
+              ? ctx.strings.replaceKey
+              : ctx.strings.trustKey),
         ),
       ],
     ),

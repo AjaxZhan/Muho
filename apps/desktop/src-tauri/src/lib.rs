@@ -1,11 +1,13 @@
 mod diag_log;
 mod local_ops;
+mod locale;
 mod notifications;
 mod port_forward;
 mod proxy;
 mod servers;
 mod tunnel;
 
+use crate::locale::{tr, tr_format, Locale};
 use crate::port_forward::{ForwardUpstream, PortForwardItem, PortForwardManager};
 use crate::proxy::{start_loopback_proxy, LoopbackProxyHandle, ProxyUpstream};
 use crate::servers::{
@@ -241,7 +243,7 @@ pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("无法执行命令: {e}"))?;
+        .map_err(|e| tr_format!("无法执行命令: {e}", "Could not run command: {e}"))?;
 
     // Drain stdout & stderr concurrently so >64 KiB output never deadlocks on pipe buffer,
     // and daemonized grandchildren inheriting FDs never hang exit collection forever.
@@ -279,14 +281,21 @@ pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> 
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("命令执行超时（{}s）", timeout.as_secs()));
+                    return Err(tr_format!(
+                        "命令执行超时（{}s）",
+                        "Command timed out after {}s",
+                        timeout.as_secs()
+                    ));
                 }
                 thread::sleep(Duration::from_millis(40));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("等待命令退出失败: {e}"));
+                return Err(tr_format!(
+                    "等待命令退出失败: {e}",
+                    "Failed to wait for command exit: {e}"
+                ));
             }
         }
     }
@@ -305,7 +314,11 @@ fn parse_hc_server_status(success: bool, stdout: &str, stderr: &str) -> (bool, O
             return (false, None, msg);
         }
         if val.get("running").and_then(|v| v.as_bool()) == Some(false) {
-            return (false, None, Some("hc-core 未在运行".to_string()));
+            return (
+                false,
+                None,
+                Some(tr("hc-core 未在运行", "hc-core is not running").to_string()),
+            );
         }
         let version = val
             .get("version")
@@ -329,7 +342,7 @@ fn parse_hc_server_status(success: bool, stdout: &str, stderr: &str) -> (bool, O
     } else if !trimmed_out.is_empty() {
         Some(trimmed_out.to_string())
     } else {
-        Some("hc-core 未运行".to_string())
+        Some(tr("hc-core 未运行", "hc-core is not running").to_string())
     };
     (false, None, detail)
 }
@@ -343,7 +356,13 @@ fn probe_hc_core() -> HcProbe {
             hc_path: None,
             running: false,
             version: None,
-            error: Some("未在 PATH 中检测到 hc (Herdr Core) 可执行文件".to_string()),
+            error: Some(
+                tr(
+                    "未在 PATH 中检测到 hc (Herdr Core) 可执行文件",
+                    "Could not find hc (Herdr Core) on PATH",
+                )
+                .to_string(),
+            ),
         };
     };
 
@@ -379,22 +398,37 @@ fn run_hc_server_action(subcommand: &str) -> Result<HcProbe, String> {
     let path_env = enriched_path();
     let bin_name = if cfg!(windows) { "hc.exe" } else { "hc" };
     let Some(hc_bin) = find_executable_in_path(bin_name, &path_env) else {
-        return Err("未检测到 hc (Herdr Core) 命令行工具，请先安装 Herdr".to_string());
+        return Err(tr(
+            "未检测到 hc (Herdr Core) 命令行工具，请先安装 Herdr",
+            "Could not find hc (Herdr Core). Install Herdr first.",
+        )
+        .to_string());
     };
 
     let mut cmd = Command::new(&hc_bin);
     cmd.args(["server", subcommand]).env("PATH", &path_env);
-    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10))
-        .map_err(|e| format!("执行 `hc server {subcommand}` 失败: {e}"))?;
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10)).map_err(|e| {
+        tr_format!(
+            "执行 `hc server {subcommand}` 失败: {e}",
+            "Could not run `hc server {subcommand}`: {e}"
+        )
+    })?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(if detail.is_empty() {
-            format!("`hc server {subcommand}` 退出异常 ({})", out.status)
+            tr_format!(
+                "`hc server {subcommand}` 退出异常 ({})",
+                "`hc server {subcommand}` exited unexpectedly ({})",
+                out.status
+            )
         } else {
-            format!("`hc server {subcommand}` 失败: {detail}")
+            tr_format!(
+                "`hc server {subcommand}` 失败: {detail}",
+                "`hc server {subcommand}` failed: {detail}"
+            )
         });
     }
 
@@ -608,12 +642,21 @@ fn relaunch_desktop_app(
 ) -> Result<(), String> {
     if let Some(hub) = app.try_state::<DesktopServerHub>() {
         if hub.bridge_info_for_window(window.label()).is_remote_server {
-            return Err("远端 Server 窗口不允许重启本机桌面端应用".to_string());
+            return Err(tr(
+                "远端 Server 窗口不允许重启本机桌面端应用",
+                "Remote Server windows cannot restart the local desktop app.",
+            )
+            .to_string());
         }
         hub.shutdown_all();
     }
-    let app_path = detect_desktop_app_path()
-        .ok_or_else(|| "当前不是打包桌面端应用，请手动重启".to_string())?;
+    let app_path = detect_desktop_app_path().ok_or_else(|| {
+        tr(
+            "当前不是打包桌面端应用，请手动重启",
+            "Restart Muho manually when running outside a packaged desktop app.",
+        )
+        .to_string()
+    })?;
 
     if let Some(state) = app.try_state::<ManagedDaemon>() {
         state.kill_if_owned();
@@ -630,7 +673,12 @@ fn relaunch_desktop_app(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("拉起新版 Muho.app 失败: {e}"))?;
+            .map_err(|e| {
+                tr_format!(
+                    "拉起新版 Muho.app 失败: {e}",
+                    "Could not launch the new Muho.app: {e}"
+                )
+            })?;
     }
 
     #[cfg(target_os = "linux")]
@@ -644,7 +692,12 @@ fn relaunch_desktop_app(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("拉起新版 Muho 失败: {e}"))?;
+            .map_err(|e| {
+                tr_format!(
+                    "拉起新版 Muho 失败: {e}",
+                    "Could not launch the new Muho version: {e}"
+                )
+            })?;
     }
 
     let handle = app.clone();
@@ -733,8 +786,13 @@ fn emit_splash_status(app: &tauri::AppHandle, text: &str) {
 #[allow(dead_code)]
 fn emit_splash_error(app: &tauri::AppHandle, payload: &StartupErrorPayload) {
     if let Some(win) = app.get_webview_window("main") {
-        let serialized = serde_json::to_string(payload)
-            .unwrap_or_else(|_| "\"本机 Muho Server 启动失败\"".to_string());
+        let serialized = serde_json::to_string(payload).unwrap_or_else(|_| {
+            tr(
+                "\"本机 Muho Server 启动失败\"",
+                "\"Local Muho Server failed to start\"",
+            )
+            .to_string()
+        });
         let _ = win.eval(&format!(
             "window.__muhoSplashError && window.__muhoSplashError({serialized});"
         ));
@@ -773,9 +831,12 @@ fn spawn_local_daemon(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("无法通过 Bun 启动 muho serve: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            tr_format!(
+                "无法通过 Bun 启动 muho serve: {e}",
+                "Could not start muho serve with Bun: {e}"
+            )
+        })?;
         attach_stderr_drain(&mut child, stderr_sink);
         return Ok(child);
     }
@@ -801,14 +862,21 @@ fn spawn_local_daemon(
         if let Some(app_path) = detect_desktop_app_path() {
             cmd.env("MUHO_DESKTOP_APP_PATH", app_path);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("无法启动内置 muho-daemon: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            tr_format!(
+                "无法启动内置 muho-daemon: {e}",
+                "Could not start the bundled Muho Server: {e}"
+            )
+        })?;
         attach_stderr_drain(&mut child, stderr_sink);
         return Ok(child);
     }
 
-    Err("未找到 muho-daemon 可执行文件，请先运行 bun run build:desktop".to_string())
+    Err(tr(
+        "未找到 muho-daemon 可执行文件，请先运行 bun run build:desktop",
+        "Could not find the muho-daemon executable. Run bun run build:desktop first.",
+    )
+    .to_string())
 }
 
 fn build_startup_error(
@@ -842,9 +910,9 @@ fn ensure_local_daemon_running(
 ) -> Result<DaemonRuntimeInfo, StartupErrorPayload> {
     if let Some(action) = hc_action {
         let label = if action == "restart" {
-            "正在重启 hc-core…"
+            tr("正在重启 hc-core…", "Restarting hc-core…")
         } else {
-            "正在启动 hc-core…"
+            tr("正在启动 hc-core…", "Starting hc-core…")
         };
         emit_splash_status(app, label);
         if let Err(err) = run_hc_server_action(action) {
@@ -857,9 +925,9 @@ fn ensure_local_daemon_running(
             return Err(build_startup_error(
                 kind,
                 if action == "restart" {
-                    "重启 hc-core 失败"
+                    tr("重启 hc-core 失败", "Could not restart hc-core")
                 } else {
-                    "启动 hc-core 失败"
+                    tr("启动 hc-core 失败", "Could not start hc-core")
                 },
                 err,
                 &hc,
@@ -870,7 +938,13 @@ fn ensure_local_daemon_running(
     }
 
     if force_restart_daemon {
-        emit_splash_status(app, "正在重启本机 Muho Server…");
+        emit_splash_status(
+            app,
+            tr(
+                "正在重启本机 Muho Server…",
+                "Restarting the local Muho Server…",
+            ),
+        );
         managed.set_reused_daemon(None);
         managed.kill_owned_child();
         if let Some(existing) = read_daemon_json() {
@@ -884,7 +958,10 @@ fn ensure_local_daemon_running(
             }
         }
     } else {
-        emit_splash_status(app, "正在连接本机 Server…");
+        emit_splash_status(
+            app,
+            tr("正在连接本机 Server…", "Connecting to the local Server…"),
+        );
         // Reuse already-running local daemon if healthy and not older than this Desktop build
         if let Some(existing) = read_daemon_json() {
             if let Some(probe) = probe_daemon_info(&existing) {
@@ -905,7 +982,9 @@ fn ensure_local_daemon_running(
                     );
                     emit_splash_status(
                         app,
-                        &format!("检测到旧版本 Server (v{old_ver})，正在切换至最新版本 (v{desktop_ver})…"),
+                        &tr_format!(
+                            "检测到旧版本 Server (v{old_ver})，正在切换至最新版本 (v{desktop_ver})…",
+                            "Switching from Server v{old_ver} to v{desktop_ver}…"),
                     );
                     managed.set_reused_daemon(None);
                     terminate_pid_gracefully(existing.pid);
@@ -934,7 +1013,13 @@ fn ensure_local_daemon_running(
     // Proactively ensure hc-core is running when `hc` is installed on the machine
     let mut hc_probe = probe_hc_core();
     if hc_probe.installed && !hc_probe.running {
-        emit_splash_status(app, "检测到 hc-core 未运行，正在自动启动…");
+        emit_splash_status(
+            app,
+            tr(
+                "检测到 hc-core 未运行，正在自动启动…",
+                "hc-core is stopped. Starting it now…",
+            ),
+        );
         if let Ok(started) = run_hc_server_action("start") {
             hc_probe = started;
         } else {
@@ -942,7 +1027,13 @@ fn ensure_local_daemon_running(
         }
     }
 
-    emit_splash_status(app, "正在启动本机 Muho Server…");
+    emit_splash_status(
+        app,
+        tr(
+            "正在启动本机 Muho Server…",
+            "Starting the local Muho Server…",
+        ),
+    );
     let prev_pid = read_daemon_json().map(|d| d.pid);
     managed.clear_stderr();
 
@@ -952,7 +1043,10 @@ fn ensure_local_daemon_running(
             let port_in_use = is_local_port_in_use(DEFAULT_DAEMON_PORT);
             return Err(build_startup_error(
                 "spawn_failed",
-                "无法拉起本机 Muho Server",
+                tr(
+                    "无法拉起本机 Muho Server",
+                    "Could not start the local Muho Server",
+                ),
                 err,
                 &hc_probe,
                 port_in_use,
@@ -1006,16 +1100,24 @@ fn ensure_local_daemon_running(
             let (kind, title, message) = if is_port_conflict {
                 (
                     "port_in_use",
-                    format!("端口 {DEFAULT_DAEMON_PORT} 已被占用"),
-                    format!(
-                        "本机端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Server 无法监听。可点击下方按钮重启本机 Server 或释放端口后重试。"
+                    tr_format!("端口 {DEFAULT_DAEMON_PORT} 已被占用", "Port {DEFAULT_DAEMON_PORT} is in use"),
+                    tr_format!(
+                        "本机端口 {DEFAULT_DAEMON_PORT} 已有其他进程占用，导致 Muho Server 无法监听。可点击下方按钮重启本机 Server 或释放端口后重试。",
+                        "Another process is using local port {DEFAULT_DAEMON_PORT}. Restart the local Server or free the port and try again."
                     ),
                 )
             } else {
                 (
                     "daemon_exited",
-                    "本机 Muho Server 启动失败".to_string(),
-                    format!("本机 Muho Server 进程意外退出（{status}）。"),
+                    tr(
+                        "本机 Muho Server 启动失败",
+                        "Local Muho Server failed to start",
+                    )
+                    .to_string(),
+                    tr_format!(
+                        "本机 Muho Server 进程意外退出（{status}）。",
+                        "The local Muho Server exited unexpectedly ({status})."
+                    ),
                 )
             };
             return Err(build_startup_error(
@@ -1045,28 +1147,42 @@ fn ensure_local_daemon_running(
     let (kind, title, message) = if !final_hc.installed {
         (
             "hc_missing",
-            "未检测到 hc-core，且本机 Server 响应超时",
-            "本机 Muho Server 启动超时，同时系统未检测到 `hc` (Herdr Core) 命令行工具。请先安装 Herdr 或重启本机 Server 重试。".to_string(),
+            tr("未检测到 hc-core，且本机 Server 响应超时", "hc-core was not found and the local Server timed out"),
+            tr(
+                "本机 Muho Server 启动超时，同时系统未检测到 `hc` (Herdr Core) 命令行工具。请先安装 Herdr 或重启本机 Server 重试。",
+                "The local Muho Server timed out and the hc (Herdr Core) command is missing. Install Herdr or restart the local Server and try again.",
+            ).to_string(),
         )
     } else if !final_hc.running {
         (
             "hc_stopped",
-            "hc-core 未运行，本机 Server 启动超时",
-            "检测到 `hc-core` 当前未启动。可点击下方「启动 hc-core 并重试」自动拉起并连接。".to_string(),
+            tr(
+                "hc-core 未运行，本机 Server 启动超时",
+                "hc-core is stopped and the local Server timed out",
+            ),
+            tr(
+                "检测到 `hc-core` 当前未启动。可点击下方「启动 hc-core 并重试」自动拉起并连接。",
+                "Click “Start hc-core and retry” to start hc-core and reconnect.",
+            )
+            .to_string(),
         )
     } else if port_in_use {
         (
             "daemon_timeout",
-            "本机 Muho Server 响应超时",
-            format!(
-                "hc-core 运行正常，但本机端口 {DEFAULT_DAEMON_PORT} 上的 Muho Server 未在预期时间内完成就绪响应。可点击「重启本机 Server 并重试」自动清理并重新启动。"
+            tr("本机 Muho Server 响应超时", "Local Muho Server response timed out"),
+            tr_format!(
+                "hc-core 运行正常，但本机端口 {DEFAULT_DAEMON_PORT} 上的 Muho Server 未在预期时间内完成就绪响应。可点击「重启本机 Server 并重试」自动清理并重新启动。",
+                "hc-core is running, but Muho Server did not respond on port {DEFAULT_DAEMON_PORT} in time. Click “Restart local Server and retry”."
             ),
         )
     } else {
         (
             "daemon_timeout",
-            "本机 Muho Server 启动超时",
-            "hc-core 运行正常，但本机 Muho Server 未能在 15 秒内完成启动。请查看下方日志或点击「重启本机 Server 并重试」。".to_string(),
+            tr("本机 Muho Server 启动超时", "Local Muho Server startup timed out"),
+            tr(
+                "hc-core 运行正常，但本机 Muho Server 未能在 15 秒内完成启动。请查看下方日志或点击「重启本机 Server 并重试」。",
+                "hc-core is running, but the local Muho Server failed to start within 15 seconds. Check the logs below or click “Restart local Server and retry”.",
+            ).to_string(),
         )
     };
 
@@ -1296,8 +1412,8 @@ struct WindowBinding {
     server_name: String,
     server_mode: String,
     window_id: String,
-    #[allow(dead_code)]
     proxy_port: u16,
+    locale: Locale,
 }
 
 pub struct DesktopServerHub {
@@ -1346,7 +1462,7 @@ impl DesktopServerHub {
             Some(b) => (b.server_id, b.server_name, b.server_mode, b.window_id),
             None => (
                 "local".to_string(),
-                "本机 (Local)".to_string(),
+                tr("本机 (Local)", "Local").to_string(),
                 "local".to_string(),
                 format!("win-{window_label}"),
             ),
@@ -1474,12 +1590,22 @@ impl DesktopServerHub {
         // Phase 2 Layer 3: Local Server can forward ports from its downstream Execution Machines
         if server_id == "local" {
             let path = self.muho_home.join("daemon.json");
-            let raw = fs::read_to_string(&path)
-                .map_err(|_| "本机 Muho Server 尚未就绪（缺少 daemon.json）".to_string())?;
-            let info: DaemonRuntimeInfo = serde_json::from_str(&raw)
-                .map_err(|_| "解析本机 daemon.json 失败".to_string())?;
+            let raw = fs::read_to_string(&path).map_err(|_| {
+                tr(
+                    "本机 Muho Server 尚未就绪（缺少 daemon.json）",
+                    "The local Muho Server is not ready (missing daemon.json)",
+                )
+                .to_string()
+            })?;
+            let info: DaemonRuntimeInfo = serde_json::from_str(&raw).map_err(|_| {
+                tr(
+                    "解析本机 daemon.json 失败",
+                    "Could not parse the local daemon.json file",
+                )
+                .to_string()
+            })?;
             return Ok(ForwardUpstream {
-                server_name: "本机 (Local)".to_string(),
+                server_name: tr("本机 (Local)", "Local").to_string(),
                 base_url: info.url,
                 bearer_token: info.token,
                 tls_sha256: None,
@@ -1490,7 +1616,12 @@ impl DesktopServerHub {
             .servers
             .into_iter()
             .find(|s| s.id == server_id)
-            .ok_or_else(|| format!("未找到远端 Server \"{server_id}\" 配置"))?;
+            .ok_or_else(|| {
+                tr_format!(
+                    "未找到远端 Server \"{server_id}\" 配置",
+                    "No configuration found for remote Server “{server_id}”"
+                )
+            })?;
         let creds = load_credentials(&self.muho_home);
         let token = profile
             .credential_ref
@@ -1499,7 +1630,11 @@ impl DesktopServerHub {
             .cloned()
             .unwrap_or_default();
         if token.is_empty() {
-            return Err(format!("Server \"{}\" 缺少客户端令牌", profile.name));
+            return Err(tr_format!(
+                "Server \"{}\" 缺少客户端令牌",
+                "Server “{}” is missing a client token",
+                profile.name
+            ));
         }
         match profile.transport {
             Some(ServerTransport::SshTunnel {
@@ -1543,7 +1678,11 @@ impl DesktopServerHub {
                 bearer_token: token,
                 tls_sha256,
             }),
-            None => Err(format!("Server \"{}\" 传输配置无效", profile.name)),
+            None => Err(tr_format!(
+                "Server \"{}\" 传输配置无效",
+                "Invalid transport settings for Server “{}”",
+                profile.name
+            )),
         }
     }
 
@@ -1575,7 +1714,8 @@ impl DesktopServerHub {
                     server_name: profile.name.clone(),
                     server_mode,
                     window_id,
-                    proxy_port: crate::servers::deterministic_proxy_port(&profile.id),
+                    proxy_port: 0, // No active proxy until the connection succeeds.
+                    locale: Locale::current(),
                 },
             );
         }
@@ -1625,8 +1765,13 @@ fn emit_window_splash_error(
     payload: &StartupErrorPayload,
 ) {
     if let Some(win) = app.get_webview_window(window_label) {
-        let serialized = serde_json::to_string(payload)
-            .unwrap_or_else(|_| "\"连接 Muho Server 失败\"".to_string());
+        let serialized = serde_json::to_string(payload).unwrap_or_else(|_| {
+            tr(
+                "\"连接 Muho Server 失败\"",
+                "\"Failed to connect to Muho Server\"",
+            )
+            .to_string()
+        });
         let _ = win.eval(&format!(
             "window.__muhoSplashError && window.__muhoSplashError({serialized});"
         ));
@@ -1660,8 +1805,14 @@ fn connect_window_to_server_blocking(
     let Some(hub) = handle.try_state::<DesktopServerHub>() else {
         return Err(build_startup_error(
             "hub_unavailable",
-            "桌面端 Server Hub 未初始化",
-            "内部状态异常，请重启 Muho Desktop。",
+            tr(
+                "桌面端 Server Hub 未初始化",
+                "Desktop Server Hub is unavailable",
+            ),
+            tr(
+                "内部状态异常，请重启 Muho Desktop。",
+                "An internal error occurred. Restart Muho Desktop.",
+            ),
             &HcProbe::default(),
             false,
             None,
@@ -1672,8 +1823,14 @@ fn connect_window_to_server_blocking(
         let Some(state) = handle.try_state::<ManagedDaemon>() else {
             return Err(build_startup_error(
                 "daemon_unavailable",
-                "本机 Server 管理器未初始化",
-                "内部状态异常，请重启 Muho Desktop。",
+                tr(
+                    "本机 Server 管理器未初始化",
+                    "Local Server manager is unavailable",
+                ),
+                tr(
+                    "内部状态异常，请重启 Muho Desktop。",
+                    "An internal error occurred. Restart Muho Desktop.",
+                ),
                 &HcProbe::default(),
                 false,
                 None,
@@ -1710,7 +1867,7 @@ fn connect_window_to_server_blocking(
                 Ok((
                     ProxyUpstream {
                         server_id: "local".to_string(),
-                        server_name: "本机 (Local)".to_string(),
+                        server_name: tr("本机 (Local)", "Local").to_string(),
                         base_url: info.url,
                         bearer_token: info.token,
                         tls_sha256: None,
@@ -1725,15 +1882,20 @@ fn connect_window_to_server_blocking(
             emit_window_splash_status(
                 handle,
                 window_label,
-                &format!("正在连接远端 Server ({server_id})..."),
+                &tr_format!(
+                    "正在连接远端 Server ({server_id})...",
+                    "Connecting to remote Server ({server_id})…"
+                ),
             );
         }
         let cfg = load_servers_config(&muho_home);
         let Some(profile) = cfg.servers.into_iter().find(|s| s.id == server_id) else {
             let err = build_startup_error(
                 "remote_not_found",
-                "未找到远端 Server 配置",
-                format!("配置中不存在 Server \"{server_id}\"，可一键切回本机 (Local)。"),
+                tr("未找到远端 Server 配置", "Remote Server configuration not found"),
+                tr_format!(
+                    "配置中不存在 Server \"{server_id}\"，可一键切回本机 (Local)。",
+                    "Server “{server_id}” is missing from the configuration. You can switch back to the local Server."),
                 &HcProbe::default(),
                 false,
                 None,
@@ -1753,8 +1915,16 @@ fn connect_window_to_server_blocking(
         if token.is_empty() {
             let err = build_startup_error(
                 "remote_auth_missing",
-                format!("Server \"{}\" 缺少客户端令牌", profile.name),
-                "请重新配对该远端 Server，或一键切回本机 (Local)。".to_string(),
+                tr_format!(
+                    "Server \"{}\" 缺少客户端令牌",
+                    "Server “{}” is missing a client token",
+                    profile.name
+                ),
+                tr(
+                    "请重新配对该远端 Server，或一键切回本机 (Local)。",
+                    "Pair with the remote Server again or switch to the local Server.",
+                )
+                .to_string(),
                 &HcProbe::default(),
                 false,
                 None,
@@ -1773,7 +1943,10 @@ fn connect_window_to_server_blocking(
                     emit_window_splash_status(
                         handle,
                         window_label,
-                        &format!("正在建立 SSH 隧道 ({ssh_host})..."),
+                        &tr_format!(
+                            "正在建立 SSH 隧道 ({ssh_host})...",
+                            "Opening SSH tunnel ({ssh_host})…"
+                        ),
                     );
                 }
                 match hub.tunnels.ensure_tunnel(&profile.id, &ssh_host, remote_port) {
@@ -1789,7 +1962,11 @@ fn connect_window_to_server_blocking(
                     )),
                     Err(msg) => Err(build_startup_error(
                         "remote_tunnel_failed",
-                        format!("连接远端 Server \"{}\" 失败", profile.name),
+                        tr_format!(
+                            "连接远端 Server \"{}\" 失败",
+                            "Could not connect to remote Server “{}”",
+                            profile.name
+                        ),
                         msg,
                         &HcProbe::default(),
                         false,
@@ -1809,8 +1986,16 @@ fn connect_window_to_server_blocking(
             )),
             None => Err(build_startup_error(
                 "remote_invalid",
-                format!("Server \"{}\" 传输配置无效", profile.name),
-                "缺少 ssh-tunnel 或 direct 传输配置。".to_string(),
+                tr_format!(
+                    "Server \"{}\" 传输配置无效",
+                    "Invalid transport settings for Server “{}”",
+                    profile.name
+                ),
+                tr(
+                    "缺少 ssh-tunnel 或 direct 传输配置。",
+                    "Configure either ssh-tunnel or direct transport.",
+                )
+                .to_string(),
                 &HcProbe::default(),
                 false,
                 None,
@@ -1847,6 +2032,7 @@ fn connect_window_to_server_blocking(
                                 server_mode,
                                 window_id: existing_wid,
                                 proxy_port,
+                                locale: Locale::current(),
                             },
                         );
                         prev_sid
@@ -1885,7 +2071,10 @@ fn connect_window_to_server_blocking(
                 Err(err_msg) => {
                     let err = build_startup_error(
                         "proxy_failed",
-                        "启动本机安全回环代理失败",
+                        tr(
+                            "启动本机安全回环代理失败",
+                            "Could not start the secure local loopback proxy",
+                        ),
                         err_msg,
                         &HcProbe::default(),
                         false,
@@ -1999,7 +2188,10 @@ fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: 
                     .get("error")
                     .and_then(|e| e.get("message"))
                     .and_then(|m| m.as_str())
-                    .unwrap_or("远端 Server 拒绝了重启请求");
+                    .unwrap_or(tr(
+                        "远端 Server 拒绝了重启请求",
+                        "The remote Server declined the restart request",
+                    ));
                 diag_log::log_line(
                     "server",
                     &format!(
@@ -2011,7 +2203,11 @@ fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: 
                     notifications::DesktopNotificationPayload {
                         id: None,
                         event_type: Some("server_restart".to_string()),
-                        title: format!("重启远端 Server 失败（{}）", upstream.server_name),
+                        title: tr_format!(
+                            "重启远端 Server 失败（{}）",
+                            "Remote Server restart failed ({})",
+                            upstream.server_name
+                        ),
                         subtitle: None,
                         body: format!("HTTP {status}: {err_msg}"),
                         sound: None,
@@ -2085,15 +2281,30 @@ fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: 
                 id: None,
                 event_type: Some("server_restart".to_string()),
                 title: if reconnected {
-                    format!("远端 Server 已重启（{}）", upstream.server_name)
+                    tr_format!(
+                        "远端 Server 已重启（{}）",
+                        "Remote Server restarted ({})",
+                        upstream.server_name
+                    )
                 } else {
-                    format!("已触发远端 Server 重启（{}）", upstream.server_name)
+                    tr_format!(
+                        "已触发远端 Server 重启（{}）",
+                        "Remote Server restart requested ({})",
+                        upstream.server_name
+                    )
                 },
                 subtitle: None,
                 body: if reconnected {
-                    "已自动重新连接并加载最新界面，运行中的终端未中断。".to_string()
+                    tr(
+                        "已自动重新连接并加载最新界面，运行中的终端未中断。",
+                        "Reconnected and reloaded the interface. Running terminals stayed connected.",
+                    ).to_string()
                 } else {
-                    "正在等待远端服务恢复并重连。".to_string()
+                    tr(
+                        "正在等待远端服务恢复并重连。",
+                        "Waiting for the remote Server to come back online and reconnect.",
+                    )
+                    .to_string()
                 },
                 sound: None,
                 mission_id: None,
@@ -2102,6 +2313,47 @@ fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: 
             },
         );
     });
+}
+
+fn is_bound_proxy(url: &url::Url, proxy_port: u16) -> bool {
+    proxy_port != 0
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(proxy_port)
+}
+
+#[tauri::command]
+fn set_ui_locale(
+    window: tauri::WebviewWindow,
+    hub: tauri::State<'_, DesktopServerHub>,
+    locale: Locale,
+) -> Result<(), String> {
+    let url = window.url().map_err(|err| err.to_string())?;
+    let update_bridge = {
+        // The loopback ACL covers multiple Servers. A page can only set the
+        // display language of its own bound window, never another proxy.
+        let mut windows = hub.windows.lock().map_err(|_| "Window state unavailable")?;
+        let binding = windows
+            .get_mut(window.label())
+            .filter(|binding| is_bound_proxy(&url, binding.proxy_port))
+            .ok_or("Window is not connected to its Server proxy")?;
+        binding.locale = locale;
+        let local_name = locale.text("本机 (Local)", "Local");
+        let update_name = binding.server_id == "local" && binding.server_name != local_name;
+        if update_name {
+            binding.server_name = local_name.into();
+        }
+        update_name
+    };
+    if update_bridge {
+        inject_bridge_into_window(window.app_handle(), window.label());
+    }
+    if locale != Locale::current() && window.is_focused().map_err(|err| err.to_string())? {
+        locale
+            .install_menu(window.app_handle())
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2117,7 +2369,14 @@ fn get_window_bridge_info(
 
 #[tauri::command]
 fn list_servers() -> ServersConfig {
-    load_servers_config(&muho_home_dir())
+    let mut config = load_servers_config(&muho_home_dir());
+    // Only localize the built-in display name in the IPC response.
+    for profile in &mut config.servers {
+        if profile.id == "local" && profile.name == "本机 (Local)" {
+            profile.name = tr("本机 (Local)", "Local").into();
+        }
+    }
+    config
 }
 
 #[tauri::command]
@@ -2129,7 +2388,10 @@ async fn switch_server(
     let muho_home = muho_home_dir();
     let cfg = load_servers_config(&muho_home);
     if !cfg.servers.iter().any(|s| s.id == server_id) {
-        return Err(format!("Server \"{server_id}\" 不存在"));
+        return Err(tr_format!(
+            "Server \"{server_id}\" 不存在",
+            "Server “{server_id}” does not exist"
+        ));
     }
     let win_label = window.label().to_string();
     let app_clone = app.clone();
@@ -2138,7 +2400,7 @@ async fn switch_server(
         connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
     })
     .await
-    .map_err(|e| format!("切换 Server 任务异常: {e}"))?;
+    .map_err(|e| tr_format!("切换 Server 任务异常: {e}", "Could not switch Servers: {e}"))?;
 
     match res {
         Ok(()) => {
@@ -2166,7 +2428,12 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
         .servers
         .iter()
         .find(|s| s.id == server_id)
-        .ok_or_else(|| format!("Server \"{server_id}\" 不存在"))?;
+        .ok_or_else(|| {
+            tr_format!(
+                "Server \"{server_id}\" 不存在",
+                "Server “{server_id}” does not exist"
+            )
+        })?;
 
     if let Some(existing_label) = resolve_window_label_for_server(&app, &server_id) {
         if let Some(win) = app.get_webview_window(&existing_label) {
@@ -2202,6 +2469,10 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
         &label,
         tauri::WebviewUrl::App("index.html".into()),
     )
+    .initialization_script(format!(
+        "window.__MUHO_SPLASH_LOCALE__ = '{}';",
+        Locale::current().tag()
+    ))
     .title(format!("Muho · {}", profile.name))
     .inner_size(1400.0, 900.0)
     .min_inner_size(1024.0, 680.0)
@@ -2217,7 +2488,10 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
     }
     if let Err(e) = builder.build() {
         hub.release_window(&app, &label);
-        return Err(format!("创建新 Server 窗口失败: {e}"));
+        return Err(tr_format!(
+            "创建新 Server 窗口失败: {e}",
+            "Could not open a new Server window: {e}"
+        ));
     }
 
     connect_window_to_server_async(app, label.clone(), server_id, false, None);
@@ -2236,11 +2510,14 @@ async fn add_server_ssh(
 ) -> Result<ServerProfile, String> {
     let clean_id = id.trim().to_string();
     if !is_valid_server_id(&clean_id) {
-        return Err("Server ID 仅支持字母/数字/._-，且不能为 local".to_string());
+        return Err(tr(
+            "Server ID 仅支持字母/数字/._-，且不能为 local",
+            "Use letters, digits, dots, underscores or hyphens for the Server ID. The ID “local” is reserved.",
+        ).to_string());
     }
     let clean_host = ssh_host.trim().to_string();
     if clean_host.is_empty() {
-        return Err("SSH 主机名不能为空".to_string());
+        return Err(tr("SSH 主机名不能为空", "Enter an SSH hostname.").to_string());
     }
     let muho_home = muho_home_dir();
     let (client_label, client_machine_id) = {
@@ -2257,7 +2534,7 @@ async fn add_server_ssh(
         pair_via_ssh(&ssh_host_clone, &client_label, &client_machine_id)
     })
     .await
-    .map_err(|e| format!("SSH 配对任务异常: {e}"))??;
+    .map_err(|e| tr_format!("SSH 配对任务异常: {e}", "SSH pairing failed: {e}"))??;
 
     let cred_ref = format!("cred_{clean_id}");
     save_credential(&muho_home, &cred_ref, &pair_res.client_token)?;
@@ -2292,7 +2569,12 @@ async fn add_server_ssh(
             connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
         })
         .await
-        .map_err(|e| format!("连接新 Server 异常: {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "连接新 Server 异常: {e}",
+                "Could not connect to the new Server: {e}"
+            )
+        })?;
         match conn_res {
             Ok(()) => {
                 if window.label() == "main" {
@@ -2307,8 +2589,9 @@ async fn add_server_ssh(
                 }
             }
             Err(err_payload) => {
-                return Err(format!(
+                return Err(tr_format!(
                     "已保存 Server，但建立连接失败（{}：{}）",
+                    "Server saved, but the connection failed ({}: {})",
                     err_payload.title, err_payload.message
                 ));
             }
@@ -2328,7 +2611,10 @@ async fn add_server_pair(
 ) -> Result<ServerProfile, String> {
     let clean_id = id.trim().to_string();
     if !is_valid_server_id(&clean_id) {
-        return Err("Server ID 仅支持字母/数字/._-，且不能为 local".to_string());
+        return Err(tr(
+            "Server ID 仅支持字母/数字/._-，且不能为 local",
+            "Use letters, digits, dots, underscores or hyphens for the Server ID. The ID “local” is reserved.",
+        ).to_string());
     }
     let payload = parse_pairing_uri(&pairing_uri)?;
     let muho_home = muho_home_dir();
@@ -2361,14 +2647,20 @@ async fn add_server_pair(
         let msg = exchange_json
             .pointer("/error/message")
             .and_then(|v| v.as_str())
-            .unwrap_or("配对失败");
+            .unwrap_or(tr("配对失败", "Pairing failed"));
         return Err(format!("{msg} (HTTP {status_code})"));
     }
 
     let client_token = exchange_json
         .get("client_token")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "远端未返回 client_token".to_string())?
+        .ok_or_else(|| {
+            tr(
+                "远端未返回 client_token",
+                "The remote Server did not return a client_token",
+            )
+            .to_string()
+        })?
         .to_string();
     let resp_server_id = exchange_json
         .pointer("/identity/server_id")
@@ -2376,7 +2668,10 @@ async fn add_server_pair(
         .map(String::from);
     if let Some(ref sid) = resp_server_id {
         if sid != &payload.server_id {
-            return Err("配对校验失败：Server ID 不匹配（可能存在中间人劫持）".to_string());
+            return Err(tr(
+                "配对校验失败：Server ID 不匹配（可能存在中间人劫持）",
+                "Pairing failed because the Server ID does not match. The connection may have been intercepted.",
+            ).to_string());
         }
     }
 
@@ -2422,7 +2717,12 @@ async fn add_server_pair(
             connect_window_to_server_blocking(&app_clone, &win_label, &target_id, false, None, false)
         })
         .await
-        .map_err(|e| format!("连接新 Server 异常: {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "连接新 Server 异常: {e}",
+                "Could not connect to the new Server: {e}"
+            )
+        })?;
         match conn_res {
             Ok(()) => {
                 if window.label() == "main" {
@@ -2437,8 +2737,9 @@ async fn add_server_pair(
                 }
             }
             Err(err_payload) => {
-                return Err(format!(
+                return Err(tr_format!(
                     "已保存 Server，但建立连接失败（{}：{}）",
+                    "Server saved, but the connection failed ({}: {})",
                     err_payload.title, err_payload.message
                 ));
             }
@@ -2454,7 +2755,11 @@ fn remove_server(
     server_id: String,
 ) -> Result<ServersConfig, String> {
     if server_id == "local" {
-        return Err("内置本机 Server 不可删除".to_string());
+        return Err(tr(
+            "内置本机 Server 不可删除",
+            "The built-in local Server cannot be removed.",
+        )
+        .to_string());
     }
     let muho_home = muho_home_dir();
     let mut cfg = load_servers_config(&muho_home);
@@ -2532,10 +2837,17 @@ async fn start_port_forward(
             .unwrap_or_else(|| "local".to_string());
 
         if machine != "local" && !crate::port_forward::is_valid_machine_name(&machine) {
-            return Err(format!("无效的执行机名称 \"{machine}\""));
+            return Err(tr_format!(
+                "无效的执行机名称 \"{machine}\"",
+                "Invalid Machine name “{machine}”"
+            ));
         }
         if sid == "local" && machine == "local" {
-            return Err("当前已连接本机 Server，无需对本机端口进行转发".to_string());
+            return Err(tr(
+                "当前已连接本机 Server，无需对本机端口进行转发",
+                "You are connected to the local Server. Local ports are already accessible.",
+            )
+            .to_string());
         }
 
         // Validate server profile & ensure tunnel is warm before binding local port
@@ -2573,7 +2885,12 @@ async fn start_port_forward(
         start_res
     })
     .await
-    .map_err(|e| format!("启动端口转发异常: {e}"))?
+    .map_err(|e| {
+        tr_format!(
+            "启动端口转发异常: {e}",
+            "Could not start port forwarding: {e}"
+        )
+    })?
 }
 
 #[tauri::command]
@@ -2589,7 +2906,12 @@ async fn stop_port_forward(app: tauri::AppHandle, id: String) -> Result<(), Stri
         Ok(())
     })
     .await
-    .map_err(|e| format!("停止端口转发异常: {e}"))?
+    .map_err(|e| {
+        tr_format!(
+            "停止端口转发异常: {e}",
+            "Could not stop port forwarding: {e}"
+        )
+    })?
 }
 
 #[tauri::command]
@@ -2609,14 +2931,19 @@ async fn stop_server_port_forwards(
         Ok(stopped)
     })
     .await
-    .map_err(|e| format!("停止 Server 端口转发异常: {e}"))?
+    .map_err(|e| {
+        tr_format!(
+            "停止 Server 端口转发异常: {e}",
+            "Could not stop port forwarding for this Server: {e}"
+        )
+    })?
 }
 
 #[tauri::command]
 async fn write_local_clipboard(text: String) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || local_ops::write_local_clipboard(&text))
         .await
-        .map_err(|e| format!("剪贴板任务异常: {e}"))?
+        .map_err(|e| tr_format!("剪贴板任务异常: {e}", "Clipboard operation failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2624,7 +2951,12 @@ async fn read_local_clipboard_image() -> Result<Option<local_ops::LocalClipboard
 {
     tauri::async_runtime::spawn_blocking(local_ops::read_local_clipboard_image)
         .await
-        .map_err(|e| format!("读取本机剪贴板图片任务异常: {e}"))?
+        .map_err(|e| {
+            tr_format!(
+                "读取本机剪贴板图片任务异常: {e}",
+                "Could not read the local clipboard image: {e}"
+            )
+        })?
 }
 
 #[tauri::command]
@@ -2653,7 +2985,12 @@ async fn save_excalidraw_copy(
             .map(|path| path.display().to_string())
     })
     .await
-    .map_err(|e| format!("保存 Excalidraw 图纸失败：{e}"))?
+    .map_err(|e| {
+        tr_format!(
+            "保存 Excalidraw 图纸失败：{e}",
+            "Could not save the Excalidraw drawing: {e}"
+        )
+    })?
 }
 
 #[tauri::command]
@@ -2662,10 +2999,14 @@ async fn open_temp_image(
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("请提供图片原始数据".into());
+        return Err(tr("请提供图片原始数据", "Provide the original image data.").into());
     };
     if bytes.len() > local_ops::MAX_IMAGE_BYTES {
-        return Err("图片超过 16 MiB 限制".into());
+        return Err(tr(
+            "图片超过 16 MiB 限制",
+            "The image exceeds the 16 MiB limit.",
+        )
+        .into());
     }
     let dir = app
         .path()
@@ -2675,7 +3016,12 @@ async fn open_temp_image(
     let bytes = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || local_ops::open_temp_image(&dir, &bytes))
         .await
-        .map_err(|e| format!("打开本机图片失败：{e}"))?
+        .map_err(|e| {
+            tr_format!(
+                "打开本机图片失败：{e}",
+                "Could not open the local image: {e}"
+            )
+        })?
 }
 
 #[tauri::command]
@@ -2688,7 +3034,12 @@ async fn open_temp_html_in_browser(
         local_ops::open_temp_html_in_browser(&name, &html, source_key.as_deref())
     })
     .await
-    .map_err(|e| format!("打开临时 HTML 失败: {e}"))?
+    .map_err(|e| {
+        tr_format!(
+            "打开临时 HTML 失败: {e}",
+            "Could not open the temporary HTML file: {e}"
+        )
+    })?
 }
 
 fn build_diagnostic_report(app: &tauri::AppHandle, extra: Option<&str>) -> String {
@@ -2808,7 +3159,12 @@ async fn copy_desktop_diagnostics(
         text
     })
     .await
-    .map_err(|e| format!("生成诊断日志失败: {e}"))?;
+    .map_err(|e| {
+        tr_format!(
+            "生成诊断日志失败: {e}",
+            "Could not generate diagnostic logs: {e}"
+        )
+    })?;
     Ok(report)
 }
 
@@ -2876,6 +3232,7 @@ pub fn run() {
         .manage(server_hub)
         .invoke_handler(tauri::generate_handler![
             relaunch_desktop_app,
+            set_ui_locale,
             get_startup_error,
             retry_desktop_startup,
             get_window_bridge_info,
@@ -2902,6 +3259,18 @@ pub fn run() {
             stop_server_port_forwards,
         ])
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                let app = window.app_handle();
+                if let Some(hub) = app.try_state::<DesktopServerHub>() {
+                    let locale = hub.windows.lock().ok()
+                        .and_then(|windows| windows.get(window.label()).map(|b| b.locale));
+                    if let Some(locale) = locale.filter(|locale| *locale != Locale::current()) {
+                        if let Err(err) = locale.install_menu(app) {
+                            diag_log::log_line("menu", &err.to_string());
+                        }
+                    }
+                }
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 let app = window.app_handle().clone();
                 if let Some(hub) = app.try_state::<DesktopServerHub>() {
@@ -2931,65 +3300,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // Native Menu Bar escape hatch & diagnostics (always usable even if WebView is blank)
-            if let Ok(menu) = tauri::menu::Menu::default(app.handle()) {
-                if let (Ok(restart_active_item), Ok(switch_local_item), Ok(restart_local_item)) = (
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_restart_active_server",
-                        "重启当前 Server",
-                    )
-                    .build(app),
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_switch_local",
-                        "切回本机 Server (Local)",
-                    )
-                    .accelerator("CmdOrCtrl+Shift+L")
-                    .build(app),
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_restart_local_server",
-                        "重启本机 Server 并重连",
-                    )
-                    .build(app),
-                ) {
-                    if let Ok(server_submenu) = tauri::menu::SubmenuBuilder::new(app, "Server")
-                        .item(&restart_active_item)
-                        .separator()
-                        .item(&switch_local_item)
-                        .item(&restart_local_item)
-                        .build()
-                    {
-                        let _ = menu.append(&server_submenu);
-                    }
-                }
-                if let (Ok(copy_diag_item), Ok(open_logs_item), Ok(reload_win_item)) = (
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_copy_diagnostics",
-                        "复制诊断日志",
-                    )
-                    .accelerator("CmdOrCtrl+Shift+D")
-                    .build(app),
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_open_logs",
-                        "打开日志目录 (~/.muho/logs)",
-                    )
-                    .build(app),
-                    tauri::menu::MenuItemBuilder::with_id(
-                        "muho_reload_window",
-                        "重新加载当前界面",
-                    )
-                    .accelerator("CmdOrCtrl+R")
-                    .build(app),
-                ) {
-                    if let Ok(diag_submenu) = tauri::menu::SubmenuBuilder::new(app, "Diagnostics")
-                        .item(&copy_diag_item)
-                        .item(&open_logs_item)
-                        .separator()
-                        .item(&reload_win_item)
-                        .build()
-                    {
-                        let _ = menu.append(&diag_submenu);
-                    }
-                }
-                let _ = app.set_menu(menu);
+            if let Err(err) = Locale::current().install_menu(&handle) {
+                diag_log::log_line("menu", &err.to_string());
             }
             app.on_menu_event(|app_handle, event| {
                 let target_label = app_handle
@@ -3042,12 +3354,18 @@ pub fn run() {
                                 notifications::DesktopNotificationPayload {
                                     id: None,
                                     event_type: Some("diagnostics".to_string()),
-                                    title: "Muho 诊断日志".to_string(),
+                                    title: tr("Muho 诊断日志", "Muho Diagnostic Logs").to_string(),
                                     subtitle: None,
                                     body: if copied {
-                                        "已复制完整诊断日志到剪贴板，可直接粘贴反馈。".to_string()
+                                        tr(
+                                            "已复制完整诊断日志到剪贴板，可直接粘贴反馈。",
+                                            "Diagnostic logs copied to the clipboard. Paste them into your feedback.",
+                                        ).to_string()
                                     } else {
-                                        "日志已写入 ~/.muho/logs/desktop.log。".to_string()
+                                        tr(
+                                            "日志已写入 ~/.muho/logs/desktop.log。",
+                                            "Logs saved to ~/.muho/logs/desktop.log.",
+                                        ).to_string()
                                     },
                                     sound: None,
                                     mission_id: None,
@@ -3286,6 +3604,22 @@ mod tests {
     }
 
     #[test]
+    fn locale_sync_requires_the_bound_proxy_origin() {
+        let url = url::Url::parse("http://127.0.0.1:47201/?mission=demo").unwrap();
+        assert!(is_bound_proxy(&url, 47201));
+        assert!(!is_bound_proxy(&url, 47202));
+        assert!(!is_bound_proxy(&url, 0));
+        for origin in [
+            "http://localhost:47201",
+            "https://127.0.0.1:47201",
+            "http://127.0.0.1.example.com:47201",
+            "tauri://localhost",
+        ] {
+            assert!(!is_bound_proxy(&url::Url::parse(origin).unwrap(), 47201));
+        }
+    }
+
+    #[test]
     fn all_ipc_commands_are_permitted_for_loopback_proxy_acl() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let perm_toml = fs::read_to_string(manifest_dir.join("permissions/muho-commands.toml"))
@@ -3317,6 +3651,7 @@ mod tests {
 
         let expected_commands = [
             "relaunch_desktop_app",
+            "set_ui_locale",
             "get_startup_error",
             "retry_desktop_startup",
             "get_window_bridge_info",

@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
@@ -23,6 +24,13 @@ import {
   isTauriDesktop,
   ServerProfileConfig,
 } from '../utils/desktopBridge';
+
+function serverName(server: ServerProfileConfig): string {
+  if (server.id === 'local' && (server.name === '本机 (Local)' || server.name === 'Local')) {
+    return tr('本机');
+  }
+  return server.name;
+}
 
 interface ServerSwitcherProps {
   bridge: DesktopBridgeInfo | null;
@@ -58,7 +66,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
   const activeLabel =
     bridge?.isRemoteServer
       ? bridge.activeServerName || serverDisplayName || activeId
-      : '本机';
+      : tr('本机');
 
   const loadServers = async () => {
     try {
@@ -91,12 +99,12 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
     setOpen(false);
     if (serverId === activeId) return;
     const target = servers.find((s) => s.id === serverId);
-    setSwitchingLabel(target?.name || serverId);
+    setSwitchingLabel(target ? serverName(target) || serverId : serverId);
     try {
       await invokeSwitchServer(serverId);
     } catch (err) {
       setSwitchingLabel(null);
-      onNotify?.('切换 Server 失败', err instanceof Error ? err.message : String(err), 'error');
+      onNotify?.(tr('切换 Server 失败'), err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
@@ -106,7 +114,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
     try {
       await invokeOpenServerWindow(serverId);
     } catch (err) {
-      onNotify?.('打开新窗口失败', err instanceof Error ? err.message : String(err), 'error');
+      onNotify?.(tr('打开新窗口失败'), err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
@@ -115,9 +123,9 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
     try {
       const next = await invokeRemoveServer(serverId);
       setServers(next.servers);
-      onNotify?.('已移除 Server', `已从本机移除远端配置 "${serverId}"`, 'info');
+      onNotify?.(tr('已移除 Server'), tr('已从本机移除远端配置 "{0}"', serverId), 'info');
     } catch (err) {
-      onNotify?.('移除失败', err instanceof Error ? err.message : String(err), 'error');
+      onNotify?.(tr('移除失败'), err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
@@ -126,14 +134,14 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
     setFormError(null);
     const id = formId.trim();
     if (!id || id === 'local') {
-      setFormError('请输入有效的 Server ID（字母/数字/._-，不能为 local）');
+      setFormError(tr('请输入有效的 Server ID（字母/数字/._-，不能为 local）'));
       return;
     }
     setSubmitting(true);
     try {
       if (addMode === 'ssh') {
         if (!formSshHost.trim()) {
-          setFormError('请输入 SSH 主机名（复用 ~/.ssh/config）');
+          setFormError(tr('请输入 SSH 主机名（复用 ~/.ssh/config）'));
           setSubmitting(false);
           return;
         }
@@ -146,7 +154,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
         });
       } else {
         if (!formPairUri.trim().startsWith('muho-pair://')) {
-          setFormError('请粘贴由远端 `muho server pair` 生成的 muho-pair:// 配对串');
+          setFormError(tr('请粘贴由远端 `muho server pair` 生成的 muho-pair:// 配对串'));
           setSubmitting(false);
           return;
         }
@@ -178,7 +186,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
           void loadServers();
           setOpen((v) => !v);
         }}
-        title={bridge?.isRemoteServer ? `当前连接远端 Server：${activeLabel}` : '切换或连接远端 Muho Server'}
+        title={bridge?.isRemoteServer ? tr('当前连接远端 Server：{0}', activeLabel) : tr('切换或连接远端 Muho Server')}
         className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
           bridge?.isRemoteServer
             ? 'border-sky-500/35 bg-sky-500/10 text-primary hover:bg-sky-500/15'
@@ -230,7 +238,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                       <span className="h-3.5 w-3.5 shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <div className="truncate font-medium">{srv.name}</div>
+                      <div className="truncate font-medium">{serverName(srv)}</div>
                       <div className="truncate text-[10.5px] text-muted">{via}</div>
                     </div>
                   </div>
@@ -238,7 +246,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                     <button
                       type="button"
                       onClick={(e) => void handleOpenNewWindow(srv.id, e)}
-                      title="在新窗口打开此 Server"
+                      title={tr('在新窗口打开此 Server')}
                       className="rounded p-1 text-muted hover:bg-surface hover:text-primary cursor-pointer"
                     >
                       <ExternalLink className="h-3 w-3" />
@@ -247,7 +255,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                       <button
                         type="button"
                         onClick={(e) => void handleRemove(srv.id, e)}
-                        title="移除此远端 Server 配置"
+                        title={tr('移除此远端 Server 配置')}
                         className="rounded p-1 text-muted hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -271,7 +279,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
               >
                 <RotateCcw className={`h-3.5 w-3.5 ${restartingServer ? 'animate-spin' : ''}`} />
                 <span className="truncate">
-                  {restartingServer ? '正在重启 Server…' : `重启当前 Server（${activeLabel}）`}
+                  {restartingServer ? tr('正在重启 Server…') : tr('重启当前 Server（{0}）', activeLabel)}
                 </span>
               </button>
             )}
@@ -285,7 +293,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
               className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>连接远端 Muho Server…</span>
+              <span>{tr('连接远端 Muho Server…')}</span>
             </button>
           </div>
         </div>
@@ -295,7 +303,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-hairline bg-surface p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-[15px] font-semibold text-primary">连接远端 Muho Server</div>
+              <div className="text-[15px] font-semibold text-primary">{tr('连接远端 Muho Server')}</div>
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
@@ -314,7 +322,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                 }`}
               >
                 <Terminal className="h-3.5 w-3.5" />
-                <span>SSH 隧道（推荐）</span>
+                <span>{tr('SSH 隧道（推荐）')}</span>
               </button>
               <button
                 type="button"
@@ -324,7 +332,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                 }`}
               >
                 <Link2 className="h-3.5 w-3.5" />
-                <span>Direct 配对串</span>
+                <span>{tr('Direct 配对串')}</span>
               </button>
             </div>
 
@@ -341,12 +349,12 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                   />
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-[11.5px] text-secondary">显示名称（可选）</span>
+                  <span className="mb-1 block text-[11.5px] text-secondary">{tr('显示名称（可选）')}</span>
                   <input
                     type="text"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="家里 Mac Mini"
+                    placeholder={tr('家里 Mac Mini')}
                     className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary outline-none focus:border-accent"
                   />
                 </label>
@@ -355,17 +363,17 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
               {addMode === 'ssh' ? (
                 <div className="grid grid-cols-3 gap-2.5">
                   <label className="col-span-2 block">
-                    <span className="mb-1 block text-[11.5px] text-secondary">SSH 主机名</span>
+                    <span className="mb-1 block text-[11.5px] text-secondary">{tr('SSH 主机名')}</span>
                     <input
                       type="text"
                       value={formSshHost}
                       onChange={(e) => setFormSshHost(e.target.value)}
-                      placeholder="mac-mini 或 user@host"
+                      placeholder={tr('mac-mini 或 user@host')}
                       className="w-full rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-primary outline-none focus:border-accent"
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[11.5px] text-secondary">远端端口</span>
+                    <span className="mb-1 block text-[11.5px] text-secondary">{tr('远端端口')}</span>
                     <input
                       type="number"
                       value={formRemotePort}
@@ -377,7 +385,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
               ) : (
                 <label className="block">
                   <span className="mb-1 block text-[11.5px] text-secondary">
-                    一次性配对串（在远端运行 <code className="font-mono">muho server pair</code> 生成）
+                    {tr('一次性配对串（在远端运行')} <code className="font-mono">muho server pair</code> {tr('生成）')}
                   </span>
                   <textarea
                     rows={3}
@@ -401,14 +409,14 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
                   onClick={() => setShowAddModal(false)}
                   className="rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
                 >
-                  取消
+                  {tr('取消')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
                   className="rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? '正在配对并连接…' : '配对并切换'}
+                  {submitting ? tr('正在配对并连接…') : tr('配对并切换')}
                 </button>
               </div>
             </form>
@@ -427,7 +435,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
           <div className="text-[20px] font-bold tracking-[0.08em] text-primary">MUHO</div>
           <div className="inline-flex items-center gap-2 text-[13px] text-muted">
             <span className="h-3.5 w-3.5 rounded-full border-2 border-strong border-t-primary animate-spin" />
-            <span>正在切换至 {switchingLabel}…</span>
+            <span>{tr('正在切换至')} {switchingLabel}…</span>
           </div>
         </div>
       )}

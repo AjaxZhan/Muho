@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import {
   CircleDot,
   Layers,
@@ -25,9 +26,9 @@ export interface TopologyViewProps {
 }
 
 const views = [
-  { id: 'tree', label: '结构图', icon: GitFork },
-  { id: 'constellation', label: '星图', icon: CircleDot },
-  { id: 'deck', label: '甲板', icon: LayoutGrid },
+  { id: 'tree', get label() { return tr('结构图'); }, icon: GitFork },
+  { id: 'constellation', get label() { return tr('星图'); }, icon: CircleDot },
+  { id: 'deck', get label() { return tr('甲板'); }, icon: LayoutGrid },
 ] as const;
 
 export function ToolButton({
@@ -72,7 +73,7 @@ export function TopologyToolbar({
 }) {
   return (
     <div className="@container flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2">
-      <div role="group" aria-label="拓扑视图" className="mr-auto flex items-center gap-0.5">
+      <div role="group" aria-label={tr('拓扑视图')} className="mr-auto flex items-center gap-0.5">
         {views.map(({ id, label, icon }) => (
           <ToolButton
             key={id}
@@ -86,33 +87,33 @@ export function TopologyToolbar({
         ))}
       </div>
       {onOverview && (
-        <ToolButton icon={Layers} label="返回总览" onClick={onOverview}>
-          总览
+        <ToolButton icon={Layers} label={tr('返回总览')} onClick={onOverview}>
+          {tr('总览')}
         </ToolButton>
       )}
       <div className="flex flex-wrap items-center gap-0.5">{children}</div>
       {children && <span className="hidden h-4 w-px bg-subtle @[380px]:block" />}
       <button
         type="button"
-        title="添加根节点"
-        aria-label="添加节点"
+        title={tr('添加根节点')}
+        aria-label={tr('添加节点')}
         onClick={() => onOpenSpawnModal(null)}
         className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-accent px-2 text-[12px] font-medium hover:opacity-85"
       >
         <Plus size={14} />
-        <span className="hidden @[540px]:inline">添加节点</span>
+        <span className="hidden @[540px]:inline">{tr('添加节点')}</span>
       </button>
     </div>
   );
 }
 
 export const statusLabels: Record<NodeStatus, string> = {
-  working: '运行中',
-  need_human: '待人工',
-  blocked: '受阻',
-  disconnected: '离线',
-  done: '已完成',
-  idle: '空闲',
+  get working() { return tr('运行中'); },
+  get need_human() { return tr('待人工'); },
+  get blocked() { return tr('受阻'); },
+  get disconnected() { return tr('离线'); },
+  get done() { return tr('已完成'); },
+  get idle() { return tr('空闲'); },
 };
 
 export const stateFill: Record<NodeStatus, string> = {
@@ -143,8 +144,8 @@ export function nodeTitle(node: MuhoNode) {
   const name = nodeDisplayName(node);
   return [
     name === node.id ? name : `${name} (${node.id})`,
-    `${node.agent?.client ?? '终端'} · ${shortHost(node.hc.machine)} · ${statusLabels[node.status] ?? node.status}`,
-    node.hasPendingRequest && '收件箱有待确认事项',
+    `${node.agent?.client ?? tr('终端')} · ${shortHost(node.hc.machine)} · ${statusLabels[node.status] ?? node.status}`,
+    node.hasPendingRequest && tr('收件箱有待确认事项'),
     node.statusReason || node.agent?.role || node.description,
   ]
     .filter(Boolean)
@@ -201,11 +202,11 @@ export function ZoomControls({
 }) {
   return (
     <div className="flex items-center text-xs tabular-nums text-secondary">
-      <ToolButton label="缩小" icon={Minus} onClick={onZoomOut} />
+      <ToolButton label={tr('缩小')} icon={Minus} onClick={onZoomOut} />
       <span className="min-w-10 text-center">{Math.round(zoom * 100)}%</span>
-      <ToolButton label="放大" icon={Plus} onClick={onZoomIn} />
+      <ToolButton label={tr('放大')} icon={Plus} onClick={onZoomIn} />
       <span className="mx-1 h-4 w-px bg-subtle" />
-      <ToolButton label="居中适应" icon={Maximize} onClick={onFit} />
+      <ToolButton label={tr('居中适应')} icon={Maximize} onClick={onFit} />
     </div>
   );
 }

@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format, Locale};
 use crate::servers::{deterministic_proxy_port, random_hex};
 use bytes::Bytes;
 use http::header::{
@@ -247,18 +248,33 @@ async fn connect_upstream_stream_with_connector(
         .ok_or_else(|| "Upstream URL missing port".to_string())?;
     let tcp = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((host, port)))
         .await
-        .map_err(|_| format!("连接上游 {host}:{port} 超时"))?
-        .map_err(|e| format!("连接上游 {host}:{port} 失败: {e}"))?;
+        .map_err(|_| {
+            tr_format!(
+                "连接上游 {host}:{port} 超时",
+                "Connection to {host}:{port} timed out"
+            )
+        })?
+        .map_err(|e| {
+            tr_format!(
+                "连接上游 {host}:{port} 失败: {e}",
+                "Could not connect to {host}:{port}: {e}"
+            )
+        })?;
     let _ = tcp.set_nodelay(true);
 
     if parsed.scheme() == "https" {
         let connector = tls_connector.ok_or_else(|| "TLS connector unavailable".to_string())?;
         let server_name = ServerName::try_from(host.to_string())
-            .map_err(|_| format!("无效 TLS 主机名: {host}"))?;
+            .map_err(|_| tr_format!("无效 TLS 主机名: {host}", "Invalid TLS hostname: {host}"))?;
         let tls = tokio::time::timeout(Duration::from_secs(8), connector.connect(server_name, tcp))
             .await
-            .map_err(|_| format!("TLS 握手超时 ({host}:{port})"))?
-            .map_err(|e| format!("TLS 握手失败: {e}"))?;
+            .map_err(|_| {
+                tr_format!(
+                    "TLS 握手超时 ({host}:{port})",
+                    "TLS handshake timed out ({host}:{port})"
+                )
+            })?
+            .map_err(|e| tr_format!("TLS 握手失败: {e}", "TLS handshake failed: {e}"))?;
         Ok(Box::new(tls))
     } else {
         Ok(Box::new(tcp))
@@ -272,7 +288,8 @@ pub async fn send_upstream_json_post(
     body_json: &str,
     tls_sha256: Option<&str>,
 ) -> Result<(u16, serde_json::Value), String> {
-    let parsed = url::Url::parse(base_url).map_err(|e| format!("URL 无效: {e}"))?;
+    let parsed =
+        url::Url::parse(base_url).map_err(|e| tr_format!("URL 无效: {e}", "Invalid URL: {e}"))?;
     let connector = if parsed.scheme() == "https" {
         Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
     } else {
@@ -282,7 +299,7 @@ pub async fn send_upstream_json_post(
     let io = TokioIo::new(stream);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(|e| format!("HTTP 握手失败: {e}"))?;
+        .map_err(|e| tr_format!("HTTP 握手失败: {e}", "HTTP handshake failed: {e}"))?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -297,17 +314,27 @@ pub async fn send_upstream_json_post(
         .header(HOST, upstream_host)
         .header(CONTENT_TYPE, "application/json")
         .body(Full::new(Bytes::from(body_json.to_string())))
-        .map_err(|e| format!("构造请求失败: {e}"))?;
+        .map_err(|e| tr_format!("构造请求失败: {e}", "Could not build request: {e}"))?;
     let resp = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
         .await
-        .map_err(|_| "配对请求超时".to_string())?
-        .map_err(|e| format!("发送配对请求失败: {e}"))?;
+        .map_err(|_| tr("配对请求超时", "Pairing request timed out").to_string())?
+        .map_err(|e| {
+            tr_format!(
+                "发送配对请求失败: {e}",
+                "Could not send the pairing request: {e}"
+            )
+        })?;
     let status = resp.status().as_u16();
     let bytes = resp
         .into_body()
         .collect()
         .await
-        .map_err(|e| format!("读取配对响应失败: {e}"))?
+        .map_err(|e| {
+            tr_format!(
+                "读取配对响应失败: {e}",
+                "Could not read the pairing response: {e}"
+            )
+        })?
         .to_bytes();
     let val = serde_json::from_slice::<serde_json::Value>(&bytes)
         .unwrap_or_else(|_| serde_json::json!({}));
@@ -323,7 +350,8 @@ pub async fn send_upstream_authed_json(
     body_json: Option<&str>,
     tls_sha256: Option<&str>,
 ) -> Result<(u16, serde_json::Value), String> {
-    let parsed = url::Url::parse(base_url).map_err(|e| format!("URL 无效: {e}"))?;
+    let parsed =
+        url::Url::parse(base_url).map_err(|e| tr_format!("URL 无效: {e}", "Invalid URL: {e}"))?;
     let connector = if parsed.scheme() == "https" {
         Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
     } else {
@@ -333,7 +361,7 @@ pub async fn send_upstream_authed_json(
     let io = TokioIo::new(stream);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(|e| format!("HTTP 握手失败: {e}"))?;
+        .map_err(|e| tr_format!("HTTP 握手失败: {e}", "HTTP handshake failed: {e}"))?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -355,17 +383,27 @@ pub async fn send_upstream_authed_json(
     };
     let req = builder
         .body(Full::new(body_bytes))
-        .map_err(|e| format!("构造请求失败: {e}"))?;
+        .map_err(|e| tr_format!("构造请求失败: {e}", "Could not build request: {e}"))?;
     let resp = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
         .await
-        .map_err(|_| "远端请求超时".to_string())?
-        .map_err(|e| format!("发送远端请求失败: {e}"))?;
+        .map_err(|_| tr("远端请求超时", "Remote request timed out").to_string())?
+        .map_err(|e| {
+            tr_format!(
+                "发送远端请求失败: {e}",
+                "Could not send the remote request: {e}"
+            )
+        })?;
     let status = resp.status().as_u16();
     let bytes = resp
         .into_body()
         .collect()
         .await
-        .map_err(|e| format!("读取远端响应失败: {e}"))?
+        .map_err(|e| {
+            tr_format!(
+                "读取远端响应失败: {e}",
+                "Could not read the remote response: {e}"
+            )
+        })?
         .to_bytes();
     let val = serde_json::from_slice::<serde_json::Value>(&bytes)
         .unwrap_or_else(|_| serde_json::json!({}));
@@ -495,11 +533,25 @@ fn text_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
 }
 
 fn recovery_html_response(status: StatusCode, server_name: &str, reason: &str) -> Response<BoxBody> {
+    let html = recovery_html(Locale::current(), server_name, reason);
+    Response::builder()
+        .status(status)
+        .header("content-type", "text/html; charset=utf-8")
+        .body(Full::new(Bytes::from(html)))
+        .unwrap()
+}
+
+fn recovery_html(locale: Locale, server_name: &str, reason: &str) -> String {
     let escaped_name = escape_html(server_name);
     let escaped_reason = escape_html(reason);
-    let html = format!(
+    let lang = locale.tag();
+    let title = locale.text("连接中断", "Connection lost");
+    let failed = locale.text("无法连接到", "Could not connect to");
+    let retry = locale.text("重试连接", "Retry connection");
+    let switch = locale.text("一键切回本机 (Local)", "Switch to local Server");
+    format!(
         r#"<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>Muho · 连接中断</title>
+<html lang="{lang}"><head><meta charset="utf-8"><title>Muho · {title}</title>
 <style>
 body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#0f1115;color:#f4f4f6}}
 .card{{max-width:460px;padding:24px;border-radius:14px;background:#181b22;border:1px solid rgba(255,255,255,.12)}}
@@ -509,18 +561,13 @@ p{{margin:0 0 18px;font-size:13px;line-height:1.6;color:#a1a1aa}}
 button{{padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:#262a36;color:#fff;cursor:pointer;font-size:13px}}
 button.primary{{background:#2563eb;border-color:#2563eb}}
 </style></head><body><div class="card">
-<h2>无法连接到 {escaped_name}</h2>
+<h2>{failed} {escaped_name}</h2>
 <p>{escaped_reason}</p>
 <div class="row">
-<button class="primary" onclick="location.reload()">重试连接</button>
-<button onclick="window.__TAURI_INTERNALS__?.invoke('switch_server',{{serverId:'local'}})">一键切回本机 (Local)</button>
+<button class="primary" onclick="location.reload()">{retry}</button>
+<button onclick="window.__TAURI_INTERNALS__?.invoke('switch_server',{{serverId:'local'}})">{switch}</button>
 </div></div></body></html>"#
-    );
-    Response::builder()
-        .status(status)
-        .header("content-type", "text/html; charset=utf-8")
-        .body(Full::new(Bytes::from(html)))
-        .unwrap()
+    )
 }
 
 /// Starts a per-server `LoopbackProxy` bound strictly to `127.0.0.1` with deterministic priority port.
@@ -533,11 +580,16 @@ pub async fn start_loopback_proxy(
         Ok(l) => l,
         Err(_) => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
-            .map_err(|e| format!("无法绑定本机回环代理端口: {e}"))?,
+            .map_err(|e| {
+                tr_format!(
+                    "无法绑定本机回环代理端口: {e}",
+                    "Could not bind the local loopback proxy port: {e}"
+                )
+            })?,
     };
     let proxy_port = listener
         .local_addr()
-        .map_err(|e| format!("获取代理端口失败: {e}"))?
+        .map_err(|e| tr_format!("获取代理端口失败: {e}", "Could not get the proxy port: {e}"))?
         .port();
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -678,8 +730,11 @@ async fn handle_proxy_request(
                     .map(|u| u.server_name.clone())
                     .unwrap_or_else(|| "Muho Server".to_string());
                 let escaped_label = escape_html(&server_label);
+                let locale = Locale::current();
+                let lang = locale.tag();
+                let connecting = locale.text("正在连接", "Connecting to");
                 let boot_html = format!(
-                    r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Muho</title><style>:root{{color-scheme:light dark;--bg:#ffffff;--fg:#18181b;--muted:#71717a;--ring:rgba(24,24,27,.14)}}@media(prefers-color-scheme:dark){{:root{{--bg:#0d0e11;--fg:#f4f4f6;--muted:#a1a1aa;--ring:rgba(255,255,255,.14)}}}}html,body{{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}}.wrap{{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}}.mark{{width:52px;height:52px;border-radius:14px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.12)}}.mark svg{{width:100%;height:100%;display:block}}.title{{font-size:20px;font-weight:700;letter-spacing:.08em}}.status{{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}}.spinner{{width:14px;height:14px;border:2px solid var(--ring);border-top-color:var(--fg);border-radius:999px;animation:spin .75s linear infinite}}@keyframes spin{{to{{transform:rotate(360deg)}}}}</style><script>(function(){{try{{var t=localStorage.getItem('muho_theme_v1');var dark=t==='obsidian'||t==='espresso'||t==='nordic';var light=t==='porcelain'||t==='paper';if(dark){{document.documentElement.style.setProperty('--bg',t==='espresso'?'#141110':t==='nordic'?'#11161f':'#0d0e11');document.documentElement.style.setProperty('--fg','#f4f4f6');document.documentElement.style.setProperty('--muted','#a1a1aa');document.documentElement.style.setProperty('--ring','rgba(255,255,255,.14)');}}else if(light){{document.documentElement.style.setProperty('--bg',t==='paper'?'#fbf9f5':'#ffffff');document.documentElement.style.setProperty('--fg','#18181b');document.documentElement.style.setProperty('--muted','#71717a');document.documentElement.style.setProperty('--ring','rgba(24,24,27,.14)');}}}}catch(_){{}}}})();</script></head><body><div class="wrap"><div class="mark">{MUHO_MARK_SVG}</div><div class="title">MUHO</div><div class="status"><span class="spinner"></span><span>正在连接 {escaped_label}…</span></div></div><script>window.location.replace({next_loc_json});</script></body></html>"#
+                    r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Muho</title><style>:root{{color-scheme:light dark;--bg:#ffffff;--fg:#18181b;--muted:#71717a;--ring:rgba(24,24,27,.14)}}@media(prefers-color-scheme:dark){{:root{{--bg:#0d0e11;--fg:#f4f4f6;--muted:#a1a1aa;--ring:rgba(255,255,255,.14)}}}}html,body{{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}}.wrap{{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}}.mark{{width:52px;height:52px;border-radius:14px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.12)}}.mark svg{{width:100%;height:100%;display:block}}.title{{font-size:20px;font-weight:700;letter-spacing:.08em}}.status{{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}}.spinner{{width:14px;height:14px;border:2px solid var(--ring);border-top-color:var(--fg);border-radius:999px;animation:spin .75s linear infinite}}@keyframes spin{{to{{transform:rotate(360deg)}}}}</style><script>(function(){{try{{var t=localStorage.getItem('muho_theme_v1');var dark=t==='obsidian'||t==='espresso'||t==='nordic';var light=t==='porcelain'||t==='paper';if(dark){{document.documentElement.style.setProperty('--bg',t==='espresso'?'#141110':t==='nordic'?'#11161f':'#0d0e11');document.documentElement.style.setProperty('--fg','#f4f4f6');document.documentElement.style.setProperty('--muted','#a1a1aa');document.documentElement.style.setProperty('--ring','rgba(255,255,255,.14)');}}else if(light){{document.documentElement.style.setProperty('--bg',t==='paper'?'#fbf9f5':'#ffffff');document.documentElement.style.setProperty('--fg','#18181b');document.documentElement.style.setProperty('--muted','#71717a');document.documentElement.style.setProperty('--ring','rgba(24,24,27,.14)');}}}}catch(_){{}}}})();</script></head><body><div class="wrap"><div class="mark">{MUHO_MARK_SVG}</div><div class="title">MUHO</div><div class="status"><span class="spinner"></span><span>{connecting} {escaped_label}…</span></div></div><script>window.location.replace({next_loc_json});</script></body></html>"#
                 );
                 return Ok(Response::builder()
                     .status(StatusCode::OK)
@@ -820,7 +875,12 @@ async fn dial_upstream_http1_sender(
     let io = TokioIo::new(stream);
     let (sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(|e| format!("Upstream HTTP handshake failed: {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "上游 HTTP 握手失败: {e}",
+                "Upstream HTTP handshake failed: {e}"
+            )
+        })?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -967,7 +1027,7 @@ async fn handle_http_proxy(
     let up_res = match send_result {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
-            let msg = format!("Upstream request failed: {e}");
+            let msg = tr_format!("上游请求失败: {e}", "Upstream request failed: {e}");
             return if is_root_doc {
                 recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &msg)
             } else {
@@ -975,7 +1035,7 @@ async fn handle_http_proxy(
             };
         }
         Err(_) => {
-            let msg = "Upstream request timed out (30s)".to_string();
+            let msg = tr("上游请求超时（30 秒）", "Upstream request timed out (30s)").to_string();
             return if is_root_doc {
                 recovery_html_response(StatusCode::GATEWAY_TIMEOUT, &upstream.server_name, &msg)
             } else {
@@ -989,7 +1049,10 @@ async fn handle_http_proxy(
         return recovery_html_response(
             StatusCode::UNAUTHORIZED,
             &upstream.server_name,
-            "客户端令牌已失效或被远端 Server 吊销，请重新配对或切回本机。",
+            tr(
+                "客户端令牌已失效或被远端 Server 吊销，请重新配对或切回本机。",
+                "The client token has expired or the remote Server revoked it. Pair again or switch to the local Server.",
+            ),
         );
     }
 
@@ -1215,6 +1278,22 @@ async fn handle_websocket_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_page_localizes_controls_and_escapes_dynamic_values() {
+        for (locale, retry) in [
+            (Locale::English, "Retry connection"),
+            (Locale::Chinese, "重试连接"),
+        ] {
+            let html = recovery_html(locale, "<host>", "原始错误 <script>");
+            assert!(html.contains(&format!("lang=\"{}\"", locale.tag())));
+            assert!(html.contains(retry));
+            assert!(html.contains("&lt;host&gt;"));
+            assert!(html.contains("原始错误 &lt;script&gt;"));
+            assert!(html.contains("invoke('switch_server',{serverId:'local'})"));
+        }
+    }
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn raw_http_call(port: u16, raw_request: &str) -> String {

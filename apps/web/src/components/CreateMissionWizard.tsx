@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useState } from 'react';
 import {
   X,
@@ -53,7 +54,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     const newMission: Mission = {
       id: sanitizedId,
       name: missionName.trim() || sanitizedId,
-      background: background.trim() || `${missionName.trim() || sanitizedId} 协同任务`,
+      background: background.trim() || tr('{0} 协同任务', missionName.trim() || sanitizedId),
       agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展及时回填至 \`shared/kanban/\`。\n2. 遇阻超出权限时向父节点汇报，或执行 \`muho ask-human\` 推送至 Priority Inbox。`,
       knowledge,
       nodes: [],
@@ -77,7 +78,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         {/* Clean Header */}
         <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <h2 className="text-[16px] font-semibold text-primary">新建 Mission</h2>
+            <h2 className="text-[16px] font-semibold text-primary">{tr('新建 Mission')}</h2>
           </div>
 
           <button
@@ -101,7 +102,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                   autoFocus
                   value={missionId}
                   onChange={(e) => setMissionId(e.target.value)}
-                  placeholder="例如：acl-rebuttal"
+                  placeholder={tr('例如：acl-rebuttal')}
                   className={`w-full rounded-lg border bg-canvas px-3 py-2 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:outline-none ${
                     missionIdDuplicate
                       ? 'border-rose-500 focus:border-rose-500'
@@ -111,18 +112,18 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 {missionIdDuplicate && (
                   <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
                     <AlertCircle className="h-3 w-3" />
-                    ID「{sanitizedId}」已存在
+                    {tr('ID「{0}」已存在', sanitizedId)}
                   </div>
                 )}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                  显示名称
+                  {tr('显示名称')}
                 </label>
                 <input
                   value={missionName}
                   onChange={(e) => setMissionName(e.target.value)}
-                  placeholder="可选，默认同 ID"
+                  placeholder={tr('可选，默认同 ID')}
                   className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                 />
               </div>
@@ -130,13 +131,13 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
 
             <div>
               <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                任务背景
+                {tr('任务背景')}
               </label>
               <textarea
                 rows={2}
                 value={background}
                 onChange={(e) => setBackground(e.target.value)}
-                placeholder="可选，简述目标与分工，将共享给所有节点"
+                placeholder={tr('可选，简述目标与分工，将共享给所有节点')}
                 className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
               />
             </div>
@@ -149,7 +150,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12px] font-medium text-secondary hover:text-primary cursor-pointer"
               >
                 <span>
-                  参考资料{knowledge.length > 0 ? ` (${knowledge.length})` : '（可选）'}
+                  {tr('参考资料')}{knowledge.length > 0 ? ` (${knowledge.length})` : tr('（可选）')}
                 </span>
                 <ChevronDown
                   className={`h-3.5 w-3.5 transition-transform ${
@@ -185,7 +186,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                     <input
                       value={newKnowName}
                       onChange={(e) => setNewKnowName(e.target.value)}
-                      placeholder="名称"
+                      placeholder={tr('名称')}
                       className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                     <input
@@ -197,7 +198,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                           addKnowledge();
                         }
                       }}
-                      placeholder="路径或 URL"
+                      placeholder={tr('路径或 URL')}
                       className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                     <button
@@ -207,7 +208,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                       className="inline-flex items-center justify-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      添加
+                      {tr('添加')}
                     </button>
                   </div>
                 </div>
@@ -226,10 +227,10 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 className="inline-flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
-                <span>或直接去 Muho Bot 让 Agent 帮你创建</span>
+                <span>{tr('或直接去 Muho Bot 让 Agent 帮你创建')}</span>
               </button>
             ) : (
-              <span className="text-[11.5px] text-muted">创建后在拓扑画布中可视化添加节点</span>
+              <span className="text-[11.5px] text-muted">{tr('创建后在拓扑画布中可视化添加节点')}</span>
             )}
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -237,14 +238,14 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                 onClick={onClose}
                 className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="submit"
                 disabled={missionIdInvalid}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                创建并进入画布
+                {tr('创建并进入画布')}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </div>

@@ -26,7 +26,7 @@ On `gpu-01`, the baseline is done but the latency test failed at batch size 64. 
 
 - **Inspect the run.** Open the `latency` terminal on `gpu-01` and compare its logs with the baseline.
 - **Decide how to retry.** An agent can ask you through `muho ask-human`. Your Inbox reply goes back to that agent. Routine messages queue while it’s busy.
-- **Hand off the results.** Once `review` writes the verified numbers to `shared/metrics.md`, `report` can read them on the other machine. Open **Files** to review the diff and send a line comment directly to the author.
+- **Hand off the results.** When `latency` writes the results to `shared/metrics.md` on the GPU server, `review` and `report` can read them on `studio`. Open **Files** to review the diff and send a line comment directly to the author.
 
 This experiment is a **Mission** with its own agents, terminals, shared files and Kanban board. **Muho Bot** can coordinate work across Missions or handle a request about this run.
 
@@ -51,8 +51,8 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 > [!IMPORTANT]
 > Start with a trusted checkout. By default Muho launches Codex with `--yolo` and Claude Code with `--dangerously-skip-permissions`. These agents can edit files and run commands without prompting. [Launch settings for each CLI](./docs/architecture/04-harness-and-muho-skill.md)
 
-1. Create a Mission with **New Mission** (新建 Mission). Give it an ID such as `first-run`.
-2. Choose **Add node** (添加节点), enter `lead` as the node ID, select the local machine, pick your repository and choose a CLI.
+1. Choose **New Mission** and give it an ID such as `first-run`.
+2. Choose **Add Node**, enter `lead` as the node ID, select the local machine, pick your repository and choose a CLI.
 3. In the terminal that opens, ask the agent to **find the test command, run one focused test and summarize the result**. Add a terminal node to watch logs alongside it.
 
 <details>
@@ -79,6 +79,8 @@ Open `first-run → lead` in your browser to follow the session. To preview whic
 
 </details>
 
+**Language** · Muho follows your system language by default. In builds from this branch, use the language icon in the sidebar or **Settings → Appearance** to choose English or Simplified Chinese. On mobile, use the language icon at the top of the home screen.
+
 ## How it works
 
 ```mermaid
@@ -99,7 +101,7 @@ flowchart LR
 
 ### Add a remote terminal
 
-In the **Devices** (设备) view, add an SSH host. In `first-run`, add a terminal under `lead`, choose the remote machine and select an existing directory there.
+In **Machines**, add an SSH host. In `first-run`, add a terminal under `lead`, choose the remote machine and select an existing directory there.
 
 To do the same with the CLI, replace `gpu-box` with an SSH host reachable from Muho Server and `/srv/project` with a directory on that host. `--install` requests remote installation of Herdr Core.
 

@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import { X, Save, Bot, Terminal } from 'lucide-react';
 import { HarnessClient, MuhoNode, nodeDisplayName } from '../types/muho';
@@ -90,7 +91,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
 
   const parentOptions = useMemo<SelectOption[]>(
     () => [
-      { value: '', label: '无（独立根节点）' },
+      { value: '', label: tr('无（独立根节点）') },
       ...existingNodes
         .filter((n) => !blockedParents.has(n.id))
         .map((n) => {
@@ -102,18 +103,18 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           };
         }),
     ],
-    [existingNodes, blockedParents]
+    [getLocale(), existingNodes, blockedParents]
   );
 
   const machineOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
-    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: '本机' });
+    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: tr('本机') });
     for (const m of availableMachines) {
       map.set(m.name, {
         value: m.name,
         label: m.name,
         dotClass: m.state === 'connected' ? 'bg-emerald-500' : 'bg-rose-500',
-        meta: m.state === 'connected' ? '在线' : m.state,
+        meta: m.state === 'connected' ? tr('在线') : m.state,
       });
     }
     for (const n of existingNodes) {
@@ -126,11 +127,11 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
         value: machine.trim(),
         label: machine.trim(),
         dotClass: 'bg-zinc-400',
-        meta: '自定义',
+        meta: tr('自定义'),
       });
     }
     return Array.from(map.values());
-  }, [availableMachines, existingNodes, machine]);
+  }, [getLocale(), availableMachines, existingNodes, machine]);
 
   const spaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
@@ -156,11 +157,11 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
         value: space.trim(),
         label: space.trim(),
         dotClass: 'bg-zinc-400',
-        meta: '自定义',
+        meta: tr('自定义'),
       });
     }
     return Array.from(map.values());
-  }, [herdrSpaces, missionId, space]);
+  }, [getLocale(), herdrSpaces, missionId, space]);
 
   const machineChanged = machine.trim() !== node.hc.machine;
   const clientChanged = !isTerminal && client !== (node.agent?.client ?? 'codex');
@@ -176,7 +177,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
     try {
       await onSave(node.id, {
         name: name.trim() || null,
-        description: description.trim() || (isTerminal ? '受管纯终端' : '智能体节点'),
+        description: description.trim() || (isTerminal ? tr('受管纯终端') : tr('智能体节点')),
         parent: parent || null,
         hc: {
           machine: machine.trim() || 'local',
@@ -222,7 +223,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
               <Bot className="h-4 w-4 text-accent" />
             )}
             <h3 className="text-[16px] font-semibold text-primary">
-              编辑节点 <code className="font-mono-code text-[14.5px]">{node.id}</code>
+              {tr('编辑节点')} <code className="font-mono-code text-[14.5px]">{node.id}</code>
             </h3>
           </div>
           <button
@@ -238,9 +239,9 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
         <div className="p-6 space-y-4 text-[13.5px] max-h-[75vh] overflow-y-auto">
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-[11px] text-muted">节点名称（显示名）</label>
+              <label className="block text-[11px] text-muted">{tr('节点名称（显示名）')}</label>
               <span className="text-[10.5px] text-muted">
-                ID <code className="font-mono-code">{node.id}</code> 不可变
+                ID <code className="font-mono-code">{node.id}</code> {tr('不可变')}
               </span>
             </div>
             <input
@@ -252,7 +253,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-[11px] text-muted mb-1">职责简述</label>
+            <label className="block text-[11px] text-muted mb-1">{tr('职责简述')}</label>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -262,20 +263,20 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-muted mb-1">运行机器</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('运行机器')}</label>
               <Select
                 size="md"
                 mono
                 value={machine}
                 options={machineOptions}
                 allowCustom
-                customPlaceholder="输入机器名…"
+                customPlaceholder={tr('输入机器名…')}
                 onChange={setMachine}
                 className="w-full"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-muted mb-1">父节点</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('父节点')}</label>
               <Select
                 size="md"
                 mono
@@ -289,13 +290,13 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
 
           {machineChanged && (
             <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-800 dark:text-amber-300">
-              变更运行机器后需在 Reconcile 中重建终端生效。
+              {tr('变更运行机器后需在 Reconcile 中重建终端生效。')}
             </div>
           )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-muted mb-1">工作目录</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('工作目录')}</label>
               <DirectoryPicker
                 value={workspacePath}
                 machine={machine}
@@ -342,7 +343,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                 value={space}
                 options={spaceOptions}
                 allowCustom
-                customPlaceholder="输入 Space 名…"
+                customPlaceholder={tr('输入 Space 名…')}
                 onChange={setSpace}
                 className="w-full"
               />
@@ -370,7 +371,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                   effort={effort}
                   liveMode={liveMode}
                   allowEmptyModel
-                  modelLabel="模型"
+                  modelLabel={tr('模型')}
                   effortLabel="Effort"
                   size="md"
                   onChangeModel={setModel}
@@ -382,8 +383,8 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                 <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[12px] text-amber-900 dark:text-amber-200 space-y-2">
                   <div>
                     {clientChanged
-                      ? '切换 Harness 将自动清空原会话 ID 并以新 Harness 重新启动（不影响看板与通信账本）。'
-                      : '变更模型或 Effort 需要重启当前节点终端后生效。'}
+                      ? tr('切换 Harness 将自动清空原会话 ID 并以新 Harness 重新启动（不影响看板与通信账本）。')
+                      : tr('变更模型或 Effort 需要重启当前节点终端后生效。')}
                   </div>
                   {liveMode && (
                     <label className="inline-flex items-center gap-2 cursor-pointer text-[12px] font-medium">
@@ -393,14 +394,14 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                         onChange={(e) => setRestartOnSave(e.target.checked)}
                         className="h-3.5 w-3.5 cursor-pointer"
                       />
-                      <span>保存后立即重启节点生效</span>
+                      <span>{tr('保存后立即重启节点生效')}</span>
                     </label>
                   )}
                 </div>
               )}
 
               <div>
-                <label className="block text-[11px] text-muted mb-1">角色说明</label>
+                <label className="block text-[11px] text-muted mb-1">{tr('角色说明')}</label>
                 <input
                   value={role}
                   onChange={(e) => setRole(e.target.value)}
@@ -408,7 +409,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-muted mb-1">工作区隔离</label>
+                <label className="block text-[11px] text-muted mb-1">{tr('工作区隔离')}</label>
                 <div className="inline-flex h-9 w-full rounded-lg border border-hairline bg-elevated/40 p-0.5 text-[12.5px]">
                   <button
                     type="button"
@@ -417,7 +418,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                       isolation === 'none' ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
                     }`}
                   >
-                    共享目录
+                    {tr('共享目录')}
                   </button>
                   <button
                     type="button"
@@ -443,7 +444,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
             onClick={onClose}
             className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:text-primary cursor-pointer disabled:opacity-40"
           >
-            取消
+            {tr('取消')}
           </button>
           <button
             type="submit"
@@ -451,7 +452,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? '保存中…' : '保存修改'}
+            {saving ? tr('保存中…') : tr('保存修改')}
           </button>
         </div>
       </form>

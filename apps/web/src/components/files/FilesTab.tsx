@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -339,7 +340,7 @@ function buildDemoFileRead(mission: Mission, scope: MissionFileScope, relPath: s
   const content =
     name === 'AGENTS.md'
       ? mission.agentsMd || `# ${mission.name}\n\nDemo AGENTS.md preview.`
-      : `# ${mission.name}\n\n> 当前处于离线演示模式（Demo Mode）。连接至真实 \`Muho Server\` 后，可实时浏览本机与远端执行机上的真实目录与文件内容。\n\n- Scope: \`${scope}\`\n- Root: \`${rootPath}\`\n`;
+      : tr('# {0}\n\n> 当前处于离线演示模式（Demo Mode）。连接至真实 `Muho Server` 后，可实时浏览本机与远端执行机上的真实目录与文件内容。\n\n- Scope: `{1}`\n- Root: `{2}`\n', mission.name, scope, rootPath);
   return {
     scope,
     machine,
@@ -367,17 +368,17 @@ async function openOriginalImage(load: ImageMenu['load']) {
   // Reserve the browser tab before an SSH transfer uses up the user activation.
   const desktop = isTauriDesktop();
   const tab = desktop ? null : window.open('about:blank', '_blank');
-  if (!desktop && !tab) throw new Error('请允许 Muho 打开新标签页');
+  if (!desktop && !tab) throw new Error(tr('请允许 Muho 打开新标签页'));
   try {
     if (tab) {
       tab.opener = null;
-      tab.document.title = '正在加载原图…';
+      tab.document.title = tr('正在加载原图…');
     }
     const image = await load();
     if (!image || !/^image\/(png|jpeg|gif|webp)$/i.test(image.type)) {
-      throw new Error('无法读取原图，请检查图片格式、大小和机器连接');
+      throw new Error(tr('无法读取原图，请检查图片格式、大小和机器连接'));
     }
-    if (image.size > MAX_DOCUMENT_BYTES) throw new Error('图片超过 16 MiB 限制');
+    if (image.size > MAX_DOCUMENT_BYTES) throw new Error(tr('图片超过 16 MiB 限制'));
     if (!tab) {
       await invokeOpenTempImage(image);
       return;
@@ -446,7 +447,7 @@ const SandboxedStandaloneImage: React.FC<{
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center text-[13px] text-muted">
-        正在加载图片…
+        {tr('正在加载图片…')}
       </div>
     );
   }
@@ -454,7 +455,7 @@ const SandboxedStandaloneImage: React.FC<{
   if (failed || !preview) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-[13px] text-muted">
-        无法加载图片预览（可能超过传输上限或格式不受支持）
+        {tr('无法加载图片预览（可能超过传输上限或格式不受支持）')}
       </div>
     );
   }
@@ -468,7 +469,7 @@ const SandboxedStandaloneImage: React.FC<{
         <img
           src={preview.url}
           alt={name}
-          title="右键在本机打开原图"
+          title={tr('右键在本机打开原图')}
           className="max-h-[70vh] max-w-full object-contain rounded"
         />
       </div>
@@ -1561,7 +1562,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           style={{ paddingLeft: `${depth * 14 + 22}px` }}
           className="py-1.5 text-[11.5px] text-muted"
         >
-          加载中…
+          {tr('加载中…')}
         </div>
       );
     }
@@ -1574,10 +1575,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         >
           <div className="font-medium">
             {rec.error.kind === 'machine_offline'
-              ? '远端执行机离线'
+              ? tr('远端执行机离线')
               : rec.error.kind === 'permission_denied'
-                ? '无权限访问目录'
-                : '读取目录失败'}
+                ? tr('无权限访问目录')
+                : tr('读取目录失败')}
           </div>
           <div className="mt-0.5 text-[11px] opacity-85 break-words">{rec.error.message}</div>
           <button
@@ -1586,7 +1587,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             className="mt-1.5 inline-flex items-center gap-1 rounded bg-surface px-2 py-0.5 text-[11px] text-primary border border-hairline hover:bg-elevated cursor-pointer"
           >
             <RefreshCw className="h-3 w-3" />
-            重试
+            {tr('重试')}
           </button>
         </div>
       );
@@ -1596,7 +1597,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     if (entries.length === 0 && dirPath === '') {
       return (
         <div className="px-3 py-6 text-center text-[12px] text-muted">
-          该目录为空{!showHidden ? '（可开启隐藏文件查看点文件）' : ''}
+          {tr('该目录为空')}{!showHidden ? tr('（可开启隐藏文件查看点文件）') : ''}
         </div>
       );
     }
@@ -1648,8 +1649,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           : 'broken_symlink',
                       message:
                         entry.symlinkTargetKind === 'outside_root'
-                          ? `软链 "${entry.path}" 指向当前根目录之外，出于只读沙箱安全限制已拒绝访问。`
-                          : `软链 "${entry.path}" 指向的目标已不存在。`,
+                          ? tr('软链 "{0}" 指向当前根目录之外，出于只读沙箱安全限制已拒绝访问。', entry.path)
+                          : tr('软链 "{0}" 指向的目标已不存在。', entry.path),
                     });
                     return;
                   }
@@ -1703,18 +1704,18 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <span
                     title={
                       entry.symlinkTargetKind === 'outside_root'
-                        ? '外部软链（禁止越界访问）'
+                        ? tr('外部软链（禁止越界访问）')
                         : entry.symlinkTargetKind === 'broken'
-                          ? '失效软链'
-                          : '软链'
+                          ? tr('失效软链')
+                          : tr('软链')
                     }
                     className="inline-flex items-center gap-0.5 rounded bg-elevated px-1 py-0.2 text-[10px] text-muted shrink-0"
                   >
                     <Link2 className="h-2.5 w-2.5" />
                     {entry.symlinkTargetKind === 'outside_root'
-                      ? '外部'
+                      ? tr('外部')
                       : entry.symlinkTargetKind === 'broken'
-                        ? '失效'
+                        ? tr('失效')
                         : ''}
                   </span>
                 )}
@@ -1756,7 +1757,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             style={{ paddingLeft: `${depth * 14 + 26}px` }}
             className="py-1 pr-2 text-[11px] text-amber-700 dark:text-amber-300"
           >
-            仅显示前 {entries.length} / {rec.data.totalCount} 项
+            {tr('仅显示前')} {entries.length} / {rec.data.totalCount} {tr('项')}
           </div>
         )}
       </>
@@ -1822,10 +1823,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         try {
           await invokeLocalOpenPath({ target: path });
         } catch {
-          flashBrowserNotice(`图纸已保存。请从下载文件夹将「${savedName}」拖入 Excalidraw`);
+          flashBrowserNotice(tr('图纸已保存。请从下载文件夹将「{0}」拖入 Excalidraw', savedName));
           return;
         }
-        flashBrowserNotice(`已保存到下载文件夹。若未自动打开，请将「${savedName}」拖入 Excalidraw`);
+        flashBrowserNotice(tr('已保存到下载文件夹。若未自动打开，请将「{0}」拖入 Excalidraw', savedName));
         return;
       }
       const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
@@ -1834,10 +1835,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       link.download = name;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      flashBrowserNotice('下载完成后，请将图纸拖入 Excalidraw 打开');
+      flashBrowserNotice(tr('下载完成后，请将图纸拖入 Excalidraw 打开'));
     } catch (err) {
       if (!signal?.aborted) {
-        flashBrowserNotice(`打开图纸失败：${err instanceof Error ? err.message : String(err)}`);
+        flashBrowserNotice(tr('打开图纸失败：{0}', err instanceof Error ? err.message : String(err)));
       }
     } finally {
       setOpeningDrawing(false);
@@ -1913,7 +1914,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     try {
       const notice = await openHtmlInBrowser(async () => {
         if (effectiveHtmlContent !== null) return { ...fileData, html: effectiveHtmlContent };
-        if (!liveMode) throw new Error('离线模式无法读取 HTML 内容');
+        if (!liveMode) throw new Error(tr('离线模式无法读取 HTML 内容'));
         const fetched = await daemonApi.readMissionFileRawHtml(
           mission.id,
           scope,
@@ -1926,7 +1927,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       flashBrowserNotice(notice);
     } catch (err) {
       flashBrowserNotice(
-        `打开 HTML 失败：${err instanceof Error ? err.message : String(err)}`,
+        tr('打开 HTML 失败：{0}', err instanceof Error ? err.message : String(err)),
       );
     } finally {
       setOpeningInBrowser(false);
@@ -1965,7 +1966,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       {imageMenu && (
         <div
           role="menu"
-          aria-label="图片操作"
+          aria-label={tr('图片操作')}
           style={{
             left: Math.max(8, Math.min(imageMenu.x, window.innerWidth - 168)),
             top: Math.max(8, Math.min(imageMenu.y, window.innerHeight - 52)),
@@ -1993,7 +1994,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-primary hover:bg-elevated focus-visible:bg-elevated cursor-pointer"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            在本机打开
+            {tr('在本机打开')}
           </button>
         </div>
       )}
@@ -2034,7 +2035,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   }`}
                 >
                   <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
-                  <span className="truncate">工作区</span>
+                  <span className="truncate">{tr('工作区')}</span>
                 </button>
               </div>
 
@@ -2065,7 +2066,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         </span>
                         {isGitMode && activeRepoGroup && activeRepoGroup.nodes.length > 1 && (
                           <span className="rounded bg-surface border border-hairline px-1 py-0.2 font-mono-code text-[9.5px] text-muted shrink-0">
-                            {activeRepoGroup.nodes.length} 节点共用
+                            {activeRepoGroup.nodes.length} {tr('节点共用')}
                           </span>
                         )}
                         {activeMachine !== 'local' && (
@@ -2078,7 +2079,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         title={rootDisplayPath}
                         className="mt-0.5 truncate font-mono-code text-[10.5px] text-muted"
                       >
-                        {rootDisplayPath || '根目录'}
+                        {rootDisplayPath || tr('根目录')}
                       </div>
                     </div>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
@@ -2088,12 +2089,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-72 overflow-y-auto rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
                       <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
                         {isGitMode
-                          ? `工作区仓库（已去重 · ${workspaceRepoGroups.length}）`
-                          : `Mission 节点目录 (${mission.nodes.length})`}
+                          ? tr('工作区仓库（已去重 · {0}）', workspaceRepoGroups.length)
+                          : tr('Mission 节点目录 ({0})', mission.nodes.length)}
                       </div>
                       {mission.nodes.length === 0 ? (
                         <div className="px-2 py-1.5 text-[11.5px] text-muted">
-                          当前 Mission 暂无节点
+                          {tr('当前 Mission 暂无节点')}
                         </div>
                       ) : isGitMode ? (
                         workspaceRepoGroups.map((group) => {
@@ -2178,7 +2179,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     }`}
                   >
                     <Folder className="h-3 w-3 shrink-0" />
-                    <span>目录</span>
+                    <span>{tr('目录')}</span>
                   </button>
                   <button
                     type="button"
@@ -2190,7 +2191,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     }`}
                   >
                     <FileDiff className="h-3 w-3 shrink-0" />
-                    <span>Git 变更</span>
+                    <span>{tr('Git 变更')}</span>
                     {activeWorkingCount > 0 && (
                       <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono-code text-[9.5px] leading-tight text-amber-700 dark:text-amber-300">
                         {activeWorkingCount}
@@ -2206,7 +2207,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   title={rootDisplayPath}
                   className="px-1 truncate font-mono-code text-[10.5px] text-muted"
                 >
-                  跨节点共享产出、报告与看板 · {rootDisplayPath || 'shared/'}
+                  {tr('跨节点共享产出、报告与看板 ·')} {rootDisplayPath || 'shared/'}
                 </div>
               )}
             </div>
@@ -2231,7 +2232,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     <button
                       type="button"
                       onClick={handleRefreshAll}
-                      title="刷新 Git 状态与提交记录"
+                      title={tr('刷新 Git 状态与提交记录')}
                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                     >
                       <RefreshCw
@@ -2256,7 +2257,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           : 'text-secondary hover:bg-elevated hover:text-primary'
                       }`}
                     >
-                      <span>未提交</span>
+                      <span>{tr('未提交')}</span>
                       <span className="font-mono-code text-[10px] opacity-75">
                         {gitOverview?.workingFiles.length ?? 0}
                       </span>
@@ -2274,7 +2275,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           : 'text-secondary hover:bg-elevated hover:text-primary'
                       }`}
                     >
-                      <span>提交</span>
+                      <span>{tr('提交')}</span>
                       <span className="font-mono-code text-[10px] opacity-75">
                         {gitOverview?.commits.length ?? 0}
                       </span>
@@ -2289,14 +2290,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           setSelectedDiffTarget(null);
                           setDiffData(null);
                         }}
-                        title={`相对 ${gitOverview.branchComparison.baseBranch} 的分支差异 (${gitOverview.branchComparison.commitCount} commits)`}
+                        title={tr('相对 {0} 的分支差异 ({1} commits)', gitOverview.branchComparison.baseBranch, gitOverview.branchComparison.commitCount)}
                         className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 font-medium transition-colors cursor-pointer ${
                           gitSubView === 'branch'
                             ? 'bg-accent-soft text-primary'
                             : 'text-secondary hover:bg-elevated hover:text-primary'
                         }`}
                       >
-                        <span>分支</span>
+                        <span>{tr('分支')}</span>
                         <span className="font-mono-code text-[10px] opacity-75">
                           {gitOverview.branchComparison.files.length}
                         </span>
@@ -2309,11 +2310,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 select-none">
                   {gitOverviewLoading && !gitOverview ? (
                     <div className="px-3 py-6 text-center text-[12px] text-muted">
-                      正在读取 Git 状态…
+                      {tr('正在读取 Git 状态…')}
                     </div>
                   ) : gitOverviewError ? (
                     <div className="m-1 rounded-lg border border-rose-500/25 bg-rose-500/8 p-2.5 text-[11.5px] text-rose-700 dark:text-rose-300">
-                      <div className="font-medium">读取 Git 状态失败</div>
+                      <div className="font-medium">{tr('读取 Git 状态失败')}</div>
                       <div className="mt-0.5 text-[11px] opacity-85 break-words">
                         {gitOverviewError}
                       </div>
@@ -2323,19 +2324,19 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         className="mt-2 inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] text-primary hover:bg-elevated cursor-pointer"
                       >
                         <RefreshCw className="h-3 w-3" />
-                        重试
+                        {tr('重试')}
                       </button>
                     </div>
                   ) : !gitOverview?.isGit ? (
                     <div className="px-3 py-8 text-center text-[12px] text-muted">
-                      当前工作区不是 Git 仓库
+                      {tr('当前工作区不是 Git 仓库')}
                     </div>
                   ) : gitSubView === 'working' ? (
                     gitOverview.workingFiles.length === 0 ? (
                       <div className="px-3 py-8 text-center space-y-2">
-                        <div className="text-[12.5px] font-medium text-primary">工作区干净</div>
+                        <div className="text-[12.5px] font-medium text-primary">{tr('工作区干净')}</div>
                         <div className="text-[11.5px] text-muted">
-                          暂无未提交变更；可切换「提交」查看近期 commit。
+                          {tr('暂无未提交变更；可切换「提交」查看近期 commit。')}
                         </div>
                         {gitOverview.commits.length > 0 && (
                           <button
@@ -2344,7 +2345,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             className="inline-flex items-center gap-1 rounded-md border border-hairline bg-elevated px-2.5 py-1 text-[11.5px] text-primary hover:bg-subtle cursor-pointer"
                           >
                             <GitCommitHorizontal className="h-3.5 w-3.5" />
-                            查看最近提交 ({gitOverview.commits.length})
+                            {tr('查看最近提交 (')}{gitOverview.commits.length})
                           </button>
                         )}
                       </div>
@@ -2419,11 +2420,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
-                          <span>返回提交列表</span>
+                          <span>{tr('返回提交列表')}</span>
                         </button>
                         {commitDetailLoading ? (
                           <div className="px-3 py-5 text-center text-[11.5px] text-muted">
-                            正在加载提交文件…
+                            {tr('正在加载提交文件…')}
                           </div>
                         ) : commitDetailError ? (
                           <div className="m-1 rounded-lg border border-rose-500/25 bg-rose-500/8 p-2 text-[11px] text-rose-700 dark:text-rose-300">
@@ -2508,7 +2509,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       </div>
                     ) : gitOverview.commits.length === 0 ? (
                       <div className="px-3 py-8 text-center text-[12px] text-muted">
-                        暂无提交记录
+                        {tr('暂无提交记录')}
                       </div>
                     ) : (
                       gitOverview.commits.map((c) => (
@@ -2530,7 +2531,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             </span>
                           </div>
                           <div className="line-clamp-2 text-[12px] font-medium text-primary leading-snug">
-                            {c.subject || '(无提交说明)'}
+                            {c.subject || tr('(无提交说明)')}
                           </div>
                           <div className="flex items-center justify-between gap-2 text-[10px] font-mono-code text-muted">
                             <span className="truncate">{c.author}</span>
@@ -2614,7 +2615,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
                   <span className="inline-flex items-center gap-1 truncate">
                     <GitBranch className="h-3 w-3 shrink-0" />
-                    实时 Git · 点击代码行可批注
+                    {tr('实时 Git · 点击代码行可批注')}
                   </span>
                 </div>
               </>
@@ -2628,14 +2629,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       type="text"
                       value={treeFilter}
                       onChange={(e) => setTreeFilter(e.target.value)}
-                      placeholder="过滤已展开文件…"
+                      placeholder={tr('过滤已展开文件…')}
                       className="h-7 w-full rounded-md border border-hairline bg-canvas pl-7 pr-6 text-[12px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                     />
                     {treeFilter && (
                       <button
                         type="button"
                         onClick={() => setTreeFilter('')}
-                        title="清空过滤"
+                        title={tr('清空过滤')}
                         className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary cursor-pointer"
                       >
                         <X className="h-3 w-3" />
@@ -2646,7 +2647,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowHidden((v) => !v)}
-                    title={showHidden ? '当前显示隐藏文件（点击隐藏）' : '显示隐藏文件（.开头）'}
+                    title={showHidden ? tr('当前显示隐藏文件（点击隐藏）') : tr('显示隐藏文件（.开头）')}
                     className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
                       showHidden
                         ? 'border-accent bg-accent-soft text-primary'
@@ -2659,7 +2660,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={handleRefreshAll}
-                    title="刷新目录与当前文件"
+                    title={tr('刷新目录与当前文件')}
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                   >
                     <RefreshCw
@@ -2677,10 +2678,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
                   <span className="inline-flex items-center gap-1">
                     <Lock className="h-3 w-3" />
-                    只读 · 锁定在当前根目录
+                    {tr('只读 · 锁定在当前根目录')}
                   </span>
                   {rootRecord?.data && (
-                    <span className="font-mono-code">{rootRecord.data.totalCount} 项</span>
+                    <span className="font-mono-code">{rootRecord.data.totalCount} {tr('项')}</span>
                   )}
                 </div>
               </>
@@ -2691,7 +2692,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           <div
             onMouseDown={startTreeResize}
             onDoubleClick={() => setTreeWidth(268)}
-            title="拖拽调整目录树宽度（双击重置）"
+            title={tr('拖拽调整目录树宽度（双击重置）')}
             className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors"
           />
         </>
@@ -2705,7 +2706,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             <button
               type="button"
               onClick={() => setTreeCollapsed((v) => !v)}
-              title={treeCollapsed ? '展开左侧边栏' : '收起左侧边栏'}
+              title={treeCollapsed ? tr('展开左侧边栏') : tr('收起左侧边栏')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               {treeCollapsed ? (
@@ -2755,7 +2756,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </>
                 ) : (
                   <span className="truncate text-muted">
-                    Git 变更 · 请在左侧选择文件或提交记录
+                    {tr('Git 变更 · 请在左侧选择文件或提交记录')}
                   </span>
                 )}
               </div>
@@ -2765,10 +2766,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   {selectedFileIsExternal ? (
                     <>
                       <span
-                        title="通过终端链接打开的外部单文件（左侧目录树仍锁定在当前根目录）"
+                        title={tr('通过终端链接打开的外部单文件（左侧目录树仍锁定在当前根目录）')}
                         className="shrink-0 rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
                       >
-                        外部文件
+                        {tr('外部文件')}
                       </span>
                       {activeMachine !== 'local' && (
                         <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
@@ -2807,7 +2808,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           </React.Fragment>
                         ))
                       ) : (
-                        <span className="truncate text-muted ml-1">请选择文件进行只读预览</span>
+                        <span className="truncate text-muted ml-1">{tr('请选择文件进行只读预览')}</span>
                       )}
                     </>
                   )}
@@ -2819,7 +2820,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     {typeof fileData.lineCount === 'number' && fileData.status === 'ok' && (
                       <>
                         <span>·</span>
-                        <span>{fileData.lineCount} 行</span>
+                        <span>{fileData.lineCount} {tr('行')}</span>
                       </>
                     )}
                   </span>
@@ -2835,7 +2836,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setSoftWrap((v) => !v)}
-                    title={softWrap ? '关闭自动换行' : '开启自动换行'}
+                    title={softWrap ? tr('关闭自动换行') : tr('开启自动换行')}
                     className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors cursor-pointer ${
                       softWrap
                         ? 'border-accent bg-accent-soft text-primary'
@@ -2843,7 +2844,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     }`}
                   >
                     <WrapText className="h-3 w-3" />
-                    <span className="hidden sm:inline">换行</span>
+                    <span className="hidden sm:inline">{tr('换行')}</span>
                   </button>
                 )}
 
@@ -2851,11 +2852,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => handleOpenFileFromGit(selectedDiffTarget.path)}
-                    title="在只读文件浏览器中打开完整文件（支持 HTML/Markdown 预览）"
+                    title={tr('在只读文件浏览器中打开完整文件（支持 HTML/Markdown 预览）')}
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <FileText className="h-3 w-3" />
-                    <span className="hidden sm:inline">完整文件</span>
+                    <span className="hidden sm:inline">{tr('完整文件')}</span>
                   </button>
                 )}
 
@@ -2863,11 +2864,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onJumpToNode(activeScopeNode.id)}
-                    title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
+                    title={tr('回到 {0} 终端窗口', nodeDisplayName(activeScopeNode))}
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    <span className="hidden sm:inline">终端</span>
+                    <span className="hidden sm:inline">{tr('终端')}</span>
                   </button>
                 )}
               </>
@@ -2882,11 +2883,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       setGitSubView('working');
                       void openGitFileDiff(scope, { mode: 'working', path: selectedFilePath });
                     }}
-                    title={`查看 ${selectedFilePath} 的 Git Diff`}
+                    title={tr('查看 {0} 的 Git Diff', selectedFilePath)}
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                   >
                     <FileDiff className="h-3 w-3" />
-                    <span className="hidden sm:inline">查看 Diff</span>
+                    <span className="hidden sm:inline">{tr('查看 Diff')}</span>
                   </button>
                 )}
 
@@ -2895,11 +2896,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     type="button"
                     disabled={openingDrawing}
                     onClick={() => void openDrawing()}
-                    title="将图纸副本保存到本机，编辑只影响本机副本"
+                    title={tr('将图纸副本保存到本机，编辑只影响本机副本')}
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                   >
                     <Download className="h-3 w-3" />
-                    {openingDrawing ? '正在保存…' : isTauriDesktop() ? '在本机打开' : '下载到本机'}
+                    {openingDrawing ? tr('正在保存…') : isTauriDesktop() ? tr('在本机打开') : tr('下载到本机')}
                   </button>
                 )}
 
@@ -2917,7 +2918,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     }`}
                   >
                     <Globe className="h-3 w-3" />
-                    网页预览
+                    {tr('网页预览')}
                   </button>
                   {fileData?.status === 'ok' && (
                     <button
@@ -2930,7 +2931,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       }`}
                     >
                       <Code2 className="h-3 w-3" />
-                      源码
+                      {tr('源码')}
                     </button>
                   )}
                 </div>
@@ -2938,11 +2939,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   type="button"
                   disabled={openingInBrowser || (fileData ? fileData.size > MAX_DOCUMENT_BYTES && !(isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') : false)}
                   onClick={() => void handleOpenHtmlInBrowser()}
-                  title="在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）"
+                  title={tr('在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）')}
                   className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  <span>{openingInBrowser ? '打开中…' : '浏览器打开'}</span>
+                  <span>{openingInBrowser ? tr('打开中…') : tr('浏览器打开')}</span>
                 </button>
               </>
             )}
@@ -2960,7 +2961,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   }`}
                 >
                   <Eye className="h-3 w-3" />
-                  预览
+                  {tr('预览')}
                 </button>
                 <button
                   type="button"
@@ -2972,7 +2973,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   }`}
                 >
                   <Code2 className="h-3 w-3" />
-                  源码
+                  {tr('源码')}
                 </button>
               </div>
             )}
@@ -2985,7 +2986,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setSoftWrap((v) => !v)}
-                  title={softWrap ? '关闭自动换行' : '开启自动换行'}
+                  title={softWrap ? tr('关闭自动换行') : tr('开启自动换行')}
                   className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors cursor-pointer ${
                     softWrap
                       ? 'border-accent bg-accent-soft text-primary'
@@ -2993,7 +2994,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   }`}
                 >
                   <WrapText className="h-3 w-3" />
-                  <span className="hidden sm:inline">换行</span>
+                  <span className="hidden sm:inline">{tr('换行')}</span>
                 </button>
               )}
 
@@ -3004,7 +3005,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <button
                   type="button"
                   onClick={() => handleCopyText('content', fileData.content ?? '')}
-                  title="复制文件全部文本内容"
+                  title={tr('复制文件全部文本内容')}
                   className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   {copiedFlag === 'content' ? (
@@ -3013,7 +3014,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     <Copy className="h-3 w-3" />
                   )}
                   <span className="hidden sm:inline">
-                    {copiedFlag === 'content' ? '已复制' : '复制内容'}
+                    {copiedFlag === 'content' ? tr('已复制') : tr('复制内容')}
                   </span>
                 </button>
               )}
@@ -3023,7 +3024,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               <button
                 type="button"
                 onClick={() => handleCopyText('path', fileData.absPath)}
-                title={`复制绝对路径：${fileData.absPath}`}
+                title={tr('复制绝对路径：{0}', fileData.absPath)}
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 {copiedFlag === 'path' ? (
@@ -3032,7 +3033,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <Copy className="h-3 w-3" />
                 )}
                 <span className="hidden sm:inline">
-                  {copiedFlag === 'path' ? '已复制路径' : '路径'}
+                  {copiedFlag === 'path' ? tr('已复制路径') : tr('路径')}
                 </span>
               </button>
             )}
@@ -3042,11 +3043,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onJumpToNode(activeScopeNode.id)}
-                    title={`回到 ${nodeDisplayName(activeScopeNode)} 终端窗口`}
+                    title={tr('回到 {0} 终端窗口', nodeDisplayName(activeScopeNode))}
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    <span className="hidden sm:inline">终端</span>
+                    <span className="hidden sm:inline">{tr('终端')}</span>
                   </button>
                 )}
               </>
@@ -3094,10 +3095,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <FolderOpen className="h-5 w-5" />
               </div>
               <div className="mt-3 text-[14px] font-semibold text-primary">
-                只读文件浏览器
+                {tr('只读文件浏览器')}
               </div>
               <div className="mt-1 max-w-md text-[12.5px] text-secondary">
-                在左侧选择任意文本或 Markdown 文件进行只读查看；当前视图锁定在{' '}
+                {tr('在左侧选择任意文本或 Markdown 文件进行只读查看；当前视图锁定在')}{' '}
                 <span className="font-mono-code text-primary">{rootDisplayPath || scope}</span>
                 {activeMachine !== 'local' ? ` (${shortHost(activeMachine)})` : ''}。
               </div>
@@ -3119,7 +3120,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             </div>
           ) : fileLoading ? (
             <div className="flex h-full items-center justify-center text-[13px] text-muted">
-              正在读取 {selectedFilePath}…
+              {tr('正在读取')} {selectedFilePath}…
             </div>
           ) : fileError ? (
             <div className="flex h-full items-center justify-center p-8">
@@ -3134,16 +3135,16 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
                 <div className="mt-3 text-[14px] font-semibold text-primary">
                   {fileError.kind === 'symlink_outside_root'
-                    ? '软链超出当前根目录范围'
+                    ? tr('软链超出当前根目录范围')
                     : fileError.kind === 'broken_symlink'
-                      ? '软链已失效'
+                      ? tr('软链已失效')
                       : fileError.kind === 'is_a_directory'
-                        ? '外部路径是目录，暂不浏览'
+                        ? tr('外部路径是目录，暂不浏览')
                         : fileError.kind === 'permission_denied'
-                        ? '无权限读取该文件'
+                        ? tr('无权限读取该文件')
                         : fileError.kind === 'machine_offline'
-                          ? '远端执行机当前离线'
-                          : '无法读取文件'}
+                          ? tr('远端执行机当前离线')
+                          : tr('无法读取文件')}
                 </div>
                 <p className="mt-1.5 text-[12.5px] text-secondary break-words">
                   {fileError.message}
@@ -3161,7 +3162,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      重新加载
+                      {tr('重新加载')}
                     </button>
                   )}
               </div>
@@ -3170,7 +3171,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             fileData.status === 'too_large' &&
             activeRawHtml?.loading ? (
             <div className="flex h-full items-center justify-center text-[13px] text-muted">
-              正在加载 HTML 网页预览（{formatByteSize(fileData.size)}）…
+              {tr('正在加载 HTML 网页预览（')}{formatByteSize(fileData.size)}）…
             </div>
           ) : isHtmlFile &&
             fileData.status === 'too_large' &&
@@ -3186,35 +3187,35 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[14.5px] font-semibold text-primary">
-                      文件过大，暂不在线渲染
+                      {tr('文件过大，暂不在线渲染')}
                     </div>
                     <p className="mt-1 text-[12.5px] text-secondary">
-                      当前文件体积为{' '}
+                      {tr('当前文件体积为')}{' '}
                       <span className="font-mono-code font-semibold text-primary">
                         {formatByteSize(fileData.size)}
                       </span>
-                      ，超过在线只读预览上限（
+                      {tr('，超过在线只读预览上限（')}
                       {formatByteSize(isHtmlFile ? MAX_DOCUMENT_BYTES : fileData.maxPreviewBytes)}
                       ）。
                       {canOpenDrawing
-                        ? '可使用上方工具栏将图纸保存到本机，用 Excalidraw 打开。'
-                        : isDrawing ? '图纸超过 16 MiB 的传输上限，请使用 scp 复制到本机。'
-                        : activeRawHtml?.error ? `（${activeRawHtml.error}）` : '请自行前往对应机器打开查看。'}
+                        ? tr('可使用上方工具栏将图纸保存到本机，用 Excalidraw 打开。')
+                        : isDrawing ? tr('图纸超过 16 MiB 的传输上限，请使用 scp 复制到本机。')
+                        : activeRawHtml?.error ? `（${activeRawHtml.error}）` : tr('请自行前往对应机器打开查看。')}
                     </p>
                   </div>
                 </div>
 
                 <div className="mt-4 space-y-1.5 rounded-xl border border-hairline bg-elevated/50 p-3 font-mono-code text-[11.5px]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted">机器</span>
+                    <span className="text-muted">{tr('机器')}</span>
                     <span className="text-primary">{fileData.machine}</span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted">修改时间</span>
+                    <span className="text-muted">{tr('修改时间')}</span>
                     <span className="text-primary">{formatMtimeShort(fileData.mtimeMs)}</span>
                   </div>
                   <div className="pt-1 border-t border-hairline">
-                    <div className="text-muted mb-0.5">路径</div>
+                    <div className="text-muted mb-0.5">{tr('路径')}</div>
                     <div className="break-all text-primary select-all">{fileData.absPath}</div>
                   </div>
                 </div>
@@ -3230,7 +3231,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                       >
                         <Globe className="h-3.5 w-3.5" />
-                        {openingInBrowser ? '打开中…' : '在浏览器中打开 HTML'}
+                        {openingInBrowser ? tr('打开中…') : tr('在浏览器中打开 HTML')}
                       </button>
                     )}
                   <button
@@ -3243,7 +3244,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    {copiedFlag === 'path' ? '已复制路径' : '复制完整路径'}
+                    {copiedFlag === 'path' ? tr('已复制路径') : tr('复制完整路径')}
                   </button>
 
                   <button
@@ -3261,7 +3262,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     ) : (
                       <Terminal className="h-3.5 w-3.5" />
                     )}
-                    {copiedFlag === 'cmd' ? '已复制命令' : '复制终端查看命令'}
+                    {copiedFlag === 'cmd' ? tr('已复制命令') : tr('复制终端查看命令')}
                   </button>
                 </div>
               </div>
@@ -3273,7 +3274,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <FileCode2 className="h-5 w-5" />
                 </div>
                 <div className="mt-3 text-[14px] font-semibold text-primary">
-                  二进制文件暂不支持文本预览
+                  {tr('二进制文件暂不支持文本预览')}
                 </div>
                 <p className="mt-1 text-[12.5px] text-secondary">
                   {fileData.name} · {formatByteSize(fileData.size)} · {fileData.machine}
@@ -3291,7 +3292,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copiedFlag === 'path' ? '已复制路径' : '复制路径'}
+                  {copiedFlag === 'path' ? tr('已复制路径') : tr('复制路径')}
                 </button>
               </div>
             </div>
@@ -3314,11 +3315,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <ShieldAlert className="h-5 w-5" />
                 </div>
                 <div className="mt-3 text-[14px] font-semibold text-primary">
-                  疑似包含敏感凭据或密钥
+                  {tr('疑似包含敏感凭据或密钥')}
                 </div>
                 <p className="mt-1 text-[12.5px] text-secondary">
-                  文件 <span className="font-mono-code text-primary">{fileData.name}</span>{' '}
-                  可能包含环境变量或密钥，默认已遮罩以防投屏/录屏误点泄露。
+                  {tr('文件')} <span className="font-mono-code text-primary">{fileData.name}</span>{' '}
+                  {tr('可能包含环境变量或密钥，默认已遮罩以防投屏/录屏误点泄露。')}
                 </p>
                 <button
                   type="button"
@@ -3326,7 +3327,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/12 px-3.5 py-1.5 text-[12px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  确认只读展开
+                  {tr('确认只读展开')}
                 </button>
               </div>
             </div>

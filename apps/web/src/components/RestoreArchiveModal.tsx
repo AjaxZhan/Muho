@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X, Info, Sparkles } from 'lucide-react';
 import { ArchivedSessionItem, HarnessClient, Mission } from '../types/muho';
@@ -50,16 +51,16 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
   const selectedMission = missions.find((m) => m.id === missionId);
 
   const fallbackReason = useMemo(() => {
-    if (fallbackBootstrap) return '已勾选强制镜像摘要降级恢复';
-    if (archive.resume_mode !== 'native' || !archive.session_id) return '归档时未捕获原生 session_id';
-    if (machine.trim() !== archive.machine) return `目标机器已变更为 ${machine}`;
-    if (client !== archive.client) return `客户端已切换（${archive.client} → ${client}）`;
-    if (workspacePath.trim() !== archive.workspace_path) return '目标工作区已变更';
+    if (fallbackBootstrap) return tr('已勾选强制镜像摘要降级恢复');
+    if (archive.resume_mode !== 'native' || !archive.session_id) return tr('归档时未捕获原生 session_id');
+    if (machine.trim() !== archive.machine) return tr('目标机器已变更为 {0}', machine);
+    if (client !== archive.client) return tr('客户端已切换（{0} → {1}）', archive.client, client);
+    if (workspacePath.trim() !== archive.workspace_path) return tr('目标工作区已变更');
     if (archive.isolation === 'git-worktree' && !archive.worktree_preserved) {
-      return '原 git-worktree 已在归档时清理';
+      return tr('原 git-worktree 已在归档时清理');
     }
     return null;
-  }, [archive, client, fallbackBootstrap, machine, workspacePath]);
+  }, [getLocale(), archive, client, fallbackBootstrap, machine, workspacePath]);
 
   const isNative = fallbackReason === null;
 
@@ -93,7 +94,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div className="flex items-center gap-2 text-primary">
             <RotateCcw className="h-4 w-4 text-accent" />
-            <h2 className="text-[15px] font-semibold">恢复归档会话为新节点</h2>
+            <h2 className="text-[15px] font-semibold">{tr('恢复归档会话为新节点')}</h2>
           </div>
           <button
             type="button"
@@ -136,12 +137,12 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
             )}
             <div>
               <div className="font-semibold">
-                {isNative ? '原生 CLI 1:1 Resume' : 'Context-Bootstrap 降级恢复'}
+                {isNative ? tr('原生 CLI 1:1 Resume') : tr('Context-Bootstrap 降级恢复')}
               </div>
               <div className="mt-0.5 text-[12px] opacity-90">
                 {isNative
-                  ? `将在原机器与目录执行 ${RESUME_HINT[client]}`
-                  : `${fallbackReason}：将新建会话并自动注入历史镜像摘要与原路径继续执行。`}
+                  ? tr('将在原机器与目录执行 {0}', RESUME_HINT[client])
+                  : tr('{0}：将新建会话并自动注入历史镜像摘要与原路径继续执行。', fallbackReason)}
               </div>
             </div>
           </div>
@@ -149,7 +150,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[12px] font-medium text-secondary mb-1">
-                挂入目标 Mission
+                {tr('挂入目标 Mission')}
               </label>
               <select
                 required
@@ -168,7 +169,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-secondary mb-1">新节点 ID</label>
+              <label className="block text-[12px] font-medium text-secondary mb-1">{tr('新节点 ID')}</label>
               <input
                 required
                 value={nodeId}
@@ -180,13 +181,13 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-[12px] font-medium text-secondary mb-1">父节点 (可选)</label>
+              <label className="block text-[12px] font-medium text-secondary mb-1">{tr('父节点 (可选)')}</label>
               <select
                 value={parent}
                 onChange={(e) => setParent(e.target.value)}
                 className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[12.5px] text-primary"
               >
-                <option value="">根节点 (parent: null)</option>
+                <option value="">{tr('根节点 (parent: null)')}</option>
                 {(selectedMission?.nodes ?? []).map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.id}
@@ -195,7 +196,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-secondary mb-1">Harness 客户端</label>
+              <label className="block text-[12px] font-medium text-secondary mb-1">{tr('Harness 客户端')}</label>
               <select
                 value={client}
                 onChange={(e) => setClient(e.target.value as HarnessClient)}
@@ -210,7 +211,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-secondary mb-1">运行机器</label>
+              <label className="block text-[12px] font-medium text-secondary mb-1">{tr('运行机器')}</label>
               <input
                 value={machine}
                 onChange={(e) => setMachine(e.target.value)}
@@ -220,7 +221,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-[12px] font-medium text-secondary mb-1">工作区路径</label>
+            <label className="block text-[12px] font-medium text-secondary mb-1">{tr('工作区路径')}</label>
             <input
               value={workspacePath}
               onChange={(e) => setWorkspacePath(e.target.value)}
@@ -234,7 +235,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               checked={fallbackBootstrap}
               onChange={(e) => setFallbackBootstrap(e.target.checked)}
             />
-            <span>强制使用 Context-Bootstrap 降级恢复（新建干净会话并注入历史摘要）</span>
+            <span>{tr('强制使用 Context-Bootstrap 降级恢复（新建干净会话并注入历史摘要）')}</span>
           </label>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-hairline">
@@ -243,7 +244,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               onClick={onClose}
               className="h-9 rounded-lg border border-hairline px-4 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
             >
-              取消
+              {tr('取消')}
             </button>
             <button
               type="submit"
@@ -251,7 +252,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>{restoring ? '恢复中…' : '重建并恢复节点'}</span>
+              <span>{restoring ? tr('恢复中…') : tr('重建并恢复节点')}</span>
             </button>
           </div>
         </form>

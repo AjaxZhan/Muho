@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_state.dart';
 import 'core/rust_backend.dart';
 import 'core/storage.dart';
+import 'core/strings.dart';
 import 'core/theme.dart';
 import 'features/shell/home_shell.dart';
 import 'src/rust/frb_generated.dart';
@@ -19,11 +21,13 @@ Future<void> main() async {
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(20),
-          child: Text(
-            '界面渲染异常，请返回重试\n${details.exceptionAsString()}',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: MuhoColors.statusError, fontSize: 13),
-          ),
+          child: Builder(
+              builder: (context) => Text(
+                    context.strings.renderFailed(details.exceptionAsString()),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: MuhoColors.statusError, fontSize: 13),
+                  )),
         ),
       ),
     );
@@ -33,6 +37,7 @@ Future<void> main() async {
     backend: RustMuhoBackend(),
     store: SecureProfileStore(),
   );
+  await controller.language.restore();
   unawaited(controller.init());
 
   runApp(MuhoMobileApp(controller: controller));
@@ -41,15 +46,34 @@ Future<void> main() async {
 class MuhoMobileApp extends StatelessWidget {
   final MuhoAppController controller;
 
-  const MuhoMobileApp({super.key, required this.controller});
+  final bool enableConnectivityListener;
+
+  const MuhoMobileApp({
+    super.key,
+    required this.controller,
+    this.enableConnectivityListener = true,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Muho',
-      debugShowCheckedModeBanner: false,
-      theme: buildMuhoTheme(),
-      home: HomeShell(controller: controller),
+    return ValueListenableBuilder<AppLanguage>(
+      valueListenable: controller.language,
+      builder: (context, language, _) => MaterialApp(
+        title: 'Muho',
+        debugShowCheckedModeBanner: false,
+        theme: buildMuhoTheme(),
+        locale: language == AppLanguage.system ? null : Locale(language.name),
+        supportedLocales: const [Locale('en'), Locale('zh')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        localeListResolutionCallback: (locales, _) =>
+            locales?.firstOrNull?.languageCode == 'zh'
+                ? const Locale('zh')
+                : const Locale('en'),
+        home: HomeShell(
+          controller: controller,
+          enableConnectivityListener: enableConnectivityListener,
+        ),
+      ),
     );
   }
 }

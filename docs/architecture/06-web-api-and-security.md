@@ -16,6 +16,12 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 - **Agent 节点级最小权限（`/api/agent/*`）**：每个 Node 独立签发 `MUHO_NODE_TOKEN`（自动由薄客户端 `muho` CLI 读取并放入 `Authorization: Bearer`），仅允许访问所属 `mission_id` 的 `/api/agent/*` 接口，无权调用管理端 `/api/ui/*` 或冒充其他 `from_node`。
 - **脱敏**：所有写入 `events.jsonl` 与 `sessions/*.jsonl` 的内容自动脱敏 Bearer Token 与常见 API Key。
 
+### 1.1 客户端界面语言
+
+Web 和 Desktop 按浏览器源保存 `muho_language_v1`。显式选择支持 `en` 和 `zh-CN`，移除偏好时跟随系统。中文语言环境使用简体中文，其余使用英语。切换时原地更新 React 界面及文档语言，同源标签页通过 storage 事件同步。语言只作用于内置文案，终端输出、用户输入、文件和消息保留原文。
+
+Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通过 Tauri IPC `set_ui_locale({ locale })` 同步已解析的 `en` 或 `zh-CN`。命令验证当前窗口绑定的回环代理地址与端口，每个窗口独立记忆语言，前台窗口控制应用菜单。移动端使用独立偏好 `muho_mobile_language_v1`（`system`、`en`、`zh`）。界面语言不参与 Server 请求与 Agent 指令的解析。
+
 ## 2. Web 工作台核心 REST & WebSocket 契约
 | 端点 | 用途 |
 | :--- | :--- |

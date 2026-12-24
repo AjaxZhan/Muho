@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, AtSign, Layers, Loader2, Reply, X } from 'lucide-react';
 import {
@@ -512,8 +513,8 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
   const pickerOpen = Boolean(activeTrigger && filteredCandidates.length > 0);
   const canSend = !disabled && !sending && draft.trim().length > 0;
   const placeholder = focusMission
-    ? `给 Muho Bot 发消息…（当前：${focusMission.name}）`
-    : '给 Muho Bot 发消息…';
+    ? tr('给 Muho Bot 发消息…（当前：{0}）', focusMission.name)
+    : tr('给 Muho Bot 发消息…');
 
   return (
     <div
@@ -526,11 +527,11 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
         {pickerOpen && (
           <div
             role="listbox"
-            aria-label="选择要提及的 Mission 或节点"
+            aria-label={tr('选择要提及的 Mission 或节点')}
             className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-hairline bg-surface p-1.5 shadow-[0_8px_30px_rgba(0,0,0,0.08)]"
           >
             <div className="flex items-center justify-between px-3 py-1 text-[11px] text-muted">
-              <span>提及 Mission 或节点</span>
+              <span>{tr('提及 Mission 或节点')}</span>
               <span className="font-mono-code">↑↓ · Enter</span>
             </div>
             {filteredCandidates.map((cand, idx) => {
@@ -576,7 +577,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
                         <span className="rounded-full bg-violet-500/10 px-2 py-0.5 font-mono-code text-violet-700 dark:text-violet-300">
                           Mission
                         </span>
-                        <span>{cand.nodeCount} 节点</span>
+                        <span>{cand.nodeCount} {tr('节点')}</span>
                       </div>
                     </button>
                   </React.Fragment>
@@ -588,7 +589,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
                 <React.Fragment key={cand.key}>
                   {showGroupHeader && (
                     <div className="mt-1 border-t border-hairline/70 px-3 pb-0.5 pt-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted/80">
-                      节点
+                      {tr('节点')}
                     </div>
                   )}
                   <button
@@ -636,7 +637,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
             </span>
             <button
               type="button"
-              title="取消引用"
+              title={tr('取消引用')}
               disabled={sending}
               onClick={() => {
                 onClearReply?.();
@@ -659,12 +660,10 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
             onClick={handleTriggerAtButton}
             title={
               focusMission
-                ? `插入 @ 提及 Mission 或节点（当前焦点：${focusMission.name}${
-                    focusNode ? ` / ${nodeDisplayName(focusNode)}` : ''
-                  }）`
+                ? tr('插入 @ 提及 Mission 或节点（当前焦点：{0}{1}）', focusMission.name, focusNode ? ` / ${nodeDisplayName(focusNode)}` : '')
                 : totalCandidatesCount > 0
-                  ? '插入 @ 选择 Mission 或节点'
-                  : '当前尚无 Mission 或节点可提及'
+                  ? tr('插入 @ 选择 Mission 或节点')
+                  : tr('当前尚无 Mission 或节点可提及')
             }
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 transition-colors cursor-pointer"
           >
@@ -844,7 +843,7 @@ export const MentionComposer: React.FC<MentionComposerProps> = ({
             type="button"
             disabled={!canSend}
             onClick={() => void handleSubmit()}
-            title="发送给 Muho Bot (Enter · Shift+Enter 换行)"
+            title={tr('发送给 Muho Bot (Enter · Shift+Enter 换行)')}
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
               canSend
                 ? 'bg-accent hover:opacity-90 cursor-pointer'

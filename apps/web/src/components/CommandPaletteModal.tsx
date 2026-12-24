@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
@@ -56,10 +57,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (activeMission && onOpenShared) {
       list.push({
         id: `action-shared-${activeMission.id}`,
-        group: `快捷入口 · ${activeMission.name?.trim() || activeMission.id}`,
-        title: '打开 shared/ 共享空间',
+        group: tr('快捷入口 · {0}', activeMission.name?.trim() || activeMission.id),
+        title: tr('打开 shared/ 共享空间'),
         subtitle: `missions/${activeMission.id}/shared/`,
-        keywords: `shared 共享 公共 文件 html 报告 ${activeMission.id} ${activeMission.name}`,
+        keywords: tr('shared 共享 公共 文件 html 报告 {0} {1}', activeMission.id, activeMission.name),
         icon: <FolderKanban className="h-3.5 w-3.5 text-sky-500" />,
         run: () => onOpenShared(),
       });
@@ -68,10 +69,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (activeMission && activeMission.nodes.length > 0 && onOpenGitChanges) {
       list.push({
         id: `action-git-${activeMission.id}`,
-        group: `快捷入口 · ${activeMission.name?.trim() || activeMission.id}`,
-        title: '查看 Git 变更与提交记录',
-        subtitle: '未提交 / Commits / 分支对比',
-        keywords: `git diff changes 改动 提交 commit branch ${activeMission.id} ${activeMission.name}`,
+        group: tr('快捷入口 · {0}', activeMission.name?.trim() || activeMission.id),
+        title: tr('查看 Git 变更与提交记录'),
+        subtitle: tr('未提交 / Commits / 分支对比'),
+        keywords: tr('git diff changes 改动 提交 commit branch {0} {1}', activeMission.id, activeMission.name),
         icon: <FileDiff className="h-3.5 w-3.5 text-amber-500" />,
         run: () => onOpenGitChanges(),
       });
@@ -85,8 +86,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         title: missionLabel,
         subtitle:
           missionLabel !== m.id
-            ? `${m.id} · ${m.nodes.length} 节点`
-            : `${m.nodes.length} 节点`,
+            ? tr('{0} · {1} 节点', m.id, m.nodes.length)
+            : tr('{0} 节点', m.nodes.length),
         meta: formatCompactRelativeTime(m.lastActiveAt, nowMs) ?? undefined,
         keywords: `${m.id} ${m.name} ${m.background} mission`,
         icon: <Layers className="h-3.5 w-3.5 text-secondary" />,
@@ -127,7 +128,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     return list;
-  }, [missions, activeMissionId, onJumpToNode, onSelectMission, onOpenShared, onOpenGitChanges]);
+  }, [getLocale(), missions, activeMissionId, onJumpToNode, onSelectMission, onOpenShared, onOpenGitChanges]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -181,7 +182,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索 Mission 或 Node…"
+            placeholder={tr('搜索 Mission 或 Node…')}
             className="flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
           />
           <kbd className="rounded border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-muted">
@@ -192,7 +193,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <div className="max-h-[54vh] overflow-y-auto p-1.5 space-y-0.5">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-[12px] text-muted">
-              {items.length === 0 ? '暂无 Mission 或 Node' : '无匹配项'}
+              {items.length === 0 ? tr('暂无 Mission 或 Node') : tr('无匹配项')}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -244,8 +245,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         </div>
 
         <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-4 py-1.5 text-[10.5px] text-muted">
-          <span>↑↓ 选择 · ↵ 跳转</span>
-          <span className="font-mono-code">ESC 关闭</span>
+          <span>{tr('↑↓ 选择 · ↵ 跳转')}</span>
+          <span className="font-mono-code">{tr('ESC 关闭')}</span>
         </div>
       </div>
     </div>

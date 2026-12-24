@@ -3,6 +3,7 @@ identifier = "allow-muho-commands"
 description = "Allows Muho Desktop windows (local splash and loopback proxy) to invoke Muho IPC commands"
 commands.allow = [
   "relaunch_desktop_app",
+  "set_ui_locale",
   "get_startup_error",
   "retry_desktop_startup",
   "get_window_bridge_info",

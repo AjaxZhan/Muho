@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -57,7 +58,7 @@ function formatMermaidError(err: unknown): string {
     const firstLine = err.message.trim().split('\n')[0] ?? err.message.trim();
     return firstLine.length > 220 ? `${firstLine.slice(0, 220)}…` : firstLine;
   }
-  return '语法解析失败，请切换源码查看详情';
+  return tr('语法解析失败，请切换源码查看详情');
 }
 
 export interface MermaidDiagramBlockProps {
@@ -157,7 +158,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
             {error && (
               <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="h-3 w-3 shrink-0" />
-                <span>渲染降级</span>
+                <span>{tr('渲染降级')}</span>
               </span>
             )}
           </div>
@@ -169,8 +170,8 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   type="button"
                   onClick={() => setZoom((z) => clampZoom(z - ZOOM_STEP))}
                   disabled={zoom <= MIN_ZOOM}
-                  title="缩小"
-                  aria-label="缩小 Mermaid 图表"
+                  title={tr('缩小')}
+                  aria-label={tr('缩小 Mermaid 图表')}
                   className="inline-flex h-5 w-5 items-center justify-center rounded text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 cursor-pointer disabled:cursor-default"
                 >
                   <ZoomOut className="h-3 w-3" />
@@ -178,7 +179,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                 <button
                   type="button"
                   onClick={() => setZoom(1)}
-                  title="重置缩放"
+                  title={tr('重置缩放')}
                   className="px-1.5 font-mono-code text-[10.5px] text-secondary hover:text-primary cursor-pointer"
                 >
                   {Math.round(zoom * 100)}%
@@ -187,8 +188,8 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   type="button"
                   onClick={() => setZoom((z) => clampZoom(z + ZOOM_STEP))}
                   disabled={zoom >= MAX_ZOOM}
-                  title="放大"
-                  aria-label="放大 Mermaid 图表"
+                  title={tr('放大')}
+                  aria-label={tr('放大 Mermaid 图表')}
                   className="inline-flex h-5 w-5 items-center justify-center rounded text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 cursor-pointer disabled:cursor-default"
                 >
                   <ZoomIn className="h-3 w-3" />
@@ -203,8 +204,8 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   setModalZoom(1);
                   setFullscreen(true);
                 }}
-                title="全屏查看"
-                aria-label="全屏查看 Mermaid 图表"
+                title={tr('全屏查看')}
+                aria-label={tr('全屏查看 Mermaid 图表')}
                 className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -222,7 +223,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                 }`}
               >
                 <Eye className="h-3 w-3" />
-                <span>图表</span>
+                <span>{tr('图表')}</span>
               </button>
               <button
                 type="button"
@@ -234,7 +235,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                 }`}
               >
                 <Code2 className="h-3 w-3" />
-                <span>源码</span>
+                <span>{tr('源码')}</span>
               </button>
             </div>
 
@@ -246,12 +247,12 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
               {copied ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-500" />
-                  <span>已复制</span>
+                  <span>{tr('已复制')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3" />
-                  <span>复制</span>
+                  <span>{tr('复制')}</span>
                 </>
               )}
             </button>
@@ -267,7 +268,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
             <div className="flex items-start gap-2 border-b border-hairline bg-amber-500/8 px-3.5 py-2 text-[12px] text-amber-800 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <div className="min-w-0">
-                <div className="font-medium">Mermaid 图表渲染失败，已回退展示源码</div>
+                <div className="font-medium">{tr('Mermaid 图表渲染失败，已回退展示源码')}</div>
                 <div className="mt-0.5 break-words font-mono-code text-[11px] opacity-85">
                   {error}
                 </div>
@@ -289,7 +290,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
           </div>
         ) : (
           <div className="flex items-center justify-center px-4 py-6 text-[12px] text-muted">
-            {loading ? '正在渲染 Mermaid 图表…' : '暂无可展示的 Mermaid 图表'}
+            {loading ? tr('正在渲染 Mermaid 图表…') : tr('暂无可展示的 Mermaid 图表')}
           </div>
         )}
       </div>
@@ -302,7 +303,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
             role="dialog"
             aria-modal="true"
-            aria-label="Mermaid 图表全屏预览"
+            aria-label={tr('Mermaid 图表全屏预览')}
             onClick={() => setFullscreen(false)}
           >
             <div
@@ -311,7 +312,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
             >
               <div className="flex items-center justify-between border-b border-hairline bg-elevated/70 px-4 py-2.5">
                 <span className="font-mono-code text-[12px] text-secondary">
-                  mermaid · 全屏预览
+                  {tr('mermaid · 全屏预览')}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <div className="inline-flex items-center rounded-md border border-hairline bg-surface p-0.5">
@@ -319,7 +320,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                       type="button"
                       onClick={() => setModalZoom((z) => clampZoom(z - ZOOM_STEP))}
                       disabled={modalZoom <= MIN_ZOOM}
-                      title="缩小"
+                      title={tr('缩小')}
                       className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 cursor-pointer disabled:cursor-default"
                     >
                       <ZoomOut className="h-3.5 w-3.5" />
@@ -331,7 +332,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                       type="button"
                       onClick={() => setModalZoom((z) => clampZoom(z + ZOOM_STEP))}
                       disabled={modalZoom >= MAX_ZOOM}
-                      title="放大"
+                      title={tr('放大')}
                       className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary hover:bg-elevated hover:text-primary disabled:opacity-35 cursor-pointer disabled:cursor-default"
                     >
                       <ZoomIn className="h-3.5 w-3.5" />
@@ -339,7 +340,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                     <button
                       type="button"
                       onClick={() => setModalZoom(1)}
-                      title="重置缩放"
+                      title={tr('重置缩放')}
                       className="inline-flex h-6 w-6 items-center justify-center rounded text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                     >
                       <RotateCcw className="h-3 w-3" />
@@ -354,12 +355,12 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                     {copied ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-emerald-500" />
-                        <span>已复制</span>
+                        <span>{tr('已复制')}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="h-3.5 w-3.5" />
-                        <span>复制源码</span>
+                        <span>{tr('复制源码')}</span>
                       </>
                     )}
                   </button>
@@ -367,7 +368,7 @@ export const MermaidDiagramBlock: React.FC<MermaidDiagramBlockProps> = ({
                   <button
                     type="button"
                     onClick={() => setFullscreen(false)}
-                    aria-label="关闭全屏预览"
+                    aria-label={tr('关闭全屏预览')}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <X className="h-4 w-4" />

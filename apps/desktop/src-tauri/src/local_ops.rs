@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -62,7 +63,11 @@ fn build_clipboard_command(cmd_args: &[&str]) -> Command {
 pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
     let bytes = text.as_bytes();
     if bytes.len() > 2 * 1024 * 1024 {
-        return Err("剪贴板内容超过 2 MiB 限制".to_string());
+        return Err(tr(
+            "剪贴板内容超过 2 MiB 限制",
+            "Clipboard content exceeds the 2 MiB limit.",
+        )
+        .to_string());
     }
 
     #[cfg(target_os = "macos")]
@@ -76,7 +81,11 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
         &["xsel", "--clipboard", "--input"],
     ];
 
-    let mut last_err = "未检测到系统剪贴板工具".to_string();
+    let mut last_err = tr(
+        "未检测到系统剪贴板工具",
+        "No system clipboard utility found.",
+    )
+    .to_string();
     for cmd_args in candidates {
         let mut cmd = build_clipboard_command(cmd_args);
         // Use Stdio::null() for stderr so background-forking clipboard tools like xclip never hang wait()
@@ -89,7 +98,11 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {
                     if let Err(e) = stdin.write_all(bytes) {
-                        last_err = format!("写入 {} 失败: {e}", cmd_args[0]);
+                        last_err = tr_format!(
+                            "写入 {} 失败: {e}",
+                            "Could not write to {}: {e}",
+                            cmd_args[0]
+                        );
                         let _ = child.kill();
                         let _ = child.wait();
                         continue;
@@ -98,7 +111,12 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
                 match child.wait() {
                     Ok(status) if status.success() => return Ok(bytes.len()),
                     Ok(status) => {
-                        last_err = format!("{} 退出码 {:?}", cmd_args[0], status.code());
+                        last_err = tr_format!(
+                            "{} 退出码 {:?}",
+                            "{} exited with code {:?}",
+                            cmd_args[0],
+                            status.code()
+                        );
                     }
                     Err(e) => last_err = e.to_string(),
                 }
@@ -185,7 +203,12 @@ function run() {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map_err(|e| format!("读取本机剪贴板图片失败: {e}"))?;
+            .map_err(|e| {
+                tr_format!(
+                    "读取本机剪贴板图片失败: {e}",
+                    "Could not read the local clipboard image: {e}"
+                )
+            })?;
         if !output.status.success() {
             return Ok(None);
         }
@@ -194,13 +217,26 @@ function run() {
             return Ok(None);
         }
         if raw_b64 == "__TOO_LARGE__" {
-            return Err("剪贴板图片超过 16 MiB 限制".to_string());
+            return Err(tr(
+                "剪贴板图片超过 16 MiB 限制",
+                "The clipboard image exceeds the 16 MiB limit.",
+            )
+            .to_string());
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&raw_b64)
-            .map_err(|e| format!("解码剪贴板图片失败: {e}"))?;
+            .map_err(|e| {
+                tr_format!(
+                    "解码剪贴板图片失败: {e}",
+                    "Could not decode the clipboard image: {e}"
+                )
+            })?;
         if decoded.len() > MAX_IMAGE_BYTES {
-            return Err("剪贴板图片超过 16 MiB 限制".to_string());
+            return Err(tr(
+                "剪贴板图片超过 16 MiB 限制",
+                "The clipboard image exceeds the 16 MiB limit.",
+            )
+            .to_string());
         }
         let Some(mime) = detect_image_mime(&decoded) else {
             return Ok(None);
@@ -231,7 +267,11 @@ function run() {
                 continue;
             }
             if output.stdout.len() > MAX_IMAGE_BYTES {
-                return Err("剪贴板图片超过 16 MiB 限制".to_string());
+                return Err(tr(
+                    "剪贴板图片超过 16 MiB 限制",
+                    "The clipboard image exceeds the 16 MiB limit.",
+                )
+                .to_string());
             }
             if let Some(mime) = detect_image_mime(&output.stdout) {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&output.stdout);
@@ -254,10 +294,16 @@ function run() {
 /// Opens an http(s):// URL in the current Desktop machine's default browser.
 pub fn open_local_url(raw_url: &str) -> Result<String, String> {
     let trimmed = raw_url.trim();
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("URL 格式无效: {e}"))?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| tr_format!("URL 格式无效: {e}", "Invalid URL: {e}"))?;
     match parsed.scheme() {
         "http" | "https" => {}
-        other => return Err(format!("仅允许打开 http(s):// 链接，拒绝协议: {other}")),
+        other => {
+            return Err(tr_format!(
+                "仅允许打开 http(s):// 链接，拒绝协议: {other}",
+                "Only HTTP and HTTPS links are supported. Rejected protocol: {other}"
+            ))
+        }
     }
     spawn_os_open(parsed.as_str())?;
     Ok(parsed.to_string())
@@ -389,7 +435,10 @@ pub fn resolve_existing_local_path(
             }
         }
     }
-    Err(format!("本机路径不存在: {target}"))
+    Err(tr_format!(
+        "本机路径不存在: {target}",
+        "Local path does not exist: {target}"
+    ))
 }
 
 pub fn open_local_path(
@@ -502,7 +551,11 @@ fn write_temp_html_in_dir(
 ) -> Result<PathBuf, String> {
     let bytes = html.as_bytes();
     if bytes.len() > MAX_TEMP_HTML_BYTES {
-        return Err("HTML 文件超过 16 MiB 限制".to_string());
+        return Err(tr(
+            "HTML 文件超过 16 MiB 限制",
+            "The HTML file exceeds the 16 MiB limit.",
+        )
+        .to_string());
     }
     let safe_name = sanitize_html_filename(name);
     let hash = short_stable_hex(source_key.unwrap_or(&safe_name));
@@ -510,10 +563,15 @@ fn write_temp_html_in_dir(
 }
 
 fn write_preview(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建临时预览目录: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| {
+        tr_format!(
+            "无法创建临时预览目录: {e}",
+            "Could not create the temporary preview directory: {e}"
+        )
+    })?;
     let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if !meta.is_dir() {
-        return Err("临时预览目录无效".into());
+        return Err(tr("临时预览目录无效", "Invalid temporary preview directory.").into());
     }
     cleanup_preview_dir(
         dir,
@@ -531,21 +589,31 @@ fn write_preview(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, St
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("无法创建预览文件: {e}"))?;
+    let mut file = opts.open(&tmp).map_err(|e| {
+        tr_format!(
+            "无法创建预览文件: {e}",
+            "Could not create preview file: {e}"
+        )
+    })?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
     if let Err(err) = result.and_then(|_| std::fs::rename(&tmp, &target)) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("无法保存预览文件: {err}"));
+        return Err(tr_format!(
+            "无法保存预览文件: {err}",
+            "Could not save preview file: {err}"
+        ));
     }
     Ok(target)
 }
 
 fn write_image_preview(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     if bytes.len() > MAX_IMAGE_BYTES {
-        return Err("图片超过 16 MiB 限制".into());
+        return Err(tr(
+            "图片超过 16 MiB 限制",
+            "The image exceeds the 16 MiB limit.",
+        )
+        .into());
     }
     // Use the actual image signature, never a remote path or file extension.
     let extension = match detect_image_mime(bytes) {
@@ -553,7 +621,7 @@ fn write_image_preview(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         Some("image/jpeg") => "jpg",
         Some("image/gif") => "gif",
         Some("image/webp") => "webp",
-        _ => return Err("不支持的图片格式".into()),
+        _ => return Err(tr("不支持的图片格式", "Unsupported image format.").into()),
     };
     let filename = format!("muho-{}.{extension}", crate::servers::random_hex(12));
     write_preview(dir, &filename, bytes)
@@ -580,7 +648,11 @@ pub fn open_temp_html_in_browser(
 
 pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<PathBuf, String> {
     if content.len() > 16 * 1024 * 1024 {
-        return Err("图纸超过 16 MiB 限制".into());
+        return Err(tr(
+            "图纸超过 16 MiB 限制",
+            "The drawing exceeds the 16 MiB limit.",
+        )
+        .into());
     }
     #[derive(Deserialize)]
     struct Scene {
@@ -588,9 +660,10 @@ pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<Pat
         #[serde(rename = "elements")]
         _elements: Vec<serde::de::IgnoredAny>,
     }
-    let scene: Scene = serde_json::from_str(content).map_err(|_| "无效的 Excalidraw 图纸")?;
+    let scene: Scene = serde_json::from_str(content)
+        .map_err(|_| tr("无效的 Excalidraw 图纸", "Invalid Excalidraw drawing."))?;
     if scene.r#type != "excalidraw" {
-        return Err("无效的 Excalidraw 图纸".into());
+        return Err(tr("无效的 Excalidraw 图纸", "Invalid Excalidraw drawing.").into());
     }
 
     // The remote server supplies only a suggested name. Keep the directory and extension local.
@@ -628,7 +701,12 @@ pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<Pat
         let mut file = match options.open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("无法在下载文件夹创建图纸：{e}")),
+            Err(e) => {
+                return Err(tr_format!(
+                    "无法在下载文件夹创建图纸：{e}",
+                    "Could not create the drawing in Downloads: {e}"
+                ))
+            }
         };
         if let Err(e) = file
             .write_all(content.as_bytes())
@@ -636,11 +714,18 @@ pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<Pat
         {
             drop(file);
             let _ = std::fs::remove_file(&path);
-            return Err(format!("无法保存图纸：{e}"));
+            return Err(tr_format!(
+                "无法保存图纸：{e}",
+                "Could not save the drawing: {e}"
+            ));
         }
         return Ok(path);
     }
-    Err("下载文件夹中同名图纸过多".into())
+    Err(tr(
+        "下载文件夹中同名图纸过多",
+        "Too many drawings with this name in Downloads.",
+    )
+    .into())
 }
 
 fn spawn_os_open(arg: &str) -> Result<(), String> {
@@ -668,7 +753,7 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("无法打开目标: {e}"))?;
+        .map_err(|e| tr_format!("无法打开目标: {e}", "Could not open the target: {e}"))?;
     // Reap child asynchronously so macOS `open` / Linux `xdg-open` never accumulate <defunct> zombies
     std::thread::spawn(move || {
         let _ = child.wait();

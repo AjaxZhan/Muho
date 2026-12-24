@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -88,9 +89,9 @@ const HARNESS_OPTIONS: Array<{
   { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
   { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
   { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
-  { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
+  { value: 'pi', label: 'Pi Agent', get meta() { return tr('原生免审批'); } },
   { value: 'opencode', label: 'OpenCode', meta: 'allow' },
-  { value: 'terminal', label: '纯终端 (Shell)', meta: '无 Agent' },
+  { value: 'terminal', get label() { return tr('纯终端 (Shell)'); }, get meta() { return tr('无 Agent'); } },
 ];
 
 const HARNESS_META: Record<
@@ -175,9 +176,9 @@ function buildSyntheticNode(op: OperatorSession): MuhoNode {
     terminalLines: [
       {
         id: `op-init-${op.id}`,
-        time: new Date(op.createdAt).toLocaleTimeString([], { hour12: false }),
+        time: new Date(op.createdAt).toLocaleTimeString(getLocale(), { hour12: false }),
         kind: 'muho',
-        text: `[muho-operator] 全局总控会话已就绪（cwd: ${op.cwd}，完整 Operator CLI 权限）`,
+        text: tr('[muho-operator] 全局总控会话已就绪（cwd: {0}，完整 Operator CLI 权限）', op.cwd),
       },
     ],
     sessionMirror: [],
@@ -389,7 +390,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
   const handleInjectMissionContext = () => {
     if (!activeOperator || !activeMission) return;
     const handle = xtermRefs.current.get(activeOperator.id);
-    const snippet = `针对当前 Mission "${activeMission.id}" (${activeMission.name})：`;
+    const snippet = tr('针对当前 Mission "{0}" ({1})：', activeMission.id, activeMission.name);
     if (handle?.sendRaw(snippet)) {
       handle.focus();
       setInjectedHint(true);
@@ -430,7 +431,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   e.stopPropagation();
                   setOpTabMenu({ opId: op.id, x: e.clientX, y: e.clientY });
                 }}
-                title={`${op.title} · ${meta.label} (${op.hcStatus}) — 右键打开操作菜单`}
+                title={tr('{0} · {1} ({2}) — 右键打开操作菜单', op.title, meta.label, op.hcStatus)}
                 className={`group inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
@@ -446,7 +447,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                     e.stopPropagation();
                     void onDeleteOperator(op.id);
                   }}
-                  title="关闭并移除该总控会话"
+                  title={tr('关闭并移除该总控会话')}
                   className={`ml-0.5 flex h-4 w-4 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
                     isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80'
                   }`}
@@ -462,7 +463,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             type="button"
             onClick={() => void handleQuickSpawnDefault()}
             disabled={creating}
-            title={`新建总控会话（默认 ${defaultMeta.label}${operatorDefaults.model ? ` · ${operatorDefaults.model}` : ''}，可在设置→总控调整）`}
+            title={tr('新建总控会话（默认 {0}{1}，可在设置→总控调整）', defaultMeta.label, operatorDefaults.model ? ` · ${operatorDefaults.model}` : '')}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -475,7 +476,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={onOpenOperatorSettings}
-              title="总控默认设置（Harness / 模型 / 目录）"
+              title={tr('总控默认设置（Harness / 模型 / 目录）')}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Settings className="h-3.5 w-3.5" />
@@ -485,7 +486,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={onExpandToFull}
-              title="全屏打开 Muho Bot"
+              title={tr('全屏打开 Muho Bot')}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Maximize2 className="h-3.5 w-3.5" />
@@ -495,18 +496,18 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={onSwitchToDrawer}
-              title="切换为右侧分屏（边对话边看拓扑）"
+              title={tr('切换为右侧分屏（边对话边看拓扑）')}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-secondary hover:text-primary hover:bg-elevated transition-colors cursor-pointer"
             >
               <PanelRight className="h-3.5 w-3.5" />
-              <span>分屏看拓扑</span>
+              <span>{tr('分屏看拓扑')}</span>
             </button>
           )}
           {mode === 'drawer' && onCloseDrawer && (
             <button
               type="button"
               onClick={onCloseDrawer}
-              title="收起总控抽屉 (⌘J)"
+              title={tr('收起总控抽屉 (⌘J)')}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -540,8 +541,8 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               }}
               title={
                 targetOp.client !== 'terminal'
-                  ? '重启终端并重载环境，自动恢复当前会话'
-                  : '重启终端并重载环境'
+                  ? tr('重启终端并重载环境，自动恢复当前会话')
+                  : tr('重启终端并重载环境')
               }
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
             >
@@ -549,7 +550,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 className={`h-3.5 w-3.5 shrink-0 text-emerald-500 ${restartingId === targetOp.id ? 'animate-spin' : ''}`}
               />
               <span className="whitespace-nowrap">
-                {targetOp.client !== 'terminal' ? '重启并恢复会话' : '重启终端'}
+                {targetOp.client !== 'terminal' ? tr('重启并恢复会话') : tr('重启终端')}
               </span>
             </button>
             {targetOp.client !== 'terminal' && (
@@ -560,11 +561,11 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   setOpTabMenu(null);
                   void handleRestart(targetOp.id, { fresh: true });
                 }}
-                title="清空当前 Session ID 并重启终端新建会话"
+                title={tr('清空当前 Session ID 并重启终端新建会话')}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                <span className="whitespace-nowrap">重启并新建会话</span>
+                <span className="whitespace-nowrap">{tr('重启并新建会话')}</span>
               </button>
             )}
             <button
@@ -577,7 +578,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-              <span className="whitespace-nowrap">会话配置</span>
+              <span className="whitespace-nowrap">{tr('会话配置')}</span>
             </button>
             <div className="my-1 h-px bg-[var(--border-hairline)]" />
             <button
@@ -589,7 +590,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="whitespace-nowrap">关闭会话</span>
+              <span className="whitespace-nowrap">{tr('关闭会话')}</span>
             </button>
           </div>
         );
@@ -602,7 +603,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={() => openSessionConfigModal(activeOperator)}
-              title="点击调整当前会话的 Harness / 模型 / Effort 或目录"
+              title={tr('点击调整当前会话的 Harness / 模型 / Effort 或目录')}
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 hover:bg-elevated transition-colors cursor-pointer shrink-0"
             >
               <span className={activeMeta.color}>{activeMeta.icon}</span>
@@ -633,13 +634,13 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               <button
                 type="button"
                 onClick={handleInjectMissionContext}
-                title={`将当前 Mission (${activeMission.id}) 前缀填入输入框，不自动回车`}
+                title={tr('将当前 Mission ({0}) 前缀填入输入框，不自动回车', activeMission.id)}
                 className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:text-primary hover:bg-elevated transition-colors cursor-pointer"
               >
                 {injectedHint ? (
                   <>
                     <Check className="h-3 w-3 text-emerald-500" />
-                    <span>已填入</span>
+                    <span>{tr('已填入')}</span>
                   </>
                 ) : (
                   <>
@@ -653,7 +654,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <button
               type="button"
               onClick={() => openSessionConfigModal(activeOperator)}
-              title="调整当前会话配置"
+              title={tr('调整当前会话配置')}
               className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -663,7 +664,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               type="button"
               onClick={() => void handleRestart(activeOperator.id)}
               disabled={restartingId === activeOperator.id}
-              title="重启当前总控终端（重载 .zshrc）"
+              title={tr('重启当前总控终端（重载 .zshrc）')}
               className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
             >
               <RotateCcw
@@ -680,16 +681,15 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-rail text-accent">
             <Sparkles className="h-5 w-5" />
           </div>
-          <h3 className="mt-4 text-[15.5px] font-semibold text-primary">Muho Bot（全局总管）</h3>
+          <h3 className="mt-4 text-[15.5px] font-semibold text-primary">{tr('Muho Bot（全局总管）')}</h3>
           <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-secondary">
-            在所有 Mission 之上直接运行 Agent，具备完整{' '}
-            <span className="font-mono-code text-[12px] text-primary">muho</span> CLI
-            总控权限——新建 Mission、派生节点、管理看板与跨节点协作一步到位。
+            {tr('在所有 Mission 之上直接运行 Agent，具备完整')}{' '}
+            <span className="font-mono-code text-[12px] text-primary">muho</span> {tr('CLI 总控权限——新建 Mission、派生节点、管理看板与跨节点协作一步到位。')}
           </p>
 
           <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-hairline bg-rail/70 px-3 py-1 text-[11.5px] text-secondary">
             <span className={defaultMeta.color}>{defaultMeta.icon}</span>
-            <span>默认：{defaultMeta.label}</span>
+            <span>{tr('默认：')}{defaultMeta.label}</span>
             {operatorDefaults.model && (
               <span className="font-mono-code text-[11px] text-muted">
                 · {operatorDefaults.model}
@@ -710,7 +710,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              {creating ? '启动中...' : `启动 ${defaultMeta.label} 总控`}
+              {creating ? tr('启动中...') : tr('启动 {0} 总控', defaultMeta.label)}
             </button>
             {onOpenOperatorSettings && (
               <button
@@ -719,7 +719,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3.5 text-[13px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
               >
                 <Settings className="h-3.5 w-3.5" />
-                总控设置
+                {tr('总控设置')}
               </button>
             )}
           </div>
@@ -748,29 +748,29 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
               <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
                 <RotateCcw className="h-5 w-5 animate-spin text-emerald-500" />
                 <div className="text-[13.5px] font-medium text-primary">
-                  正在自动恢复总控会话（{op.title}）…
+                  {tr('正在自动恢复总控会话（')}{op.title}）…
                 </div>
                 <p className="text-[12px] text-secondary max-w-sm">
                   {op.agentLostReason === 'shell_fallback'
-                    ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
+                    ? tr('检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文')
                     : op.sessionId
-                      ? `正在按原会话 ${op.sessionId} 恢复进程`
-                      : '正在重新拉起总控进程'}
+                      ? tr('正在按原会话 {0} 恢复进程', op.sessionId)
+                      : tr('正在重新拉起总控进程')}
                 </p>
               </div>
             ) : isStopped && liveMode ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
                 <div className="text-[13.5px] font-medium text-primary">
-                  该总控终端当前未运行（{op.title}）
+                  {tr('该总控终端当前未运行（')}{op.title}）
                 </div>
                 <p className="text-[12px] text-secondary max-w-sm">
                   {recoverIssue?.status === 'circuit_open'
-                    ? `自动恢复已暂停（连续退出）：${recoverIssue.error ?? '请手动重试或全新启动'}`
+                    ? tr('自动恢复已暂停（连续退出）：{0}', recoverIssue.error ?? tr('请手动重试或全新启动'))
                     : recoverIssue?.status === 'failed'
-                      ? `自动恢复失败：${recoverIssue.error ?? '请手动重试'}`
+                      ? tr('自动恢复失败：{0}', recoverIssue.error ?? tr('请手动重试'))
                       : op.agentLostReason === 'shell_fallback'
-                        ? 'Agent 进程已退回裸终端（可能由重启导致），点击下方按钮即可恢复会话。'
-                        : '进程已退出或被关闭，点击下方按钮即可按当前配置重新拉起。'}
+                        ? tr('Agent 进程已退回裸终端（可能由重启导致），点击下方按钮即可恢复会话。')
+                        : tr('进程已退出或被关闭，点击下方按钮即可按当前配置重新拉起。')}
                 </p>
                 <div className="flex items-center gap-2">
                   <button
@@ -783,10 +783,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                       className={`h-3.5 w-3.5 ${restartingId === op.id ? 'animate-spin' : ''}`}
                     />
                     {restartingId === op.id
-                      ? '启动中...'
+                      ? tr('启动中...')
                       : op.client !== 'terminal' && op.sessionId
-                        ? '恢复上次会话'
-                        : '重新启动'}
+                        ? tr('恢复上次会话')
+                        : tr('重新启动')}
                   </button>
                   {op.client !== 'terminal' && (
                     <button
@@ -795,7 +795,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                       disabled={restartingId === op.id}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-50 transition-colors cursor-pointer"
                     >
-                      全新启动
+                      {tr('全新启动')}
                     </button>
                   )}
                 </div>
@@ -833,10 +833,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div className="min-w-0">
                 <h3 className="text-[14.5px] font-semibold text-primary truncate">
-                  调整总控会话：{editingOperator.title}
+                  {tr('调整总控会话：')}{editingOperator.title}
                 </h3>
                 <p className="text-[11.5px] text-muted mt-0.5">
-                  变更 Harness、模型或目录将自动重启该终端
+                  {tr('变更 Harness、模型或目录将自动重启该终端')}
                 </p>
               </div>
               <button
@@ -851,7 +851,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
             <div className="px-5 py-4 space-y-3.5">
               <div>
                 <label className="block text-[12px] font-medium text-secondary mb-1">
-                  会话名称
+                  {tr('会话名称')}
                 </label>
                 <input
                   type="text"
@@ -894,7 +894,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
 
               <div>
                 <label className="block text-[12px] font-medium text-secondary mb-1">
-                  工作目录
+                  {tr('工作目录')}
                 </label>
                 <input
                   type="text"
@@ -917,7 +917,7 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  <span>全局默认设置</span>
+                  <span>{tr('全局默认设置')}</span>
                 </button>
               ) : (
                 <span />
@@ -934,14 +934,14 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>删除</span>
+                  <span>{tr('删除')}</span>
                 </button>
                 <button
                   type="submit"
                   disabled={savingConfig}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
-                  {savingConfig ? '应用中…' : '保存并生效'}
+                  {savingConfig ? tr('应用中…') : tr('保存并生效')}
                 </button>
               </div>
             </div>

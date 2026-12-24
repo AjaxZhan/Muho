@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -47,38 +48,38 @@ export function gitStatusBadgeMeta(status: GitChangeStatus): {
     case 'added':
       return {
         short: 'A',
-        label: '新增',
+        label: tr('新增'),
         cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
       };
     case 'untracked':
       return {
         short: '?',
-        label: '未跟踪',
+        label: tr('未跟踪'),
         cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
       };
     case 'deleted':
       return {
         short: 'D',
-        label: '已删除',
+        label: tr('已删除'),
         cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
       };
     case 'renamed':
       return {
         short: 'R',
-        label: '重命名',
+        label: tr('重命名'),
         cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
       };
     case 'conflicted':
       return {
         short: 'U',
-        label: '冲突',
+        label: tr('冲突'),
         cls: 'bg-amber-500/20 text-amber-800 dark:text-amber-300',
       };
     case 'modified':
     default:
       return {
         short: 'M',
-        label: '修改',
+        label: tr('修改'),
         cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
       };
   }
@@ -151,7 +152,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
   if (loading && !diffData) {
     return (
       <div className="flex h-full items-center justify-center text-[13px] text-muted">
-        正在加载 Git Diff…
+        {tr('正在加载 Git Diff…')}
       </div>
     );
   }
@@ -163,7 +164,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
           <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/10 text-rose-500">
             <AlertTriangle className="h-5 w-5" />
           </div>
-          <div className="mt-3 text-[14px] font-semibold text-primary">加载 Diff 失败</div>
+          <div className="mt-3 text-[14px] font-semibold text-primary">{tr('加载 Diff 失败')}</div>
           <p className="mt-1.5 text-[12.5px] text-secondary break-words">{error}</p>
           {onRetry && (
             <button
@@ -171,7 +172,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
               onClick={onRetry}
               className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
             >
-              重试
+              {tr('重试')}
             </button>
           )}
         </div>
@@ -182,7 +183,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
   if (!diffData) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-[13px] text-muted">
-        在左侧选择变更文件或提交记录查看 Diff
+        {tr('在左侧选择变更文件或提交记录查看 Diff')}
       </div>
     );
   }
@@ -194,7 +195,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
           <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-elevated text-muted">
             <FileCode2 className="h-5 w-5" />
           </div>
-          <div className="mt-3 text-[14px] font-semibold text-primary">二进制文件变更</div>
+          <div className="mt-3 text-[14px] font-semibold text-primary">{tr('二进制文件变更')}</div>
           <p className="mt-1 text-[12.5px] text-secondary font-mono-code break-all">
             {diffData.path}
           </p>
@@ -207,9 +208,9 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
     return (
       <div className="flex h-full items-center justify-center p-8 text-center">
         <div>
-          <div className="text-[13.5px] font-medium text-primary">无文本行差异</div>
+          <div className="text-[13.5px] font-medium text-primary">{tr('无文本行差异')}</div>
           <p className="mt-1 text-[12px] text-muted">
-            可能是文件权限变更、空文件新增，或工作区已与 HEAD 一致。
+            {tr('可能是文件权限变更、空文件新增，或工作区已与 HEAD 一致。')}
           </p>
         </div>
       </div>
@@ -221,7 +222,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
       {diffData.truncated && (
         <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>Diff 超过 512 KiB 预览上限，已截断尾部内容。</span>
+          <span>{tr('Diff 超过 512 KiB 预览上限，已截断尾部内容。')}</span>
         </div>
       )}
 
@@ -354,7 +355,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
                       onClick={() => onJumpToNode(c.nodeId)}
                       className="text-accent hover:underline cursor-pointer"
                     >
-                      查看终端 →
+                      {tr('查看终端 →')}
                     </button>
                   </div>
                   <div className="mt-1 text-primary">{c.content}</div>
@@ -402,7 +403,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
                             onChange={(e) => setForceSteer(e.target.checked)}
                             className="accent-amber-500"
                           />
-                          紧急 Steer
+                          {tr('紧急 Steer')}
                         </label>
                       )}
                       <button
@@ -413,7 +414,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
                         }}
                         className="text-muted hover:text-primary cursor-pointer"
                       >
-                        取消
+                        {tr('取消')}
                       </button>
                     </div>
                   </div>
@@ -428,7 +429,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
                           submitComment();
                         }
                       }}
-                      placeholder={`发送行级批注给 ${nodeDisplayName(activeTargetNode)}（⌘↵ 发送）…`}
+                      placeholder={tr('发送行级批注给 {0}（⌘↵ 发送）…', nodeDisplayName(activeTargetNode))}
                       className="flex-1 rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                     <button
@@ -437,7 +438,7 @@ export const GitDiffViewer: React.FC<GitDiffViewerProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
                     >
                       <Send className="h-3 w-3" />
-                      发送
+                      {tr('发送')}
                     </button>
                   </div>
                 </form>

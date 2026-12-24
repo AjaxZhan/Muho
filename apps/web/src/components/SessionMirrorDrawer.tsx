@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React from 'react';
 import { X, FileJson, RefreshCw } from 'lucide-react';
 import { MuhoNode } from '../types/muho';
@@ -44,11 +45,11 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
                 type="button"
                 onClick={onRefresh}
                 disabled={loading}
-                title="拉取最新 line_offset 增量镜像"
+                title={tr('拉取最新 line_offset 增量镜像')}
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-                刷新
+                {tr('刷新')}
               </button>
             )}
             <button
@@ -66,7 +67,7 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
           </span>
           <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 shrink-0 ml-2">
             <RefreshCw className="h-3 w-3" />
-            line_offset={latestLine} 同步
+            line_offset={latestLine} {tr('同步')}
           </span>
         </div>
 
@@ -74,11 +75,11 @@ export const SessionMirrorDrawer: React.FC<SessionMirrorDrawerProps> = ({
           {loading && node.sessionMirror.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-surface p-8 text-center gap-2 text-[12.5px] text-secondary">
               <RefreshCw className="h-5 w-5 animate-spin text-violet-500" />
-              <span>正在同步 sessions/*.jsonl 增量镜像…</span>
+              <span>{tr('正在同步 sessions/*.jsonl 增量镜像…')}</span>
             </div>
           ) : node.sessionMirror.length === 0 ? (
             <div className="rounded-xl border border-hairline bg-surface p-6 text-center text-[12.5px] text-secondary">
-              当前节点尚无增量会话镜像记录。
+              {tr('当前节点尚无增量会话镜像记录。')}
             </div>
           ) : (
             node.sessionMirror.map((ev, i) => (

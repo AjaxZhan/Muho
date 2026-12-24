@@ -4,6 +4,8 @@ import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
+import { parsePreference, resolveLocale, setLanguage, tr } from './i18n';
+import { english, singular } from './i18n/en';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConstellationView } from './components/topology/ConstellationView';
 import { SwarmView } from './components/topology/SwarmView';
@@ -100,6 +102,35 @@ function makeMinimalNode(id: string, parent: string | null): MuhoNode {
 }
 
 describe('Empty-state & malformed-data SSR render smoke tests', () => {
+  test('language selection preserves placeholders, user content and empty-state controls', () => {
+    expect(resolveLocale(parsePreference('invalid'), 'zh-Hans')).toBe('zh-CN');
+    expect(resolveLocale('system', 'fr-FR')).toBe('en');
+    expect(resolveLocale('en', 'zh-TW')).toBe('en');
+    expect(resolveLocale('zh-CN', 'en-US')).toBe('zh-CN');
+    const slots = (text: string) => text.match(/\{\d+\}/g)?.sort() ?? [];
+    for (const catalog of [english, singular]) {
+      for (const [source, translation] of Object.entries(catalog)) {
+        expect(slots(translation)).toEqual(slots(source));
+      }
+    }
+    try {
+      setLanguage('en');
+      expect(tr('ID「{0}」已存在', '测试 $& {0}')).toBe('ID "测试 $& {0}" already exists');
+      expect(tr('{0} 次运行', 1)).toBe('1 run');
+      expect(tr('{0} 次运行', 2)).toBe('2 runs');
+      const html = renderToStaticMarkup(<App initialMissions={[]} />);
+      expect(html).toContain('New Mission');
+      expect(html).toContain('aria-label="Language"');
+      expect(html).not.toContain('新建 Mission');
+      expect(ONBOARDING_STEPS[0]?.title).not.toContain('协作空间');
+      setLanguage('zh-CN');
+      expect(ONBOARDING_STEPS[0]?.title).toContain('协作空间');
+      expect(renderToStaticMarkup(<App initialMissions={[]} />)).toContain('新建 Mission');
+    } finally {
+      setLanguage('system');
+    }
+  });
+
   test('App renders cleanly with 0 Missions across all top-level views (v1.1.1 white-screen regression)', () => {
     for (const view of ['console', 'overview', 'settings', 'machines', 'operator'] as const) {
       const html = renderToStaticMarkup(
@@ -1937,10 +1968,10 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const emptyHtml = renderToStaticMarkup(
       React.createElement(Activity24hWidget, { missions: [], liveMode: false }),
     );
-    expect(emptyHtml).toContain('LAST 24 HOURS');
-    expect(emptyHtml).toContain('Healthy');
-    expect(emptyHtml).toContain('0 runs');
-    expect(emptyHtml).toContain('0 retries');
+    expect(emptyHtml).toContain('过去 24 小时');
+    expect(emptyHtml).toContain('运行正常');
+    expect(emptyHtml).toContain('0 次运行');
+    expect(emptyHtml).toContain('0 次重试');
 
     const blockedMission = makeEmptyMission('m-blk', [
       { ...makeMinimalNode('n-1', null), status: 'blocked' },
@@ -1952,7 +1983,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         liveMode: false,
       }),
     );
-    expect(blockedHtml).toContain('1 blocked');
+    expect(blockedHtml).toContain('1 个受阻');
   });
 });
 

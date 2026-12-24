@@ -1,3 +1,4 @@
+import { tr, useLanguage } from '../../i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -408,7 +409,7 @@ const SandboxedMarkdownImage: React.FC<{
       return (
         <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-2.5 py-1.5 text-[12px] text-muted">
           <ImageOff className="h-3.5 w-3.5 shrink-0" />
-          <span>{alt || src}（图片不可用或超出当前目录范围）</span>
+          <span>{alt || src}{tr('（图片不可用或超出当前目录范围）')}</span>
         </span>
       );
     }
@@ -416,7 +417,7 @@ const SandboxedMarkdownImage: React.FC<{
     if (!blobUrl) {
       return (
         <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated/60 px-2.5 py-1.5 text-[12px] text-muted">
-          正在加载图片 {alt || primaryPath}…
+          {tr('正在加载图片')} {alt || primaryPath}…
         </span>
       );
     }
@@ -460,12 +461,12 @@ const MarkdownCodeBlock: React.FC<{ language?: string; code: string }> = ({
           {copied ? (
             <>
               <Check className="h-3 w-3 text-emerald-500" />
-              <span>已复制</span>
+              <span>{tr('已复制')}</span>
             </>
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>复制</span>
+              <span>{tr('复制')}</span>
             </>
           )}
         </button>
@@ -509,6 +510,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
   }) => {
     const activeTheme = useDocumentTheme();
     const isDark = isDarkTheme(activeTheme);
+    const { locale } = useLanguage();
     const normalizedContent = useMemo(() => convertObsidianImageEmbeds(content), [content]);
 
     // Keep latest callbacks in refs so ReactMarkdown's `components` map stays reference-stable
@@ -747,7 +749,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
                     e.preventDefault();
                     onNavExtRef.current?.(extTarget, targetAnchor);
                   }}
-                  title={`在文件查看器中打开外部文件 ${extTarget}`}
+                  title={tr('在文件查看器中打开外部文件 {0}', extTarget)}
                   className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"
                 >
                   {children}
@@ -764,7 +766,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
                     e.preventDefault();
                     onNavRelRef.current(relTarget, targetAnchor);
                   }}
-                  title={`在文件查看器中打开 ${relTarget}`}
+                  title={tr('在文件查看器中打开 {0}', relTarget)}
                   className="text-sky-600 dark:text-sky-400 underline decoration-sky-500/35 underline-offset-2 hover:decoration-sky-500 cursor-pointer"
                 >
                   {children}
@@ -778,7 +780,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
         picture: MarkdownPicture,
         img: MarkdownImg,
       };
-    }, [isDark, missionId, scope, currentRelPath, isExternal, liveMode]);
+    }, [locale, isDark, missionId, scope, currentRelPath, isExternal, liveMode]);
 
     return (
       <div className="h-full w-full overflow-y-auto bg-canvas px-6 py-6 sm:px-10">

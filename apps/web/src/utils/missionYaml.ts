@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { KanbanCard, Mission, MuhoNode, ReconcileState } from '../types/muho';
 
 export const GLOBAL_AGENTS_MD = `# Muho 工作环境
@@ -246,10 +247,10 @@ export function computeMissionReconcileIssues(nodes: MuhoNode[]): ReconcileIssue
         machine: n.hc.machine,
         state: 'stopped',
         desired: `${coord} (${n.agent ? `${n.agent.client} ${n.agent.sessionId}` : 'pure terminal'})`,
-        live: 'Pane 已退出 (SIGTERM / PTY drop)',
+        live: tr('Pane 已退出 (SIGTERM / PTY drop)'),
         plannedAction: n.agent
-          ? `原坐标重建 Pane 并执行 ${n.agent.client} --resume ${n.agent.sessionId}`
-          : '原坐标重建纯 Terminal Pane (keep=true)',
+          ? tr('原坐标重建 Pane 并执行 {0} --resume {1}', n.agent.client, n.agent.sessionId)
+          : tr('原坐标重建纯 Terminal Pane (keep=true)'),
       });
     } else if (n.reconcileState === 'drifted') {
       issues.push({
@@ -257,8 +258,8 @@ export function computeMissionReconcileIssues(nodes: MuhoNode[]): ReconcileIssue
         machine: n.hc.machine,
         state: 'drifted',
         desired: `muho.tag=${n.hc.tag}, muho.parent=${n.parent ?? 'null'}`,
-        live: n.reconcileNote ?? 'hc terminal labels 与 mission.yaml 不一致（热漂移）',
-        plannedAction: `热更新 hc terminal.label(${n.hc.paneId}) 对齐标签与逻辑父子关系（零重启）`,
+        live: n.reconcileNote ?? tr('hc terminal labels 与 mission.yaml 不一致（热漂移）'),
+        plannedAction: tr('热更新 hc terminal.label({0}) 对齐标签与逻辑父子关系（零重启）', n.hc.paneId),
       });
     } else if (n.reconcileState === 'machine_offline') {
       issues.push({
@@ -266,8 +267,8 @@ export function computeMissionReconcileIssues(nodes: MuhoNode[]): ReconcileIssue
         machine: n.hc.machine,
         state: 'machine_offline',
         desired: `machine=${n.hc.machine} connected`,
-        live: 'needs_login（SSH/2FA 凭据过期，节点保留不误标 stopped）',
-        plannedAction: `执行 hc machine login ${n.hc.machine} 后自动重建 SSH -R 反向隧道并恢复队列`,
+        live: tr('needs_login（SSH/2FA 凭据过期，节点保留不误标 stopped）'),
+        plannedAction: tr('执行 hc machine login {0} 后自动重建 SSH -R 反向隧道并恢复队列', n.hc.machine),
       });
     } else if (n.reconcileState === 'missing') {
       issues.push({
@@ -275,17 +276,17 @@ export function computeMissionReconcileIssues(nodes: MuhoNode[]): ReconcileIssue
         machine: n.hc.machine,
         state: 'missing',
         desired: coord,
-        live: 'hc-core 中尚未创建对应 Pane',
-        plannedAction: `调用 hc terminal.run 创建受管窗口并回填 hc.address`,
+        live: tr('hc-core 中尚未创建对应 Pane'),
+        plannedAction: tr('调用 hc terminal.run 创建受管窗口并回填 hc.address'),
       });
     } else if (n.reconcileState === 'orphaned') {
       issues.push({
         nodeId: n.id,
         machine: n.hc.machine,
         state: 'orphaned',
-        desired: '未在 mission.yaml 中声明',
-        live: `${coord} 仍在运行`,
-        plannedAction: '保留运行态并收编入 mission.yaml（绝不静默误杀）',
+        desired: tr('未在 mission.yaml 中声明'),
+        live: tr('{0} 仍在运行', coord),
+        plannedAction: tr('保留运行态并收编入 mission.yaml（绝不静默误杀）'),
       });
     }
   }

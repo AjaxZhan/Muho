@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -133,23 +134,23 @@ const SYSTEM_ACTORS = new Set([
 
 const STATUS_CHIP: Partial<Record<NodeStatus, { label: string; cls: string }>> = {
   working: {
-    label: '运行中',
+    get label() { return tr('运行中'); },
     cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/12',
   },
   done: {
-    label: '已完成',
+    get label() { return tr('已完成'); },
     cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
   },
   blocked: {
-    label: '阻塞',
+    get label() { return tr('阻塞'); },
     cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
   },
   need_human: {
-    label: '待介入',
+    get label() { return tr('待介入'); },
     cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
   },
   disconnected: {
-    label: '已断开',
+    get label() { return tr('已断开'); },
     cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12',
   },
 };
@@ -200,7 +201,7 @@ function isHumanActor(raw: string): boolean {
 
 function formatActor(raw: string): { label: string; kind: 'human' | 'system' | 'node' } {
   if (raw === 'human (Web 工作台)' || raw === 'operator:web' || raw === 'user:web') {
-    return { label: '你', kind: 'human' };
+    return { label: tr('你'), kind: 'human' };
   }
   if (raw === 'operator:cli' || raw === 'user:cli') {
     return { label: 'CLI', kind: 'human' };
@@ -274,32 +275,32 @@ function buildTracePresentation(
     const lines = typeof p.lines === 'number' ? p.lines : 80;
     return {
       iconKind: 'terminal',
-      groupTag: '读取终端',
+      groupTag: tr('读取终端'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `读取 ${target || '终端'}`,
+      actionText: tr('读取 {0}', target || tr('终端')),
       details: [
-        ...(target ? [{ label: '目标节点', value: target }] : []),
-        { label: '读取范围', value: `最近 ${lines} 行输出` },
+        ...(target ? [{ label: tr('目标节点'), value: target }] : []),
+        { label: tr('读取范围'), value: tr('最近 {0} 行输出', lines) },
       ],
     };
   }
 
   if (action === 'shared.write' || action === 'shared.stage') {
     const relPath = typeof p.path === 'string' ? p.path : '';
-    const fileName = relPath ? basename(relPath) : '共享文件';
+    const fileName = relPath ? basename(relPath) : tr('共享文件');
     const bytes = typeof p.bytes === 'number' ? formatBytes(p.bytes) : '';
     const details: DetailRow[] = [];
-    if (relPath) details.push({ label: '路径', value: `shared/${relPath}` });
-    if (bytes) details.push({ label: '大小', value: bytes });
-    if (typeof p.mode === 'string') details.push({ label: '模式', value: p.mode });
-    if (typeof p.machine === 'string') details.push({ label: '目标机器', value: p.machine });
+    if (relPath) details.push({ label: tr('路径'), value: `shared/${relPath}` });
+    if (bytes) details.push({ label: tr('大小'), value: bytes });
+    if (typeof p.mode === 'string') details.push({ label: tr('模式'), value: p.mode });
+    if (typeof p.machine === 'string') details.push({ label: tr('目标机器'), value: p.machine });
     return {
       iconKind: 'shared',
-      groupTag: action === 'shared.stage' ? '分发文件' : '写共享文件',
+      groupTag: action === 'shared.stage' ? tr('分发文件') : tr('写共享文件'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: action === 'shared.stage' ? `分发 ${fileName}` : `写入 ${fileName}`,
+      actionText: action === 'shared.stage' ? tr('分发 {0}', fileName) : tr('写入 {0}', fileName),
       details,
       sharedRelPath: relPath || undefined,
     };
@@ -312,19 +313,19 @@ function buildTracePresentation(
     action === 'scheduler.node_handover'
   ) {
     const readyIds = Array.isArray(p.readyCardIds) ? p.readyCardIds.map(String) : [];
-    const details: DetailRow[] = [{ label: '执行角色', value: 'System (自动调度器)' }];
-    if (target) details.push({ label: '目标节点', value: target });
-    if (readyIds.length > 0) details.push({ label: '待派发卡片', value: readyIds.join(', ') });
-    if (typeof p.reason === 'string') details.push({ label: '触发原因', value: p.reason });
+    const details: DetailRow[] = [{ label: tr('执行角色'), value: tr('System (自动调度器)') }];
+    if (target) details.push({ label: tr('目标节点'), value: target });
+    if (readyIds.length > 0) details.push({ label: tr('待派发卡片'), value: readyIds.join(', ') });
+    if (typeof p.reason === 'string') details.push({ label: tr('触发原因'), value: p.reason });
     return {
       iconKind: 'scheduler',
-      groupTag: '自动调度',
+      groupTag: tr('自动调度'),
       actorDisplay: 'System',
       actorKind: 'system',
       actionText:
         action === 'scheduler.node_handover'
-          ? `自动交接 → ${target || '下游节点'}`
-          : `唤醒 ${target || 'dispatcher'}${readyIds.length > 0 ? ` (${readyIds[0]})` : ''}`,
+          ? tr('自动交接 → {0}', target || tr('下游节点'))
+          : tr('唤醒 {0}{1}', target || 'dispatcher', readyIds.length > 0 ? ` (${readyIds[0]})` : ''),
       detailText: fullBody,
       details,
     };
@@ -333,14 +334,14 @@ function buildTracePresentation(
   if (ev.from === 'system:rules') {
     return {
       iconKind: 'rules',
-      groupTag: '规则同步',
+      groupTag: tr('规则同步'),
       actorDisplay: 'System',
       actorKind: 'system',
-      actionText: `通知 ${target || '节点'} 刷新上下文`,
+      actionText: tr('通知 {0} 刷新上下文', target || tr('节点')),
       detailText: fullBody,
       details: [
-        { label: '执行角色', value: 'System (规则同步)' },
-        ...(target ? [{ label: '目标节点', value: target }] : []),
+        { label: tr('执行角色'), value: tr('System (规则同步)') },
+        ...(target ? [{ label: tr('目标节点'), value: target }] : []),
       ],
     };
   }
@@ -348,61 +349,61 @@ function buildTracePresentation(
   if (ev.from === 'system:recovery' || action === 'recovery.auto_resume_triggered') {
     return {
       iconKind: 'node_resume',
-      groupTag: '自愈恢复',
+      groupTag: tr('自愈恢复'),
       actorDisplay: 'System',
       actorKind: 'system',
-      actionText: target ? `自愈恢复 ${target}` : '触发断网/休眠自愈恢复',
+      actionText: target ? tr('自愈恢复 {0}', target) : tr('触发断网/休眠自愈恢复'),
       detailText: fullBody,
       details: [
-        { label: '执行角色', value: 'System (自愈监控)' },
-        ...(typeof p.trigger === 'string' ? [{ label: '触发源', value: p.trigger }] : []),
+        { label: tr('执行角色'), value: tr('System (自愈监控)') },
+        ...(typeof p.trigger === 'string' ? [{ label: tr('触发源'), value: p.trigger }] : []),
       ],
     };
   }
 
   if (action === 'mission.updated') {
     const parts: string[] = [];
-    if (p.backgroundUpdated) parts.push('背景');
-    if (p.knowledgeUpdated) parts.push('知识库');
-    if (p.schedulerUpdated) parts.push('自动调度');
-    if (p.recoveryUpdated) parts.push('恢复策略');
+    if (p.backgroundUpdated) parts.push(tr('背景'));
+    if (p.knowledgeUpdated) parts.push(tr('知识库'));
+    if (p.schedulerUpdated) parts.push(tr('自动调度'));
+    if (p.recoveryUpdated) parts.push(tr('恢复策略'));
     return {
       iconKind: 'mission',
-      groupTag: '更新配置',
+      groupTag: tr('更新配置'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: '更新 Mission 配置',
+      actionText: tr('更新 Mission 配置'),
       details:
         parts.length > 0
-          ? [{ label: '变更项', value: parts.join('、') }]
-          : [{ label: '操作者', value: actor.label }],
+          ? [{ label: tr('变更项'), value: parts.join(tr('、')) }]
+          : [{ label: tr('操作者'), value: actor.label }],
     };
   }
 
   if (action === 'mission.created' || action === 'agents_md.updated') {
     return {
       iconKind: 'mission',
-      groupTag: action === 'mission.created' ? '创建 Mission' : '更新规则',
+      groupTag: action === 'mission.created' ? tr('创建 Mission') : tr('更新规则'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: action === 'mission.created' ? '创建了 Mission' : '更新了 AGENTS.md',
-      details: [{ label: '操作者', value: actor.label }],
+      actionText: action === 'mission.created' ? tr('创建了 Mission') : tr('更新了 AGENTS.md'),
+      details: [{ label: tr('操作者'), value: actor.label }],
     };
   }
 
   if (action === 'node.added' || action === 'node.adopted') {
     const machine = typeof p.machine === 'string' ? p.machine : '';
-    const agent = typeof p.agent === 'string' ? p.agent : '纯终端';
+    const agent = typeof p.agent === 'string' ? p.agent : tr('纯终端');
     const details: DetailRow[] = [];
-    if (machine) details.push({ label: '机器', value: machine });
-    details.push({ label: '类型', value: agent });
-    if (typeof p.address === 'string') details.push({ label: '终端地址', value: p.address });
+    if (machine) details.push({ label: tr('机器'), value: machine });
+    details.push({ label: tr('类型'), value: agent });
+    if (typeof p.address === 'string') details.push({ label: tr('终端地址'), value: p.address });
     return {
       iconKind: 'node_add',
-      groupTag: action === 'node.adopted' ? '接入终端' : '新增节点',
+      groupTag: action === 'node.adopted' ? tr('接入终端') : tr('新增节点'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `${action === 'node.adopted' ? '接入终端' : '添加节点'} ${target}`,
+      actionText: `${action === 'node.adopted' ? tr('接入终端') : tr('添加节点')} ${target}`,
       details,
     };
   }
@@ -410,13 +411,13 @@ function buildTracePresentation(
   if (action === 'node.removed') {
     return {
       iconKind: 'node_remove',
-      groupTag: '删除节点',
+      groupTag: tr('删除节点'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `删除节点 ${target}`,
+      actionText: tr('删除节点 {0}', target),
       details: [
-        { label: '终端处理', value: p.killTerminal ? '已同时终止终端' : '保留终端进程' },
-        { label: '操作者', value: actor.label },
+        { label: tr('终端处理'), value: p.killTerminal ? tr('已同时终止终端') : tr('保留终端进程') },
+        { label: tr('操作者'), value: actor.label },
       ],
     };
   }
@@ -424,11 +425,11 @@ function buildTracePresentation(
   if (action === 'node.updated') {
     return {
       iconKind: 'node_update',
-      groupTag: '更新节点',
+      groupTag: tr('更新节点'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `更新节点 ${target}`,
-      details: [{ label: '操作者', value: actor.label }],
+      actionText: tr('更新节点 {0}', target),
+      details: [{ label: tr('操作者'), value: actor.label }],
     };
   }
 
@@ -436,13 +437,13 @@ function buildTracePresentation(
     const addr = typeof p.address === 'string' ? p.address : '';
     return {
       iconKind: 'node_resume',
-      groupTag: '恢复节点',
+      groupTag: tr('恢复节点'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `${p.action === 'spawn' ? '重启节点' : '恢复节点'} ${target}`,
+      actionText: `${p.action === 'spawn' ? tr('重启节点') : tr('恢复节点')} ${target}`,
       details: [
-        ...(addr ? [{ label: '终端地址', value: addr }] : []),
-        ...(typeof p.action === 'string' ? [{ label: '方式', value: p.action }] : []),
+        ...(addr ? [{ label: tr('终端地址'), value: addr }] : []),
+        ...(typeof p.action === 'string' ? [{ label: tr('方式'), value: p.action }] : []),
       ],
     };
   }
@@ -450,11 +451,11 @@ function buildTracePresentation(
   if (action === 'node.archived') {
     return {
       iconKind: 'node_archive',
-      groupTag: '归档节点',
+      groupTag: tr('归档节点'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: `归档节点 ${target}`,
-      details: typeof p.title === 'string' ? [{ label: '归档标题', value: p.title }] : [],
+      actionText: tr('归档节点 {0}', target),
+      details: typeof p.title === 'string' ? [{ label: tr('归档标题'), value: p.title }] : [],
     };
   }
 
@@ -462,16 +463,16 @@ function buildTracePresentation(
     const count = Number(p.deletedCount ?? p.updatedCount ?? 0);
     return {
       iconKind: 'system',
-      groupTag: '清理 Inbox',
+      groupTag: tr('清理 Inbox'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
       actionText:
         action === 'inbox.cleared'
-          ? `清空 Inbox${count > 0 ? ` (${count} 条)` : ''}`
+          ? tr('清空 Inbox{0}', count > 0 ? tr(' ({0} 条)', count) : '')
           : action === 'inbox.resolved_all'
-            ? `批量已读 Inbox${count > 0 ? ` (${count} 条)` : ''}`
-            : '删除 Inbox 记录',
-      details: [{ label: '操作者', value: actor.label }],
+            ? tr('批量已读 Inbox{0}', count > 0 ? tr(' ({0} 条)', count) : '')
+            : tr('删除 Inbox 记录'),
+      details: [{ label: tr('操作者'), value: actor.label }],
     };
   }
 
@@ -479,20 +480,20 @@ function buildTracePresentation(
     const count = Array.isArray(p.applied) ? p.applied.length : Number(p.appliedCount ?? 0);
     return {
       iconKind: 'rules',
-      groupTag: '拓扑对齐',
+      groupTag: tr('拓扑对齐'),
       actorDisplay: actor.label,
       actorKind: actor.kind,
-      actionText: count > 0 ? `对齐拓扑（更新 ${count} 节点）` : '拓扑已对齐',
+      actionText: count > 0 ? tr('对齐拓扑（更新 {0} 节点）', count) : tr('拓扑已对齐'),
       details: [],
     };
   }
 
   return {
     iconKind: 'system',
-    groupTag: '系统操作',
+    groupTag: tr('系统操作'),
     actorDisplay: actor.label,
     actorKind: actor.kind,
-    actionText: cleanMessageSummary(ev.summary) || action || '系统事件',
+    actionText: cleanMessageSummary(ev.summary) || action || tr('系统事件'),
     detailText: fullBody,
     details: [],
   };
@@ -515,11 +516,11 @@ function summarizeTraceGroup(items: TraceTimelineItem[]): {
   const actorsLabel =
     actorOrder.length <= 2
       ? actorOrder.join(' / ')
-      : `${actorOrder.slice(0, 2).join(' / ')} 等`;
+      : tr('{0} 等', actorOrder.slice(0, 2).join(' / '));
 
   const entries = Array.from(tagCounts.entries());
   const top = entries.slice(0, 2).map(([tag, n]) => (n > 1 ? `${tag} ×${n}` : tag));
-  const summaryText = entries.length > 2 ? `${top.join('、')} 等` : top.join('、');
+  const summaryText = entries.length > 2 ? tr('{0} 等', top.join(tr('、'))) : top.join(tr('、'));
 
   return { actorsLabel, summaryText };
 }
@@ -668,7 +669,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         actorIsMono: true,
         actorStatus: node.status,
         badge: STATUS_CHIP[node.status],
-        headline: `修改了 ${files.length} 个文件`,
+        headline: tr('修改了 {0} 个文件', files.length),
         diffNodeId: node.id,
         diffStats: { count: files.length, additions, deletions },
         diffFiles: files.map((f) => ({
@@ -753,23 +754,23 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         const details: DetailRow[] = [];
         if (liveInbox?.resolvedNote) {
           details.push({
-            label: inboxKind === 'need_human' ? '拍板结论' : '处理记录',
+            label: inboxKind === 'need_human' ? tr('拍板结论') : tr('处理记录'),
             value: liveInbox.resolvedNote,
           });
         }
 
         const openBadge =
           inboxKind === 'machine_offline'
-            ? { label: '机器离线', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
+            ? { label: tr('机器离线'), cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
             : inboxKind === 'blocked_dialog'
-              ? { label: '等待确认', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
+              ? { label: tr('等待确认'), cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
               : inboxKind === 'drift'
-                ? { label: '状态漂移', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
+                ? { label: tr('状态漂移'), cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' }
                 : inboxKind === 'error'
                   ? /\bfinished\b/i.test(title)
-                    ? { label: '已结束', cls: 'text-muted bg-elevated' }
-                    : { label: '异常告警', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
-                  : { label: '待拍板', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' };
+                    ? { label: tr('已结束'), cls: 'text-muted bg-elevated' }
+                    : { label: tr('异常告警'), cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/15' }
+                  : { label: tr('待拍板'), cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/15' };
 
         list.push({
           tier: 'focus',
@@ -788,12 +789,12 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
             : {
                 label: liveInbox?.resolved
                   ? inboxKind === 'need_human'
-                    ? '已拍板'
-                    : '已处理'
-                  : '已清理',
+                    ? tr('已拍板')
+                    : tr('已处理')
+                  : tr('已清理'),
                 cls: 'text-muted bg-elevated',
               },
-          headline: title || '需要人工确认',
+          headline: title || tr('需要人工确认'),
           fullBody: detailBody,
           details: details.length > 0 ? details : undefined,
         });
@@ -814,7 +815,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
           actorDisplay: actorInfo.label,
           actorIsMono: actorInfo.kind === 'node',
           target: showTarget ? ev.to : undefined,
-          badge: { label: '投递失败', cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12' },
+          badge: { label: tr('投递失败'), cls: 'text-rose-700 dark:text-rose-300 bg-rose-500/12' },
           headline: cleanMessageSummary(ev.summary),
         });
         continue;
@@ -841,35 +842,35 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
 
         let badge: { label: string; cls: string } | undefined;
         if (action === 'node.delegated') {
-          badge = { label: '派发', cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/12' };
+          badge = { label: tr('派发'), cls: 'text-sky-700 dark:text-sky-300 bg-sky-500/12' };
         } else if (action === 'inbox.resolved') {
           badge = {
-            label: '已拍板',
+            label: tr('已拍板'),
             cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
           };
         } else if (action === 'message.steer') {
           badge = { label: 'Steer', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/14' };
         } else if (action === 'message.unconfirmed') {
-          badge = { label: '待确认', cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/14' };
+          badge = { label: tr('待确认'), cls: 'text-amber-700 dark:text-amber-300 bg-amber-500/14' };
         } else if (action === 'message.queued' && finalStatus !== 'delivered') {
           badge = {
-            label: '排队中',
+            label: tr('排队中'),
             cls: 'text-violet-700 dark:text-violet-300 bg-violet-500/12',
           };
         }
 
         const details: DetailRow[] = [];
         if (typeof ev.payload?.deliveryMode === 'string') {
-          details.push({ label: '投递模式', value: ev.payload.deliveryMode });
+          details.push({ label: tr('投递模式'), value: ev.payload.deliveryMode });
         }
         if (finalStatus) {
           details.push({
-            label: '投递状态',
+            label: tr('投递状态'),
             value:
               finalStatus === 'delivered'
-                ? '已送达'
+                ? tr('已送达')
                 : finalStatus === 'queued'
-                  ? '排队等待空闲'
+                  ? tr('排队等待空闲')
                   : finalStatus,
           });
         }
@@ -923,7 +924,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
       }
       return b.sortTime.localeCompare(a.sortTime);
     });
-  }, [mission.id, mission.nodes, mission.auditEvents, nodeMap, inboxMap]);
+  }, [getLocale(), mission.id, mission.nodes, mission.auditEvents, nodeMap, inboxMap]);
 
   const counts = useMemo(() => {
     let comm = 0;
@@ -1053,10 +1054,10 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                     onOpenSharedFile(trace.sharedRelPath);
                   }
                 }}
-                title={`在文件中打开 shared/${trace.sharedRelPath}`}
+                title={tr('在文件中打开 shared/{0}', trace.sharedRelPath)}
                 className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
               >
-                打开
+                {tr('打开')}
               </span>
             )}
             <span className="font-mono-code text-[10px] text-muted">{trace.time}</span>
@@ -1108,7 +1109,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                     }}
                     className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
                   >
-                    <span>在文件中预览</span>
+                    <span>{tr('在文件中预览')}</span>
                     <ExternalLink className="h-2.5 w-2.5" />
                   </button>
                 )}
@@ -1121,7 +1122,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                     }}
                     className="inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-primary cursor-pointer"
                   >
-                    <span>打开 {jumpNode}</span>
+                    <span>{tr('打开')} {jumpNode}</span>
                     <ExternalLink className="h-2.5 w-2.5" />
                   </button>
                 )}
@@ -1143,14 +1144,14 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               counts.openInbox > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
             }`}
           />
-          <span className="whitespace-nowrap shrink-0 text-[13px] font-semibold text-primary">动态</span>
+          <span className="whitespace-nowrap shrink-0 text-[13px] font-semibold text-primary">{tr('动态')}</span>
           {counts.openInbox > 0 && (
             <span
-              title={`${counts.openInbox} 项待拍板`}
+              title={tr('{0} 项待拍板', counts.openInbox)}
               className="whitespace-nowrap shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 dark:text-amber-300"
             >
               <span>{counts.openInbox}</span>
-              <span className="hidden @[265px]/log-header:inline"> 待拍板</span>
+              <span className="hidden @[265px]/log-header:inline"> {tr('待拍板')}</span>
             </span>
           )}
         </div>
@@ -1158,9 +1159,9 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
         <div className="flex items-center gap-0.5 shrink-0 text-[11.5px]">
           {(
             [
-              { id: 'all', label: '全部', count: 0 },
-              { id: 'comm', label: '通信', count: counts.comm },
-              { id: 'diff', label: '改动', count: counts.diff },
+              { id: 'all', label: tr('全部'), count: 0 },
+              { id: 'comm', label: tr('通信'), count: counts.comm },
+              { id: 'diff', label: tr('改动'), count: counts.diff },
             ] as { id: StreamFilter; label: string; count: number }[]
           ).map((tab) => (
             <button
@@ -1188,10 +1189,10 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
             <Layers className="h-5 w-5 text-muted opacity-50 mb-2" />
             <span className="text-[12px] text-muted">
               {filter === 'comm'
-                ? '暂无对话或待拍板记录'
+                ? tr('暂无对话或待拍板记录')
                 : filter === 'diff'
-                  ? '暂无代码改动'
-                  : '暂无动态'}
+                  ? tr('暂无代码改动')
+                  : tr('暂无动态')}
             </span>
           </div>
         ) : (
@@ -1411,7 +1412,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
                             e.stopPropagation();
                             onJumpToDiff(item.diffNodeId!);
                           }}
-                          title={`查看 ${f.name} 改动 (+${f.additions} -${f.deletions})`}
+                          title={tr('查看 {0} 改动 (+{1} -{2})', f.name, f.additions, f.deletions)}
                           className="inline-flex items-center gap-1 rounded-md bg-surface border border-hairline px-1.5 py-0.5 font-mono-code text-[11px] text-secondary hover:text-primary transition-colors cursor-pointer"
                         >
                           <FileDiff className="h-2.5 w-2.5 text-muted" />

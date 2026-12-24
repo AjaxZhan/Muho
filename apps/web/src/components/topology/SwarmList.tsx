@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { nodeDisplayName, type MuhoNode } from '../../types/muho';
@@ -69,7 +70,7 @@ export function SwarmList({ nodes, tree, selectedNodeId, onOpenNodeTab }: ListPr
                   type="button"
                   className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-secondary hover:bg-subtle"
                   aria-expanded={expanded}
-                  aria-label={`${expanded ? '收起' : '展开'} ${name}`}
+                  aria-label={`${expanded ? tr('收起') : tr('展开')} ${name}`}
                   onClick={() => toggle(node.id)}
                 >
                   {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
@@ -97,7 +98,7 @@ export function SwarmList({ nodes, tree, selectedNodeId, onOpenNodeTab }: ListPr
                     ([status, count]) => `${statusLabels[status] ?? status} ${count}`,
                   ).join(' · ')}
                 >
-                  <span className="shrink-0 tabular-nums">{children.length} 个子节点</span>
+                  <span className="shrink-0 tabular-nums">{children.length} {tr('个子节点')}</span>
                   <span className="hidden h-[6px] max-w-[124px] flex-1 gap-px overflow-hidden rounded-sm @[520px]:flex">
                     {orderedStatuses.map(
                       (status) =>

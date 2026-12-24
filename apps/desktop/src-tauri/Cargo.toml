@@ -36,7 +36,7 @@ rand = "0.8"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSLocale", "NSObject", "NSString"] }
 
 [profile.release]
 opt-level = 2

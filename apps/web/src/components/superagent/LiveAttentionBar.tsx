@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -35,35 +36,35 @@ function getAttentionKindMeta(item: GlobalLiveAttentionItem): {
   isAuthBlock: boolean;
 } {
   if (item.kind === 'machine_offline') {
-    return { dotClass: 'bg-rose-500', label: '机器离线', isAuthBlock: false };
+    return { dotClass: 'bg-rose-500', label: tr('机器离线'), isAuthBlock: false };
   }
   if (item.kind === 'blocked_dialog') {
     const isAuthBlock = isAuthBlockedItem(item);
     return {
       dotClass: 'bg-orange-500',
-      label: isAuthBlock ? '需要登录' : '等待确认',
+      label: isAuthBlock ? tr('需要登录') : tr('等待确认'),
       isAuthBlock,
     };
   }
   if (item.kind === 'error') {
-    return { dotClass: 'bg-rose-500', label: '异常告警', isAuthBlock: false };
+    return { dotClass: 'bg-rose-500', label: tr('异常告警'), isAuthBlock: false };
   }
   if (item.kind === 'drift') {
-    return { dotClass: 'bg-orange-500', label: '状态漂移', isAuthBlock: false };
+    return { dotClass: 'bg-orange-500', label: tr('状态漂移'), isAuthBlock: false };
   }
-  return { dotClass: 'bg-sky-500', label: '需要你确认', isAuthBlock: false };
+  return { dotClass: 'bg-sky-500', label: tr('需要你确认'), isAuthBlock: false };
 }
 
 function formatRelativeAge(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const diffSec = Math.floor((Date.now() - ts) / 1000);
-  if (diffSec < 60) return '刚刚';
+  if (diffSec < 60) return tr('刚刚');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}分钟前`;
+  if (diffMin < 60) return tr('{0}分钟前', diffMin);
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}小时前`;
+  if (diffHour < 24) return tr('{0}小时前', diffHour);
   const diffDay = Math.floor(diffHour / 24);
-  return `${diffDay}天前`;
+  return tr('{0}天前', diffDay);
 }
 
 function summarizeKinds(items: GlobalLiveAttentionItem[]): string {
@@ -144,7 +145,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
             className="inline-flex min-w-0 items-center gap-1.5 text-left text-[12px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} />
-            <span className="shrink-0">实时待关注</span>
+            <span className="shrink-0">{tr('实时待关注')}</span>
             <span className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-elevated px-1.5 font-mono-code text-[10.5px] font-semibold text-primary">
               {openItems.length}
             </span>
@@ -165,11 +166,11 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
               type="button"
               disabled={busyKey !== null}
               onClick={() => void runAction('mark-all', () => onMarkAllRead(alerts))}
-              title="将当前告警标为已读，保留待答复的问题"
+              title={tr('将当前告警标为已读，保留待答复的问题')}
               className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
             >
               <CheckCheck className="h-3.5 w-3.5" />
-              <span>全部已读</span>
+              <span>{tr('全部已读')}</span>
             </button>
           )}
         </div>
@@ -236,10 +237,10 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                         <button
                           type="button"
                           onClick={() => onJumpToNode(item.missionId, item.nodeId)}
-                          title="跳转到该节点"
+                          title={tr('跳转到该节点')}
                           className="inline-flex h-6 items-center gap-0.5 rounded-full px-2 text-[11px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                         >
-                          <span>跳转</span>
+                          <span>{tr('跳转')}</span>
                           <ArrowUpRight className="h-3 w-3" />
                         </button>
                       )}
@@ -248,14 +249,14 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                         disabled={busyKey !== null}
                         onClick={() =>
                           void runAction(`dismiss-${item.id}`, () =>
-                            onResolveItem(item, '已阅（静默关闭）', false),
+                            onResolveItem(item, tr('已阅（静默关闭）'), false),
                           )
                         }
-                        title={item.kind === 'need_human' ? '关闭已在其他地方处理的问题' : '静默标为已读'}
+                        title={item.kind === 'need_human' ? tr('关闭已在其他地方处理的问题') : tr('静默标为已读')}
                         className="inline-flex h-6 items-center gap-0.5 rounded-full px-2 text-[11px] text-muted hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
                       >
                         <Check className="h-3 w-3" />
-                        <span>{item.kind === 'need_human' ? '已处理' : '已读'}</span>
+                        <span>{item.kind === 'need_human' ? tr('已处理') : tr('已读')}</span>
                       </button>
                     </div>
                   </div>
@@ -268,7 +269,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           onClick={() => onJumpToNode(item.missionId, item.nodeId)}
                           className="inline-flex h-7 items-center gap-1 rounded-full bg-accent px-3 text-[11.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
                         >
-                          <span>{meta.isAuthBlock ? '跳转终端登录' : '去终端处理'}</span>
+                          <span>{meta.isAuthBlock ? tr('跳转终端登录') : tr('去终端处理')}</span>
                           <ArrowUpRight className="h-3 w-3" />
                         </button>
                       )}
@@ -299,7 +300,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           }
                           className="inline-flex h-7 items-center rounded-full border border-hairline bg-surface px-3 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                         >
-                          回复
+                          {tr('回复')}
                         </button>
                       )}
                       {onDelegateToSuperAgent && (
@@ -308,7 +309,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                           onClick={() => onDelegateToSuperAgent(item)}
                           className="inline-flex h-7 items-center rounded-full px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                         >
-                          交给 Muho Bot
+                          {tr('交给 Muho Bot')}
                         </button>
                       )}
                     </div>
@@ -341,7 +342,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                             handleCustomSubmit(item);
                           }
                         }}
-                        placeholder={`直接答复 ${nodeLabel}…`}
+                        placeholder={tr('直接答复 {0}…', nodeLabel)}
                         className="h-7.5 min-w-0 flex-1 rounded-full border border-hairline bg-canvas px-3 text-[12.5px] text-primary placeholder:text-muted focus:border-strong focus:outline-none"
                       />
                       <button
@@ -349,7 +350,7 @@ export const LiveAttentionBar: React.FC<LiveAttentionBarProps> = ({
                         disabled={busyKey !== null || !(replyDrafts[item.id] ?? '').trim()}
                         onClick={() => handleCustomSubmit(item)}
                         className="inline-flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full bg-accent hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
-                        title="发送回复"
+                        title={tr('发送回复')}
                       >
                         <Send className="h-3.5 w-3.5" />
                       </button>

@@ -1,3 +1,4 @@
+import { type MessageKey, tr, getLocale } from '../i18n';
 import {
   Activity24hSummary,
   ArchivedSessionItem,
@@ -886,7 +887,7 @@ export function parseUnifiedDiffToFiles(resp: DaemonTurnDiffResponse): DiffFile[
       fileStatus,
       additions,
       deletions,
-      summary: `${st === 'D' ? '删除文件' : fileStatus === 'added' || fileStatus === 'untracked' ? '新增文件' : '修改文件'} (+${additions} / -${deletions})`,
+      summary: `${st === 'D' ? tr('删除文件') : fileStatus === 'added' || fileStatus === 'untracked' ? tr('新增文件') : tr('修改文件')} (+${additions} / -${deletions})`,
       lines,
     });
   }
@@ -951,140 +952,140 @@ function formatAuditSummary(
   const target = targetNode || (payload.nodeId ? String(payload.nodeId) : '');
   switch (kind) {
     case 'message.delivered':
-      return preview ? preview : '消息已送达';
+      return preview ? preview : tr('消息已送达');
     case 'message.unconfirmed':
-      return preview ? `投递待确认：${preview}` : '消息已发送，待终端确认';
+      return preview ? tr('投递待确认：{0}', preview) : tr('消息已发送，待终端确认');
     case 'message.queued':
       if (preview) return preview;
-      if (finalStatus === 'delivered') return '消息已送达';
-      if (finalStatus === 'cancelled') return '排队消息已取消';
-      return '消息已入队，等待投递';
+      if (finalStatus === 'delivered') return tr('消息已送达');
+      if (finalStatus === 'cancelled') return tr('排队消息已取消');
+      return tr('消息已入队，等待投递');
     case 'message.steer':
-      return preview ? preview : '已通过 Steer 立即注入';
+      return preview ? preview : tr('已通过 Steer 立即注入');
     case 'message.cancelled':
-      return '排队消息已取消';
+      return tr('排队消息已取消');
     case 'message.delivery_error':
-      return payload.error ? `消息投递失败：${String(payload.error)}` : '消息投递失败';
+      return payload.error ? tr('消息投递失败：{0}', String(payload.error)) : tr('消息投递失败');
     case 'mission.created':
-      return `创建了 Mission「${payload.name ? String(payload.name) : target || '未命名'}」`;
+      return tr('创建了 Mission「{0}」', payload.name ? String(payload.name) : target || tr('未命名'));
     case 'mission.updated': {
       const parts: string[] = [];
-      if (payload.backgroundUpdated) parts.push('背景');
-      if (payload.knowledgeUpdated) parts.push('知识库');
-      if (payload.schedulerUpdated) parts.push('自动调度');
-      if (payload.recoveryUpdated) parts.push('恢复策略');
+      if (payload.backgroundUpdated) parts.push(tr('背景'));
+      if (payload.knowledgeUpdated) parts.push(tr('知识库'));
+      if (payload.schedulerUpdated) parts.push(tr('自动调度'));
+      if (payload.recoveryUpdated) parts.push(tr('恢复策略'));
       return parts.length > 0
-        ? `更新了 Mission 配置（${parts.join('、')}）`
-        : '更新了 Mission 基本信息';
+        ? tr('更新了 Mission 配置（{0}）', parts.join(tr('、')))
+        : tr('更新了 Mission 基本信息');
     }
     case 'shared.write': {
       const p = payload.path ? String(payload.path) : '';
       const bytes = typeof payload.bytes === 'number' ? formatByteSize(payload.bytes) : '';
-      return `写入共享文件 ${p}${bytes ? ` (${bytes})` : ''}`.trim();
+      return tr('写入共享文件 {0}{1}', p, bytes ? ` (${bytes})` : '').trim();
     }
     case 'shared.stage': {
       const p = payload.path ? String(payload.path) : '';
       const machine = payload.machine ? String(payload.machine) : '';
-      return `分发共享文件 ${p}${machine ? ` → ${machine}` : ''}`.trim();
+      return tr('分发共享文件 {0}{1}', p, machine ? ` → ${machine}` : '').trim();
     }
     case 'scheduler.dispatcher_woken': {
       const readyIds = Array.isArray(payload.readyCardIds)
         ? payload.readyCardIds.map((id) => String(id))
         : [];
       return readyIds.length > 0
-        ? `自动调度唤醒：待派发 ${readyIds.join(', ')}`
-        : '自动调度唤醒调度器';
+        ? tr('自动调度唤醒：待派发 {0}', readyIds.join(', '))
+        : tr('自动调度唤醒调度器');
     }
     case 'scheduler.node_handover': {
       const completed = payload.completedCardId ? String(payload.completedCardId) : '';
       const downstream = Array.isArray(payload.downstreamCardIds)
         ? payload.downstreamCardIds.map((id) => String(id))
         : [];
-      return `自动交接：${completed}${downstream.length > 0 ? ` → ${downstream.join(', ')}` : ''}`.trim();
+      return tr('自动交接：{0}{1}', completed, downstream.length > 0 ? ` → ${downstream.join(', ')}` : '').trim();
     }
     case 'kanban.upserted':
     case 'kanban.card_created':
     case 'kanban.card_updated':
-      return `${kind === 'kanban.card_created' ? '新建' : '更新'}看板卡片 ${cardId}${title ? `「${title}」` : ''}${payload.status ? ` → ${String(payload.status)}` : ''}`;
+      return tr('{0}看板卡片 {1}{2}{3}', kind === 'kanban.card_created' ? tr('新建') : tr('更新'), cardId, title ? `「${title}」` : '', payload.status ? ` → ${String(payload.status)}` : '');
     case 'kanban.card_deleted':
-      return `删除看板卡片 ${cardId}${title ? `「${title}」` : ''}`.trim();
+      return tr('删除看板卡片 {0}{1}', cardId, title ? `「${title}」` : '').trim();
     case 'kanban.schema_updated':
-      return '更新了看板字段结构';
+      return tr('更新了看板字段结构');
     case 'node.auto_recovered': {
       const reasonText =
         payload.reason === 'shell_fallback'
-          ? '终端回退至裸 Shell'
+          ? tr('终端回退至裸 Shell')
           : payload.reason === 'terminal_finished'
-            ? '终端已退出'
-            : '终端丢失';
+            ? tr('终端已退出')
+            : tr('终端丢失');
       const actionText =
         payload.action === 'resume' && payload.sessionId
-          ? `已恢复会话 ${String(payload.sessionId)}`
-          : '已重新拉起 Agent';
-      return `检测到${reasonText}，${actionText}`;
+          ? tr('已恢复会话 {0}', String(payload.sessionId))
+          : tr('已重新拉起 Agent');
+      return tr('检测到{0}，{1}', reasonText, actionText);
     }
     case 'inbox.created': {
       const inboxKind = typeof payload.inboxKind === 'string' ? payload.inboxKind : 'need_human';
-      if (inboxKind === 'machine_offline') return title ? `机器离线：${title}` : '机器离线告警';
-      if (inboxKind === 'blocked_dialog') return title ? `等待确认：${title}` : '节点等待确认';
-      if (inboxKind === 'drift') return title ? `状态漂移：${title}` : '节点状态漂移';
+      if (inboxKind === 'machine_offline') return title ? tr('机器离线：{0}', title) : tr('机器离线告警');
+      if (inboxKind === 'blocked_dialog') return title ? tr('等待确认：{0}', title) : tr('节点等待确认');
+      if (inboxKind === 'drift') return title ? tr('状态漂移：{0}', title) : tr('节点状态漂移');
       if (inboxKind === 'error') {
-        if (/\bfinished\b/i.test(title)) return title ? `终端已结束：${title}` : '终端已结束';
-        return title ? `异常告警：${title}` : '节点异常告警';
+        if (/\bfinished\b/i.test(title)) return title ? tr('终端已结束：{0}', title) : tr('终端已结束');
+        return title ? tr('异常告警：{0}', title) : tr('节点异常告警');
       }
-      return title ? `待拍板：${title}` : '新增待确认事项';
+      return title ? tr('待拍板：{0}', title) : tr('新增待确认事项');
     }
     case 'inbox.resolved':
       if (payload.silent) {
-        return '已将 Inbox 事项标为已读';
+        return tr('已将 Inbox 事项标为已读');
       }
-      return payload.reply ? `已拍板：${String(payload.reply)}` : '已处理待确认事项';
+      return payload.reply ? tr('已拍板：{0}', String(payload.reply)) : tr('已处理待确认事项');
     case 'inbox.resolved_all':
-      return `已一键标为已读（${Number(payload.updatedCount ?? 0)} 条）`;
+      return tr('已一键标为已读（{0} 条）', Number(payload.updatedCount ?? 0));
     case 'inbox.deleted':
-      return title ? `删除了 Inbox 事项：${title}` : '删除了 Inbox 事项';
+      return title ? tr('删除了 Inbox 事项：{0}', title) : tr('删除了 Inbox 事项');
     case 'inbox.cleared':
-      return `清空了 ${payload.scope === 'all' ? '全部' : '已处理'} Inbox（${Number(payload.deletedCount ?? 0)} 条）`;
+      return tr('清空了 {0} Inbox（{1} 条）', payload.scope === 'all' ? tr('全部') : tr('已处理'), Number(payload.deletedCount ?? 0));
     case 'reconcile.applied': {
       const count = Array.isArray(payload.applied)
         ? payload.applied.length
         : Number(payload.appliedCount ?? 0);
       return count > 0
-        ? `对齐拓扑（更新 ${count} 个节点）`
-        : '拓扑已对齐，无漂移';
+        ? tr('对齐拓扑（更新 {0} 个节点）', count)
+        : tr('拓扑已对齐，无漂移');
     }
     case 'agents_md.updated':
-      return '更新了 Mission AGENTS.md';
+      return tr('更新了 Mission AGENTS.md');
     case 'node.added': {
       const machine = payload.machine ? String(payload.machine) : '';
-      const kindLabel = payload.agent ? String(payload.agent) : '纯终端';
-      return `添加节点 ${target}${machine ? ` (${machine} · ${kindLabel})` : ''}`.trim();
+      const kindLabel = payload.agent ? String(payload.agent) : tr('纯终端');
+      return tr('添加节点 {0}{1}', target, machine ? ` (${machine} · ${kindLabel})` : '').trim();
     }
     case 'node.adopted': {
       const addr = payload.address ? String(payload.address) : '';
       const space = payload.space ? String(payload.space) : '';
-      return `接入已有终端 ${target}${addr ? ` (${addr}${space ? ` · ${space}` : ''})` : ''}`.trim();
+      return tr('接入已有终端 {0}{1}', target, addr ? ` (${addr}${space ? ` · ${space}` : ''})` : '').trim();
     }
     case 'node.archived':
-      return `归档节点 ${target}${title ? `「${title}」` : ''}`.trim();
+      return tr('归档节点 {0}{1}', target, title ? `「${title}」` : '').trim();
     case 'archive.restored':
-      return `从归档恢复节点 ${target}${title ? `「${title}」` : ''}`.trim();
+      return tr('从归档恢复节点 {0}{1}', target, title ? `「${title}」` : '').trim();
     case 'terminal.read':
-      return `读取终端 ${target} 最近 ${payload.lines ?? 80} 行输出`.trim();
+      return tr('读取终端 {0} 最近 {1} 行输出', target, payload.lines ?? 80).trim();
     case 'node.delegated':
-      return `派生子智能体 ${target}`.trim();
+      return tr('派生子智能体 {0}', target).trim();
     case 'node.updated':
-      return `更新节点 ${target} 配置`.trim();
+      return tr('更新节点 {0} 配置', target).trim();
     case 'node.removed':
-      return `删除节点 ${target}${payload.killTerminal ? '（已终止终端）' : ''}`.trim();
+      return tr('删除节点 {0}{1}', target, payload.killTerminal ? tr('（已终止终端）') : '').trim();
     case 'node.resumed':
-      return `${payload.action === 'spawn' ? '重启节点' : '恢复节点'} ${target}${payload.address ? ` (${String(payload.address)})` : ''}`.trim();
+      return `${payload.action === 'spawn' ? tr('重启节点') : tr('恢复节点')} ${target}${payload.address ? ` (${String(payload.address)})` : ''}`.trim();
     case 'node.interrupted':
-      return `检测到节点 ${target} 瞬态中断（已标记待恢复）`.trim();
+      return tr('检测到节点 {0} 瞬态中断（已标记待恢复）', target).trim();
     case 'recovery.auto_resume_triggered':
-      return `断网/休眠恢复已触发（${String(payload.trigger ?? 'recovery')}）`;
+      return tr('断网/休眠恢复已触发（{0}）', String(payload.trigger ?? 'recovery'));
     case 'subscription.created':
-      return `创建了事件订阅${target ? `（${target}）` : ''}`;
+      return tr('创建了事件订阅{0}', target ? `（${target}）` : '');
     default:
       return `${kind}${cardId ? ` (${cardId})` : ''}${title ? `: ${title}` : ''}`;
   }
@@ -1317,7 +1318,7 @@ export function mapDaemonSnapshotToMission(
           ? [
               {
                 id: 'reconcile-offline',
-                label: '重新检测并 Reconcile',
+                label: tr('重新检测并 Reconcile'),
                 primary: true,
                 replyText: '',
                 machineLoginTarget: offlineMachine ?? targetNodeId,
@@ -1335,7 +1336,7 @@ export function mapDaemonSnapshotToMission(
               : [
                   {
                     id: 'approve',
-                    label: '确认继续',
+                    label: tr('确认继续'),
                     primary: true,
                     replyText: '已确认，请继续执行。',
                   },
@@ -1467,7 +1468,7 @@ export function mapDaemonSnapshotToMission(
     kanbanCards,
     auditEvents,
     inboxItems,
-    createdAt: new Date(snap.mission.createdAt).toLocaleDateString(),
+    createdAt: new Date(snap.mission.createdAt).toLocaleDateString(getLocale()),
     ...(missionLastActiveAt > 0 ? { lastActiveAt: missionLastActiveAt } : {}),
   };
 }
@@ -1911,7 +1912,7 @@ export const daemonApi = {
       { signal },
     );
     if (result?.machine !== file.machine || typeof result.content !== 'string') {
-      throw new Error('未收到对应机器的图纸，请刷新后重试');
+      throw new Error(tr('未收到对应机器的图纸，请刷新后重试'));
     }
     return result.content;
   },
@@ -3331,7 +3332,7 @@ const VALID_SA_KINDS: ReadonlySet<SuperAgentEntryKind> = new Set([
   'system',
 ]);
 
-const FEISHU_STATES = new Map([
+const FEISHU_STATES = new Map<string, MessageKey>([
   ['disabled', '已关闭'], ['connecting', '连接中'], ['idle', '等待连接'],
   ['connected', '已连接'], ['reconnecting', '正在重连'],
   ['failed', '连接或投递异常'], ['invalid_config', '请检查配置和文件权限'],
@@ -3343,7 +3344,7 @@ export function normalizeFeishuStatus(raw: unknown) {
   const label = typeof value.state === 'string' && FEISHU_STATES.get(value.state);
   if (!label) return null;
   const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
-  return { label, pending: count(value.pending), unconfirmed: count(value.unconfirmed) };
+  return { get label() { return tr(label); }, pending: count(value.pending), unconfirmed: count(value.unconfirmed) };
 }
 
 export function normalizeSuperAgentConfig(raw: unknown): SuperAgentConfig {

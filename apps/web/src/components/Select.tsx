@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Plus, Search } from 'lucide-react';
@@ -30,7 +31,7 @@ export const Select: React.FC<SelectProps> = ({
   value,
   options,
   onChange,
-  placeholder = '请选择',
+  placeholder = tr('请选择'),
   disabled = false,
   size = 'md',
   variant = 'default',
@@ -38,7 +39,7 @@ export const Select: React.FC<SelectProps> = ({
   align = 'left',
   className = '',
   allowCustom = false,
-  customPlaceholder = '输入自定义值…',
+  customPlaceholder = tr('输入自定义值…'),
   searchable,
   minMenuWidth,
 }) => {
@@ -199,7 +200,7 @@ export const Select: React.FC<SelectProps> = ({
                 <input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索…"
+                  placeholder={tr('搜索…')}
                   className="flex-1 min-w-0 bg-transparent text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
                 />
               </div>
@@ -239,7 +240,7 @@ export const Select: React.FC<SelectProps> = ({
                 );
               })}
               {filteredOptions.length === 0 && (
-                <div className="px-2.5 py-3 text-center text-[11.5px] text-muted">无匹配项</div>
+                <div className="px-2.5 py-3 text-center text-[11.5px] text-muted">{tr('无匹配项')}</div>
               )}
             </div>
 
@@ -262,7 +263,7 @@ export const Select: React.FC<SelectProps> = ({
                   disabled={!customDraft.trim()}
                   onClick={commitCustom}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
-                  title="使用自定义值"
+                  title={tr('使用自定义值')}
                 >
                   <Plus className="h-3 w-3" />
                 </button>

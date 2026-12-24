@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Palette } from 'lucide-react';
 import { ThemeId } from '../types/muho';
@@ -14,35 +15,35 @@ export const THEMES: ThemeMeta[] = [
   {
     id: 'porcelain',
     name: 'Porcelain',
-    tag: 'Herdr 清爽浅色',
+    get tag() { return tr('Herdr 清爽浅色'); },
     isDark: false,
     swatches: ['#f7f7f8', '#ffffff', '#3b5bdb'],
   },
   {
     id: 'paper',
     name: 'Paper',
-    tag: '纸墨暖白',
+    get tag() { return tr('纸墨暖白'); },
     isDark: false,
     swatches: ['#f4f1ea', '#fbf9f4', '#1f7a68'],
   },
   {
     id: 'obsidian',
     name: 'Obsidian',
-    tag: 'Linear 极夜',
+    get tag() { return tr('Linear 极夜'); },
     isDark: true,
     swatches: ['#090a0d', '#181b22', '#6366f1'],
   },
   {
     id: 'espresso',
     name: 'Espresso',
-    tag: 'Conductor 暖暗',
+    get tag() { return tr('Conductor 暖暗'); },
     isDark: true,
     swatches: ['#13100f', '#241f1c', '#d99352'],
   },
   {
     id: 'nordic',
     name: 'Nordic',
-    tag: 'Orca 极光冷灰',
+    get tag() { return tr('Orca 极光冷灰'); },
     isDark: true,
     swatches: ['#11161f', '#202938', '#56b6c2'],
   },
@@ -87,7 +88,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title={`切换主题（当前：${current.name} · ${current.tag}）`}
+        title={tr('切换主题（当前：{0} · {1}）', current.name, current.tag)}
         className={`inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface hover:bg-elevated transition-colors cursor-pointer ${
           compact ? 'h-7 w-7 justify-center' : 'h-7 px-2 text-[11.5px] text-secondary hover:text-primary'
         }`}
@@ -117,7 +118,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
           } ${align === 'left' ? 'left-0' : 'right-0'}`}
         >
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-            外观主题 (5)
+            {tr('外观主题 (5)')}
           </div>
           <div className="space-y-0.5">
             {THEMES.map((item) => {

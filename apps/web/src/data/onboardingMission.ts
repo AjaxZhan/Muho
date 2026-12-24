@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { Mission } from '../types/muho';
 
 export const ONBOARDING_MISSION_ID = 'quickstart-guide';
@@ -8,23 +9,22 @@ export const ONBOARDING_MISSION_ID = 'quickstart-guide';
  */
 export const ONBOARDING_MISSION: Mission = {
   id: ONBOARDING_MISSION_ID,
-  name: '新手引导 · 多 Agent 协同示例',
-  background:
-    '这是一个纯前端只读的引导示例 Mission，用于演示 Muho 如何把本机与远端的多个 Agent 节点与纯终端组织在同一棵节点树下协同工作。退出引导后将自动消失，不会修改本地文件。',
+  get name() { return tr('新手引导 · 多 Agent 协同示例'); },
+  get background() { return tr('这是一个纯前端只读的引导示例 Mission，用于演示 Muho 如何把本机与远端的多个 Agent 节点与纯终端组织在同一棵节点树下协同工作。退出引导后将自动消失，不会修改本地文件。'); },
   agentsMd: `## 示例协作规则
 1. 主控节点负责拆解任务并更新 \`shared/kanban/\` 看板状态。
 2. 代码开发节点使用独立 Git Worktree 隔离改动，完成后通过 \`muho send\` 向上汇报。
 3. 远端评测终端为纯终端节点，持续输出基准测试日志供 Agent 节点随时读屏分析。`,
   knowledge: [
-    { name: '架构设计说明', location: 'shared/design.md' },
-    { name: '评测基准数据集', location: 'gpu-01:~/datasets/bench-v2' },
+    { get name() { return tr('架构设计说明'); }, location: 'shared/design.md' },
+    { get name() { return tr('评测基准数据集'); }, location: 'gpu-01:~/datasets/bench-v2' },
   ],
   createdAt: '示例任务',
   nodes: [
     {
       id: 'lead',
-      name: '主控架构师',
-      description: '本机主控 Agent，负责拆解任务、协调子节点并验收成果',
+      get name() { return tr('主控架构师'); },
+      get description() { return tr('本机主控 Agent，负责拆解任务、协调子节点并验收成果'); },
       parent: null,
       hc: {
         machine: 'local',
@@ -36,12 +36,12 @@ export const ONBOARDING_MISSION: Mission = {
         path: '~/projects/demo-app',
         effectivePath: '~/projects/demo-app',
         isolation: 'none',
-        description: '项目主工作目录',
+        get description() { return tr('项目主工作目录'); },
       },
       agent: {
         client: 'claude',
         sessionId: 'demo_lead_01',
-        role: '拆解研发任务、跟进看板并验收子节点交付',
+        get role() { return tr('拆解研发任务、跟进看板并验收子节点交付'); },
         config: {
           model: 'claude-sonnet',
           effort: 'high',
@@ -49,7 +49,7 @@ export const ONBOARDING_MISSION: Mission = {
       },
       runningApp: 'claude',
       status: 'working',
-      statusReason: '正在汇总 worker-api 的代码改动并等待远端评测结果',
+      get statusReason() { return tr('正在汇总 worker-api 的代码改动并等待远端评测结果'); },
       reconcileState: 'synced',
       queuedMessages: [],
       terminalLines: [
@@ -76,8 +76,8 @@ export const ONBOARDING_MISSION: Mission = {
     },
     {
       id: 'worker-api',
-      name: '接口开发',
-      description: '本机开发 Agent（Worktree 隔离分支），负责实现后端检索接口与单测',
+      get name() { return tr('接口开发'); },
+      get description() { return tr('本机开发 Agent（Worktree 隔离分支），负责实现后端检索接口与单测'); },
       parent: 'lead',
       hc: {
         machine: 'local',
@@ -89,12 +89,12 @@ export const ONBOARDING_MISSION: Mission = {
         path: '~/projects/demo-app',
         effectivePath: '~/projects/demo-app/.worktrees/worker-api',
         isolation: 'git-worktree',
-        description: '独立 Git Worktree，避免多 Agent 改代码互相覆盖',
+        get description() { return tr('独立 Git Worktree，避免多 Agent 改代码互相覆盖'); },
       },
       agent: {
         client: 'codex',
         sessionId: 'demo_worker_02',
-        role: '实现检索路由、缓存策略与单元测试',
+        get role() { return tr('实现检索路由、缓存策略与单元测试'); },
         config: {
           model: 'gpt-5.4',
           effort: 'medium',
@@ -102,7 +102,7 @@ export const ONBOARDING_MISSION: Mission = {
       },
       runningApp: 'codex',
       status: 'done',
-      statusReason: '已完成检索 API 开发并提交改动待审查',
+      get statusReason() { return tr('已完成检索 API 开发并提交改动待审查'); },
       reconcileState: 'synced',
       queuedMessages: [],
       terminalLines: [
@@ -140,7 +140,7 @@ export const ONBOARDING_MISSION: Mission = {
             fileStatus: 'modified',
             additions: 14,
             deletions: 3,
-            summary: '新增 BM25 + 向量融合打分与 LRU 缓存命中',
+            get summary() { return tr('新增 BM25 + 向量融合打分与 LRU 缓存命中'); },
             lines: [
               {
                 lineNumOld: 18,
@@ -234,7 +234,7 @@ export const ONBOARDING_MISSION: Mission = {
             fileStatus: 'added',
             additions: 11,
             deletions: 0,
-            summary: '补充融合排序与缓存命中回归测试',
+            get summary() { return tr('补充融合排序与缓存命中回归测试'); },
             lines: [
               {
                 lineNumOld: null,
@@ -304,8 +304,8 @@ export const ONBOARDING_MISSION: Mission = {
     },
     {
       id: 'gpu-runner',
-      name: '远端评测终端',
-      description: '远端机器纯终端节点（无 Agent），持续运行压测与延迟评测脚本',
+      get name() { return tr('远端评测终端'); },
+      get description() { return tr('远端机器纯终端节点（无 Agent），持续运行压测与延迟评测脚本'); },
       parent: 'lead',
       hc: {
         machine: 'gpu-01',
@@ -317,12 +317,12 @@ export const ONBOARDING_MISSION: Mission = {
         path: '~/eval-suite',
         effectivePath: '~/eval-suite',
         isolation: 'none',
-        description: '远端 GPU 评测环境',
+        get description() { return tr('远端 GPU 评测环境'); },
       },
       agent: null,
       runningApp: 'python',
       status: 'working',
-      statusReason: '正在远端 gpu-01 执行延迟基准评测 (3/4)',
+      get statusReason() { return tr('正在远端 gpu-01 执行延迟基准评测 (3/4)'); },
       reconcileState: 'synced',
       queuedMessages: [],
       terminalLines: [
@@ -349,16 +349,16 @@ export const ONBOARDING_MISSION: Mission = {
     },
   ],
   kanbanFields: [
-    { key: 'area', label: '模块', options: ['架构', '后端', '评测'] },
+    { key: 'area', get label() { return tr('模块'); }, options: ['架构', '后端', '评测'] },
   ],
   kanbanCards: [
     {
       id: 'DEMO-1',
-      title: '拆解跨机协同方案与接口契约',
+      get title() { return tr('拆解跨机协同方案与接口契约'); },
       status: 'done',
       priority: 'P0',
       assigneeNodeId: 'lead',
-      summary: '确定检索融合算法、单测要求及远端压测指标阈值。',
+      get summary() { return tr('确定检索融合算法、单测要求及远端压测指标阈值。'); },
       complexity: 'low',
       updatedAt: '10:02',
       version: 2,
@@ -366,11 +366,11 @@ export const ONBOARDING_MISSION: Mission = {
     },
     {
       id: 'DEMO-2',
-      title: '实现混合检索 API 与 LRU 缓存',
+      get title() { return tr('实现混合检索 API 与 LRU 缓存'); },
       status: 'review',
       priority: 'P0',
       assigneeNodeId: 'worker-api',
-      summary: '在独立 Worktree 中实现 BM25 + 向量 RRF 融合排序，并补齐 12 项单元测试。',
+      get summary() { return tr('在独立 Worktree 中实现 BM25 + 向量 RRF 融合排序，并补齐 12 项单元测试。'); },
       complexity: 'medium',
       dependsOn: ['DEMO-1'],
       updatedAt: '10:07',
@@ -379,11 +379,11 @@ export const ONBOARDING_MISSION: Mission = {
     },
     {
       id: 'DEMO-3',
-      title: '远端 GPU 延迟与召回率压测',
+      get title() { return tr('远端 GPU 延迟与召回率压测'); },
       status: 'running',
       priority: 'P1',
       assigneeNodeId: 'gpu-runner',
-      summary: '在 gpu-01 纯终端节点持续运行 bench-v2 评测脚本，记录 P95 延迟。',
+      get summary() { return tr('在 gpu-01 纯终端节点持续运行 bench-v2 评测脚本，记录 P95 延迟。'); },
       complexity: 'medium',
       dependsOn: ['DEMO-2'],
       updatedAt: '10:09',
@@ -392,11 +392,11 @@ export const ONBOARDING_MISSION: Mission = {
     },
     {
       id: 'DEMO-4',
-      title: '汇总实验数据并更新发布文档',
+      get title() { return tr('汇总实验数据并更新发布文档'); },
       status: 'todo',
       priority: 'P2',
       assigneeNodeId: 'lead',
-      summary: '待 DEMO-3 压测完成后自动汇总指标并写入项目文档。',
+      get summary() { return tr('待 DEMO-3 压测完成后自动汇总指标并写入项目文档。'); },
       complexity: 'low',
       dependsOn: ['DEMO-3'],
       updatedAt: '10:09',
@@ -412,7 +412,7 @@ export const ONBOARDING_MISSION: Mission = {
       from: 'lead',
       to: 'worker-api',
       deliveryType: 'delegate',
-      summary: '委派任务 DEMO-2：在独立 Worktree 实现混合检索 API 与单元测试',
+      get summary() { return tr('委派任务 DEMO-2：在独立 Worktree 实现混合检索 API 与单元测试'); },
       payload: { card: 'DEMO-2', isolation: 'git-worktree' },
       hcTrace: {
         machine: 'local',
@@ -429,7 +429,7 @@ export const ONBOARDING_MISSION: Mission = {
       from: 'lead',
       to: 'gpu-runner',
       deliveryType: 'delivered',
-      summary: '向远端纯终端下发压测命令：python scripts/bench_latency.py --suite bench-v2',
+      get summary() { return tr('向远端纯终端下发压测命令：python scripts/bench_latency.py --suite bench-v2'); },
       payload: { machine: 'gpu-01', command: 'python scripts/bench_latency.py' },
       hcTrace: {
         machine: 'gpu-01',
@@ -446,7 +446,7 @@ export const ONBOARDING_MISSION: Mission = {
       from: 'worker-api',
       to: 'lead',
       deliveryType: 'queued',
-      summary: '汇报 DEMO-2 完成（12/12 单测通过，P95 降低 38%），因 lead 正在执行工具调用自动排队后无损投递',
+      get summary() { return tr('汇报 DEMO-2 完成（12/12 单测通过，P95 降低 38%），因 lead 正在执行工具调用自动排队后无损投递'); },
       payload: { card: 'DEMO-2', status: 'review', diffFiles: 2 },
       hcTrace: {
         machine: 'local',
@@ -463,7 +463,7 @@ export const ONBOARDING_MISSION: Mission = {
       from: 'worker-api',
       to: 'kanban',
       deliveryType: 'kanban',
-      summary: '将卡片 DEMO-2 状态推进至「待验收 (review)」',
+      get summary() { return tr('将卡片 DEMO-2 状态推进至「待验收 (review)」'); },
       payload: { cardId: 'DEMO-2', nextStatus: 'review' },
       hcTrace: {
         machine: 'local',

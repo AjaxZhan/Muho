@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React from 'react';
 import { GitBranch, Globe, Terminal } from 'lucide-react';
 import { MuhoNode } from '../types/muho';
@@ -48,7 +49,7 @@ function resolveAppKey(node: Pick<MuhoNode, 'agent' | 'runningApp'>): string | n
 export const NodeAppIcon: React.FC<NodeAppIconProps> = ({ node, className = 'h-3.5 w-3.5' }) => {
   const rawName = node.runningApp || node.agent?.client || null;
   const app = resolveAppKey(node);
-  const title = rawName ? `应用: ${rawName}` : 'Terminal';
+  const title = rawName ? tr('应用: {0}', rawName) : 'Terminal';
 
   switch (app) {
     case 'agy':

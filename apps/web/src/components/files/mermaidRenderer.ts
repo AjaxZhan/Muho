@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import type { MermaidConfig } from 'mermaid';
 import type { ThemeId } from '../../types/muho';
 
@@ -259,7 +260,7 @@ export function resolveMermaidThemeConfig(theme: ThemeId): MermaidConfig {
 export function sanitizeMermaidSvg(rawSvg: string): string {
   const trimmed = rawSvg.trim();
   if (!trimmed || !/<svg\b/i.test(trimmed)) {
-    throw new Error('Mermaid 返回了无效的 SVG 内容');
+    throw new Error(tr('Mermaid 返回了无效的 SVG 内容'));
   }
 
   return trimmed
@@ -338,13 +339,13 @@ function cleanupStrayMermaidNodes(renderId: string): void {
 export function renderMermaidDiagram(source: string, theme: ThemeId): Promise<string> {
   const trimmed = source.trim();
   if (!trimmed) {
-    return Promise.reject(new Error('Mermaid 代码块为空'));
+    return Promise.reject(new Error(tr('Mermaid 代码块为空')));
   }
 
   const byteLength = new TextEncoder().encode(trimmed).length;
   if (byteLength > MAX_MERMAID_SOURCE_BYTES) {
     return Promise.reject(
-      new Error(`Mermaid 源码超过 ${Math.round(MAX_MERMAID_SOURCE_BYTES / 1024)} KiB 预览上限`),
+      new Error(tr('Mermaid 源码超过 {0} KiB 预览上限', Math.round(MAX_MERMAID_SOURCE_BYTES / 1024))),
     );
   }
 

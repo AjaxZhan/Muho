@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import {
   Layers,
@@ -35,20 +36,21 @@ import { formatCompactRelativeTime, formatLastActiveTitle } from '../utils/relat
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
 import { Activity24hWidget } from './Activity24hWidget';
+import { LanguagePicker } from './LanguagePicker';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
 
 function gitSyncTitle(git: NodeGitSyncStatus) {
   const counts = [
-    git.ahead > 0 && `领先 ${git.ahead} 个提交`,
-    git.behind > 0 && `落后 ${git.behind} 个提交`,
-  ].filter(Boolean).join('，');
+    git.ahead > 0 && tr('领先 {0} 个提交', git.ahead),
+    git.behind > 0 && tr('落后 {0} 个提交', git.behind),
+  ].filter(Boolean).join(tr('，'));
   return [
     `Git · ${git.machine} · ${git.repoRoot || git.workspacePath}`,
-    git.repoRoot && git.repoRoot !== git.workspacePath && `工作目录 ${git.workspacePath}`,
-    `${git.branch || 'HEAD'} 相对 ${git.upstream || '上游'} ${counts}`,
-    git.fetchFailed && '上次获取上游失败，当前数字来自本地记录',
-    git.fetchedAt ? `上次成功获取上游 ${new Date(git.fetchedAt).toLocaleString()}` : '尚未确认最新上游',
-    '点击刷新此 Mission 的 Git 状态',
+    git.repoRoot && git.repoRoot !== git.workspacePath && tr('工作目录 {0}', git.workspacePath),
+    tr('{0} 相对 {1} {2}', git.branch || 'HEAD', git.upstream || tr('上游'), counts),
+    git.fetchFailed && tr('上次获取上游失败，当前数字来自本地记录'),
+    git.fetchedAt ? tr('上次成功获取上游 {0}', new Date(git.fetchedAt).toLocaleString(getLocale())) : tr('尚未确认最新上游'),
+    tr('点击刷新此 Mission 的 Git 状态'),
   ].filter(Boolean).join('\n');
 }
 
@@ -457,7 +459,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onToggleCollapse}
-            title="展开侧边栏"
+            title={tr('展开侧边栏')}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <PanelLeftOpen className="h-[18px] w-[18px]" />
@@ -465,7 +467,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectOperator}
-            title="Muho Bot（全局总管 · ⌘J）"
+            title={tr('Muho Bot（全局总管 · ⌘J）')}
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'operator'
                 ? 'bg-elevated text-accent'
@@ -477,7 +479,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectOverview}
-            title="Mission列表"
+            title={tr('Mission列表')}
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'overview'
                 ? 'bg-elevated text-primary'
@@ -489,7 +491,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onSelectMachines}
-            title="设备与全局 Skill 同步"
+            title={tr('设备与全局 Skill 同步')}
             className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'machines'
                 ? 'bg-elevated text-primary'
@@ -501,7 +503,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenWizard}
-            title="新建 Mission (⌘N)"
+            title={tr('新建 Mission (⌘N)')}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <Plus className="h-[18px] w-[18px]" />
@@ -509,11 +511,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </div>
 
         <div className="flex flex-col items-center gap-2">
+          <LanguagePicker compact />
           {onOpenOnboarding && (
             <button
               type="button"
               onClick={onOpenOnboarding}
-              title="新手引导"
+              title={tr('新手引导')}
               className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Compass className="h-[18px] w-[18px]" />
@@ -522,7 +525,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title={hasSystemUpdate ? '设置（有可用更新）' : '设置'}
+            title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
             className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'
@@ -561,7 +564,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         <button
           type="button"
           onClick={onToggleCollapse}
-          title="收起侧边栏"
+          title={tr('收起侧边栏')}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
         >
           <PanelLeftClose className="h-4 w-4" />
@@ -586,7 +589,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         >
           <span className="inline-flex items-center gap-2">
             <Search className="h-4 w-4" />
-            <span>搜索…</span>
+            <span>{tr('搜索…')}</span>
           </span>
           <span className="font-mono-code text-[11.5px] text-muted">⌘K</span>
         </button>
@@ -598,7 +601,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           type="button"
           data-tour="operator-nav"
           onClick={onSelectOperator}
-          title="Muho Bot（全局总管）：在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)"
+          title={tr('Muho Bot（全局总管）：在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)')}
           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
             activeView === 'operator'
               ? 'bg-elevated text-primary'
@@ -630,13 +633,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           }`}
         >
           <Layers className="h-4 w-4 shrink-0" />
-          <span>Mission列表</span>
+          <span>{tr('Mission列表')}</span>
         </button>
 
         <button
           type="button"
           onClick={onSelectMachines}
-          title="查看跨机设备状态与全局 Skill 同步库"
+          title={tr('查看跨机设备状态与全局 Skill 同步库')}
           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
             activeView === 'machines'
               ? 'bg-elevated text-primary'
@@ -645,7 +648,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <Server className="h-4 w-4 shrink-0" />
-            <span className="truncate">设备</span>
+            <span className="truncate">{tr('设备')}</span>
           </span>
           {machineStats && machineStats.total > 0 && (
             <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
@@ -666,7 +669,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <button
                 type="button"
                 onClick={toggleExpandAllMissions}
-                title={allExpanded ? '全部收起' : '全部展开'}
+                title={allExpanded ? tr('全部收起') : tr('全部展开')}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <ChevronsUpDown className="h-3.5 w-3.5" />
@@ -675,7 +678,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <button
               type="button"
               onClick={onOpenWizard}
-              title="新建 Mission (⌘N)"
+              title={tr('新建 Mission (⌘N)')}
               className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Plus className="h-4 w-4" />
@@ -690,7 +693,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             className="mt-1 flex w-full items-center gap-2 rounded-lg border border-dashed border-strong px-3 py-2.5 text-[13px] text-secondary hover:bg-elevated/60 hover:text-primary transition-colors cursor-pointer"
           >
             <Plus className="h-4 w-4 text-muted" />
-            <span>创建第一个 Mission</span>
+            <span>{tr('创建第一个 Mission')}</span>
           </button>
         ) : (
           <div className="space-y-1">
@@ -712,12 +715,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               const missionLastActive = formatCompactRelativeTime(mission.lastActiveAt, nowMs);
               const missionLastActiveTitle = formatLastActiveTitle(mission.lastActiveAt);
               const statusTooltipParts = [
-                summary.working > 0 ? `运行中 ${summary.working}` : null,
-                summary.done > 0 ? `已完成 ${summary.done}` : null,
-                summary.blocked > 0 ? `受阻 ${summary.blocked}` : null,
-                summary.humanAttention > 0 ? `待人工 ${summary.humanAttention}` : null,
-                summary.disconnected > 0 ? `离线 ${summary.disconnected}` : null,
-                `共 ${mission.nodes.length} 个节点`,
+                summary.working > 0 ? tr('运行中 {0}', summary.working) : null,
+                summary.done > 0 ? tr('已完成 {0}', summary.done) : null,
+                summary.blocked > 0 ? tr('受阻 {0}', summary.blocked) : null,
+                summary.humanAttention > 0 ? tr('待人工 {0}', summary.humanAttention) : null,
+                summary.disconnected > 0 ? tr('离线 {0}', summary.disconnected) : null,
+                tr('共 {0} 个节点', mission.nodes.length),
                 missionLastActiveTitle ?? null,
               ].filter(Boolean);
 
@@ -750,7 +753,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           e.stopPropagation();
                           toggleMissionExpanded(mission.id);
                         }}
-                        title={isExpanded ? '收起节点列表' : '展开节点列表'}
+                        title={isExpanded ? tr('收起节点列表') : tr('展开节点列表')}
                         className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
                       >
                         {isExpanded ? (
@@ -763,17 +766,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         {missionInitials(missionLabel, mission.id)}
                         {summary.working > 0 && (
                           <span
-                            title={`运行中 ${summary.working}`}
+                            title={tr('运行中 {0}', summary.working)}
                             className="absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rail ring-1 ring-hairline"
                           >
-                            <WorkingSpinner size="xs" title={`运行中 ${summary.working}`} />
+                            <WorkingSpinner size="xs" title={tr('运行中 {0}', summary.working)} />
                           </span>
                         )}
                       </span>
                       <span className="truncate text-[13.5px]">{missionLabel}</span>
                       {isOnboardingSample && (
                         <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.2 text-[10px] font-medium text-accent">
-                          示例
+                          {tr('示例')}
                         </span>
                       )}
                     </span>
@@ -782,7 +785,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     <span className="flex items-center gap-1 shrink-0 group-hover:hidden">
                       {summary.blocked > 0 && (
                         <span
-                          title={`受阻 ${summary.blocked}`}
+                          title={tr('受阻 {0}', summary.blocked)}
                           className="inline-flex h-5 items-center gap-1 rounded-full bg-orange-500/16 px-1.5 font-mono-code text-[11px] font-semibold text-orange-700 dark:text-orange-300"
                         >
                           <StatusDot status="blocked" size="sm" />
@@ -791,7 +794,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       )}
                       {summary.humanAttention > 0 && (
                         <span
-                          title={`待人工确认 ${summary.humanAttention}`}
+                          title={tr('待人工确认 {0}', summary.humanAttention)}
                           className="inline-flex h-5 items-center gap-1 rounded-full bg-sky-500/14 px-1.5 font-mono-code text-[11px] font-semibold text-sky-700 dark:text-sky-300"
                         >
                           <StatusDot status="need_human" size="sm" />
@@ -800,16 +803,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       )}
                       {summary.working > 0 && (
                         <span
-                          title={`运行中 ${summary.working}`}
+                          title={tr('运行中 {0}', summary.working)}
                           className="inline-flex h-5 items-center gap-1 rounded-full bg-yellow-500/14 px-1.5 font-mono-code text-[11px] font-medium text-yellow-700 dark:text-yellow-300"
                         >
-                          <WorkingSpinner size="xs" title={`运行中 ${summary.working}`} />
+                          <WorkingSpinner size="xs" title={tr('运行中 {0}', summary.working)} />
                           <span>{summary.working}</span>
                         </span>
                       )}
                       {summary.done > 0 && !missionLastActive && (
                         <span
-                          title={`已完成 ${summary.done}`}
+                          title={tr('已完成 {0}', summary.done)}
                           className="inline-flex h-5 items-center gap-1 rounded-full bg-emerald-500/14 px-1.5 font-mono-code text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
                         >
                           <StatusDot status="done" size="sm" />
@@ -821,7 +824,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         summary.done === 0 &&
                         summary.disconnected > 0 && (
                           <span
-                            title={`离线 ${summary.disconnected}`}
+                            title={tr('离线 {0}', summary.disconnected)}
                             className="inline-flex h-5 items-center gap-1 rounded-full bg-rose-500/12 px-1.5 font-mono-code text-[11px] text-rose-600 dark:text-rose-400"
                           >
                             <StatusDot status="disconnected" size="sm" />
@@ -869,7 +872,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 onAddNode(mission.id);
                               }
                             }}
-                            title={`向 ${mission.id} 添加节点`}
+                            title={tr('向 {0} 添加节点', mission.id)}
                             className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
                           >
                             <Plus className="h-3.5 w-3.5" />
@@ -883,7 +886,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               e.stopPropagation();
                               onEditMission(mission.id);
                             }}
-                            title={`编辑 Mission ${mission.id}`}
+                            title={tr('编辑 Mission {0}', mission.id)}
                             className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer"
                           >
                             <Pencil className="h-3 w-3" />
@@ -897,7 +900,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               e.stopPropagation();
                               onDeleteMission(mission.id);
                             }}
-                            title={`删除 Mission ${mission.id}`}
+                            title={tr('删除 Mission {0}', mission.id)}
                             className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -924,10 +927,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             className="ml-5 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted hover:bg-elevated/60 hover:text-primary transition-colors cursor-pointer"
                           >
                             <Plus className="h-3 w-3" />
-                            <span>添加节点</span>
+                            <span>{tr('添加节点')}</span>
                           </button>
                         ) : (
-                          <div className="pl-7 py-1 text-[12px] text-muted">暂无节点</div>
+                          <div className="pl-7 py-1 text-[12px] text-muted">{tr('暂无节点')}</div>
                         )
                       ) : (
                         treeEntries.map((entry) => {
@@ -943,8 +946,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 }}
                                 title={
                                   entry.expanded
-                                    ? `收起多余的${entry.nodeType === 'pty' ? '终端' : '节点'}（共 ${entry.totalCount} 个）`
-                                    : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : '节点'}`
+                                    ? tr('收起多余的{0}（共 {1} 个）', entry.nodeType === 'pty' ? tr('终端') : tr('节点'), entry.totalCount)
+                                    : tr('展开其余 {0} 个{1}', entry.hiddenCount, entry.nodeType === 'pty' ? tr('终端') : tr('节点'))
                                 }
                                 className="group flex w-full items-center justify-between gap-1.5 rounded-md pr-2 py-1 text-[11.5px] text-muted/80 hover:bg-elevated/50 hover:text-secondary transition-colors cursor-pointer"
                               >
@@ -956,8 +959,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                   )}
                                   <span className="truncate">
                                     {entry.expanded
-                                      ? '收起'
-                                      : `展开其余 ${entry.hiddenCount} 个${entry.nodeType === 'pty' ? '终端' : '节点'}`}
+                                      ? tr('收起')
+                                      : tr('展开其余 {0} 个{1}', entry.hiddenCount, entry.nodeType === 'pty' ? tr('终端') : tr('节点'))}
                                   </span>
                                 </span>
                                 {!entry.expanded && entry.working > 0 && (
@@ -1087,7 +1090,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 nodeLastActiveTitle ? ` · ${nodeLastActiveTitle}` : ''
                               }${
                                 isStaleHarness
-                                  ? ` · 旧版 v${node.harnessVersion} → 本机已更新至 v${node.installedHarnessVersion}（可刷新会话）`
+                                  ? tr(' · 旧版 v{0} → 本机已更新至 v{1}（可刷新会话）', node.harnessVersion, node.installedHarnessVersion)
                                   : ''
                               }${
                                 gitTitle ? `\n${gitTitle}` : ''
@@ -1122,11 +1125,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 >
                                   {isStaleHarness && (
                                     <span
-                                      title={`旧版 v${node.harnessVersion} → 本机已安装 v${node.installedHarnessVersion}，点击进入可刷新会话并重启终端`}
+                                      title={tr('旧版 v{0} → 本机已安装 v{1}，点击进入可刷新会话并重启终端', node.harnessVersion, node.installedHarnessVersion)}
                                       className="inline-flex h-[18px] items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
                                     >
                                       <ArrowUpCircle className="h-2.5 w-2.5 shrink-0" />
-                                      <span>旧版</span>
+                                      <span>{tr('旧版')}</span>
                                     </span>
                                   )}
                                   {isRemoteMachine && (
@@ -1158,7 +1161,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onEditNode(node.id);
                                       }}
-                                      title={`编辑节点 ${displayName}`}
+                                      title={tr('编辑节点 {0}', displayName)}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                     >
                                       <Pencil className="h-3 w-3" />
@@ -1171,7 +1174,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onArchiveNode(node.id);
                                       }}
-                                      title={`归档会话 ${displayName}`}
+                                      title={tr('归档会话 {0}', displayName)}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                     >
                                       <Archive className="h-3 w-3" />
@@ -1184,7 +1187,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onDeleteNode(node.id);
                                       }}
-                                      title={`删除节点 ${displayName}`}
+                                      title={tr('删除节点 {0}', displayName)}
                                       className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
@@ -1253,7 +1256,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            title={hasSystemUpdate ? '设置（有可用更新）' : '设置'}
+            title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
             className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
               activeView === 'settings'
                 ? 'bg-elevated text-primary'
@@ -1269,13 +1272,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <button
               type="button"
               onClick={onOpenOnboarding}
-              title="新手引导"
+              title={tr('新手引导')}
               className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Compass className="h-4 w-4" />
             </button>
           )}
         </div>
+        <LanguagePicker compact />
       </div>
     </aside>
   );

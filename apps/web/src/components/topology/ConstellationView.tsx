@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, Crosshair } from 'lucide-react';
 import { type MuhoNode, nodeDisplayName } from '../../types/muho';
@@ -226,7 +227,7 @@ export function ConstellationView({
           </span>
           <span className="flex items-center gap-2 text-[12px] opacity-80">
             {center && <NodeState status={center.status} />}
-            {total} 个节点
+            {total} {tr('个节点')}
           </span>
         </span>
       </span>
@@ -236,7 +237,7 @@ export function ConstellationView({
         >
           <span className="block h-full bg-emerald-500" style={{ width: `${percent}%` }} />
         </span>
-        已完成 {percent}%
+        {tr('已完成')} {percent}%
       </span>
     </>
   );
@@ -267,11 +268,11 @@ export function ConstellationView({
         {alerts > 0 && (
           <ToolButton
             icon={Crosshair}
-            label="异常聚焦"
+            label={tr('异常聚焦')}
             active={focused}
             onClick={() => setFocusAlerts(!focused)}
           >
-            <span className="hidden @[540px]:inline">异常聚焦</span>
+            <span className="hidden @[540px]:inline">{tr('异常聚焦')}</span>
             {alerts}
           </ToolButton>
         )}
@@ -374,7 +375,7 @@ export function ConstellationView({
                     <span className="mt-0.5 flex items-center gap-2">
                       <NodeState status={lead.status} />
                       <span className="truncate text-xs text-muted">
-                        {lead.agent?.client ?? '终端'}
+                        {lead.agent?.client ?? tr('终端')}
                       </span>
                     </span>
                   </span>
@@ -419,7 +420,7 @@ export function ConstellationView({
               <NodeState status={hovered.status} />
             </div>
             <div className="mt-1 truncate">
-              {shortHost(hovered.hc.machine)} · {hovered.agent?.client ?? '终端'}
+              {shortHost(hovered.hc.machine)} · {hovered.agent?.client ?? tr('终端')}
             </div>
             <div className="mt-1 line-clamp-2">
               {hovered.statusReason || hovered.agent?.role || hovered.description}

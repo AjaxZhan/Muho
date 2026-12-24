@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { nodeDisplayName, type MuhoNode } from '../../types/muho';
@@ -127,7 +128,7 @@ function Group({
       {matrix && (
         <span
           className="hidden text-right text-[12px] tabular-nums text-secondary @[510px]:block"
-          title="已完成节点占比"
+          title={tr('已完成节点占比')}
         >
           {Math.round((nodes.filter((node) => node.status === 'done').length * 100) / nodes.length)}
           %
@@ -148,7 +149,7 @@ function Group({
             <NodeState status={hovered.status} />
           </div>
           <div className="mt-1 truncate text-secondary">
-            {hovered.agent?.client ?? '终端'} · {shortHost(hovered.hc.machine)}
+            {hovered.agent?.client ?? tr('终端')} · {shortHost(hovered.hc.machine)}
           </div>
         </div>
       )}
@@ -187,9 +188,9 @@ export function SwarmMap({ groups, hub, ...props }: MapProps) {
     return (
       <div className="px-3">
         <div className="hidden grid-cols-[155px_1fr_54px] border-b border-hairline pb-2 pt-1 text-[11px] text-secondary @[510px]:grid">
-          <span className="px-2">分组</span>
-          <span className="px-2">节点状态</span>
-          <span className="text-right">已完成</span>
+          <span className="px-2">{tr('分组')}</span>
+          <span className="px-2">{tr('节点状态')}</span>
+          <span className="text-right">{tr('已完成')}</span>
         </div>
         {groups.map((group) => (
           <Group key={group.key} {...props} group={group} />

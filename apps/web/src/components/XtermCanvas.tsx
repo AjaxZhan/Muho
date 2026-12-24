@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -451,7 +452,7 @@ function writeBanner(term: Terminal, node: MuhoNode, bannerSubtitle?: string) {
       `  ${meta.accent}${BOLD}${meta.label}${RST} ${DIM}· ${subtitle}${RST}`
     );
     term.writeln(
-      `  ${DIM}node:${RST} ${B_WHITE}${BOLD}${node.id}${RST}   ${DIM}model:${RST} ${model} (${effort})   ${DIM}session:${RST} ${CYAN}${hasSession ? node.agent.sessionId : '未绑定（将新建会话）'}${RST}`
+      `  ${DIM}node:${RST} ${B_WHITE}${BOLD}${node.id}${RST}   ${DIM}model:${RST} ${model} (${effort})   ${DIM}session:${RST} ${CYAN}${hasSession ? node.agent.sessionId : tr('未绑定（将新建会话）')}${RST}`
     );
     term.writeln(`  ${DIM}role:${RST} ${node.agent.role}`);
     term.writeln('');
@@ -567,16 +568,16 @@ function writeInteractivePrompt(term: Terminal, node: MuhoNode, readOnly?: boole
   term.writeln('');
   term.writeln(rule(cols));
   if (node.reconcileState === 'machine_offline') {
-    term.write(`${RED}✖ machine_offline (${node.hc.machine}) — 等待 hc machine login${RST}`);
+    term.write(tr('{0}✖ machine_offline ({1}) — 等待 hc machine login{2}', RED, node.hc.machine, RST));
   } else if (node.status === 'disconnected' || node.reconcileState === 'stopped') {
     const hasSession = Boolean(node.agent?.sessionId && node.agent.sessionId !== 'pending');
     term.write(
       node.agent
-        ? `${RED}✖ 进程已退出 — 点击下方「${hasSession ? '恢复会话' : '重新启动'}」或「切换 Harness / 配置」${RST}`
-        : `${RED}✖ 终端已退出 — 点击下方「重建 PTY」${RST}`,
+        ? tr('{0}✖ 进程已退出 — 点击下方「{1}」或「切换 Harness / 配置」{2}', RED, hasSession ? tr('恢复会话') : tr('重新启动'), RST)
+        : tr('{0}✖ 终端已退出 — 点击下方「重建 PTY」{1}', RED, RST),
     );
   } else if (node.agent === null && readOnly) {
-    term.write(`${DIM}○ observe: true (只读观察) · 切换下方「输入」可直接键入命令${RST}`);
+    term.write(tr('{0}○ observe: true (只读观察) · 切换下方「输入」可直接键入命令{1}', DIM, RST));
   } else if (node.agent) {
     const model = node.agent.config?.model ?? node.agent.client;
     const effort = node.agent.config?.effort ?? 'high';
@@ -790,13 +791,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             );
             try {
               await invokeLocalOpenUrl(rewritten);
-              flashCapturedToast(`已通过转发端口打开：localhost:${existingForward.localPort}`);
+              flashCapturedToast(tr('已通过转发端口打开：localhost:{0}', existingForward.localPort));
             } catch {
               const copied = await copyTextToClipboard(rewritten);
               flashCapturedToast(
                 copied
-                  ? `已复制转发地址：localhost:${existingForward.localPort}`
-                  : `无法打开转发地址：localhost:${existingForward.localPort}`,
+                  ? tr('已复制转发地址：localhost:{0}', existingForward.localPort)
+                  : tr('无法打开转发地址：localhost:{0}', existingForward.localPort),
                 copied ? 'success' : 'error',
               );
             }
@@ -818,7 +819,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (inTauri) {
         try {
           await invokeLocalOpenUrl(info.target);
-          flashCapturedToast(`已在本机打开链接：${shortLabel}`);
+          flashCapturedToast(tr('已在本机打开链接：{0}', shortLabel));
           return;
         } catch {
           // Never fall through to remote Server's /api/ui/open when connected remotely
@@ -826,7 +827,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       } else {
         const openedWin = window.open(info.target, '_blank', 'noopener,noreferrer');
         if (openedWin) {
-          flashCapturedToast(`已打开链接：${shortLabel}`);
+          flashCapturedToast(tr('已打开链接：{0}', shortLabel));
           return;
         }
       }
@@ -834,8 +835,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         const copied = await copyTextToClipboard(info.target);
         flashCapturedToast(
           copied
-            ? `已复制链接到本机剪贴板：${shortLabel}`
-            : `无法在本机直接打开链接：${shortLabel}`,
+            ? tr('已复制链接到本机剪贴板：{0}', shortLabel)
+            : tr('无法在本机直接打开链接：{0}', shortLabel),
           copied ? 'success' : 'error',
         );
         return;
@@ -850,7 +851,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         node: { id: nodeId, workspace },
       });
       if (!match) {
-        flashCapturedToast('无法定位 HTML 文件', 'error');
+        flashCapturedToast(tr('无法定位 HTML 文件'), 'error');
         return;
       }
       try {
@@ -859,7 +860,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       } catch (err) {
         if (latestRef.current.missionId !== missionId || latestRef.current.nodeId !== nodeId) return;
         const opened = latestRef.current.onOpenPathInFiles?.(htmlPath, info.fallbackTarget);
-        if (!opened) flashCapturedToast(err instanceof Error ? err.message : '打开 HTML 失败', 'error');
+        if (!opened) flashCapturedToast(err instanceof Error ? err.message : tr('打开 HTML 失败'), 'error');
       }
       return;
     }
@@ -871,7 +872,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         info.fallbackTarget,
       );
       if (openedInViewer) {
-        flashCapturedToast(`已在文件查看器中打开：${shortLabel}`);
+        flashCapturedToast(tr('已在文件查看器中打开：{0}', shortLabel));
         return;
       }
     }
@@ -880,13 +881,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     if (isRemoteSrv && info.kind === 'path') {
       const hostLabel =
         machine === 'local'
-          ? bridge?.activeServerName || getRuntimeServerDisplayName() || '远端 Server'
+          ? bridge?.activeServerName || getRuntimeServerDisplayName() || tr('远端 Server')
           : machine;
       const copied = await copyTextToClipboard(displayTarget);
       flashCapturedToast(
         copied
-          ? `远端路径 (${hostLabel}) 已复制：${shortLabel}`
-          : `远端路径 (${hostLabel}) 无法直接在本机打开`,
+          ? tr('远端路径 ({0}) 已复制：{1}', hostLabel, shortLabel)
+          : tr('远端路径 ({0}) 无法直接在本机打开', hostLabel),
         copied ? 'success' : 'error',
       );
       return;
@@ -901,7 +902,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           cwd: workspacePath,
         });
         const openedLabel = res.opened.split('/').filter(Boolean).pop() || res.opened;
-        flashCapturedToast(`已打开：${openedLabel}`);
+        flashCapturedToast(tr('已打开：{0}', openedLabel));
         return;
       } catch {
         // Fall back to local daemon opener
@@ -919,24 +920,24 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         res.kind === 'path'
           ? res.opened.split('/').filter(Boolean).pop() || res.opened
           : res.opened.replace(/^https?:\/\//i, '');
-      flashCapturedToast(`已打开：${openedLabel}`);
+      flashCapturedToast(tr('已打开：{0}', openedLabel));
     } catch (err) {
       const typedErr = err as Error & { kind?: string };
       if (typedErr.kind === 'remote_path') {
         const copied = await copyTextToClipboard(displayTarget, { allowDaemonFallback: true });
         flashCapturedToast(
           copied
-            ? `远端路径 (${machine}) 已复制：${shortLabel}`
-            : `远端路径 (${machine}) 无法直接本地打开`,
+            ? tr('远端路径 ({0}) 已复制：{1}', machine, shortLabel)
+            : tr('远端路径 ({0}) 无法直接本地打开', machine),
           copied ? 'success' : 'error',
         );
         return;
       }
       if (typedErr.kind === 'not_found') {
-        flashCapturedToast(`路径不存在：${shortLabel}`, 'error');
+        flashCapturedToast(tr('路径不存在：{0}', shortLabel), 'error');
         return;
       }
-      flashCapturedToast(`打开失败：${typedErr.message || shortLabel}`, 'error');
+      flashCapturedToast(tr('打开失败：{0}', typedErr.message || shortLabel), 'error');
     }
   };
 
@@ -962,7 +963,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       sourceWorkspace: workspace.effectivePath ?? workspace.path,
       explainImmediately,
     });
-    flashCapturedToast(explainImmediately ? `已发送解释：${rawSelected}` : `已加入术语清单：${rawSelected}`);
+    flashCapturedToast(explainImmediately ? tr('已发送解释：{0}', rawSelected) : tr('已加入术语清单：{0}', rawSelected));
     return true;
   };
 
@@ -1301,9 +1302,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           allowExecCommandFallback: false,
         }).then((ok) => {
           if (ok) {
-            flashCapturedToast(`已复制 ${decoded.length} 个字符`);
+            flashCapturedToast(tr('已复制 {0} 个字符', decoded.length));
           } else {
-            flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+            flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
           }
         });
       }
@@ -1348,9 +1349,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 allowExecCommandFallback: false,
               }).then((ok) => {
                 if (ok) {
-                  flashCapturedToast(`已复制 ${joined.length} 个字符`);
+                  flashCapturedToast(tr('已复制 {0} 个字符', joined.length));
                 } else {
-                  flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+                  flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
                 }
               });
             }
@@ -1501,9 +1502,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               allowDaemonFallback: latestRef.current.liveMode,
             }).then((ok) => {
               if (ok) {
-                flashCapturedToast('已复制到剪贴板');
+                flashCapturedToast(tr('已复制到剪贴板'));
               } else {
-                flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+                flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
               }
             });
             return false;
@@ -1847,8 +1848,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           ? targetMachine
           : getCachedDesktopBridge()?.activeServerName ||
             getRuntimeServerDisplayName() ||
-            '目标机';
-      flashCapturedToast(`正在上传截图至 ${hostLabel}…`);
+            tr('目标机');
+      flashCapturedToast(tr('正在上传截图至 {0}…', hostLabel));
       try {
         const saved = await daemonApi.uploadNodePasteImage(mId, nId, payload);
         // P1-4: Verify target node & live WS are still valid before injecting into PTY
@@ -1858,20 +1859,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           latestRef.current.missionId !== mId ||
           latestRef.current.nodeId !== nId
         ) {
-          flashCapturedToast(`截图已上传但当前终端已切换：${saved.path}`, 'error');
+          flashCapturedToast(tr('截图已上传但当前终端已切换：{0}', saved.path), 'error');
           return true;
         }
         const injected = injectPastedImagePathToPty(saved.path);
         const fileName = saved.path.split('/').pop() || saved.path;
         if (injected) {
-          flashCapturedToast(`已粘贴截图至 ${hostLabel}：${fileName}`);
+          flashCapturedToast(tr('已粘贴截图至 {0}：{1}', hostLabel, fileName));
         } else {
-          flashCapturedToast(`截图已上传但终端连接已断开：${saved.path}`, 'error');
+          flashCapturedToast(tr('截图已上传但终端连接已断开：{0}', saved.path), 'error');
         }
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        flashCapturedToast(`截图粘贴失败：${msg}`, 'error');
+        flashCapturedToast(tr('截图粘贴失败：{0}', msg), 'error');
         return true;
       } finally {
         pastingImageRef.current = false;
@@ -1906,7 +1907,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           return;
         }
         if (nativeRes.kind === 'error') {
-          flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
+          flashCapturedToast(tr('截图粘贴失败：{0}', nativeRes.message), 'error');
           return;
         }
         if (nativeRes.kind === 'unsupported') {
@@ -1931,7 +1932,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         }
         if (!hasPlainText) {
           flashCapturedToast(
-            '本机 Muho 桌面端版本较旧，暂不支持读取系统截图（请更新本机桌面端，或使用 Cmd+V 粘贴）',
+            tr('本机 Muho 桌面端版本较旧，暂不支持读取系统截图（请更新本机桌面端，或使用 Cmd+V 粘贴）'),
             'error',
           );
           return;
@@ -1981,7 +1982,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 return;
               }
               if (nativeRes.kind === 'error') {
-                flashCapturedToast(`截图粘贴失败：${nativeRes.message}`, 'error');
+                flashCapturedToast(tr('截图粘贴失败：{0}', nativeRes.message), 'error');
                 return;
               }
               if (nativeRes.kind === 'unsupported') {
@@ -1995,7 +1996,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             }
             if (nativeUnsupported) {
               flashCapturedToast(
-                '本机 Muho 桌面端版本较旧，无法读取系统剪贴板截图，请更新本机桌面端后重试',
+                tr('本机 Muho 桌面端版本较旧，无法读取系统剪贴板截图，请更新本机桌面端后重试'),
                 'error',
               );
             }
@@ -2025,9 +2026,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             allowExecCommandFallback: false,
           }).then((ok) => {
             if (ok || (!inDesktop && Boolean(ev.clipboardData))) {
-              flashCapturedToast('已复制到剪贴板');
+              flashCapturedToast(tr('已复制到剪贴板'));
             } else {
-              flashCapturedToast('复制失败：无法写入本机剪贴板', 'error');
+              flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
             }
           });
         }
@@ -2363,11 +2364,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               syncViewportRef.current?.();
             } else if (msg.type === 'closed') {
               intentionalPtyClosed = true;
-              term.writeln(`\r\n${DIM}[hc PTY 流已关闭: ${msg.reason ?? 'closed'}]${RST}`);
+              term.writeln(tr('\r\n{0}[hc PTY 流已关闭: {1}]{2}', DIM, msg.reason ?? 'closed', RST));
               latestRef.current.onWsStatusChange?.('closed');
             } else if (msg.type === 'error') {
               intentionalPtyClosed = true;
-              term.writeln(`\r\n${RED}[PTY 错误] ${msg.message ?? 'unknown'}${RST}`);
+              term.writeln(tr('\r\n{0}[PTY 错误] {1}{2}', RED, msg.message ?? 'unknown', RST));
               latestRef.current.onWsStatusChange?.('error');
             }
           } catch {
@@ -2390,9 +2391,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (ev.code === 4001) {
           revokedBy4001 = true;
           setReconnectingAttempt(0);
-          setRevokedReason(ev.reason || '当前客户端令牌已被远端 Muho Server 吊销');
+          setRevokedReason(ev.reason || tr('当前客户端令牌已被远端 Muho Server 吊销'));
           term.writeln(
-            `\r\n${RED}[认证已吊销 (4001)] 当前客户端令牌已被远端 Muho Server 吊销，终端连接已终止。${RST}`,
+            tr('\r\n{0}[认证已吊销 (4001)] 当前客户端令牌已被远端 Muho Server 吊销，终端连接已终止。{1}', RED, RST),
           );
           latestRef.current.onWsStatusChange?.('closed');
           return;
@@ -2417,7 +2418,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         } else {
           setReconnectingAttempt(0);
           term.writeln(
-            `\r\n${YELLOW}[连接已断开] 等待 Muho Server 恢复后将自动续接终端，也可点击左下角手动重连。${RST}`,
+            tr('\r\n{0}[连接已断开] 等待 Muho Server 恢复后将自动续接终端，也可点击左下角手动重连。{1}', YELLOW, RST),
           );
           latestRef.current.onWsStatusChange?.('closed');
         }
@@ -2522,7 +2523,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span className="truncate">
-              令牌已被远端 Server 吊销（{revokedReason}），请重新配对或切回本机 Server。
+              {tr('令牌已被远端 Server 吊销（')}{revokedReason}{tr('），请重新配对或切回本机 Server。')}
             </span>
           </div>
           {isTauriDesktop() && (
@@ -2533,14 +2534,14 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               }}
               className="shrink-0 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1 text-[11.5px] font-medium hover:bg-rose-500/25 cursor-pointer"
             >
-              切回本机 (Local)
+              {tr('切回本机 (Local)')}
             </button>
           )}
         </div>
       )}
       {!revokedReason && reconnectingAttempt > 0 && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-surface/95 px-3 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 shadow-md backdrop-blur-md">
-          <span>正在自动重连终端 ({reconnectingAttempt}/8)…</span>
+          <span>{tr('正在自动重连终端 (')}{reconnectingAttempt}/8)…</span>
         </div>
       )}
       {glossaryEnabled && onCaptureGlossaryTerm && activeSelectionText && (
@@ -2564,10 +2565,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 termRef.current?.clearSelection();
               }
             }}
-            title={`加入待解释术语清单（⌘E，或按住 ${formatGlossaryModifierLabel(glossaryTrigger)} 拖选自动入篮）`}
+            title={tr('加入待解释术语清单（⌘E，或按住 {0} 拖选自动入篮）', formatGlossaryModifierLabel(glossaryTrigger))}
             className="inline-flex items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-hairline cursor-pointer"
           >
-            + 入篮
+            {tr('+ 入篮')}
             <span className="text-[10px] text-muted">⌘E</span>
           </button>
           <button
@@ -2578,11 +2579,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 termRef.current?.clearSelection();
               }
             }}
-            title="加入并立即调用只读解释 Agent 解答（⌘⇧E）"
+            title={tr('加入并立即调用只读解释 Agent 解答（⌘⇧E）')}
             className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
           >
             <Sparkles className="h-3 w-3" />
-            秒解
+            {tr('秒解')}
           </button>
         </div>
       )}
@@ -2600,7 +2601,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 : 'bg-elevated text-secondary'
             }`}
           >
-            {hoveredLink.html ? '点击在浏览器打开' : isMacPlatform() ? '⌘ 点击打开' : 'Ctrl 点击打开'}
+            {hoveredLink.html ? tr('点击在浏览器打开') : isMacPlatform() ? tr('⌘ 点击打开') : tr('Ctrl 点击打开')}
           </span>
           <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
         </div>
@@ -2614,9 +2615,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           <div className="flex items-center gap-2 min-w-0">
             <Network className="h-3.5 w-3.5 shrink-0 text-sky-500" />
             <span className="text-primary">
-              检测到远端回环链接{' '}
+              {tr('检测到远端回环链接')}{' '}
               <code className="font-mono-code text-sky-500">:{pendingForwardPrompt.targetPort}</code>
-              ，是否转发 <span className="font-medium">{pendingForwardPrompt.serverName}</span> 的端口到本机并打开？
+              {tr('，是否转发')} <span className="font-medium">{pendingForwardPrompt.serverName}</span> {tr('的端口到本机并打开？')}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -2641,20 +2642,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                   setPendingForwardPrompt(null);
                   flashCapturedToast(
                     created.reassignedFrom
-                      ? `已避让转发至 localhost:${created.localPort} 并打开`
-                      : `已转发 localhost:${created.localPort} 并打开`,
+                      ? tr('已避让转发至 localhost:{0} 并打开', created.localPort)
+                      : tr('已转发 localhost:{0} 并打开', created.localPort),
                   );
                 } catch (err) {
                   setPendingForwardPrompt(null);
                   flashCapturedToast(
-                    `转发失败：${err instanceof Error ? err.message : String(err)}`,
+                    tr('转发失败：{0}', err instanceof Error ? err.message : String(err)),
                     'error',
                   );
                 }
               }}
               className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
-              {pendingForwardPrompt.busy ? '转发中…' : '转发并打开'}
+              {pendingForwardPrompt.busy ? tr('转发中…') : tr('转发并打开')}
             </button>
             <button
               type="button"
@@ -2662,18 +2663,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 const raw = pendingForwardPrompt.rawUrl;
                 setPendingForwardPrompt(null);
                 const copied = await copyTextToClipboard(raw);
-                flashCapturedToast(copied ? '已复制原始链接' : '复制失败', copied ? 'success' : 'error');
+                flashCapturedToast(copied ? tr('已复制原始链接') : tr('复制失败'), copied ? 'success' : 'error');
               }}
               className="rounded-lg border border-hairline bg-rail px-2 py-1 text-[11px] text-secondary hover:text-primary cursor-pointer"
             >
-              仅复制
+              {tr('仅复制')}
             </button>
             <button
               type="button"
               onClick={() => setPendingForwardPrompt(null)}
               className="rounded-lg px-1.5 py-1 text-[11px] text-muted hover:text-primary cursor-pointer"
             >
-              取消
+              {tr('取消')}
             </button>
           </div>
         </div>

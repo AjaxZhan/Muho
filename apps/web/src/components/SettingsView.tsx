@@ -1,3 +1,5 @@
+import { tr, getLocale } from '../i18n';
+import { LanguagePicker } from './LanguagePicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { OpenVikingPanel } from './superagent/OpenVikingPanel';
 import {
@@ -73,67 +75,71 @@ interface SettingsNavItem {
 
 const GROUPS: SettingsGroup[] = ['总控', 'Dispatch', 'Agent', '通用'];
 
+function groupLabel(group: SettingsGroup) {
+  return group === '总控' || group === '通用' ? tr(group) : group;
+}
+
 const NAV_ITEMS: SettingsNavItem[] = [
   {
     id: 'operator',
     group: '总控',
-    label: 'SuperAgent 路由',
+    get label() { return tr('SuperAgent 路由'); },
     keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi 飞书 feishu openviking 长期记忆',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
     id: 'models',
     group: 'Dispatch',
-    label: '模型管理',
+    get label() { return tr('模型管理'); },
     keywords: 'dispatch model effort provider codex claude agy pi opencode kimi 模型 档位',
     icon: <Cpu className="h-4 w-4" />,
   },
   {
     id: 'scheduler',
     group: 'Dispatch',
-    label: '调度策略',
+    get label() { return tr('调度策略'); },
     keywords: 'dispatch scheduler recovery auto resume 调度 自愈 断网 休眠 并发 返工',
     icon: <SlidersHorizontal className="h-4 w-4" />,
   },
   {
     id: 'glossary',
     group: 'Agent',
-    label: '术语解释',
+    get label() { return tr('术语解释'); },
     keywords: 'glossary term 术语 词库 解释 划词 快捷键 harness model 便宜 模型',
     icon: <BookMarked className="h-4 w-4" />,
   },
   {
     id: 'skills',
     group: 'Agent',
-    label: '规则与 Skill',
+    get label() { return tr('规则与 Skill'); },
     keywords: 'agent skill agents.md kanban spec 规则 准则 规范',
     icon: <FileCode2 className="h-4 w-4" />,
   },
   {
     id: 'archives',
     group: 'Agent',
-    label: '会话归档',
+    get label() { return tr('会话归档'); },
     keywords: 'agent archive session restore resume 归档 会话 恢复 搜索',
     icon: <Archive className="h-4 w-4" />,
   },
   {
     id: 'appearance',
     group: '通用',
-    label: '外观',
-    keywords: 'theme dark light appearance 主题 外观 明暗',
+    get label() { return tr('外观'); },
+    keywords: 'theme dark light appearance language locale 语言 中文 英文 主题 外观 明暗',
     icon: <Palette className="h-4 w-4" />,
   },
   {
     id: 'notifications',
     group: '通用',
-    label: '系统通知',
+    get label() { return tr('系统通知'); },
     keywords: 'notification alert macos sound done complete blocked inbox 通知 提醒 声音 完成',
     icon: <Bell className="h-4 w-4" />,
   },
   {
     id: 'system',
     group: '通用',
-    label: '系统与更新',
+    get label() { return tr('系统与更新'); },
     keywords:
       'system daemon restart update hc-core harness codex claude agy kimi pi opencode cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
     icon: <Server className="h-4 w-4" />,
@@ -146,21 +152,21 @@ const DEFAULT_DEMO_MODELS: GlobalModelProfile[] = [
     client: 'codex',
     model_name: 'gpt-5-mini',
     effort: 'low',
-    description: '适合文档小修、补单测、局部脚本修改等改动面小且明确的轻量任务',
+    get description() { return tr('适合文档小修、补单测、局部脚本修改等改动面小且明确的轻量任务'); },
   },
   {
     id: 'codex-standard',
     client: 'codex',
     model_name: 'gpt-5-codex',
     effort: 'medium',
-    description: '适合常规功能实现、多文件重构与常规 Bug 修复',
+    get description() { return tr('适合常规功能实现、多文件重构与常规 Bug 修复'); },
   },
   {
     id: 'codex-deep',
     client: 'codex',
     model_name: 'gpt-5-codex',
     effort: 'high',
-    description: '适合大型新功能设计、跨模块架构改动、疑难排障与核心实验',
+    get description() { return tr('适合大型新功能设计、跨模块架构改动、疑难排障与核心实验'); },
   },
 ];
 
@@ -433,7 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNotifStatus(next);
     } catch (err) {
       onNotify?.(
-        '保存通知配置失败',
+        tr('保存通知配置失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -447,17 +453,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await daemonApi.sendTestNotification();
       setNotifStatus(res.status);
       if (res.delivered) {
-        onNotify?.('已发送 macOS 系统测试通知', '请查看屏幕右上角系统通知中心', 'success');
+        onNotify?.(tr('已发送 macOS 系统测试通知'), tr('请查看屏幕右上角系统通知中心'), 'success');
       } else {
         onNotify?.(
-          '未能发送系统通知',
-          res.error ?? res.skippedReason ?? '当前平台暂不支持',
+          tr('未能发送系统通知'),
+          res.error ?? res.skippedReason ?? tr('当前平台暂不支持'),
           'warning',
         );
       }
     } catch (err) {
       onNotify?.(
-        '发送测试通知失败',
+        tr('发送测试通知失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -478,10 +484,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return NAV_ITEMS.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
-        item.group.toLowerCase().includes(q) ||
+        groupLabel(item.group).toLowerCase().includes(q) ||
         item.keywords.toLowerCase().includes(q),
     );
-  }, [navSearch]);
+  }, [navSearch, getLocale()]);
 
   const activeNav = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
@@ -530,12 +536,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const res = await daemonApi.upsertModel(profile);
         setModels(res.models);
         onNotify?.(
-          editingModelId ? '已更新模型配置' : '已保存模型配置',
+          editingModelId ? tr('已更新模型配置') : tr('已保存模型配置'),
           `${profile.client}/${profile.model_name}${profile.effort ? ` [${profile.effort}]` : ''}`,
           'success',
         );
       } catch (err) {
-        onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
+        onNotify?.(tr('保存失败'), err instanceof Error ? err.message : String(err), 'warning');
         return;
       }
     } else {
@@ -549,9 +555,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       try {
         const res = await daemonApi.deleteModel(id);
         setModels(res.catalog.models);
-        onNotify?.('已移除模型配置', id, 'info');
+        onNotify?.(tr('已移除模型配置'), id, 'info');
       } catch (err) {
-        onNotify?.('删除失败', err instanceof Error ? err.message : String(err), 'warning');
+        onNotify?.(tr('删除失败'), err instanceof Error ? err.message : String(err), 'warning');
       }
     } else {
       setModels((prev) => prev.filter((m) => m.id !== id));
@@ -564,7 +570,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSaveDispatcherDefaults = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可保存默认 Dispatcher 配置', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可保存默认 Dispatcher 配置'), 'info');
       return;
     }
     setSavingDispDefaults(true);
@@ -578,12 +584,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDefaultDispModel(res.defaults.model ?? '');
       setDefaultDispEffort(res.defaults.effort ?? '');
       onNotify?.(
-        '已保存 Dispatcher 默认配置',
-        `${res.defaults.client}${res.defaults.model ? ` / ${res.defaults.model}` : '（原生默认模型）'}${res.defaults.effort ? ` · ${res.defaults.effort}` : ''}`,
+        tr('已保存 Dispatcher 默认配置'),
+        `${res.defaults.client}${res.defaults.model ? ` / ${res.defaults.model}` : tr('（原生默认模型）')}${res.defaults.effort ? ` · ${res.defaults.effort}` : ''}`,
         'success',
       );
     } catch (err) {
-      onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('保存失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setSavingDispDefaults(false);
     }
@@ -591,7 +597,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveGlobalDocs = async () => {
     if (!daemonConnected) {
-      onNotify?.('演示模式', '连接真实 Muho Server 后可落盘保存', 'info');
+      onNotify?.(tr('演示模式'), tr('连接真实 Muho Server 后可落盘保存'), 'info');
       return;
     }
     setSavingGlobalDocs(true);
@@ -600,9 +606,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         daemonApi.saveGlobalAgentsMd(globalAgentsMd),
         daemonApi.saveGlobalSkill(globalSkillMd),
       ]);
-      onNotify?.('已保存规则与 Skill', '后续 Reconcile / Sync 将自动同步至节点', 'success');
+      onNotify?.(tr('已保存规则与 Skill'), tr('后续 Reconcile / Sync 将自动同步至节点'), 'success');
     } catch (err) {
-      onNotify?.('保存失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('保存失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setSavingGlobalDocs(false);
     }
@@ -627,7 +633,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!daemonConnected) {
       onGlossaryDefaultsSaved?.(nextDefaults);
       if (!opts?.silentSuccessToast) {
-        onNotify?.('已保存术语配置（演示模式）', undefined, 'success');
+        onNotify?.(tr('已保存术语配置（演示模式）'), undefined, 'success');
       }
       return;
     }
@@ -636,14 +642,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await daemonApi.updateGlossaryDefaults(nextDefaults);
       onGlossaryDefaultsSaved?.(res.defaults);
       if (!opts?.silentSuccessToast) {
-        onNotify?.('已保存术语配置', undefined, 'success');
+        onNotify?.(tr('已保存术语配置'), undefined, 'success');
       }
     } catch (err) {
       if (overrides?.enabled !== undefined) {
         setGlEnabled(!overrides.enabled);
       }
       onNotify?.(
-        '保存术语配置失败',
+        tr('保存术语配置失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -669,7 +675,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>返回应用</span>
+            <span>{tr('返回应用')}</span>
           </button>
         </div>
 
@@ -681,7 +687,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="text"
               value={navSearch}
               onChange={(e) => setNavSearch(e.target.value)}
-              placeholder="搜索设置"
+              placeholder={tr('搜索设置')}
               className="w-full bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
             />
             {navSearch ? (
@@ -689,7 +695,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={() => setNavSearch('')}
                 className="text-muted hover:text-primary cursor-pointer shrink-0"
-                title="清空搜索"
+                title={tr('清空搜索')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -706,7 +712,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             return (
               <div key={grp} className="space-y-0.5">
                 <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-muted">
-                  {grp}
+                  {groupLabel(grp)}
                 </div>
                 {items.map((item) => {
                   const active = section === item.id;
@@ -732,7 +738,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {filteredNav.length === 0 && (
             <div className="px-3 py-6 text-center text-[12.5px] text-muted">
-              未找到匹配设置
+              {tr('未找到匹配设置')}
             </div>
           )}
         </nav>
@@ -742,7 +748,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={handleCopyHome}
-            title={`复制数据目录：${muhoHome}`}
+            title={tr('复制数据目录：{0}', muhoHome)}
             className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] text-muted hover:bg-elevated hover:text-secondary transition-colors cursor-pointer"
           >
             <span className="truncate font-mono-code">{muhoHome}</span>
@@ -763,16 +769,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6"
         >
           <div className="flex items-center gap-2 text-[13px] text-muted">
-            <span>设置</span>
+            <span>{tr('设置')}</span>
             <span>/</span>
-            <span>{activeNav?.group ?? ''}</span>
+            <span>{activeNav && groupLabel(activeNav.group)}</span>
             <span>/</span>
             <span className="font-medium text-primary">{activeNav?.label ?? ''}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            title="关闭设置 (Esc)"
+            title={tr('关闭设置 (Esc)')}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -786,13 +792,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {section === 'operator' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">SuperAgent 路由配置</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">{tr('SuperAgent 路由配置')}</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    全局常驻 SuperAgent 复用本地 CLI Harness 驱动（固定运行于{' '}
+                    {tr('全局常驻 SuperAgent 复用本地 CLI Harness 驱动（固定运行于')}{' '}
                     <span className="font-mono-code text-[12px] text-primary">
                       {muhoHome}/superagent
                     </span>
-                    ），支持主视图与右侧常驻栏双形态。
+                    {tr('），支持主视图与右侧常驻栏双形态。')}
                   </p>
                 </div>
 
@@ -808,7 +814,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     };
                     if (!daemonConnected) {
                       onSuperAgentConfigSaved?.(nextConfig);
-                      onNotify?.('已保存 SuperAgent 路由配置（演示模式）', undefined, 'success');
+                      onNotify?.(tr('已保存 SuperAgent 路由配置（演示模式）'), undefined, 'success');
                       return;
                     }
                     setSavingSaConfig(true);
@@ -819,13 +825,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       });
                       onSuperAgentConfigSaved?.(res.config, res.state);
                       onNotify?.(
-                        '已保存 SuperAgent 路由配置',
-                        `当前驱动：${res.config.client}${res.config.model ? ` · ${res.config.model}` : ''}`,
+                        tr('已保存 SuperAgent 路由配置'),
+                        tr('当前驱动：{0}{1}', res.config.client, res.config.model ? ` · ${res.config.model}` : ''),
                         'success',
                       );
                     } catch (err) {
                       onNotify?.(
-                        '保存 SuperAgent 配置失败',
+                        tr('保存 SuperAgent 配置失败'),
                         err instanceof Error ? err.message : String(err),
                         'warning',
                       );
@@ -837,7 +843,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   <div>
                     <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                      底层 Harness
+                      {tr('底层 Harness')}
                     </label>
                     <Select
                       size="sm"
@@ -853,7 +859,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
                         { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
                         { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
-                        { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
+                        { value: 'pi', label: 'Pi Agent', meta: tr('原生免审批') },
                         { value: 'opencode', label: 'OpenCode', meta: 'allow' },
                       ]}
                     />
@@ -872,7 +878,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                     <div>
                       <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                        自动换会话间隔（轮）
+                        {tr('自动换会话间隔（轮）')}
                       </label>
                       <input
                         type="number"
@@ -883,22 +889,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
                       />
                       <p className="mt-1 text-[11px] text-muted">
-                        对话自动保存。达到设定轮数后，Bot 会在空闲时切换会话并自动找回相关内容。
+                        {tr('对话自动保存。达到设定轮数后，Bot 会在空闲时切换会话并自动找回相关内容。')}
                       </p>
                     </div>
 
                     <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-3 py-2.5">
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-medium text-primary">
-                          委派收敛主动汇报
+                          {tr('委派收敛主动汇报')}
                         </div>
                         <div className="text-[11px] text-muted">
-                          仅在总控委派节点完成时安静唤醒
+                          {tr('仅在总控委派节点完成时安静唤醒')}
                         </div>
                       </div>
                       <ToggleSwitch
                         checked={saProactiveCallbacks}
-                        label="委派收敛主动汇报"
+                        label={tr('委派收敛主动汇报')}
                         onChange={setSaProactiveCallbacks}
                       />
                     </div>
@@ -911,7 +917,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                     >
                       <Save className="h-3.5 w-3.5" />
-                      <span>{savingSaConfig ? '保存中…' : '保存'}</span>
+                      <span>{savingSaConfig ? tr('保存中…') : tr('保存')}</span>
                     </button>
                   </div>
                 </form>
@@ -919,25 +925,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {daemonConnected && feishu && (
                   <section className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5">
                     <div className="flex items-center justify-between gap-3 text-[13px]">
-                      <h2 className="font-medium text-primary">飞书私聊</h2>
+                      <h2 className="font-medium text-primary">{tr('飞书私聊')}</h2>
                       <button type="button" disabled={loadingModels} onClick={async () => {
                         try {
                           setFeishu((await daemonApi.getSuperAgentState()).feishu);
                         } catch {
-                          onNotify?.('飞书连接状态刷新失败', undefined, 'warning');
+                          onNotify?.(tr('飞书连接状态刷新失败'), undefined, 'warning');
                         }
                       }}
-                        className="inline-flex items-center gap-1.5 text-secondary hover:text-primary" title="刷新连接状态">
+                        className="inline-flex items-center gap-1.5 text-secondary hover:text-primary" title={tr('刷新连接状态')}>
                         {feishu.label}
                         <RefreshCw className={`h-3.5 w-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
                       </button>
                     </div>
                     <p className="mt-2 text-[12px] text-muted break-all">
-                      在 Muho Server 上配置 <code>{muhoHome}/feishu.json</code>，重启 Server 后生效。
+                      {tr('在 Muho Server 上配置')} <code>{muhoHome}/feishu.json</code>{tr('，重启 Server 后生效。')}
                     </p>
                     {(feishu.pending > 0 || feishu.unconfirmed > 0) && (
                       <p className="mt-2 text-[12px] text-secondary">
-                        待回传 {feishu.pending} 条 · 发送结果待核实 {feishu.unconfirmed} 条
+                        {tr('待回传')} {feishu.pending} {tr('条 · 发送结果待核实')} {feishu.unconfirmed} {tr('条')}
                       </p>
                     )}
                   </section>
@@ -950,9 +956,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[20px] font-semibold text-primary">模型管理</h1>
+                    <h1 className="text-[20px] font-semibold text-primary">{tr('模型管理')}</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      供自动调度选型的模型档位。
+                      {tr('供自动调度选型的模型档位。')}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -962,7 +968,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
-                      <span>刷新</span>
+                      <span>{tr('刷新')}</span>
                     </button>
                     <button
                       type="button"
@@ -970,7 +976,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>新增模型</span>
+                      <span>{tr('新增模型')}</span>
                     </button>
                   </div>
                 </div>
@@ -981,16 +987,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="rounded-xl border border-strong bg-canvas/50 p-4 space-y-3"
                   >
                     <div className="text-[13px] font-semibold text-primary">
-                      {editingModelId ? `编辑档位：${editingModelId}` : '新增模型档位'}
+                      {editingModelId ? tr('编辑档位：{0}', editingModelId) : tr('新增模型档位')}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                       <div>
-                        <label className="block text-[12px] text-muted mb-1">档位 ID</label>
+                        <label className="block text-[12px] text-muted mb-1">{tr('档位 ID')}</label>
                         <input
                           required
                           value={modelIdDraft}
                           onChange={(e) => setModelIdDraft(e.target.value)}
-                          placeholder="如 agy-deep"
+                          placeholder={tr('如 agy-deep')}
                           className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                         />
                       </div>
@@ -1022,7 +1028,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         effort={modelEffortDraft}
                         liveMode={daemonConnected}
                         allowEmptyModel={false}
-                        modelLabel="模型名"
+                        modelLabel={tr('模型名')}
                         effortLabel="Effort"
                         size="md"
                         onChangeModel={setModelNameDraft}
@@ -1030,11 +1036,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[12px] text-muted mb-1">适用场景</label>
+                      <label className="block text-[12px] text-muted mb-1">{tr('适用场景')}</label>
                       <input
                         value={modelDescDraft}
                         onChange={(e) => setModelDescDraft(e.target.value)}
-                        placeholder="一句话描述适合的任务类型，供 Dispatcher 选型参考"
+                        placeholder={tr('一句话描述适合的任务类型，供 Dispatcher 选型参考')}
                         className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
                       />
                     </div>
@@ -1044,13 +1050,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={resetModelForm}
                         className="h-8 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
                       >
-                        取消
+                        {tr('取消')}
                       </button>
                       <button
                         type="submit"
                         className="h-8 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                       >
-                        {editingModelId ? '更新' : '保存'}
+                        {editingModelId ? tr('更新') : tr('保存')}
                       </button>
                     </div>
                   </form>
@@ -1075,14 +1081,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           )}
                         </div>
                         <p className="text-[13px] text-secondary">
-                          {m.description || '未填写适用场景'}
+                          {m.description || tr('未填写适用场景')}
                         </p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => openEditModelForm(m)}
-                          title="编辑"
+                          title={tr('编辑')}
                           className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -1090,7 +1096,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleDeleteModel(m.id)}
-                          title="删除"
+                          title={tr('删除')}
                           className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1100,7 +1106,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ))}
                   {models.length === 0 && (
                     <div className="px-5 py-8 text-center text-[13px] text-muted">
-                      暂无模型档位，点击右上角「新增模型」添加。
+                      {tr('暂无模型档位，点击右上角「新增模型」添加。')}
                     </div>
                   )}
                 </div>
@@ -1111,9 +1117,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {section === 'scheduler' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">调度策略</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">{tr('调度策略')}</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    默认 Dispatcher 模型与各 Mission 调度状态。
+                    {tr('默认 Dispatcher 模型与各 Mission 调度状态。')}
                   </p>
                 </div>
 
@@ -1125,10 +1131,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-[14px] font-semibold text-primary">
-                        默认 Dispatcher
+                        {tr('默认 Dispatcher')}
                       </div>
                       <div className="mt-0.5 text-[12px] text-muted">
-                        自动调度拉起 Dispatcher 时使用。
+                        {tr('自动调度拉起 Dispatcher 时使用。')}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1145,7 +1151,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }}
                           className="h-8 rounded-lg border border-hairline bg-canvas px-2 text-[12px] text-secondary"
                         >
-                          <option value="">套用模型档位…</option>
+                          <option value="">{tr('套用模型档位…')}</option>
                           {models.map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.id} ({m.client}/{m.model_name})
@@ -1159,14 +1165,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                       >
                         <Save className="h-3.5 w-3.5" />
-                        <span>{savingDispDefaults ? '保存中…' : '保存'}</span>
+                        <span>{savingDispDefaults ? tr('保存中…') : tr('保存')}</span>
                       </button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[12px] text-muted mb-1">默认 Harness</label>
+                      <label className="block text-[12px] text-muted mb-1">{tr('默认 Harness')}</label>
                       <select
                         value={defaultDispClient}
                         onChange={(e) => {
@@ -1193,8 +1199,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       effort={defaultDispEffort}
                       liveMode={daemonConnected}
                       allowEmptyModel
-                      modelLabel="默认模型"
-                      effortLabel="默认 Effort"
+                      modelLabel={tr('默认模型')}
+                      effortLabel={tr('默认 Effort')}
                       size="md"
                       onChangeModel={setDefaultDispModel}
                       onChangeEffort={setDefaultDispEffort}
@@ -1215,7 +1221,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 : 'bg-subtle text-muted'
                             }`}
                           >
-                            自动调度：{m.scheduler?.enabled ? '开启' : '关闭'}
+                            {tr('自动调度：')}{m.scheduler?.enabled ? tr('开启') : tr('关闭')}
                           </span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -1224,13 +1230,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 : 'bg-subtle text-muted'
                             }`}
                           >
-                            断网自愈：{m.recovery?.auto_resume ? '开启' : '关闭'}
+                            {tr('断网自愈：')}{m.recovery?.auto_resume ? tr('开启') : tr('关闭')}
                           </span>
                         </div>
                         <p className="text-[12.5px] text-muted">
-                          并发 {m.scheduler?.max_concurrent_nodes ?? 3} · 返工{' '}
-                          {m.scheduler?.max_rework_rounds ?? 2} 次 · 续跑{' '}
-                          {m.recovery?.max_attempts ?? 3} 次
+                          {tr('并发')} {m.scheduler?.max_concurrent_nodes ?? 3} {tr('· 返工')}{' '}
+                          {m.scheduler?.max_rework_rounds ?? 2} {tr('次 · 续跑')}{' '}
+                          {m.recovery?.max_attempts ?? 3} {tr('次')}
                         </p>
                       </div>
                       {onEditMission && (
@@ -1242,14 +1248,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }}
                           className="h-8 shrink-0 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                         >
-                          配置
+                          {tr('配置')}
                         </button>
                       )}
                     </div>
                   ))}
                   {missions.length === 0 && (
                     <div className="px-5 py-8 text-center text-[13px] text-muted">
-                      暂无 Mission。
+                      {tr('暂无 Mission。')}
                     </div>
                   )}
                 </div>
@@ -1260,24 +1266,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {section === 'glossary' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">术语解释</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">{tr('术语解释')}</h1>
                   <p className="mt-1 text-[13px] text-secondary">
-                    可选功能：在终端划词收集术语并批量解释。
+                    {tr('可选功能：在终端划词收集术语并批量解释。')}
                   </p>
                 </div>
 
                 {/* Standalone instant feature toggle */}
                 <div className="max-w-xl rounded-xl border border-hairline bg-canvas/50 px-5 py-4 flex items-center justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-primary">启用术语功能</div>
+                    <div className="text-[13.5px] font-semibold text-primary">{tr('启用术语功能')}</div>
                     <p className="mt-0.5 text-[12px] text-muted">
-                      开启后顶部栏显示「术语」入口，支持终端划词收集与词库查阅。
+                      {tr('开启后顶部栏显示「术语」入口，支持终端划词收集与词库查阅。')}
                     </p>
                   </div>
                   <ToggleSwitch
                     checked={glEnabled}
                     disabled={savingGlossaryDefaults}
-                    label="启用术语功能"
+                    label={tr('启用术语功能')}
                     onChange={(next) => {
                       setGlEnabled(next);
                       void persistGlossaryDefaults({ enabled: next }, { silentSuccessToast: true });
@@ -1296,15 +1302,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {/* Trigger modifier: compact segmented control */}
                     <div className="space-y-1.5">
                       <label className="block text-[12px] font-medium text-secondary">
-                        划词快捷键
+                        {tr('划词快捷键')}
                       </label>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                         {(
                           [
-                            { value: 'meta' as const, label: '⌘ 拖选' },
-                            { value: 'alt' as const, label: '⌥ 拖选' },
-                            { value: 'shift' as const, label: '⇧ 拖选' },
-                            { value: 'meta+alt' as const, label: '⌘⌥ 拖选' },
+                            { value: 'meta' as const, label: tr('⌘ 拖选') },
+                            { value: 'alt' as const, label: tr('⌥ 拖选') },
+                            { value: 'shift' as const, label: tr('⇧ 拖选') },
+                            { value: 'meta+alt' as const, label: tr('⌘⌥ 拖选') },
                           ] as const
                         ).map((opt) => {
                           const active = glTrigger === opt.value;
@@ -1325,20 +1331,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         })}
                       </div>
                       <p className="text-[11px] text-muted">
-                        选中文字后也可按 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘E</kbd> 入篮或 <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘⇧E</kbd> 立即解释。
+                        {tr('选中文字后也可按')} <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘E</kbd> {tr('入篮或')} <kbd className="rounded border border-hairline bg-surface px-1 font-mono-code text-[10px]">⌘⇧E</kbd> {tr('立即解释。')}
                       </p>
                     </div>
 
                     {/* Default scope: 2-option segmented toggle */}
                     <div className="space-y-1.5">
                       <label className="block text-[12px] font-medium text-secondary">
-                        默认词库
+                        {tr('默认词库')}
                       </label>
                       <div className="grid grid-cols-2 gap-1.5">
                         {(
                           [
-                            { value: 'mission' as const, label: '当前 Mission' },
-                            { value: 'global' as const, label: '全局词库' },
+                            { value: 'mission' as const, label: tr('当前 Mission') },
+                            { value: 'global' as const, label: tr('全局词库') },
                           ] as const
                         ).map((opt) => {
                           const active = glScope === opt.value;
@@ -1364,7 +1370,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="space-y-3 pt-3 border-t border-hairline">
                       <div>
                         <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                          解释工具
+                          {tr('解释工具')}
                         </label>
                         <Select
                           size="sm"
@@ -1409,15 +1415,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5" />
                         )}
-                        <span>高级选项</span>
+                        <span>{tr('高级选项')}</span>
                       </button>
 
                       {glShowAdvanced && (
                         <div className="mt-3 space-y-3">
                           <div>
                             <div className="flex items-center justify-between text-[12px] mb-1">
-                              <span className="font-medium text-secondary">上下文行数</span>
-                              <span className="font-mono-code text-primary">±{glContextLines} 行</span>
+                              <span className="font-medium text-secondary">{tr('上下文行数')}</span>
+                              <span className="font-mono-code text-primary">±{glContextLines} {tr('行')}</span>
                             </div>
                             <input
                               type="range"
@@ -1432,13 +1438,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                           <div>
                             <label className="block text-[12px] font-medium text-secondary mb-1">
-                              自定义解释提示词（可选）
+                              {tr('自定义解释提示词（可选）')}
                             </label>
                             <textarea
                               rows={2}
                               value={glCustomPrompt}
                               onChange={(e) => setGlCustomPrompt(e.target.value)}
-                              placeholder="例如：优先用系统工程类比解释，每条控制在 100 字以内"
+                              placeholder={tr('例如：优先用系统工程类比解释，每条控制在 100 字以内')}
                               className="w-full rounded-lg border border-hairline bg-surface px-2.5 py-2 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none resize-y"
                             />
                           </div>
@@ -1453,7 +1459,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                       >
                         <Save className="h-3.5 w-3.5" />
-                        <span>{savingGlossaryDefaults ? '保存中…' : '保存'}</span>
+                        <span>{savingGlossaryDefaults ? tr('保存中…') : tr('保存')}</span>
                       </button>
                     </div>
                   </form>
@@ -1466,9 +1472,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[20px] font-semibold text-primary">规则与 Skill</h1>
+                    <h1 className="text-[20px] font-semibold text-primary">{tr('规则与 Skill')}</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      全局行为准则与内置 Skill，自动同步至各节点。
+                      {tr('全局行为准则与内置 Skill，自动同步至各节点。')}
                     </p>
                   </div>
                   <button
@@ -1478,7 +1484,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     <Save className="h-3.5 w-3.5" />
-                    <span>{savingGlobalDocs ? '保存中…' : '保存'}</span>
+                    <span>{savingGlobalDocs ? tr('保存中…') : tr('保存')}</span>
                   </button>
                 </div>
 
@@ -1486,20 +1492,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {onOpenMachinesSkills && (
                     <div className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-canvas/60 px-4 py-2.5">
                       <span className="text-[12.5px] text-secondary">
-                        第三方与精选 Skill 同步在「设备」中管理
+                        {tr('第三方与精选 Skill 同步在「设备」中管理')}
                       </span>
                       <button
                         type="button"
                         onClick={onOpenMachinesSkills}
                         className="h-7.5 shrink-0 rounded-lg border border-hairline bg-surface px-3 text-[12px] font-medium text-primary hover:bg-elevated cursor-pointer"
                       >
-                        前往设备
+                        {tr('前往设备')}
                       </button>
                     </div>
                   )}
                   <div className="rounded-xl border border-hairline bg-surface p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13.5px] font-semibold text-primary">行为准则</span>
+                      <span className="text-[13.5px] font-semibold text-primary">{tr('行为准则')}</span>
                       <span className="font-mono-code text-[11.5px] text-muted">.muho/AGENTS.md</span>
                     </div>
                     <textarea
@@ -1532,9 +1538,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[20px] font-semibold text-primary">会话归档</h1>
+                    <h1 className="text-[20px] font-semibold text-primary">{tr('会话归档')}</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      检索已归档会话，支持查看轨迹与恢复。
+                      {tr('检索已归档会话，支持查看轨迹与恢复。')}
                     </p>
                   </div>
                   <button
@@ -1543,7 +1549,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loadingArchives ? 'animate-spin' : ''}`} />
-                    <span>刷新</span>
+                    <span>{tr('刷新')}</span>
                   </button>
                 </div>
 
@@ -1553,7 +1559,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       value={archiveQuery}
                       onChange={(e) => setArchiveQuery(e.target.value)}
-                      placeholder="搜索标题、摘要、标签或工作区…"
+                      placeholder={tr('搜索标题、摘要、标签或工作区…')}
                       className="w-full bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
                     />
                   </div>
@@ -1562,7 +1568,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setArchiveClientFilter(e.target.value)}
                     className="h-9 rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                   >
-                    <option value="ALL">全部 Harness</option>
+                    <option value="ALL">{tr('全部 Harness')}</option>
                     <option value="codex">codex</option>
                     <option value="claude">claude</option>
                     <option value="agy">agy</option>
@@ -1588,7 +1594,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               </span>
                               <span className="rounded bg-subtle px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
                                 {arc.mission_id}
-                                {arc.origin_mission_deleted ? ' (已删)' : ''}
+                                {arc.origin_mission_deleted ? tr(' (已删)') : ''}
                               </span>
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
@@ -1597,7 +1603,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
                                 }`}
                               >
-                                {arc.resume_mode === 'native' ? '原生 Resume' : '摘要降级'}
+                                {arc.resume_mode === 'native' ? tr('原生 Resume') : tr('摘要降级')}
                               </span>
                             </div>
                             <div className="font-mono-code text-[11.5px] text-muted">
@@ -1627,7 +1633,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               }}
                               className="h-8 rounded-lg border border-hairline px-2.5 text-[12px] text-secondary hover:bg-elevated cursor-pointer"
                             >
-                              {isPreviewOpen ? '收起轨迹' : '查看轨迹'}
+                              {isPreviewOpen ? tr('收起轨迹') : tr('查看轨迹')}
                             </button>
                             {onRestoreArchive && (
                               <button
@@ -1636,7 +1642,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
-                                <span>恢复</span>
+                                <span>{tr('恢复')}</span>
                               </button>
                             )}
                             <button
@@ -1645,10 +1651,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 if (daemonConnected) {
                                   await daemonApi.deleteArchive(arc.archive_id).catch(() => {});
                                   await loadArchives();
-                                  onNotify?.('已清除归档记录', arc.archive_id, 'info');
+                                  onNotify?.(tr('已清除归档记录'), arc.archive_id, 'info');
                                 }
                               }}
-                              title="永久删除"
+                              title={tr('永久删除')}
                               className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-rose-500/12 hover:text-rose-600 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1659,7 +1665,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {isPreviewOpen && (
                           <div className="rounded-lg border border-hairline bg-canvas/60 p-3 font-mono-code text-[11.5px] space-y-1.5 max-h-56 overflow-y-auto">
                             {previewTurns.length === 0 ? (
-                              <div className="text-muted">暂无可读镜像轨迹</div>
+                              <div className="text-muted">{tr('暂无可读镜像轨迹')}</div>
                             ) : (
                               previewTurns.map((t) => (
                                 <div key={t.index} className="text-secondary whitespace-pre-wrap">
@@ -1675,7 +1681,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   })}
                   {archives.length === 0 && (
                     <div className="px-5 py-8 text-center text-[13px] text-muted">
-                      {loadingArchives ? '加载中…' : '暂无已归档会话。在节点菜单点击「归档」后将显示在此处。'}
+                      {loadingArchives ? tr('加载中…') : tr('暂无已归档会话。在节点菜单点击「归档」后将显示在此处。')}
                     </div>
                   )}
                 </div>
@@ -1686,9 +1692,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {section === 'appearance' && (
               <>
                 <div>
-                  <h1 className="text-[20px] font-semibold text-primary">外观</h1>
+                  <h1 className="text-[20px] font-semibold text-primary">{tr('外观')}</h1>
+                </div>
+                <LanguagePicker />
+                <div>
                   <p className="mt-1 text-[13px] text-secondary">
-                    选择工作台主题，切换后立即生效。
+                    {tr('选择工作台主题，切换后立即生效。')}
                   </p>
                 </div>
 
@@ -1759,9 +1768,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <>
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h1 className="text-[20px] font-semibold text-primary">系统通知</h1>
+                    <h1 className="text-[20px] font-semibold text-primary">{tr('系统通知')}</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      节点完成、受阻或异常时推送系统通知。
+                      {tr('节点完成、受阻或异常时推送系统通知。')}
                     </p>
                   </div>
                   <button
@@ -1771,13 +1780,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     <Bell className="h-3.5 w-3.5" />
-                    <span>{testingNotif ? '发送中…' : '测试通知'}</span>
+                    <span>{testingNotif ? tr('发送中…') : tr('测试通知')}</span>
                   </button>
                 </div>
 
                 {!daemonConnected ? (
                   <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
-                    连接 Muho Server 后可配置系统通知。
+                    {tr('连接 Muho Server 后可配置系统通知。')}
                   </div>
                 ) : notifStatus ? (
                   <div className="max-w-xl space-y-4">
@@ -1785,37 +1794,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="rounded-xl border border-hairline bg-surface p-4 space-y-3.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-[14px] font-semibold text-primary">启用系统通知</span>
+                          <span className="text-[14px] font-semibold text-primary">{tr('启用系统通知')}</span>
                           <span className="rounded-md border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10.5px] text-secondary truncate">
                             {notifStatus.provider === 'desktop_native'
-                              ? '桌面原生'
+                              ? tr('桌面原生')
                               : notifStatus.provider === 'macos_osascript'
-                                ? 'macOS 通知'
-                                : `${notifStatus.platform} 暂不支持`}
+                                ? tr('macOS 通知')
+                                : tr('{0} 暂不支持', notifStatus.platform)}
                           </span>
                         </div>
                         <ToggleSwitch
                           checked={notifStatus.config.enabled}
-                          label="启用系统通知"
+                          label={tr('启用系统通知')}
                           onChange={(next) => void handlePatchNotif({ enabled: next })}
                         />
                       </div>
 
                       {!notifStatus.supported && (
                         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-                          当前平台 {notifStatus.platform} 暂不支持系统通知。
+                          {tr('当前平台')} {notifStatus.platform} {tr('暂不支持系统通知。')}
                         </div>
                       )}
 
                       {notifStatus.config.enabled && (
                         <div className="flex items-center justify-between gap-3 border-t border-hairline pt-3">
-                          <span className="text-[13px] font-medium text-primary">提示音</span>
+                          <span className="text-[13px] font-medium text-primary">{tr('提示音')}</span>
                           <select
                             value={notifStatus.config.sound}
                             onChange={(e) => void handlePatchNotif({ sound: e.target.value })}
                             className="h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary"
                           >
-                            <option value="Glass">Glass（默认）</option>
+                            <option value="Glass">{tr('Glass（默认）')}</option>
                             <option value="Ping">Ping</option>
                             <option value="Pop">Pop</option>
                             <option value="Hero">Hero</option>
@@ -1823,7 +1832,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <option value="Basso">Basso</option>
                             <option value="Funk">Funk</option>
                             <option value="Purr">Purr</option>
-                            <option value="">静音</option>
+                            <option value="">{tr('静音')}</option>
                           </select>
                         </div>
                       )}
@@ -1836,28 +1845,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           [
                             {
                               key: 'nodeCompleted',
-                              title: '节点完成任务',
-                              desc: 'Agent 完成回合或终端命令结束',
+                              title: tr('节点完成任务'),
+                              desc: tr('Agent 完成回合或终端命令结束'),
                             },
                             {
                               key: 'nodeBlocked',
-                              title: '节点等待确认',
-                              desc: '需要权限确认、提问或登录',
+                              title: tr('节点等待确认'),
+                              desc: tr('需要权限确认、提问或登录'),
                             },
                             {
                               key: 'nodeError',
-                              title: '节点执行异常',
-                              desc: '节点进入 error 状态',
+                              title: tr('节点执行异常'),
+                              desc: tr('节点进入 error 状态'),
                             },
                             {
                               key: 'inboxCreated',
-                              title: 'Inbox 人工请求',
-                              desc: '收到新的 Priority Inbox 事项',
+                              title: tr('Inbox 人工请求'),
+                              desc: tr('收到新的 Priority Inbox 事项'),
                             },
                             {
                               key: 'operatorCompleted',
-                              title: 'Muho Bot 回合完成',
-                              desc: 'Muho Bot 完成当前回合',
+                              title: tr('Muho Bot 回合完成'),
+                              desc: tr('Muho Bot 完成当前回合'),
                             },
                           ] as const
                         ).map((item) => (
@@ -1899,7 +1908,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <ChevronRight className="h-3.5 w-3.5" />
                           )}
                           <span>
-                            最近通知记录
+                            {tr('最近通知记录')}
                             {(notifStatus.recent ?? []).length > 0
                               ? ` (${(notifStatus.recent ?? []).length})`
                               : ''}
@@ -1913,14 +1922,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary cursor-pointer"
                           >
                             <RefreshCw className={`h-3 w-3 ${loadingNotif ? 'animate-spin' : ''}`} />
-                            <span>刷新</span>
+                            <span>{tr('刷新')}</span>
                           </button>
                         )}
                       </div>
                       {showNotifHistory && (
                         <div className="mt-3">
                           {(notifStatus.recent ?? []).length === 0 ? (
-                            <div className="text-[12px] text-muted">暂无记录。</div>
+                            <div className="text-[12px] text-muted">{tr('暂无记录。')}</div>
                           ) : (
                             <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/40">
                               {(notifStatus.recent ?? []).map((entry) => (
@@ -1940,12 +1949,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     <div className="text-muted break-words">{entry.body}</div>
                                     {entry.error && (
                                       <div className="text-rose-600 dark:text-rose-400">
-                                        发送失败: {entry.error}
+                                        {tr('发送失败:')} {entry.error}
                                       </div>
                                     )}
                                   </div>
                                   <div className="shrink-0 text-right font-mono-code text-[11px] text-muted">
-                                    <div>{new Date(entry.ts).toLocaleTimeString()}</div>
+                                    <div>{new Date(entry.ts).toLocaleTimeString(getLocale())}</div>
                                     <div
                                       className={
                                         entry.delivered
@@ -1953,7 +1962,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           : 'text-rose-500'
                                       }
                                     >
-                                      {entry.delivered ? '已送达' : '失败'}
+                                      {entry.delivered ? tr('已送达') : tr('失败')}
                                     </div>
                                   </div>
                                 </div>
@@ -1965,7 +1974,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="text-[12.5px] text-muted">正在加载通知配置…</div>
+                  <div className="text-[12.5px] text-muted">{tr('正在加载通知配置…')}</div>
                 )}
               </>
             )}

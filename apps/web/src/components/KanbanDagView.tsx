@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -89,42 +90,42 @@ const STATUS_META: Record<
   }
 > = {
   done: {
-    label: '已完成',
+    get label() { return tr('已完成'); },
     barClass: 'bg-emerald-500',
     pillClass: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12 border-emerald-500/30',
     dotColor: '#10b981',
     badgeClass: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/12',
   },
   review: {
-    label: '待验收',
+    get label() { return tr('待验收'); },
     barClass: 'bg-amber-500',
     pillClass: 'text-amber-700 dark:text-amber-300 bg-amber-500/12 border-amber-500/30',
     dotColor: '#f59e0b',
     badgeClass: 'text-amber-700 dark:text-amber-300 bg-amber-500/12',
   },
   running: {
-    label: '执行中',
+    get label() { return tr('执行中'); },
     barClass: 'bg-sky-500',
     pillClass: 'text-sky-700 dark:text-sky-300 bg-sky-500/12 border-sky-500/30',
     dotColor: '#0ea5e9',
     badgeClass: 'text-sky-700 dark:text-sky-300 bg-sky-500/12',
   },
   ready: {
-    label: '前置已满足',
+    get label() { return tr('前置已满足'); },
     barClass: 'bg-indigo-500',
     pillClass: 'text-indigo-700 dark:text-indigo-300 bg-indigo-500/12 border-indigo-500/30',
     dotColor: '#6366f1',
     badgeClass: 'text-indigo-700 dark:text-indigo-300 bg-indigo-500/12',
   },
   blocked: {
-    label: '等前置',
+    get label() { return tr('等前置'); },
     barClass: 'bg-zinc-400 dark:bg-zinc-500',
     pillClass: 'text-secondary bg-elevated border-hairline',
     dotColor: '#71717a',
     badgeClass: 'text-secondary bg-elevated',
   },
   backlog: {
-    label: '草稿',
+    get label() { return tr('草稿'); },
     barClass: 'bg-zinc-300 dark:bg-zinc-600',
     pillClass: 'text-muted bg-subtle border-hairline',
     dotColor: '#a1a1aa',
@@ -215,7 +216,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
         id="in"
         type="target"
         position={targetPos}
-        title="拖入前置依赖"
+        title={tr('拖入前置依赖')}
         className="!h-2.5 !w-2.5 !border-2 !border-surface !bg-zinc-400 dark:!bg-zinc-500 hover:!bg-[var(--accent)]"
       />
 
@@ -254,7 +255,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
           <div className="flex items-center gap-1 shrink-0">
             {meta.semanticStatus === 'blocked' && meta.depTotalCount > 0 ? (
               <span
-                title={`前置已完成 ${meta.depDoneCount}/${meta.depTotalCount}`}
+                title={tr('前置已完成 {0}/{1}', meta.depDoneCount, meta.depTotalCount)}
                 className="rounded px-1.5 py-0.5 font-mono-code text-[9.5px] font-medium bg-elevated text-secondary"
               >
                 {meta.depDoneCount}/{meta.depTotalCount}
@@ -275,7 +276,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
                 e.stopPropagation();
                 onInspect(card.id);
               }}
-              title="打开卡片详情"
+              title={tr('打开卡片详情')}
               className="nodrag nopan flex h-5 w-5 items-center justify-center rounded text-muted opacity-0 group-hover:opacity-100 hover:bg-elevated hover:text-primary transition-opacity cursor-pointer"
             >
               <PanelRightOpen className="h-3 w-3" />
@@ -304,7 +305,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
                     e.stopPropagation();
                     onJumpToNode(card.assigneeNodeId!);
                   }}
-                  title={`跳转到节点 ${card.assigneeNodeId}`}
+                  title={tr('跳转到节点 {0}', card.assigneeNodeId)}
                   className="nodrag nopan inline-flex max-w-[118px] items-center gap-1 truncate rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-secondary hover:text-primary cursor-pointer"
                 >
                   <span className="truncate">{card.assigneeNodeId}</span>
@@ -316,7 +317,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
                 </span>
               )
             ) : (
-              <span className="text-[10px] text-muted">未认领</span>
+              <span className="text-[10px] text-muted">{tr('未认领')}</span>
             )}
 
             {card.complexity && (
@@ -338,7 +339,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
             ))}
             {meta.dependents.length > 0 && (
               <span
-                title={`被 ${meta.dependents.length} 个下游任务依赖`}
+                title={tr('被 {0} 个下游任务依赖', meta.dependents.length)}
                 className="inline-flex items-center gap-0.5 rounded bg-subtle px-1 py-0.5 font-mono-code text-[9.5px] text-muted"
               >
                 <GitBranch className="h-2.5 w-2.5" />
@@ -354,7 +355,7 @@ const KanbanDagNode: React.FC<NodeProps<Node<KanbanDagNodeData>>> = ({ data }) =
         id="out"
         type="source"
         position={sourcePos}
-        title="拖出连线添加到下游任务依赖"
+        title={tr('拖出连线添加到下游任务依赖')}
         className="!h-2.5 !w-2.5 !border-2 !border-surface !bg-zinc-400 dark:!bg-zinc-500 hover:!bg-[var(--accent)]"
       />
     </div>
@@ -444,11 +445,11 @@ const KanbanDagEdge: React.FC<EdgeProps<Edge<KanbanDagEdgeData>>> = ({
                 e.stopPropagation();
                 data.onDeleteDependency(data.targetCardId, data.sourceCardId);
               }}
-              title={`移除依赖：${data.sourceCardId} → ${data.targetCardId}`}
+              title={tr('移除依赖：{0} → {1}', data.sourceCardId, data.targetCardId)}
               className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-surface px-2 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400 shadow-md hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
             >
               <X className="h-3 w-3" />
-              移除依赖
+              {tr('移除依赖')}
             </button>
           </div>
         </EdgeLabelRenderer>
@@ -544,22 +545,22 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
       const targetCard = cardById.get(targetCardId);
       if (!targetCard) return;
       if (targetCardId === sourceCardId) {
-        showNotice('error', '任务不能依赖自身');
+        showNotice('error', tr('任务不能依赖自身'));
         return;
       }
       const existingDeps = targetCard.dependsOn ?? [];
       if (existingDeps.includes(sourceCardId)) {
-        showNotice('info', `依赖 ${sourceCardId} → ${targetCardId} 已存在`);
+        showNotice('info', tr('依赖 {0} → {1} 已存在', sourceCardId, targetCardId));
         return;
       }
       if (wouldCreateCycle(allCards, targetCardId, sourceCardId)) {
-        showNotice('error', `无法添加依赖：${sourceCardId} → ${targetCardId} 会形成循环依赖`);
+        showNotice('error', tr('无法添加依赖：{0} → {1} 会形成循环依赖', sourceCardId, targetCardId));
         return;
       }
       onUpdateCard(targetCardId, {
         dependsOn: [...existingDeps, sourceCardId],
       });
-      showNotice('info', `已添加依赖：${sourceCardId} → ${targetCardId}`);
+      showNotice('info', tr('已添加依赖：{0} → {1}', sourceCardId, targetCardId));
     },
     [allCards, cardById, onUpdateCard, showNotice],
   );
@@ -571,7 +572,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
       const nextDeps = (targetCard.dependsOn ?? []).filter((d) => d !== sourceCardId);
       onUpdateCard(targetCardId, { dependsOn: nextDeps });
       setSelectedEdgeId(null);
-      showNotice('info', `已移除依赖：${sourceCardId} → ${targetCardId}`);
+      showNotice('info', tr('已移除依赖：{0} → {1}', sourceCardId, targetCardId));
     },
     [cardById, onUpdateCard, showNotice],
   );
@@ -803,9 +804,9 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-rail text-secondary">
           <GitBranch className="h-5 w-5" />
         </div>
-        <h3 className="mt-3 text-[15px] font-semibold text-primary">暂无看板任务卡片</h3>
+        <h3 className="mt-3 text-[15px] font-semibold text-primary">{tr('暂无看板任务卡片')}</h3>
         <p className="mt-1 max-w-sm text-[12.5px] text-secondary">
-          创建任务卡片并配置前置依赖（depends_on）后，这里将自动呈现完整的任务依赖 DAG 与执行进度。
+          {tr('创建任务卡片并配置前置依赖（depends_on）后，这里将自动呈现完整的任务依赖 DAG 与执行进度。')}
         </p>
         <button
           type="button"
@@ -813,7 +814,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
           className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
-          新建首张卡片
+          {tr('新建首张卡片')}
         </button>
       </div>
     );
@@ -903,13 +904,13 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
               onClick={() => setLockedFocusId(null)}
               className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono-code text-[10.5px] text-primary hover:opacity-90 cursor-pointer"
             >
-              <span>聚焦: {lockedFocusId}</span>
+              <span>{tr('聚焦:')} {lockedFocusId}</span>
               <X className="h-3 w-3" />
             </button>
           )}
           <span className="hidden md:inline font-mono-code">
-            {dag.layerCount > 0 ? `${dag.layerCount} 层` : '无依赖边'}
-            {dag.isolatedCount > 0 ? ` · ${dag.isolatedCount} 独立` : ''}
+            {dag.layerCount > 0 ? tr('{0} 层', dag.layerCount) : tr('无依赖边')}
+            {dag.isolatedCount > 0 ? tr(' · {0} 独立', dag.isolatedCount) : ''}
           </span>
         </div>
       </div>
@@ -922,7 +923,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
             <button
               type="button"
               onClick={() => setDirection('LR')}
-              title="从左到右流水线布局"
+              title={tr('从左到右流水线布局')}
               className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium transition-colors cursor-pointer ${
                 direction === 'LR'
                   ? 'bg-elevated text-primary'
@@ -930,12 +931,12 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
               }`}
             >
               <ArrowRight className="h-3 w-3" />
-              横向
+              {tr('横向')}
             </button>
             <button
               type="button"
               onClick={() => setDirection('TB')}
-              title="从上到下分层布局"
+              title={tr('从上到下分层布局')}
               className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium transition-colors cursor-pointer ${
                 direction === 'TB'
                   ? 'bg-elevated text-primary'
@@ -943,7 +944,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
               }`}
             >
               <ArrowDown className="h-3 w-3" />
-              纵向
+              {tr('纵向')}
             </button>
           </div>
 
@@ -957,8 +958,8 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
             }}
             title={
               dag.criticalLength >= 2
-                ? `高亮未完成任务中的最长阻塞依赖链（${dag.criticalLength} 个节点）`
-                : '当前无未完成的串联阻塞链'
+                ? tr('高亮未完成任务中的最长阻塞依赖链（{0} 个节点）', dag.criticalLength)
+                : tr('当前无未完成的串联阻塞链')
             }
             className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               showCriticalPath
@@ -967,7 +968,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
             }`}
           >
             <Flame className="h-3 w-3" />
-            <span>关键路径</span>
+            <span>{tr('关键路径')}</span>
             {dag.criticalLength >= 2 && (
               <span className="font-mono-code text-[10px] opacity-85">{dag.criticalLength}</span>
             )}
@@ -976,11 +977,11 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
           <button
             type="button"
             onClick={handleResetLayout}
-            title="重置布局并适配视图"
+            title={tr('重置布局并适配视图')}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <RotateCcw className="h-3 w-3" />
-            重置
+            {tr('重置')}
           </button>
         </div>
 
@@ -1000,7 +1001,7 @@ const KanbanDagInner: React.FC<KanbanDagViewProps> = ({
 
         {/* Bottom-left calm legend & interaction hint */}
         <div className="pointer-events-none absolute bottom-3 left-12 z-10 hidden md:flex items-center gap-2.5 rounded-lg border border-hairline bg-surface/90 backdrop-blur-md px-3 py-1.5 text-[10.5px] text-secondary shadow-2xs">
-          <span>单击聚焦依赖链 · 双击编辑卡片 · 拖端点连线加依赖 · 点连线移除</span>
+          <span>{tr('单击聚焦依赖链 · 双击编辑卡片 · 拖端点连线加依赖 · 点连线移除')}</span>
         </div>
 
         <ReactFlow

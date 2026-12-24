@@ -7,6 +7,7 @@ import '../../core/app_state.dart';
 import '../../core/dialogs.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 
 class ServersTab extends StatelessWidget {
@@ -33,13 +34,13 @@ class ServersTab extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: MuhoColors.surface,
-        title: const Text('脱敏诊断日志'),
+        title: Text(ctx.strings.redactedLogs),
         content: SizedBox(
           width: double.maxFinite,
           height: 320,
           child: SingleChildScrollView(
             child: SelectableText(
-              logs.trim().isEmpty ? '暂无诊断日志' : logs,
+              logs.trim().isEmpty ? ctx.strings.noLogs : logs,
               style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
             ),
           ),
@@ -50,7 +51,7 @@ class ServersTab extends StatelessWidget {
               await controller.backend.clearDiagLogs();
               if (ctx.mounted) Navigator.of(ctx).pop();
             },
-            child: const Text('清空'),
+            child: Text(ctx.strings.clear),
           ),
           FilledButton.icon(
             onPressed: () async {
@@ -58,12 +59,12 @@ class ServersTab extends StatelessWidget {
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已复制脱敏诊断日志')),
+                  SnackBar(content: Text(context.strings.logsCopied)),
                 );
               }
             },
             icon: const Icon(Icons.copy, size: 16),
-            label: const Text('复制'),
+            label: Text(ctx.strings.copy),
           ),
         ],
       ),
@@ -78,14 +79,16 @@ class ServersTab extends StatelessWidget {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: MuhoColors.surface,
-          title: const Text('本机 Ed25519 公钥'),
+          title: Text(ctx.strings.publicKey),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                '将下方公钥追加到目标主机 ~/.ssh/authorized_keys 即可免密使用 SSH 隧道连接：',
-                style: TextStyle(fontSize: 12.5, color: MuhoColors.textSecondary),
+              Text(
+                ctx.strings.keyInstructions,
+                style: const TextStyle(
+                    fontSize: 12.5, color: MuhoColors.textSecondary),
               ),
               const SizedBox(height: 10),
               Container(
@@ -106,7 +109,7 @@ class ServersTab extends StatelessWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
+              child: Text(ctx.strings.close),
             ),
             FilledButton.icon(
               onPressed: () async {
@@ -114,12 +117,12 @@ class ServersTab extends StatelessWidget {
                 if (ctx.mounted) {
                   Navigator.of(ctx).pop();
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已复制本机 Ed25519 公钥')),
+                    SnackBar(content: Text(context.strings.keyCopied)),
                   );
                 }
               },
               icon: const Icon(Icons.copy, size: 16),
-              label: const Text('复制公钥'),
+              label: Text(ctx.strings.copyKey),
             ),
           ],
         ),
@@ -127,7 +130,7 @@ class ServersTab extends StatelessWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('读取或生成公钥失败: $e')),
+          SnackBar(content: Text(context.strings.keyFailed(e))),
         );
       }
     }
@@ -139,18 +142,18 @@ class ServersTab extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: MuhoColors.surface,
-        title: Text('删除 Server「${profile.name}」？'),
-        content: const Text('将移除此配置及其本地保存的 Client Token / SSH 凭据。'),
+        title: Text(ctx.strings.removeServer(profile.name)),
+        content: Text(ctx.strings.removeServerInfo),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ctx.strings.cancel),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: MuhoColors.statusError),
+            style:
+                FilledButton.styleFrom(backgroundColor: MuhoColors.statusError),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
+            child: Text(ctx.strings.delete),
           ),
         ],
       ),
@@ -161,7 +164,10 @@ class ServersTab extends StatelessWidget {
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('$e')),
+            SnackBar(
+                content: Text(e is ProtectedStorageError
+                    ? context.strings.storageProtected
+                    : '$e')),
           );
         }
       }
@@ -176,7 +182,7 @@ class ServersTab extends StatelessWidget {
         heroTag: 'add_server_fab',
         onPressed: () => _openAddServerSheet(context),
         icon: const Icon(Icons.add),
-        label: const Text('添加 Server'),
+        label: Text(context.strings.addServer),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 14, 14, 92),
@@ -190,23 +196,23 @@ class ServersTab extends StatelessWidget {
                     const Icon(Icons.dns_outlined,
                         size: 40, color: MuhoColors.accent),
                     const SizedBox(height: 10),
-                    const Text(
-                      '连接你的第一台 Muho Server',
-                      style:
-                          TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+                    Text(
+                      context.strings.firstServer,
+                      style: const TextStyle(
+                          fontSize: 15.5, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 6),
-                    const Text(
-                      '支持纯 Rust 进程内 SSH 隧道（连家里 22 端口直达 127.0.0.1:3721，零端口暴露）或 Direct 配对串（muho-pair://）。',
+                    Text(
+                      context.strings.connectionOptions,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                           fontSize: 12.5, color: MuhoColors.textSecondary),
                     ),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: () => _openAddServerSheet(context),
                       icon: const Icon(Icons.add),
-                      label: const Text('添加 Muho Server'),
+                      label: Text(context.strings.addMuhoServer),
                     ),
                   ],
                 ),
@@ -237,7 +243,7 @@ class ServersTab extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
-                    p.subtitle,
+                    context.strings.serverSubtitle(p),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -253,13 +259,15 @@ class ServersTab extends StatelessWidget {
                         await _confirmDeleteProfile(context, p);
                       }
                     },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'connect', child: Text('连接 / 切换')),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                          value: 'connect',
+                          child: Text(context.strings.connectOrSwitch)),
                       PopupMenuItem(
                         value: 'delete',
                         child: Text(
-                          '删除',
-                          style: TextStyle(color: MuhoColors.statusError),
+                          context.strings.delete,
+                          style: const TextStyle(color: MuhoColors.statusError),
                         ),
                       ),
                     ],
@@ -274,10 +282,11 @@ class ServersTab extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.key_outlined,
                   color: MuhoColors.textSecondary),
-              title: const Text('本机 Ed25519 公钥'),
-              subtitle: const Text(
-                '查看或复制用于 SSH 隧道免密登录的手机公钥',
-                style: TextStyle(fontSize: 12, color: MuhoColors.textSecondary),
+              title: Text(context.strings.publicKey),
+              subtitle: Text(
+                context.strings.publicKeyInfo,
+                style: const TextStyle(
+                    fontSize: 12, color: MuhoColors.textSecondary),
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _showDefaultSshKeyDialog(context),
@@ -288,10 +297,11 @@ class ServersTab extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.bug_report_outlined,
                   color: MuhoColors.textSecondary),
-              title: const Text('连接诊断日志'),
-              subtitle: const Text(
-                '已自动脱敏所有 Token 与私钥，便于排查地铁切网问题',
-                style: TextStyle(fontSize: 12, color: MuhoColors.textSecondary),
+              title: Text(context.strings.diagnostics),
+              subtitle: Text(
+                context.strings.diagnosticsInfo,
+                style: const TextStyle(
+                    fontSize: 12, color: MuhoColors.textSecondary),
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _showDiagLogs(context),
@@ -316,7 +326,7 @@ class _AddServerSheetState extends State<_AddServerSheet> {
   TransportMode _mode = TransportMode.sshTunnel;
   SshAuthKind _sshAuth = SshAuthKind.key;
   bool _submitting = false;
-  String? _error;
+  LocalizedMessage? _error;
 
   // SSH fields
   final _nameCtrl = TextEditingController();
@@ -350,7 +360,7 @@ class _AddServerSheetState extends State<_AddServerSheet> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '生成本机 SSH 密钥失败: $e');
+      setState(() => _error = (strings) => strings.generateFailed(e));
     }
   }
 
@@ -391,24 +401,24 @@ class _AddServerSheetState extends State<_AddServerSheet> {
     final sshPort = int.tryParse(_sshPortCtrl.text.trim());
     final remotePort = int.tryParse(_remotePortCtrl.text.trim());
     if (host.isEmpty || user.isEmpty) {
-      setState(() => _error = '请填写 SSH 主机地址与用户名');
+      setState(() => _error = (strings) => strings.hostRequired);
       return;
     }
     if (sshPort == null || sshPort < 1 || sshPort > 65535) {
-      setState(() => _error = 'SSH 端口必须是 1-65535 之间的数字');
+      setState(() => _error = (strings) => strings.invalidSshPort);
       return;
     }
     if (remotePort == null || remotePort < 1 || remotePort > 65535) {
-      setState(() => _error = 'Muho 端口必须是 1-65535 之间的数字');
+      setState(() => _error = (strings) => strings.invalidMuhoPort);
       return;
     }
     if (_sshAuth == SshAuthKind.key &&
         (_defaultPrivPem == null || _defaultPrivPem!.trim().isEmpty)) {
-      setState(() => _error = '本机 Ed25519 密钥尚未就绪，请稍候重试');
+      setState(() => _error = (strings) => strings.keyNotReady);
       return;
     }
     if (_sshAuth == SshAuthKind.password && _passwordCtrl.text.isEmpty) {
-      setState(() => _error = '请输入 SSH 密码');
+      setState(() => _error = (strings) => strings.passwordRequired);
       return;
     }
 
@@ -472,7 +482,9 @@ class _AddServerSheetState extends State<_AddServerSheet> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = e.toString();
+        _error = (strings) => e is ProtectedStorageError
+            ? strings.storageProtected
+            : e.toString();
       });
     }
   }
@@ -480,7 +492,7 @@ class _AddServerSheetState extends State<_AddServerSheet> {
   Future<void> _submitDirect() async {
     final uri = _pairUriCtrl.text.trim();
     if (uri.isEmpty) {
-      setState(() => _error = '请粘贴 muho-pair:// 配对串');
+      setState(() => _error = (strings) => strings.pairingRequired);
       return;
     }
     setState(() {
@@ -514,7 +526,9 @@ class _AddServerSheetState extends State<_AddServerSheet> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = e.toString();
+        _error = (strings) => e is ProtectedStorageError
+            ? strings.storageProtected
+            : e.toString();
       });
     }
   }
@@ -532,32 +546,33 @@ class _AddServerSheetState extends State<_AddServerSheet> {
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '添加 Muho Server',
-                      style:
-                          TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                      context.strings.addMuhoServer,
+                      style: const TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.w700),
                     ),
                   ),
                   IconButton(
                     onPressed:
                         _submitting ? null : () => Navigator.of(context).pop(),
+                    tooltip: context.strings.close,
                     icon: const Icon(Icons.close),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               SegmentedButton<TransportMode>(
-                segments: const [
+                segments: [
                   ButtonSegment(
                     value: TransportMode.sshTunnel,
-                    label: Text('SSH 隧道'),
-                    icon: Icon(Icons.vpn_key_outlined, size: 16),
+                    label: Text(context.strings.sshTunnel),
+                    icon: const Icon(Icons.vpn_key_outlined, size: 16),
                   ),
                   ButtonSegment(
                     value: TransportMode.direct,
-                    label: Text('Direct 配对串'),
-                    icon: Icon(Icons.lan_outlined, size: 16),
+                    label: Text(context.strings.directPair),
+                    icon: const Icon(Icons.lan_outlined, size: 16),
                   ),
                 ],
                 selected: {_mode},
@@ -569,18 +584,18 @@ class _AddServerSheetState extends State<_AddServerSheet> {
               const SizedBox(height: 12),
               TextField(
                 controller: _nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '备注名称（可选）',
-                  hintText: '如 家里 Mac Mini',
+                decoration: InputDecoration(
+                  labelText: context.strings.nickname,
+                  hintText: context.strings.nicknameHint,
                 ),
               ),
               const SizedBox(height: 10),
               if (_mode == TransportMode.sshTunnel) ...[
                 TextField(
                   controller: _hostCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'SSH 主机 / Tailscale IP *',
-                    hintText: '如 100.64.0.12 或 mac-mini.tailnet.ts.net',
+                  decoration: InputDecoration(
+                    labelText: context.strings.sshHost,
+                    hintText: context.strings.hostHint,
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -590,9 +605,9 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                       flex: 2,
                       child: TextField(
                         controller: _userCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'SSH 用户名 *',
-                          hintText: '如 zhan-mini',
+                        decoration: InputDecoration(
+                          labelText: context.strings.sshUser,
+                          hintText: context.strings.userHint,
                         ),
                       ),
                     ),
@@ -601,7 +616,8 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                       child: TextField(
                         controller: _sshPortCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'SSH 端口'),
+                        decoration:
+                            InputDecoration(labelText: context.strings.sshPort),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -609,16 +625,21 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                       child: TextField(
                         controller: _remotePortCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Muho 端口'),
+                        decoration: InputDecoration(
+                            labelText: context.strings.muhoPort),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 10),
                 SegmentedButton<SshAuthKind>(
-                  segments: const [
-                    ButtonSegment(value: SshAuthKind.key, label: Text('本机 Ed25519 公钥')),
-                    ButtonSegment(value: SshAuthKind.password, label: Text('密码认证')),
+                  segments: [
+                    ButtonSegment(
+                        value: SshAuthKind.key,
+                        label: Text(context.strings.publicKey)),
+                    ButtonSegment(
+                        value: SshAuthKind.password,
+                        label: Text(context.strings.passwordAuth)),
                   ],
                   selected: {_sshAuth},
                   onSelectionChanged: (s) =>
@@ -638,10 +659,10 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                       children: [
                         Row(
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Text(
-                                '将下方公钥加入家里电脑 ~/.ssh/authorized_keys',
-                                style: TextStyle(
+                                context.strings.installKey,
+                                style: const TextStyle(
                                     fontSize: 11.5,
                                     color: MuhoColors.textSecondary),
                               ),
@@ -672,12 +693,14 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                                     ? MuhoColors.statusIdle
                                     : null,
                               ),
-                              label: Text(_copiedPubKey ? '已复制' : '复制'),
+                              label: Text(_copiedPubKey
+                                  ? context.strings.copied
+                                  : context.strings.copy),
                             ),
                           ],
                         ),
                         Text(
-                          _defaultPubKey ?? '正在生成 Ed25519 密钥…',
+                          _defaultPubKey ?? context.strings.generatingKey,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -692,7 +715,8 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                   TextField(
                     controller: _passwordCtrl,
                     obscureText: true,
-                    decoration: const InputDecoration(labelText: 'SSH 密码 *'),
+                    decoration:
+                        InputDecoration(labelText: context.strings.sshPassword),
                   ),
               ] else ...[
                 TextField(
@@ -700,15 +724,15 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                   minLines: 2,
                   maxLines: 4,
                   onChanged: _previewPairUri,
-                  decoration: const InputDecoration(
-                    labelText: '粘贴 muho-pair:// 配对串 *',
-                    hintText: '在电脑终端执行 muho server pair 获取',
+                  decoration: InputDecoration(
+                    labelText: context.strings.pasteLink,
+                    hintText: context.strings.linkHint,
                   ),
                 ),
                 if (_pairPreview != null) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '目标: $_pairPreview',
+                    context.strings.pairingTarget(_pairPreview!),
                     style: const TextStyle(
                       fontSize: 12,
                       color: MuhoColors.statusIdle,
@@ -719,7 +743,7 @@ class _AddServerSheetState extends State<_AddServerSheet> {
               if (_error != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  _error!,
+                  _error!(context.strings),
                   style: const TextStyle(
                     color: MuhoColors.statusError,
                     fontSize: 12,
@@ -743,8 +767,8 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : Text(_mode == TransportMode.sshTunnel
-                        ? 'SSH 一键配对并连接'
-                        : '验证配对并连接'),
+                        ? context.strings.pairSsh
+                        : context.strings.pairDirect),
               ),
             ],
           ),

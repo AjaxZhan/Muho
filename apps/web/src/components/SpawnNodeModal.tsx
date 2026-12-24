@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X,
@@ -156,7 +157,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [client, setClient] = useState<HarnessClient>('codex');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
-  const [role, setRole] = useState('执行父节点委托的子任务并按需汇报结果');
+  const [role, setRole] = useState(tr('执行父节点委托的子任务并按需汇报结果'));
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Adopt existing hc terminal state
@@ -223,7 +224,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const adoptSpaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
-    map.set('', { value: '', label: '全部 Space' });
+    map.set('', { value: '', label: tr('全部 Space') });
     for (const sp of discoveredSpaces) {
       map.set(sp.name, {
         value: sp.name,
@@ -242,7 +243,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       }
     }
     return Array.from(map.values());
-  }, [discoveredSpaces, hcTerminals]);
+  }, [getLocale(), discoveredSpaces, hcTerminals]);
 
   const toggleSelectTerminal = (term: HcLiveTerminalInfo) => {
     if (term.managedBy) return;
@@ -272,13 +273,13 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
     for (const addr of selectedAddrs) {
       const id = (adoptNodeIds[addr] ?? '').trim();
       if (!id) {
-        errors[addr] = '节点 ID 不能为空';
+        errors[addr] = tr('节点 ID 不能为空');
       } else if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-        errors[addr] = '仅支持字母、数字、下划线和短横线';
+        errors[addr] = tr('仅支持字母、数字、下划线和短横线');
       } else if (existingSet.has(id)) {
-        errors[addr] = `ID「${id}」已存在`;
+        errors[addr] = tr('ID「{0}」已存在', id);
       } else if (seen.has(id)) {
-        errors[addr] = `ID「${id}」与所选其他终端重复`;
+        errors[addr] = tr('ID「{0}」与所选其他终端重复', id);
       } else {
         seen.add(id);
       }
@@ -287,7 +288,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       errors,
       hasErrors: Object.keys(errors).length > 0,
     };
-  }, [selectedAddrs, adoptNodeIds, existingNodes]);
+  }, [getLocale(), selectedAddrs, adoptNodeIds, existingNodes]);
 
   const selectedParentNode = existingNodes.find((n) => n.id === parent) ?? null;
   const cleanId = nodeId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -296,25 +297,25 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
   const parentOptions = useMemo<SelectOption[]>(
     () => [
-      { value: '', label: '无（独立根节点）' },
+      { value: '', label: tr('无（独立根节点）') },
       ...existingNodes.map((n) => ({
         value: n.id,
         label: n.id,
         meta: n.hc.machine,
       })),
     ],
-    [existingNodes]
+    [getLocale(), existingNodes]
   );
 
   const machineOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
-    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: '本机' });
+    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: tr('本机') });
     for (const m of availableMachines) {
       map.set(m.name, {
         value: m.name,
         label: m.name,
         dotClass: m.state === 'connected' ? 'bg-emerald-500' : 'bg-rose-500',
-        meta: m.state === 'connected' ? '在线' : m.state,
+        meta: m.state === 'connected' ? tr('在线') : m.state,
       });
     }
     for (const n of existingNodes) {
@@ -327,10 +328,10 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       }
     }
     if (machine && !map.has(machine)) {
-      map.set(machine, { value: machine, label: machine, dotClass: 'bg-zinc-400', meta: '自定义' });
+      map.set(machine, { value: machine, label: machine, dotClass: 'bg-zinc-400', meta: tr('自定义') });
     }
     return Array.from(map.values());
-  }, [availableMachines, existingNodes, machine]);
+  }, [getLocale(), availableMachines, existingNodes, machine]);
 
   const spaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
@@ -356,11 +357,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         value: space.trim(),
         label: space.trim(),
         dotClass: 'bg-zinc-400',
-        meta: '自定义',
+        meta: tr('自定义'),
       });
     }
     return Array.from(map.values());
-  }, [herdrSpaces, missionId, space]);
+  }, [getLocale(), herdrSpaces, missionId, space]);
 
   const computedEffectivePath = (() => {
     const base = workspacePath.trim() || '.';
@@ -433,7 +434,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
     const newNode: MuhoNode = {
       id: cleanId,
-      description: description.trim() || (isTerminal ? '受管纯终端' : '派生智能体子节点'),
+      description: description.trim() || (isTerminal ? tr('受管纯终端') : tr('派生智能体子节点')),
       parent: parent || null,
       hc: {
         machine: machine.trim() || 'local',
@@ -446,7 +447,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
         effectivePath: computedEffectivePath,
         inheritFrom: inheritedFrom,
         isolation: isTerminal ? 'none' : isolation,
-        description: inheritedFrom ? `继承自 ${inheritedFrom}` : '节点工作区',
+        description: inheritedFrom ? tr('继承自 {0}', inheritedFrom) : tr('节点工作区'),
       },
       agent: isTerminal
         ? null
@@ -478,7 +479,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 }),
           },
       status: isTerminal ? (startupCommand.trim() ? 'working' : 'idle') : 'working',
-      statusReason: isTerminal ? '纯终端就绪' : '已启动',
+      statusReason: isTerminal ? tr('纯终端就绪') : tr('已启动'),
       reconcileState: 'synced',
       queuedMessages: [],
       terminalLines,
@@ -502,11 +503,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
       >
         <div className="flex items-center justify-between gap-3 border-b border-hairline px-6 py-4">
           <div className="flex items-center gap-3">
-            <h3 className="text-[16px] font-semibold text-primary">添加节点</h3>
+            <h3 className="text-[16px] font-semibold text-primary">{tr('添加节点')}</h3>
             {onAdopt && (
               <div
                 role="tablist"
-                aria-label="添加节点方式"
+                aria-label={tr('添加节点方式')}
                 className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-1 text-[12px]"
               >
                 <button
@@ -521,7 +522,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   }`}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  新建节点
+                  {tr('新建节点')}
                 </button>
                 <button
                   type="button"
@@ -535,7 +536,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   }`}
                 >
                   <Link2 className="h-3.5 w-3.5" />
-                  接入已有终端
+                  {tr('接入已有终端')}
                 </button>
               </div>
             )}
@@ -553,7 +554,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           <div className="p-5 space-y-3.5 text-[13px] max-h-[75vh] overflow-y-auto">
             {!liveMode ? (
               <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-[12.5px] text-amber-800 dark:text-amber-300">
-                当前处于离线演示模式，需要连接 Muho Server 与 hc-core 后才能扫描并接入现有终端。
+                {tr('当前处于离线演示模式，需要连接 Muho Server 与 hc-core 后才能扫描并接入现有终端。')}
               </div>
             ) : (
               <>
@@ -563,7 +564,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                     <input
                       value={adoptQuery}
                       onChange={(e) => setAdoptQuery(e.target.value)}
-                      placeholder="搜索地址、Tag、进程命令或路径…"
+                      placeholder={tr('搜索地址、Tag、进程命令或路径…')}
                       className="h-8 w-full rounded-lg border border-hairline bg-canvas pl-8 pr-2.5 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                   </div>
@@ -580,11 +581,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                     type="button"
                     onClick={() => void fetchLiveHcTerminals()}
                     disabled={loadingTerminals}
-                    title="刷新活终端列表"
+                    title={tr('刷新活终端列表')}
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loadingTerminals ? 'animate-spin' : ''}`} />
-                    刷新
+                    {tr('刷新')}
                   </button>
                 </div>
 
@@ -596,10 +597,10 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                       onChange={(e) => setUnmanagedOnly(e.target.checked)}
                       className="accent-emerald-500"
                     />
-                    <span>仅显示未接入终端</span>
+                    <span>{tr('仅显示未接入终端')}</span>
                   </label>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-muted">挂载父节点</span>
+                    <span className="text-[11px] text-muted">{tr('挂载父节点')}</span>
                     <div className="w-40">
                       <Select
                         size="sm"
@@ -615,7 +616,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
                 {adoptLoadError && (
                   <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
-                    读取 hc 终端失败：{adoptLoadError}
+                    {tr('读取 hc 终端失败：')}{adoptLoadError}
                   </div>
                 )}
 
@@ -623,11 +624,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   {loadingTerminals && hcTerminals.length === 0 ? (
                     <div className="flex items-center justify-center gap-2 py-10 text-secondary">
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>正在扫描 hc-core 活跃终端…</span>
+                      <span>{tr('正在扫描 hc-core 活跃终端…')}</span>
                     </div>
                   ) : filteredHcTerminals.length === 0 ? (
                     <div className="py-10 text-center text-[12.5px] text-muted">
-                      没有找到符合条件的活跃 hc 终端
+                      {tr('没有找到符合条件的活跃 hc 终端')}
                     </div>
                   ) : (
                     filteredHcTerminals.map((term) => {
@@ -683,7 +684,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                               )}
                               {term.managedBy && (
                                 <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[10.5px] text-amber-800 dark:text-amber-300">
-                                  已归属 {term.managedBy.missionId}
+                                  {tr('已归属')} {term.managedBy.missionId}
                                   {term.managedBy.nodeId ? `:${term.managedBy.nodeId}` : ''}
                                 </span>
                               )}
@@ -703,8 +704,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 {selectedAddrs.length > 0 && (
                   <div className="rounded-xl border border-hairline bg-rail p-3 space-y-2">
                     <div className="flex items-center justify-between text-[11.5px] font-medium text-secondary">
-                      <span>已选终端（将无损接入，不中断进程，保留原 Herdr 分组）</span>
-                      <span className="font-mono-code text-primary">{selectedAddrs.length} 个</span>
+                      <span>{tr('已选终端（将无损接入，不中断进程，保留原 Herdr 分组）')}</span>
+                      <span className="font-mono-code text-primary">{selectedAddrs.length} {tr('个')}</span>
                     </div>
                     <div className="space-y-1.5">
                       {selectedAddrs.map((addr) => {
@@ -723,7 +724,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                                     [addr]: e.target.value,
                                   }))
                                 }
-                                placeholder="节点 ID"
+                                placeholder={tr('节点 ID')}
                                 className={`h-7 flex-1 rounded-lg border bg-surface px-2 font-mono-code text-[12px] text-primary focus:outline-none ${
                                   err
                                     ? 'border-rose-500 focus:border-rose-500'
@@ -736,7 +737,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                                   setSelectedAddrs((prev) => prev.filter((a) => a !== addr))
                                 }
                                 className="rounded p-1 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
-                                title="取消选择"
+                                title={tr('取消选择')}
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -770,7 +771,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               }`}
             >
               <Bot className="h-4 w-4 text-accent" />
-              智能体节点
+              {tr('智能体节点')}
             </button>
             <button
               type="button"
@@ -782,13 +783,13 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               }`}
             >
               <Terminal className="h-4 w-4 text-violet-600 dark:text-violet-400" />
-              纯终端
+              {tr('纯终端')}
             </button>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-muted mb-1">节点 ID</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('节点 ID')}</label>
               <input
                 required
                 value={nodeId}
@@ -802,19 +803,19 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               {isDuplicateId && (
                 <div className="mt-1 flex items-center gap-1 text-[10.5px] text-rose-600 dark:text-rose-400">
                   <AlertCircle className="h-3 w-3" />
-                  ID「{cleanId}」已存在
+                  {tr('ID「{0}」已存在', cleanId)}
                 </div>
               )}
             </div>
             <div>
-              <label className="block text-[11px] text-muted mb-1">运行机器</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('运行机器')}</label>
               <Select
                 size="md"
                 mono
                 value={machine}
                 options={machineOptions}
                 allowCustom
-                customPlaceholder="输入机器名…"
+                customPlaceholder={tr('输入机器名…')}
                 onChange={setMachine}
                 className="w-full"
               />
@@ -823,7 +824,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-muted mb-1">工作目录</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('工作目录')}</label>
               <DirectoryPicker
                 value={workspacePath}
                 machine={machine}
@@ -852,11 +853,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               </div>
             ) : (
               <div>
-                <label className="block text-[11px] text-muted mb-1">启动命令（可选）</label>
+                <label className="block text-[11px] text-muted mb-1">{tr('启动命令（可选）')}</label>
                 <input
                   value={startupCommand}
                   onChange={(e) => setStartupCommand(e.target.value)}
-                  placeholder="例如：nvidia-smi"
+                  placeholder={tr('例如：nvidia-smi')}
                   className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                 />
               </div>
@@ -872,7 +873,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 className="accent-violet-500"
               />
               <span>
-                继承父节点 <code className="font-mono-code">{selectedParentNode.id}</code> 工作目录
+                {tr('继承父节点')} <code className="font-mono-code">{selectedParentNode.id}</code> {tr('工作目录')}
               </span>
             </label>
           )}
@@ -885,7 +886,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 effort={effort}
                 liveMode={liveMode}
                 allowEmptyModel
-                modelLabel="模型"
+                modelLabel={tr('模型')}
                 effortLabel="Effort"
                 size="sm"
                 onChangeModel={setModel}
@@ -896,7 +897,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
 
           {!isTerminal && (
             <div>
-              <label className="block text-[11px] text-muted mb-1">角色说明</label>
+              <label className="block text-[11px] text-muted mb-1">{tr('角色说明')}</label>
               <input
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
@@ -915,7 +916,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             >
               <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                 <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-muted" />
-                <span>更多选项</span>
+                <span>{tr('更多选项')}</span>
               </span>
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 {!showAdvanced && (
@@ -941,7 +942,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               <div className="border-t border-hairline p-3 space-y-2.5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[10.5px] text-muted mb-1">父节点</label>
+                    <label className="block text-[10.5px] text-muted mb-1">{tr('父节点')}</label>
                     <Select
                       size="sm"
                       mono
@@ -953,7 +954,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   </div>
                   {!isTerminal ? (
                     <div>
-                      <label className="block text-[10.5px] text-muted mb-1">工作区隔离</label>
+                      <label className="block text-[10.5px] text-muted mb-1">{tr('工作区隔离')}</label>
                       <div className="inline-flex h-7 w-full items-center gap-0.5 rounded-lg border border-hairline bg-surface p-0.5 text-[11px]">
                         <button
                           type="button"
@@ -964,7 +965,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                               : 'text-secondary hover:text-primary'
                           }`}
                         >
-                          共享目录
+                          {tr('共享目录')}
                         </button>
                         <button
                           type="button"
@@ -994,7 +995,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                       value={space}
                       options={spaceOptions}
                       allowCustom
-                      customPlaceholder="输入 Space 名…"
+                      customPlaceholder={tr('输入 Space 名…')}
                       onChange={setSpace}
                       className="w-full"
                     />
@@ -1004,18 +1005,18 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                     <input
                       value={tag}
                       onChange={(e) => setTag(e.target.value)}
-                      placeholder={cleanId || '默认同节点 ID'}
+                      placeholder={cleanId || tr('默认同节点 ID')}
                       className="h-7 w-full rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[10.5px] text-muted mb-1">职责简述（可选）</label>
+                  <label className="block text-[10.5px] text-muted mb-1">{tr('职责简述（可选）')}</label>
                   <input
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="用于拓扑卡片展示"
+                    placeholder={tr('用于拓扑卡片展示')}
                     className="h-7 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                   />
                 </div>
@@ -1037,7 +1038,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             onClick={onClose}
             className="h-9 rounded-lg border border-hairline bg-surface px-4 text-[13.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
           >
-            取消
+            {tr('取消')}
           </button>
           {modalMode === 'adopt' ? (
             <button
@@ -1052,8 +1053,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
             >
               <Link2 className="h-4 w-4" />
               {submitting
-                ? '接入中…'
-                : `接入所选终端${selectedAddrs.length > 0 ? ` (${selectedAddrs.length})` : ''}`}
+                ? tr('接入中…')
+                : tr('接入所选终端{0}', selectedAddrs.length > 0 ? ` (${selectedAddrs.length})` : '')}
             </button>
           ) : (
             <button
@@ -1062,7 +1063,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              {submitting ? '创建中…' : '添加节点'}
+              {submitting ? tr('创建中…') : tr('添加节点')}
             </button>
           )}
         </div>

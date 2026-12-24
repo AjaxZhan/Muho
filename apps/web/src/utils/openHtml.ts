@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { daemonApi } from '../api/daemonClient';
 import { prepareSandboxedHtml, HTML_SANDBOX } from '../components/files/HtmlPreviewViewer';
 import {
@@ -60,10 +61,10 @@ export async function openHtmlInBrowser(
   // Reserve the tab during the click. SSH reads can outlast browser user activation.
   const desktop = isTauriDesktop();
   const tab = desktop ? null : window.open('about:blank', '_blank');
-  if (!desktop && !tab) throw new Error('请允许 Muho 打开新标签页');
+  if (!desktop && !tab) throw new Error(tr('请允许 Muho 打开新标签页'));
   if (tab) {
     tab.opener = null;
-    tab.document.title = '正在读取 HTML…';
+    tab.document.title = tr('正在读取 HTML…');
   }
   try {
     const bridge = desktop ? await waitForDesktopBridge() : null;
@@ -80,11 +81,11 @@ export async function openHtmlInBrowser(
         return false;
       }
     };
-    if (knownFile && await openOriginal(knownFile)) return '已在本机浏览器打开';
+    if (knownFile && await openOriginal(knownFile)) return tr('已在本机浏览器打开');
     const file = await load();
-    if (!file || typeof file.html !== 'string') throw new Error('未收到 HTML 内容');
+    if (!file || typeof file.html !== 'string') throw new Error(tr('未收到 HTML 内容'));
     if (tab) {
-      if (tab.closed) throw new Error('预览标签页已关闭');
+      if (tab.closed) throw new Error(tr('预览标签页已关闭'));
       const doc = tab.document;
       doc.title = file.name;
       const frame = doc.createElement('iframe');
@@ -94,17 +95,17 @@ export async function openHtmlInBrowser(
       frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
       frame.srcdoc = prepareSandboxedHtml(file.html);
       doc.body.replaceChildren(frame);
-      return '已在新标签页打开';
+      return tr('已在新标签页打开');
     }
-    if (!knownFile && await openOriginal(file)) return '已在本机浏览器打开';
+    if (!knownFile && await openOriginal(file)) return tr('已在本机浏览器打开');
     const result = await invokeOpenTempHtmlInBrowser({
       name: file.name,
       html: file.html,
       sourceKey: `${bridge?.activeServerId}:${file.machine}:${file.absPath}`,
     });
-    if (result.kind === 'unsupported') throw new Error('请更新 Muho Desktop 后再打开 HTML');
+    if (result.kind === 'unsupported') throw new Error(tr('请更新 Muho Desktop 后再打开 HTML'));
     if (result.kind === 'error') throw new Error(result.message);
-    return '已在本机浏览器打开临时副本';
+    return tr('已在本机浏览器打开临时副本');
   } catch (err) {
     tab?.close();
     throw err;

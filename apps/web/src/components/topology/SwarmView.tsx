@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Boxes, Crosshair, Layers, Maximize2, Search, Server, X } from 'lucide-react';
 import { nodeDisplayName, type NodeStatus } from '../../types/muho';
@@ -96,7 +97,7 @@ export function SwarmView({
       <NodeState status={center.status} />
     </button>
   );
-  const filterName = filter === 'alerts' ? '异常' : filter && statusLabels[filter];
+  const filterName = filter === 'alerts' ? tr('异常') : filter && statusLabels[filter];
 
   function clear() {
     setGroupKey(null);
@@ -115,28 +116,28 @@ export function SwarmView({
         {matrix && (
           <ToolButton
             icon={byMachine ? Layers : Server}
-            label={byMachine ? '按层级' : '按机器'}
+            label={byMachine ? tr('按层级') : tr('按机器')}
             onClick={() => {
               setByMachine(!byMachine);
               setGroupKey(null);
             }}
           >
-            <span className="hidden @[640px]:inline">{byMachine ? '按层级' : '按机器'}</span>
+            <span className="hidden @[640px]:inline">{byMachine ? tr('按层级') : tr('按机器')}</span>
           </ToolButton>
         )}
         {(alerts > 0 || filter === 'alerts') && (
           <ToolButton
             icon={Crosshair}
-            label="异常聚焦"
+            label={tr('异常聚焦')}
             active={filter === 'alerts'}
             onClick={() => setFilter(filter === 'alerts' ? null : 'alerts')}
           >
-            <span className="hidden @[540px]:inline">异常聚焦</span>
+            <span className="hidden @[540px]:inline">{tr('异常聚焦')}</span>
             {alerts}
           </ToolButton>
         )}
-        <ToolButton icon={Maximize2} label={matrix ? '详细卡片' : '完整画布'} onClick={onFullView}>
-          <span className="hidden @[700px]:inline">{matrix ? '详细卡片' : '完整画布'}</span>
+        <ToolButton icon={Maximize2} label={matrix ? tr('详细卡片') : tr('完整画布')} onClick={onFullView}>
+          <span className="hidden @[700px]:inline">{matrix ? tr('详细卡片') : tr('完整画布')}</span>
         </ToolButton>
       </TopologyToolbar>
       <div className="@container flex min-h-0 flex-1 flex-col">
@@ -144,9 +145,9 @@ export function SwarmView({
           <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] font-semibold text-primary">
             {results ? (
               <>
-                <ToolButton label="返回全部节点" icon={ArrowLeft} onClick={clear} />
+                <ToolButton label={tr('返回全部节点')} icon={ArrowLeft} onClick={clear} />
                 <span className="truncate">
-                  {[group?.title, filterName].filter(Boolean).join(' · ') || '搜索结果'}
+                  {[group?.title, filterName].filter(Boolean).join(' · ') || tr('搜索结果')}
                 </span>
               </>
             ) : showRoot && !connected ? (
@@ -158,7 +159,7 @@ export function SwarmView({
               </>
             )}
             <span className="shrink-0 border-l border-strong pl-2 text-[12px] font-normal tabular-nums text-secondary">
-              {visible.length} 个节点
+              {visible.length} {tr('个节点')}
             </span>
           </div>
           <div className="flex h-8 w-full items-center gap-2 rounded-lg border border-strong bg-surface px-2 text-[12px] focus-within:border-[var(--text-muted)] @[480px]:w-[195px]">
@@ -169,14 +170,14 @@ export function SwarmView({
               onKeyDown={(event) => {
                 if (event.key === 'Escape') setQuery('');
               }}
-              aria-label="搜索节点"
-              placeholder="搜索节点、机器或角色"
+              aria-label={tr('搜索节点')}
+              placeholder={tr('搜索节点、机器或角色')}
               className="min-w-0 flex-1 bg-transparent text-primary outline-none"
             />
             {query && (
               <button
                 type="button"
-                aria-label="清空搜索"
+                aria-label={tr('清空搜索')}
                 className="cursor-pointer text-secondary"
                 onClick={() => setQuery('')}
               >
@@ -191,13 +192,13 @@ export function SwarmView({
         >
           {!visible.length ? (
             <div className="m-auto flex flex-col items-center gap-2 text-[13px] text-secondary">
-              没有匹配的节点
+              {tr('没有匹配的节点')}
               <button
                 type="button"
                 className="cursor-pointer text-primary underline"
                 onClick={clear}
               >
-                清除筛选
+                {tr('清除筛选')}
               </button>
             </div>
           ) : results || view === 'tree' ? (

@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 /**
  * Format a millisecond epoch timestamp as a compact relative duration
  * suitable for tight sidebar lists (e.g. "now", "6m", "2h", "1d", "3mo").
@@ -29,7 +30,7 @@ export function formatLastActiveTitle(timestampMs: number | null | undefined): s
     return undefined;
   }
   try {
-    return `上次活跃：${new Date(timestampMs).toLocaleString()}`;
+    return tr('上次活跃：{0}', new Date(timestampMs).toLocaleString(getLocale()));
   } catch {
     return undefined;
   }

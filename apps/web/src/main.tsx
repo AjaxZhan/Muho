@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
@@ -89,7 +90,7 @@ class AppErrorBoundary extends React.Component<
       const fullRes = invokeTauriCommand<string>('copy_desktop_diagnostics', { extra: text });
       if (fullRes) {
         await fullRes;
-        this.setState({ copiedLabel: '已复制完整诊断日志（含桌面与 Server 日志）' });
+        this.setState({ copiedLabel: tr('已复制完整诊断日志（含桌面与 Server 日志）') });
         return;
       }
     } catch {
@@ -99,18 +100,18 @@ class AppErrorBoundary extends React.Component<
       const clipRes = invokeTauriCommand('write_local_clipboard', { text });
       if (clipRes) {
         await clipRes;
-        this.setState({ copiedLabel: '已复制前端崩溃日志' });
+        this.setState({ copiedLabel: tr('已复制前端崩溃日志') });
         return;
       }
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-        this.setState({ copiedLabel: '已复制前端崩溃日志' });
+        this.setState({ copiedLabel: tr('已复制前端崩溃日志') });
         return;
       }
     } catch {
       // Fallback below
     }
-    this.setState({ copiedLabel: '请手动全选下方日志框复制' });
+    this.setState({ copiedLabel: tr('请手动全选下方日志框复制') });
   };
 
   private handleSwitchLocal = (): void => {
@@ -155,10 +156,10 @@ class AppErrorBoundary extends React.Component<
           }}
         >
           <div style={{ fontSize: 16, fontWeight: 600, color: '#fb7185', marginBottom: 8 }}>
-            Muho 界面渲染发生异常
+            {tr('Muho 界面渲染发生异常')}
           </div>
           <div style={{ fontSize: 13, lineHeight: 1.55, color: '#d4d4d8', marginBottom: 14 }}>
-            前端组件抛出未捕获错误，已阻止白屏。请点击「复制诊断日志」发给开发者排查，或尝试重新加载界面。
+            {tr('前端组件抛出未捕获错误，已阻止白屏。请点击「复制诊断日志」发给开发者排查，或尝试重新加载界面。')}
           </div>
           <pre
             style={{
@@ -194,7 +195,7 @@ class AppErrorBoundary extends React.Component<
                 cursor: 'pointer',
               }}
             >
-              {copiedLabel ?? '复制诊断日志'}
+              {copiedLabel ?? tr('复制诊断日志')}
             </button>
             <button
               type="button"
@@ -209,7 +210,7 @@ class AppErrorBoundary extends React.Component<
                 cursor: 'pointer',
               }}
             >
-              重新加载界面
+              {tr('重新加载界面')}
             </button>
             {isRemote && (
               <button
@@ -225,7 +226,7 @@ class AppErrorBoundary extends React.Component<
                   cursor: 'pointer',
                 }}
               >
-                切回本机 Server
+                {tr('切回本机 Server')}
               </button>
             )}
           </div>

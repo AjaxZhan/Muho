@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   RefreshCw,
@@ -97,13 +98,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             />
             <span>
               {restartingDaemon
-                ? '重启中…'
+                ? tr('重启中…')
                 : isReconnecting
-                  ? '重连中…'
+                  ? tr('重连中…')
                   : isConnected
                     ? 'Live'
                     : isRevoked
-                      ? '认证失效'
+                      ? tr('认证失效')
                       : 'Demo'}
             </span>
             {isConnected && !restartingDaemon && daemonHealth?.daemon?.version && (
@@ -127,10 +128,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                     {isConnected
                       ? 'Muho Server'
                       : isReconnecting
-                        ? '正在重连 Muho Server…'
+                        ? tr('正在重连 Muho Server…')
                         : isRevoked
-                          ? '客户端认证已失效'
-                          : '离线 Demo 模式'}
+                          ? tr('客户端认证已失效')
+                          : tr('离线 Demo 模式')}
                   </span>
                 </div>
                 <button
@@ -142,7 +143,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <RefreshCw className="h-3 w-3" />
-                  {isReconnecting ? '立即重连' : '刷新'}
+                  {isReconnecting ? tr('立即重连') : tr('刷新')}
                 </button>
               </div>
 
@@ -179,15 +180,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-hairline bg-rail px-2.5 py-1.5 text-[11.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                     >
                       <RotateCcw className={`h-3 w-3 ${restartingDaemon ? 'animate-spin' : ''}`} />
-                      <span>{restartingDaemon ? '正在重启 Server…' : '重启 Muho Server（不中断终端）'}</span>
+                      <span>{restartingDaemon ? tr('正在重启 Server…') : tr('重启 Muho Server（不中断终端）')}</span>
                     </button>
                   )}
 
                   <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-muted">执行机连接</div>
+                    <div className="text-[11px] font-medium text-muted">{tr('执行机连接')}</div>
                     <div className="flex items-center justify-between rounded-lg border border-hairline bg-surface px-2.5 py-1.5 font-mono-code text-[11px]">
                       <span className="text-primary">{shortHost('local')}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400">connected</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">{tr('已连接')}</span>
                     </div>
                     {(daemonHealth?.machines ?? []).map((m) => (
                       <div
@@ -227,7 +228,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               ) : isReconnecting ? (
                 <div className="space-y-2.5">
                   <p className="text-[11.5px] text-secondary leading-relaxed">
-                    与 Muho Server 的连接暂时中断（例如服务端正在重启或网络抖动），后台正在自动重连，恢复后将自动续接所有终端。
+                    {tr('与 Muho Server 的连接暂时中断（例如服务端正在重启或网络抖动），后台正在自动重连，恢复后将自动续接所有终端。')}
                   </p>
                   <button
                     type="button"
@@ -238,7 +239,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                     className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    <span>立即尝试重连</span>
+                    <span>{tr('立即尝试重连')}</span>
                   </button>
                 </div>
               ) : (
@@ -253,10 +254,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                 >
                   <p className="text-[11.5px] text-secondary leading-relaxed">
                     {isRevoked ? (
-                      '当前客户端令牌已失效或被远端吊销，请重新配对 Server 或粘贴新的一次性登录码：'
+                      tr('当前客户端令牌已失效或被远端吊销，请重新配对 Server 或粘贴新的一次性登录码：')
                     ) : (
                       <>
-                        终端运行 <code className="font-mono-code text-primary">muho serve</code> 后点击连接，或粘贴一次性登录码：
+                        {tr('终端运行')} <code className="font-mono-code text-primary">muho serve</code> {tr('后点击连接，或粘贴一次性登录码：')}
                       </>
                     )}
                   </p>
@@ -266,7 +267,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       <input
                         value={bootstrapDraft}
                         onChange={(e) => setBootstrapDraft(e.target.value)}
-                        placeholder="bootstrap code（可选）"
+                        placeholder={tr('bootstrap code（可选）')}
                         className="w-full rounded-lg border border-hairline bg-surface pl-7 pr-2.5 py-1.5 font-mono-code text-[11px] text-primary focus:border-accent focus:outline-none"
                       />
                     </div>
@@ -274,7 +275,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       type="submit"
                       className="rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer shrink-0"
                     >
-                      连接
+                      {tr('连接')}
                     </button>
                   </div>
                 </form>
@@ -300,12 +301,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             {reconcileIssues.length > 0 ? (
               <>
                 <AlertTriangle className="h-3 w-3" />
-                <span>{reconcileIssues.length} 漂移</span>
+                <span>{reconcileIssues.length} {tr('漂移')}</span>
               </>
             ) : (
               <>
                 <RefreshCw className="h-3 w-3 text-muted" />
-                <span>已对齐</span>
+                <span>{tr('已对齐')}</span>
               </>
             )}
           </button>
@@ -327,7 +328,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               <span>{openInboxCount}</span>
             </button>
             <span className="hidden sm:inline font-mono-code text-[12px]">
-              {mission.nodes.length} 节点 · 看板 {doneCards}/{mission.kanbanCards.length}
+              {tr('{0} 节点', mission.nodes.length)} · {tr('看板')} {doneCards}/{mission.kanbanCards.length}
             </span>
             <button
               type="button"

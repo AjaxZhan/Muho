@@ -1,3 +1,4 @@
+use crate::locale::Locale;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -411,6 +412,65 @@ pub fn deliver_native_notification(payload: DesktopNotificationPayload) -> Resul
     }
 }
 
+// Older Servers send pre-rendered banners. Translate only their exact built-in
+// templates, leaving status text, names, diagnostics and click targets intact.
+fn localize_server_notification(payload: &mut DesktopNotificationPayload, locale: Locale) {
+    if locale != Locale::English {
+        return;
+    }
+    let kind = payload.event_type.as_deref().unwrap_or_default();
+    let title = match (kind, payload.title.as_str()) {
+        ("node_blocked", "Muho · 节点等待确认") => "Muho · Node awaiting confirmation",
+        ("inbox_created", "Muho · 需要人工介入") => "Muho · Action required",
+        ("node_completed", "Muho · 任务完成") => "Muho · Task completed",
+        ("node_error", "Muho · 节点异常") => "Muho · Node error",
+        ("operator_completed", "Muho · 总控台完成") => "Muho · SuperAgent finished",
+        ("test", "Muho · 测试通知") => "Muho · Test notification",
+        _ => return,
+    };
+    payload.title = title.to_string();
+    if kind == "test" {
+        if payload.subtitle.as_deref() == Some("macOS 系统通知已就绪") {
+            payload.subtitle = Some("macOS notifications are ready".into());
+        }
+        if payload.body
+            == "当任意 Mission 节点完成任务、受阻或需要人工介入时，你将在这里收到实时提醒。"
+        {
+            payload.body = "You’ll receive alerts when a Node completes a task, gets blocked or needs your input.".into();
+        }
+    }
+    if kind == "operator_completed" {
+        if let Some(name) = payload
+            .subtitle
+            .as_deref()
+            .and_then(|s| s.strip_prefix("总控台 / "))
+        {
+            payload.subtitle = Some(format!("SuperAgent / {name}"));
+        }
+        if payload.body == "总控台 Agent 已完成当前回合" {
+            payload.body = "SuperAgent completed the current turn.".into();
+        }
+    }
+    if let Some(id) = &payload.node_id {
+        let Some(message) = payload.body.strip_prefix(&format!("节点 {id} ")) else {
+            return;
+        };
+        payload.body = match (kind, message) {
+            ("node_blocked", "需要人工确认或输入") => {
+                format!("Node {id} needs confirmation or input.")
+            }
+            ("node_completed", "运行已结束") => format!("Node {id} finished running."),
+            ("node_completed", "已完成当前任务") => {
+                format!("Node {id} completed the current task.")
+            }
+            ("node_error", "执行出现错误，请检查终端") => {
+                format!("Node {id} encountered an error. Check the terminal.")
+            }
+            _ => return,
+        };
+    }
+}
+
 /// Spawns a Rust-managed WebSocket listener on `/ws/system/events?desktop_notify=1` so the
 /// Tauri main process is the SOLE native notification owner per Server (ADR-0010 P1-6).
 pub fn spawn_server_notification_watcher(
@@ -510,17 +570,9 @@ pub fn spawn_server_notification_watcher(
                                         if val.get("type").and_then(|v| v.as_str()) == Some("system.notification") {
                                             if let Some(n) = val.get("notification") {
                                                 let title = n.get("title").and_then(|v| v.as_str()).unwrap_or("Muho").to_string();
-                                                let raw_sub = n.get("subtitle").and_then(|v| v.as_str()).map(String::from);
-                                                let subtitle = if server_id != "local" {
-                                                    Some(match raw_sub {
-                                                        Some(s) if !s.is_empty() => format!("[{server_name}] {s}"),
-                                                        _ => server_name.clone(),
-                                                    })
-                                                } else {
-                                                    raw_sub
-                                                };
+                                                let subtitle = n.get("subtitle").and_then(|v| v.as_str()).map(String::from);
                                                 let body = n.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                                let payload = DesktopNotificationPayload {
+                                                let mut payload = DesktopNotificationPayload {
                                                     id: n.get("id").and_then(|v| v.as_str()).map(String::from),
                                                     event_type: n.get("type").and_then(|v| v.as_str()).map(String::from),
                                                     title,
@@ -531,6 +583,13 @@ pub fn spawn_server_notification_watcher(
                                                     node_id: n.get("nodeId").and_then(|v| v.as_str()).map(String::from),
                                                     server_id: Some(server_id.clone()),
                                                 };
+                                                localize_server_notification(&mut payload, Locale::current());
+                                                if server_id != "local" {
+                                                    payload.subtitle = Some(match payload.subtitle {
+                                                        Some(s) if !s.is_empty() => format!("[{server_name}] {s}"),
+                                                        _ => server_name.clone(),
+                                                    });
+                                                }
                                                 let _ = deliver_native_notification(payload);
                                             }
                                         }
@@ -558,4 +617,33 @@ pub fn spawn_server_notification_watcher(
             backoff_ms = (backoff_ms * 2).min(15_000);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_only_builtin_notifications_and_preserves_server_text() {
+        let mut banner: DesktopNotificationPayload = serde_json::from_value(serde_json::json!({
+            "type": "node_completed",
+            "title": "Muho · 任务完成",
+            "subtitle": "研究 / 用户节点",
+            "body": "节点 abc 已完成当前任务",
+            "nodeId": "abc",
+            "serverId": "remote"
+        }))
+        .unwrap();
+        localize_server_notification(&mut banner, Locale::Chinese);
+        assert_eq!(banner.title, "Muho · 任务完成");
+        let mut custom = banner.clone();
+        custom.body = "节点 abc 已完成当前任务：原始输出".into();
+        localize_server_notification(&mut custom, Locale::English);
+        assert_eq!(custom.body, "节点 abc 已完成当前任务：原始输出");
+        localize_server_notification(&mut banner, Locale::English);
+        assert_eq!(banner.title, "Muho · Task completed");
+        assert_eq!(banner.body, "Node abc completed the current task.");
+        assert_eq!(banner.subtitle.as_deref(), Some("研究 / 用户节点"));
+        assert_eq!(banner.server_id.as_deref(), Some("remote"));
+    }
 }

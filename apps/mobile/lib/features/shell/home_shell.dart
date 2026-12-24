@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 import '../../core/dialogs.dart';
 import '../../core/models.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 import '../machines/machines_tab.dart';
 import '../missions/missions_tab.dart';
@@ -104,20 +105,20 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: MuhoColors.surface,
-        title: const Text('重置损坏的本地配置？'),
-        content: const Text(
-          '这将清空本机已保存的 Server 列表、Client Token 和默认 SSH 密钥，清空后需重新配对 Server。',
+        title: Text(ctx.strings.resetTitle),
+        content: Text(
+          ctx.strings.resetInfo,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ctx.strings.cancel),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: MuhoColors.statusError),
+            style:
+                FilledButton.styleFrom(backgroundColor: MuhoColors.statusError),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认重置'),
+            child: Text(ctx.strings.confirmReset),
           ),
         ],
       ),
@@ -135,6 +136,23 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               ConnectionBannerState.authRevoked) {
         unawaited(widget.controller.pokeReconnect());
       }
+    }
+  }
+
+  bool _savingLanguage = false;
+
+  Future<void> _changeLanguage(AppLanguage language) async {
+    setState(() => _savingLanguage = true);
+    try {
+      await widget.controller.language.save(language);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.strings.languageSaveFailed)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingLanguage = false);
     }
   }
 
@@ -162,11 +180,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                   child: Text(
-                    '切换 Muho Server',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    ctx.strings.switchServer,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w600),
                   ),
                 ),
                 const Divider(height: 1),
@@ -182,7 +202,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     ),
                     title: Text(p.name),
                     subtitle: Text(
-                      p.subtitle,
+                      ctx.strings.serverSubtitle(p),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -203,7 +223,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 ListTile(
                   leading: const Icon(Icons.add_circle_outline,
                       color: MuhoColors.accent),
-                  title: const Text('管理 / 添加 Server'),
+                  title: Text(ctx.strings.manageServers),
                   onTap: () {
                     Navigator.of(ctx).pop();
                     _openServersTab();
@@ -250,8 +270,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     Flexible(
                       child: Text(
                         active != null
-                            ? '${active.name} (${active.mode == TransportMode.sshTunnel ? "SSH" : "Direct"})'
-                            : '未连接 Muho Server',
+                            ? '${active.name} (${active.mode == TransportMode.sshTunnel ? "SSH" : context.strings.direct})'
+                            : context.strings.disconnected,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 15,
@@ -266,9 +286,26 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               ),
             ),
             actions: [
+              PopupMenuButton<AppLanguage>(
+                icon: const Icon(Icons.translate),
+                tooltip: context.strings.language,
+                enabled: !_savingLanguage,
+                initialValue: ctrl.language.value,
+                onSelected: _changeLanguage,
+                itemBuilder: (context) => [
+                  PopupMenuItem(
+                    value: AppLanguage.system,
+                    child: Text(context.strings.systemLanguage),
+                  ),
+                  const PopupMenuItem(
+                      value: AppLanguage.en, child: Text('English')),
+                  const PopupMenuItem(
+                      value: AppLanguage.zh, child: Text('简体中文')),
+                ],
+              ),
               if (active != null)
                 IconButton(
-                  tooltip: '刷新 / 重连',
+                  tooltip: context.strings.refreshOrReconnect,
                   icon: ctrl.reconnecting
                       ? const SizedBox(
                           width: 18,
@@ -297,15 +334,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   backgroundColor:
                       MuhoColors.statusError.withValues(alpha: 0.16),
                   content: Text(
-                    ctrl.storageCorruptionError!,
+                    ctrl.storageCorruptionError!(context.strings),
                     style: const TextStyle(fontSize: 12),
                   ),
                   actions: [
                     TextButton(
                       onPressed: _confirmResetCorruptStorage,
-                      child: const Text(
-                        '重置损坏配置',
-                        style: TextStyle(color: MuhoColors.statusError),
+                      child: Text(
+                        context.strings.resetSettings,
+                        style: const TextStyle(color: MuhoColors.statusError),
                       ),
                     ),
                   ],
@@ -331,21 +368,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tabIndex,
             onDestinationSelected: (i) => setState(() => _tabIndex = i),
-            destinations: const [
+            destinations: [
               NavigationDestination(
-                icon: Icon(Icons.workspaces_outline),
-                selectedIcon: Icon(Icons.workspaces),
-                label: '任务',
+                icon: const Icon(Icons.workspaces_outline),
+                selectedIcon: const Icon(Icons.workspaces),
+                label: context.strings.missions,
               ),
               NavigationDestination(
-                icon: Icon(Icons.dns_outlined),
-                selectedIcon: Icon(Icons.dns),
-                label: '设备',
+                icon: const Icon(Icons.dns_outlined),
+                selectedIcon: const Icon(Icons.dns),
+                label: context.strings.machines,
               ),
               NavigationDestination(
-                icon: Icon(Icons.cloud_outlined),
-                selectedIcon: Icon(Icons.cloud),
-                label: '服务端',
+                icon: const Icon(Icons.cloud_outlined),
+                selectedIcon: const Icon(Icons.cloud),
+                label: context.strings.servers,
               ),
             ],
           ),
@@ -364,15 +401,17 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         width: double.infinity,
         color: MuhoColors.accent.withValues(alpha: 0.14),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        child: const Row(
+        child: Row(
           children: [
-            SizedBox(
+            const SizedBox(
               width: 12,
               height: 12,
               child: CircularProgressIndicator(strokeWidth: 1.8),
             ),
-            SizedBox(width: 8),
-            Text('正在连接 Muho Server…', style: TextStyle(fontSize: 12)),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(context.strings.connecting,
+                    style: const TextStyle(fontSize: 12))),
           ],
         ),
       );
@@ -389,13 +428,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                ctrl.bannerError ?? '客户端令牌已失效，请重新配对',
+                ctrl.bannerError?.call(context.strings) ??
+                    context.strings.invalidToken,
                 style: const TextStyle(fontSize: 12),
               ),
             ),
             TextButton(
               onPressed: _openServersTab,
-              child: const Text('去配对', style: TextStyle(fontSize: 12)),
+              child: Text(context.strings.pairAgain,
+                  style: const TextStyle(fontSize: 12)),
             ),
           ],
         ),
@@ -413,7 +454,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              ctrl.bannerError ?? '连接中断，信号恢复后将自动重连',
+              ctrl.bannerError?.call(context.strings) ??
+                  context.strings.offline,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12),
@@ -421,7 +463,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           ),
           TextButton(
             onPressed: ctrl.reconnecting ? null : () => ctrl.pokeReconnect(),
-            child: const Text('立即重连', style: TextStyle(fontSize: 12)),
+            child: Text(context.strings.reconnectNow,
+                style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),

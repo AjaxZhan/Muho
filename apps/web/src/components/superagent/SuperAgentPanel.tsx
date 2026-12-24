@@ -1,3 +1,4 @@
+import { type MessageKey, tr } from '../../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -103,7 +104,7 @@ const SUPERAGENT_HARNESS_OPTIONS: Array<{
   { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
   { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
   { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
-  { value: 'pi', label: 'Pi Agent', meta: '原生免审批' },
+  { value: 'pi', label: 'Pi Agent', get meta() { return tr('原生免审批'); } },
   { value: 'opencode', label: 'OpenCode', meta: 'allow' },
 ];
 
@@ -184,7 +185,7 @@ function buildSyntheticSuperAgentNode(state: SuperAgentRuntimeState): MuhoNode {
         id: 'sa-init',
         time: '00:00:00',
         kind: 'muho',
-        text: `[muho-superagent] 全局总控路由终端 (${state.cwd})`,
+        text: tr('[muho-superagent] 全局总控路由终端 ({0})', state.cwd),
       },
     ],
     sessionMirror: [],
@@ -364,7 +365,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
       : `Mission ${item.missionId}`;
     const summary = item.summary || item.question || item.title;
     triggerPrefill(
-      `请先静默查看 ${targetRef} 的最新会话与状态（${summary}），帮我判断原因并给出处理建议。`,
+      tr('请先静默查看 {0} 的最新会话与状态（{1}），帮我判断原因并给出处理建议。', targetRef, summary),
     );
   };
 
@@ -390,14 +391,14 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <StatusDot
               status={mapSuperAgentStatusToDot(state.hc_status)}
               size="sm"
-              title={`运行状态: ${state.hc_status}`}
+              title={tr('运行状态: {0}', state.hc_status)}
             />
           </div>
 
           <button
             type="button"
             onClick={openConfigModal}
-            title="切换 Muho Bot 的 Harness、模型和自动换会话设置"
+            title={tr('切换 Muho Bot 的 Harness、模型和自动换会话设置')}
             className="inline-flex h-6 min-w-0 items-center gap-1 rounded-full bg-elevated/70 px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <span className={harnessMeta.color}>{harnessMeta.icon}</span>
@@ -411,10 +412,10 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
 
           {state.active_tracks > 0 && (
             <span
-              title={`当前正在静默追踪 ${state.active_tracks} 个委派节点的收敛回调`}
+              title={tr('当前正在静默追踪 {0} 个委派节点的收敛回调', state.active_tracks)}
               className="hidden sm:inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono-code text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
             >
-              追踪 {state.active_tracks}
+              {tr('追踪')} {state.active_tracks}
             </span>
           )}
         </div>
@@ -425,15 +426,15 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
               type="button"
               disabled={controlling}
               onClick={() => void controlBot()}
-              title={canResume ? '用新会话恢复 Bot，继续处理排队消息' : '停止 Bot 当前进程并暂停自动唤醒。独立执行节点继续运行。'}
-              aria-label={canResume ? '恢复 Bot' : '停止 Bot'}
+              title={canResume ? tr('用新会话恢复 Bot，继续处理排队消息') : tr('停止 Bot 当前进程并暂停自动唤醒。独立执行节点继续运行。')}
+              aria-label={canResume ? tr('恢复 Bot') : tr('停止 Bot')}
               className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium cursor-pointer disabled:opacity-50 ${canResume
                 ? 'text-primary hover:bg-elevated'
                 : 'text-rose-700 hover:bg-rose-500/10 dark:text-rose-300'}`}
             >
               {controlling ? <Loader2 className="size-3.5 animate-spin" />
                 : canResume ? <Play className="size-3.5" /> : <Square className="size-3 fill-current" />}
-              {canResume ? '恢复' : paused ? '重试停止' : '停止'}
+              {canResume ? tr('恢复') : paused ? tr('重试停止') : tr('停止')}
             </button>
           )}
           <button
@@ -442,8 +443,8 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             onClick={() => setShowRawTerminal((v) => !v)}
             title={
               showRawTerminal
-                ? '切回 Muho Bot 纯净对话流'
-                : '查看底层 Harness 原始终端 (Escape Hatch)'
+                ? tr('切回 Muho Bot 纯净对话流')
+                : tr('查看底层 Harness 原始终端 (Escape Hatch)')
             }
             className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
               showRawTerminal
@@ -454,7 +455,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             {showRawTerminal ? (
               <>
                 <MessageSquareText className="h-3.5 w-3.5" />
-                {!isCompact && <span>对话流</span>}
+                {!isCompact && <span>{tr('对话流')}</span>}
               </>
             ) : (
               <>
@@ -467,7 +468,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <button
             type="button"
             onClick={openConfigModal}
-            title="Muho Bot 路由配置"
+            title={tr('Muho Bot 路由配置')}
             className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -477,11 +478,11 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <button
               type="button"
               onClick={onSwitchToSidebar}
-              title="停靠为右侧常驻栏 (⌘J)，边操作节点边协同"
+              title={tr('停靠为右侧常驻栏 (⌘J)，边操作节点边协同')}
               className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <PanelRight className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">右侧常驻</span>
+              <span className="hidden md:inline">{tr('右侧常驻')}</span>
             </button>
           )}
 
@@ -491,7 +492,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                 <button
                   type="button"
                   onClick={onExpandToFull}
-                  title="展开到主视图 Muho Bot"
+                  title={tr('展开到主视图 Muho Bot')}
                   className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
@@ -501,7 +502,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                 <button
                   type="button"
                   onClick={onCloseSidebar}
-                  title="收起右侧栏 (⌘J)"
+                  title={tr('收起右侧栏 (⌘J)')}
                   className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -524,9 +525,9 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="leading-snug">
-                Muho Bot 当前运行旧版 <strong>{harnessMeta.label}</strong>（
+                {tr('Muho Bot 当前运行旧版')} <strong>{harnessMeta.label}</strong>（
                 <code className="font-mono-code text-[10.5px]">v{state.harness_version}</code>
-                ），本机已安装{' '}
+                {tr('），本机已安装')}{' '}
                 <code className="font-mono-code text-[10.5px]">
                   v{state.installed_harness_version}
                 </code>
@@ -548,11 +549,11 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                 className="inline-flex h-6.5 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
               >
                 <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
-                <span>{restarting ? '刷新中…' : '刷新会话'}</span>
+                <span>{restarting ? tr('刷新中…') : tr('刷新会话')}</span>
               </button>
               <button
                 type="button"
-                title="暂不提示"
+                title={tr('暂不提示')}
                 onClick={() =>
                   setDismissedStaleKey(
                     `${state.client}:${state.harness_version}:${state.installed_harness_version}`,
@@ -572,7 +573,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span className="leading-snug">
-              当前连接的后台 Muho Server 进程尚未加载 Muho Bot 新接口（404）。重启 Server 即可热加载，运行中的节点终端不会中断。
+              {tr('当前连接的后台 Muho Server 进程尚未加载 Muho Bot 新接口（404）。重启 Server 即可热加载，运行中的节点终端不会中断。')}
             </span>
           </div>
           {onRestartServer && (
@@ -583,7 +584,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
               className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
             >
               <RotateCcw className={`h-3 w-3 ${restartingServer ? 'animate-spin' : ''}`} />
-              <span>{restartingServer ? '正在重启 Server…' : '一键重启 Server 启用'}</span>
+              <span>{restartingServer ? tr('正在重启 Server…') : tr('一键重启 Server 启用')}</span>
             </button>
           )}
         </div>
@@ -591,8 +592,8 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
 
       {paused && (
         <div role="status" className="border-b border-hairline bg-rail px-4 py-2 text-xs text-secondary">
-          {canResume ? 'Bot 已停止。已派出的节点可在各自终端中断。' : '自动唤醒已暂停，进程退出待核实。'}
-          {Boolean(state.queued_prompts) && ` 恢复后处理 ${state.queued_prompts} 条排队消息和回调。`}
+          {canResume ? tr('Bot 已停止。已派出的节点可在各自终端中断。') : tr('自动唤醒已暂停，进程退出待核实。')}
+          {Boolean(state.queued_prompts) && tr(' 恢复后处理 {0} 条排队消息和回调。', state.queued_prompts)}
         </div>
       )}
 
@@ -611,18 +612,18 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
         <div className="flex min-h-0 flex-1 flex-col bg-terminal">
           <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-black/30 px-3 py-1.5 text-[11px] text-zinc-300">
             <span className="truncate font-mono-code">
-              底层路由终端 · {state.hc_space}/{state.hc_tag} ({state.hc_status})
+              {tr('底层路由终端 ·')} {state.hc_space}/{state.hc_tag} ({state.hc_status})
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={rotating || restarting || paused || !['idle', 'done'].includes(state.hc_status)}
                 onClick={() => void handleRotate()}
-                title="空闲时切换到新会话，保留对话历史和任务"
+                title={tr('空闲时切换到新会话，保留对话历史和任务')}
                 className="inline-flex h-6 items-center gap-1 rounded border border-white/15 bg-white/5 px-2 text-[10.5px] text-white hover:bg-white/10 disabled:opacity-50"
               >
                 {rotating ? <Loader2 className="size-3 animate-spin" /> : <MessageSquarePlus className="size-3" />}
-                新开会话
+                {tr('新开会话')}
               </button>
               <button
                 type="button"
@@ -631,14 +632,14 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                 className="inline-flex h-6 items-center gap-1 rounded border border-white/15 bg-white/5 px-2 text-[10.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
-                <span>重启进程</span>
+                <span>{tr('重启进程')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowRawTerminal(false)}
                 className="inline-flex h-6 items-center gap-1 rounded bg-white/15 px-2 text-[10.5px] font-medium text-white hover:bg-white/25 transition-colors cursor-pointer"
               >
-                <span>返回对话流</span>
+                <span>{tr('返回对话流')}</span>
               </button>
             </div>
           </div>
@@ -648,7 +649,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             liveMode && !isProcessReady ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-zinc-300">
                 <p className="text-[12.5px]">
-                  Muho Bot 底层进程当前处于休眠态（发送首条消息或点击下方按钮即刻唤醒）。
+                  {tr('Muho Bot 底层进程当前处于休眠态（发送首条消息或点击下方按钮即刻唤醒）。')}
                 </p>
                 <button
                   type="button"
@@ -657,7 +658,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3.5 text-[12px] font-medium text-zinc-900 hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
                   <RotateCcw className={`h-3.5 w-3.5 ${restarting ? 'animate-spin' : ''}`} />
-                  <span>{restarting ? '唤醒中…' : '立即唤醒终端'}</span>
+                  <span>{restarting ? tr('唤醒中…') : tr('立即唤醒终端')}</span>
                 </button>
               </div>
             ) : (
@@ -720,10 +721,10 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div className="min-w-0">
                 <h3 className="truncate text-[14.5px] font-semibold text-primary">
-                  Muho Bot 全局路由配置
+                  {tr('Muho Bot 全局路由配置')}
                 </h3>
                 <p className="mt-0.5 text-[11.5px] text-muted">
-                  复用本地 CLI Harness 驱动，变更模型将平滑重启底层进程
+                  {tr('复用本地 CLI Harness 驱动，变更模型将平滑重启底层进程')}
                 </p>
               </div>
               <button
@@ -738,7 +739,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
             <div className="space-y-3.5 px-5 py-4">
               <div>
                 <label className="mb-1 block text-[12px] font-medium text-secondary">
-                  底层 Harness
+                  {tr('底层 Harness')}
                 </label>
                 <Select
                   size="sm"
@@ -768,7 +769,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-secondary">
-                    自动换会话间隔（轮）
+                    {tr('自动换会话间隔（轮）')}
                   </label>
                   <input
                     type="number"
@@ -779,7 +780,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                     className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-[12px] text-primary focus:border-accent focus:outline-none"
                   />
                   <p className="mt-1 text-[11px] text-muted">
-                    当前已对话 {state.epoch_turns} 轮。达到设定轮数后，Bot 会在空闲时自动接续。
+                    {tr('当前已对话')} {state.epoch_turns} {tr('轮。达到设定轮数后，Bot 会在空闲时自动接续。')}
                   </p>
                 </div>
                 <div className="flex flex-col justify-end">
@@ -790,7 +791,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                       onChange={(e) => setDraftCallbacks(e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-hairline accent-[var(--accent)]"
                     />
-                    <span>委派收敛主动汇报</span>
+                    <span>{tr('委派收敛主动汇报')}</span>
                   </label>
                 </div>
               </div>
@@ -807,7 +808,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                   className="inline-flex items-center gap-1 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  <span>打开系统设置页</span>
+                  <span>{tr('打开系统设置页')}</span>
                 </button>
               ) : (
                 <span />
@@ -819,14 +820,14 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
                   onClick={() => setConfigOpen(false)}
                   className="inline-flex h-8 items-center rounded-lg border border-hairline bg-surface px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 >
-                  取消
+                  {tr('取消')}
                 </button>
                 <button
                   type="submit"
                   disabled={savingConfig}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
-                  {savingConfig ? '应用中…' : '保存并生效'}
+                  {savingConfig ? tr('应用中…') : tr('保存并生效')}
                 </button>
               </div>
             </div>
@@ -837,7 +838,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
   );
 };
 
-const taskLabels: Record<string, string> = {
+const taskLabels: Record<string, MessageKey> = {
   preparing: '准备中', pending: '排队中', queued: '排队中', delivering: '投递中',
   running: '执行中', review: '待验收', held: '已接管', blocked: '待确认',
   unconfirmed: '待核实', returned: '已退回', cancelled: '已撤回', missing: '待补交', verified: '已验收',
@@ -860,14 +861,14 @@ export function TaskList({
   return (
     <details className="shrink-0 border-b border-hairline bg-surface text-xs text-secondary">
       <summary className="cursor-pointer px-4 py-2 font-medium text-primary">
-        我的任务 · {tasks.length}
-        {groups.some(item => item.group === '待我决定') && <span className="ml-2 text-amber-600">待我决定</span>}
+        {tr('我的任务 ·')} {tasks.length}
+        {groups.some(item => item.group === '待我决定') && <span className="ml-2 text-amber-600">{tr('待我决定')}</span>}
       </summary>
       <div className="flex flex-wrap gap-1 px-2 pb-1">
-        {['全部','进行中','待我决定','近期完成','已撤回'].map(name => (
+        {(['全部','进行中','待我决定','近期完成','已撤回'] as const).map(name => (
           <button key={name} type="button" aria-pressed={filter === name} onClick={() => setFilter(name)}
             className={button + (filter === name ? ' bg-surface-hover font-semibold text-primary' : '')}>
-            {name}
+            {tr(name)}
           </button>
         ))}
       </div>
@@ -877,21 +878,21 @@ export function TaskList({
           return <article key={task.roundId} className="border-t border-hairline px-4 py-2">
             <div className="flex items-baseline justify-between gap-2">
               <strong className="break-words font-medium text-primary">{task.goal}</strong>
-              <span className="shrink-0">{taskLabels[task.status] ?? '待核实'}</span>
+              <span className="shrink-0">{tr(taskLabels[task.status] ?? '待核实')}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1">
               <span>{mission?.name ?? task.missionId}</span>
               {mission && <button type="button" className={button} onClick={() => onOpenCard?.(task)}>{task.cardId}</button>}
               {mission?.nodes.some(n => n.id === task.targetNode) &&
-                <button type="button" className={button} onClick={() => onJumpToNode?.(task.missionId,task.targetNode)}>终端 · {task.targetNode}</button>}
-              {task.receipt && <button type="button" className={button} onClick={() => onReplyChange?.(task.receipt!)}>继续</button>}
+                <button type="button" className={button} onClick={() => onJumpToNode?.(task.missionId,task.targetNode)}>{tr('终端 ·')} {task.targetNode}</button>}
+              {task.receipt && <button type="button" className={button} onClick={() => onReplyChange?.(task.receipt!)}>{tr('继续')}</button>}
               {task.messageId && task.canCancel &&
-                <button type="button" className={button} onClick={() => void onCancelMessage?.(task.messageId!,task.missionId)}>撤回</button>}
+                <button type="button" className={button} onClick={() => void onCancelMessage?.(task.messageId!,task.missionId)}>{tr('撤回')}</button>}
             </div>
-            {!!task.pending?.length && <p className="text-amber-600">已收到补充，待核对</p>}
-            {!!task.missing?.length && <p className="break-all">文件待补交 · {task.missing.join('、')}</p>}
+            {!!task.pending?.length && <p className="text-amber-600">{tr('已收到补充，待核对')}</p>}
+            {!!task.missing?.length && <p className="break-all">{tr('文件待补交 ·')} {task.missing.join(tr('、'))}</p>}
             <details className="mt-1 break-words">
-              <summary className="cursor-pointer">进度与验收</summary>
+              <summary className="cursor-pointer">{tr('进度与验收')}</summary>
               <p>{task.reason}</p><p>{task.acceptance}</p><p>{task.conclusion}</p><p>{task.evidence}</p>
             </details>
           </article>;

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 import '../terminal/node_terminal_screen.dart';
 import 'create_node_sheet.dart';
@@ -134,14 +135,14 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
       await widget.controller.refreshMission(widget.missionId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已完成 Reconcile 对齐')),
+          SnackBar(content: Text(context.strings.reconciled)),
         );
       }
     } catch (e) {
       widget.controller.checkAuthRevoked(e);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Reconcile 失败: $e')),
+          SnackBar(content: Text(context.strings.reconcileFailed(e))),
         );
       }
     } finally {
@@ -175,8 +176,9 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
       }
       if (!created.spawnOk || created.sendError != null) {
         final warnMsg = !created.spawnOk
-            ? '节点已创建但启动异常（${created.reconcileState ?? "spawn failed"}）${created.sendError != null ? "，首条任务草稿已保留" : ""}'
-            : '节点已启动，但首条任务发送失败（草稿已保留）: ${created.sendError}';
+            ? context.strings
+                .startFailed(created.reconcileState, created.sendError != null)
+            : context.strings.firstTaskFailed(created.sendError!);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(warnMsg), duration: const Duration(seconds: 4)),
         );
@@ -216,7 +218,7 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
             title: Text(mission?.name ?? widget.missionId),
             actions: [
               IconButton(
-                tooltip: 'Reconcile 对齐',
+                tooltip: context.strings.reconcile,
                 icon: _reconciling
                     ? const SizedBox(
                         width: 18,
@@ -233,7 +235,7 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
                   heroTag: 'create_node_fab',
                   onPressed: () => _openCreateNode(mission),
                   icon: const Icon(Icons.add),
-                  label: const Text('创建节点'),
+                  label: Text(context.strings.createNode),
                 )
               : null,
           body: RefreshIndicator(
@@ -244,24 +246,25 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
                     children: [
                       SizedBox(
                         height: MediaQuery.of(context).size.height * 0.55,
-                        child: const Center(
+                        child: Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.account_tree_outlined,
+                              const Icon(Icons.account_tree_outlined,
                                   size: 44, color: MuhoColors.textSecondary),
-                              SizedBox(height: 10),
+                              const SizedBox(height: 10),
                               Text(
-                                '该 Mission 暂无节点',
-                                style: TextStyle(
+                                context.strings.noNodes,
+                                style: const TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(height: 6),
+                              const SizedBox(height: 6),
                               Text(
-                                '点击右下角「创建节点」，可一步创建并派发首条任务',
-                                style: TextStyle(
+                                context.strings.createNodeHint,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
                                   fontSize: 12.5,
                                   color: MuhoColors.textSecondary,
                                 ),
@@ -379,7 +382,7 @@ class _NodeTreeTile extends StatelessWidget {
                               borderRadius: BorderRadius.circular(5),
                             ),
                             child: Text(
-                              status,
+                              context.strings.nodeStatus(status),
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
@@ -395,9 +398,7 @@ class _NodeTreeTile extends StatelessWidget {
                         runSpacing: 4,
                         children: [
                           Text(
-                            node.isPureTerminal
-                                ? 'Terminal'
-                                : (node.agentClient ?? 'agent'),
+                            context.strings.nodeKind(node),
                             style: const TextStyle(
                               fontSize: 12,
                               color: MuhoColors.accent,
@@ -413,7 +414,7 @@ class _NodeTreeTile extends StatelessWidget {
                           ),
                           if (node.queuedMessages > 0)
                             Text(
-                              '排队 ${node.queuedMessages}',
+                              context.strings.queued(node.queuedMessages),
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: MuhoColors.statusBlocked,

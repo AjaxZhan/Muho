@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
@@ -98,7 +99,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
     {
       key: 'tree',
       group: `missions/${mission.id}/`,
-      label: '目录树总览 (.muho/)',
+      label: tr('目录树总览 (.muho/)'),
       path: `.muho/missions/${mission.id}/`,
       icon: <FolderTree className="h-3.5 w-3.5 text-secondary" />,
     },
@@ -154,7 +155,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
             {(['全局 .muho/', `missions/${mission.id}/`] as const).map((groupName) => (
               <div key={groupName} className="space-y-1">
                 <div className="px-2 py-1 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-muted">
-                  {groupName}
+                  {groupName === '全局 .muho/' ? tr(groupName) : groupName}
                 </div>
                 {files
                   .filter((f) => f.group === groupName)
@@ -176,7 +177,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
                         </span>
                         {f.editable && (
                           <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
-                            可编辑
+                            {tr('可编辑')}
                           </span>
                         )}
                       </button>
@@ -198,7 +199,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     <Send className="h-3 w-3" />
-                    保存并推送至活跃节点
+                    {tr('保存并推送至活跃节点')}
                   </button>
                 )}
                 <button
@@ -210,7 +211,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
                   ) : (
                     <Copy className="h-3 w-3" />
                   )}
-                  {copied ? '已复制' : '复制'}
+                  {copied ? tr('已复制') : tr('复制')}
                 </button>
               </div>
             </div>
@@ -218,9 +219,9 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
             {activeFile === 'mission_agents' ? (
               <div className="flex flex-1 min-h-0 flex-col bg-terminal p-4 space-y-3">
                 <div className="rounded-lg border border-sky-500/25 bg-sky-500/10 p-3 text-[11.5px] text-sky-200 leading-relaxed">
-                  本文件仅存 <strong>本 Mission 专属业务规则与沉淀经验</strong>（经{' '}
-                  <code className="font-mono-code">-c developer_instructions</code> 无损注入，不污染业务仓库）。保存后将自动向当前活跃节点推送{' '}
-                  <code className="font-mono-code">[muho-sync]</code> 规则更新通知。
+                  {tr('本文件仅存')} <strong>{tr('本 Mission 专属业务规则与沉淀经验')}</strong>{tr('（经')}{' '}
+                  <code className="font-mono-code">-c developer_instructions</code> {tr('无损注入，不污染业务仓库）。保存后将自动向当前活跃节点推送')}{' '}
+                  <code className="font-mono-code">[muho-sync]</code> {tr('规则更新通知。')}
                 </div>
                 <textarea
                   value={agentsDraft}
@@ -234,7 +235,7 @@ export const MissionTreeDrawer: React.FC<MissionTreeDrawerProps> = ({
                   className="flex-1 w-full resize-none rounded-lg border border-white/10 bg-black/40 p-4 font-mono-code text-[12.5px] leading-relaxed text-zinc-100 focus:border-sky-400 focus:outline-none"
                 />
                 <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                  <span>{isDirty ? '● 有未保存的规则改动（Cmd+Enter 快速保存并推送）' : '已与运行态同步'}</span>
+                  <span>{isDirty ? tr('● 有未保存的规则改动（Cmd+Enter 快速保存并推送）') : tr('已与运行态同步')}</span>
                   <span className="font-mono-code">{agentsDraft.split('\n').length} lines</span>
                 </div>
               </div>

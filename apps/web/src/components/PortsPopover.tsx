@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -52,10 +53,10 @@ const STATUS_DOT_CLASS: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<string, string> = {
-  active: '活跃',
-  waiting: '等待远端监听',
-  auth_error: '令牌失效',
-  error: '连接异常',
+  get active() { return tr('活跃'); },
+  get waiting() { return tr('等待远端监听'); },
+  get auth_error() { return tr('令牌失效'); },
+  get error() { return tr('连接异常'); },
 };
 
 function getStatusDotClass(status: string): string {
@@ -265,7 +266,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
       setCopiedId(item.id);
       window.setTimeout(() => setCopiedId((curr) => (curr === item.id ? null : curr)), 1400);
     } else {
-      setFormError('复制地址失败，请手动复制');
+      setFormError(tr('复制地址失败，请手动复制'));
     }
   };
 
@@ -274,24 +275,24 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     setFormError(null);
     const rawTarget = targetPortDraft.trim();
     if (!/^\d+$/.test(rawTarget)) {
-      setFormError('请输入有效的远端端口（1–65535 整数）');
+      setFormError(tr('请输入有效的远端端口（1–65535 整数）'));
       return;
     }
     const parsedTarget = Number.parseInt(rawTarget, 10);
     if (!Number.isInteger(parsedTarget) || parsedTarget < 1 || parsedTarget > 65535) {
-      setFormError('请输入有效的远端端口（1–65535）');
+      setFormError(tr('请输入有效的远端端口（1–65535）'));
       return;
     }
     let parsedLocal: number | undefined;
     const rawLocal = localPortDraft.trim();
     if (rawLocal) {
       if (!/^\d+$/.test(rawLocal)) {
-        setFormError('请输入有效的本地端口（1–65535 整数）');
+        setFormError(tr('请输入有效的本地端口（1–65535 整数）'));
         return;
       }
       const n = Number.parseInt(rawLocal, 10);
       if (!Number.isInteger(n) || n < 1 || n > 65535) {
-        setFormError('请输入有效的本地端口（1–65535）');
+        setFormError(tr('请输入有效的本地端口（1–65535）'));
         return;
       }
       parsedLocal = n;
@@ -357,7 +358,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title="管理远端端口转发（本机仅监听回环）"
+        title={tr('管理远端端口转发（本机仅监听回环）')}
         className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-primary transition-colors cursor-pointer ${
           hasAnyError
             ? 'text-rose-600 dark:text-rose-400'
@@ -367,7 +368,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         }`}
       >
         <Network className="h-3 w-3" />
-        <span>Ports</span>
+        <span>{tr('端口')}</span>
         {currentServerForwards.length > 0 && (
           <span className="rounded bg-emerald-500/15 px-1 font-mono-code text-[11px] text-emerald-600 dark:text-emerald-400">
             {currentServerForwards.length}
@@ -375,7 +376,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         )}
         {otherServerForwards.length > 0 && (
           <span className="rounded bg-amber-500/15 px-1 font-mono-code text-[10.5px] text-amber-700 dark:text-amber-300">
-            +{otherServerForwards.length} 后台
+            +{otherServerForwards.length} {tr('后台')}
           </span>
         )}
       </button>
@@ -386,7 +387,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 font-semibold text-primary">
               <Network className="h-3.5 w-3.5 text-sky-500" />
-              <span>端口转发</span>
+              <span>{tr('端口转发')}</span>
               {isRemoteServer && (
                 <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500">
                   {activeServerName}
@@ -401,18 +402,18 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                     void refreshForwards();
                     void refreshListening();
                   }}
-                  title="刷新转发状态与远端监听端口"
+                  title={tr('刷新转发状态与远端监听端口')}
                   className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
                   <RefreshCw className={`h-3 w-3 ${loadingListening ? 'animate-spin' : ''}`} />
-                  刷新
+                  {tr('刷新')}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 className="rounded-md p-0.5 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
-                aria-label="关闭端口转发面板"
+                aria-label={tr('关闭端口转发面板')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -431,7 +432,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
             <div className="space-y-2">
               {(selectableMachines.length > 1 || effectiveMachine !== 'local') && (
                 <div className="flex items-center gap-1 flex-wrap">
-                  <span className="text-[10.5px] text-muted mr-0.5">目标机:</span>
+                  <span className="text-[10.5px] text-muted mr-0.5">{tr('目标机:')}</span>
                   {selectableMachines.map((m) => (
                     <button
                       key={m.id}
@@ -456,7 +457,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                     max={65535}
                     value={targetPortDraft}
                     onChange={(e) => setTargetPortDraft(e.target.value)}
-                    placeholder="远端端口，如 5173"
+                    placeholder={tr('远端端口，如 5173')}
                     className="flex-1 rounded-lg border border-hairline bg-rail px-2.5 py-1.5 font-mono-code text-[11.5px] text-primary focus:border-accent focus:outline-none"
                   />
                   <button
@@ -464,7 +465,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                     onClick={() => setShowAdvanced((v) => !v)}
                     className="rounded-lg border border-hairline bg-rail px-2 py-1.5 text-[11px] text-secondary hover:text-primary cursor-pointer shrink-0"
                   >
-                    {showAdvanced ? '收起' : '高级'}
+                    {showAdvanced ? tr('收起') : tr('高级')}
                   </button>
                   <button
                     type="submit"
@@ -472,7 +473,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                     className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
                   >
                     <Plus className="h-3 w-3" />
-                    转发
+                    {tr('转发')}
                   </button>
                 </div>
                 {showAdvanced && (
@@ -483,14 +484,14 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                       max={65535}
                       value={localPortDraft}
                       onChange={(e) => setLocalPortDraft(e.target.value)}
-                      placeholder="本机端口（默认同号）"
+                      placeholder={tr('本机端口（默认同号）')}
                       className="rounded-lg border border-hairline bg-rail px-2 py-1 font-mono-code text-[11px] text-primary focus:border-accent focus:outline-none"
                     />
                     <input
                       type="text"
                       value={labelDraft}
                       onChange={(e) => setLabelDraft(e.target.value)}
-                      placeholder="备注（如 Vite）"
+                      placeholder={tr('备注（如 Vite）')}
                       className="rounded-lg border border-hairline bg-rail px-2 py-1 text-[11px] text-primary focus:border-accent focus:outline-none"
                     />
                   </div>
@@ -499,7 +500,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
 
               {currentServerForwards.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-hairline bg-rail/50 px-2.5 py-2 text-[11px] text-muted">
-                  当前 Server 暂无活跃转发。输入远端端口或从下方监听列表一键开启。
+                  {tr('当前 Server 暂无活跃转发。输入远端端口或从下方监听列表一键开启。')}
                 </div>
               ) : (
                 <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
@@ -525,18 +526,18 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                 <span className="inline-flex items-center gap-1 font-medium">
                   <Radio className="h-3 w-3" />
                   {effectiveMachine === 'local'
-                    ? '远端正在监听的回环端口'
-                    : `${effectiveMachine} 正在监听的回环端口`}
+                    ? tr('远端正在监听的回环端口')
+                    : tr('{0} 正在监听的回环端口', effectiveMachine)}
                 </span>
                 <span className="font-mono-code text-[10.5px]">
-                  {loadingListening ? '扫描中…' : `${listeningPorts.length} 个`}
+                  {loadingListening ? tr('扫描中…') : tr('{0} 个', listeningPorts.length)}
                 </span>
               </div>
               {!listeningSupported ? (
-                <div className="text-[11px] text-muted">当前远端环境不支持自动扫描，请手动输入端口。</div>
+                <div className="text-[11px] text-muted">{tr('当前远端环境不支持自动扫描，请手动输入端口。')}</div>
               ) : listeningPorts.length === 0 ? (
                 <div className="text-[11px] text-muted">
-                  {loadingListening ? '正在扫描远端监听端口…' : '未发现其他回环监听服务'}
+                  {loadingListening ? tr('正在扫描远端监听端口…') : tr('未发现其他回环监听服务')}
                 </div>
               ) : (
                 <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
@@ -555,7 +556,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                         </div>
                         {alreadyForwarded ? (
                           <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] text-emerald-600 dark:text-emerald-400">
-                            已转发
+                            {tr('已转发')}
                           </span>
                         ) : (
                           <button
@@ -564,7 +565,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                             onClick={() => void handleQuickForward(p)}
                             className="shrink-0 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                           >
-                            一键转发
+                            {tr('一键转发')}
                           </button>
                         )}
                       </div>
@@ -581,9 +582,9 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
               <div className="flex items-center justify-between text-[11px] font-medium text-amber-700 dark:text-amber-300">
                 <span className="inline-flex items-center gap-1">
                   <Server className="h-3 w-3" />
-                  其他 Server 后台保持中的转发
+                  {tr('其他 Server 后台保持中的转发')}
                 </span>
-                <span className="font-mono-code text-[10.5px]">{otherServerForwards.length} 条</span>
+                <span className="font-mono-code text-[10.5px]">{otherServerForwards.length} {tr('条')}</span>
               </div>
               <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
                 {otherServersGrouped.map((group) => (
@@ -595,7 +596,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                         onClick={() => void handleStopServerAll(group.serverId)}
                         className="text-rose-500 hover:underline cursor-pointer"
                       >
-                        停止全部
+                        {tr('停止全部')}
                       </button>
                     </div>
                     {group.items.map((item) => (
@@ -615,7 +616,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
           )}
 
           <div className="border-t border-hairline pt-2 text-[10.5px] text-muted leading-relaxed">
-            仅监听本机回环（<span className="font-mono-code">localhost</span>），不对外网暴露；退出 Muho 后自动释放。
+            {tr('仅监听本机回环（')}<span className="font-mono-code">localhost</span>{tr('），不对外网暴露；退出 Muho 后自动释放。')}
           </div>
         </div>
       )}
@@ -654,7 +655,7 @@ const ForwardRow: React.FC<ForwardRowProps> = ({ item, copied, onOpen, onCopy, o
           <button
             type="button"
             onClick={onOpen}
-            title={`在浏览器打开 http://localhost:${item.localPort}`}
+            title={tr('在浏览器打开 http://localhost:{0}', item.localPort)}
             className="rounded p-1 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             <ExternalLink className="h-3 w-3" />
@@ -662,7 +663,7 @@ const ForwardRow: React.FC<ForwardRowProps> = ({ item, copied, onOpen, onCopy, o
           <button
             type="button"
             onClick={onCopy}
-            title="复制本机访问地址"
+            title={tr('复制本机访问地址')}
             className="rounded p-1 text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             {copied ? (
@@ -674,7 +675,7 @@ const ForwardRow: React.FC<ForwardRowProps> = ({ item, copied, onOpen, onCopy, o
           <button
             type="button"
             onClick={onStop}
-            title="停止该端口转发"
+            title={tr('停止该端口转发')}
             className="rounded p-1 text-secondary hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
           >
             <Square className="h-2.5 w-2.5 fill-current" />

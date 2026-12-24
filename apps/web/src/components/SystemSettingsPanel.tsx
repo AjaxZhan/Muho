@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
@@ -53,14 +54,14 @@ export interface SystemSettingsPanelProps {
 }
 
 function formatUptime(sec: number): string {
-  if (sec < 60) return `${sec} 秒`;
+  if (sec < 60) return tr('{0} 秒', sec);
   const mins = Math.floor(sec / 60);
-  if (mins < 60) return `${mins} 分钟`;
+  if (mins < 60) return tr('{0} 分钟', mins);
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  if (hours < 24) return `${hours} 小时 ${remMins} 分钟`;
+  if (hours < 24) return tr('{0} 小时 {1} 分钟', hours, remMins);
   const days = Math.floor(hours / 24);
-  return `${days} 天 ${hours % 24} 小时`;
+  return tr('{0} 天 {1} 小时', days, hours % 24);
 }
 
 function formatBytes(bytes: number): string {
@@ -83,7 +84,7 @@ function formatInstallMethodLabel(method: HarnessInstallMethod): string {
     case 'uv':
       return 'uv';
     case 'native':
-      return '原生安装';
+      return tr('原生安装');
     default:
       return 'CLI';
   }
@@ -92,13 +93,13 @@ function formatInstallMethodLabel(method: HarnessInstallMethod): string {
 function formatRuntimeModeLabel(mode: SystemInfoResult['runtimeMode']): string {
   switch (mode) {
     case 'desktop_sidecar':
-      return '桌面端';
+      return tr('桌面端');
     case 'standalone_binary':
-      return '独立运行';
+      return tr('独立运行');
     case 'supervised':
-      return '系统服务';
+      return tr('系统服务');
     case 'dev_source':
-      return '源码开发';
+      return tr('源码开发');
   }
 }
 
@@ -110,25 +111,25 @@ function formatMachineState(state: 'connecting' | 'connected' | 'needs_login' | 
   switch (state) {
     case 'connected':
       return {
-        label: '在线',
+        label: tr('在线'),
         dotClass: 'bg-emerald-500',
         textClass: 'text-emerald-600 dark:text-emerald-400',
       };
     case 'connecting':
       return {
-        label: '连接中',
+        label: tr('连接中'),
         dotClass: 'bg-amber-500',
         textClass: 'text-amber-600 dark:text-amber-400',
       };
     case 'needs_login':
       return {
-        label: '需登录',
+        label: tr('需登录'),
         dotClass: 'bg-amber-500',
         textClass: 'text-amber-600 dark:text-amber-400',
       };
     case 'unreachable':
       return {
-        label: '离线',
+        label: tr('离线'),
         dotClass: 'bg-zinc-400 dark:bg-zinc-600',
         textClass: 'text-muted',
       };
@@ -202,7 +203,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1600);
     } else {
-      onNotify?.('复制失败', fallbackHint ?? '请手动选中内容复制', 'warning');
+      onNotify?.(tr('复制失败'), fallbackHint ?? tr('请手动选中内容复制'), 'warning');
     }
   };
 
@@ -225,7 +226,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     } catch (err) {
       if (force) {
         onNotify?.(
-          '检查 hc-core 更新失败',
+          tr('检查 hc-core 更新失败'),
           err instanceof Error ? err.message : String(err),
           'warning',
         );
@@ -254,7 +255,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     } catch (err) {
       if (force) {
         onNotify?.(
-          '检测本地 Harness 失败',
+          tr('检测本地 Harness 失败'),
           err instanceof Error ? err.message : String(err),
           'warning',
         );
@@ -307,7 +308,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       const [muhoRes, hcRes, harnessRes] = await Promise.all([
         daemonApi.checkMuhoUpdate(true).catch((err) => {
           onNotify?.(
-            '检查 Muho 更新失败',
+            tr('检查 Muho 更新失败'),
             err instanceof Error ? err.message : String(err),
             'warning',
           );
@@ -315,7 +316,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         }),
         daemonApi.checkHcUpdates(true).catch((err) => {
           onNotify?.(
-            '检查 hc-core 更新失败',
+            tr('检查 hc-core 更新失败'),
             err instanceof Error ? err.message : String(err),
             'warning',
           );
@@ -323,7 +324,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         }),
         daemonApi.checkHarnessUpdates(true).catch((err) => {
           onNotify?.(
-            '检查本地 Harness 更新失败',
+            tr('检查本地 Harness 更新失败'),
             err instanceof Error ? err.message : String(err),
             'warning',
           );
@@ -335,7 +336,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       if (harnessRes) setHarnessCheck(harnessRes);
 
       if (muhoRes?.error) {
-        onNotify?.('检查 Muho 更新失败', muhoRes.error, 'warning');
+        onNotify?.(tr('检查 Muho 更新失败'), muhoRes.error, 'warning');
       } else {
         const updates: string[] = [];
         if (muhoRes?.updateAvailable && muhoRes.latestVersion) {
@@ -350,10 +351,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           }
         }
         if (updates.length > 0) {
-          onNotify?.('发现可用更新', updates.join(' · '), 'info');
+          onNotify?.(tr('发现可用更新'), updates.join(' · '), 'info');
         } else if (muhoRes || hcRes || harnessRes) {
           onNotify?.(
-            '当前已是最新版本',
+            tr('当前已是最新版本'),
             muhoRes ? `Muho v${muhoRes.currentVersion}` : undefined,
             'success',
           );
@@ -375,16 +376,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       if (res.updated) {
         const staleCount = res.entry?.staleNodes?.length ?? 0;
         onNotify?.(
-          `${entry.displayName} 已更新`,
-          `${res.previousVersion ? `v${res.previousVersion}` : '旧版'} → ${
-            res.currentVersion ? `v${res.currentVersion}` : '最新版'
-          }${staleCount > 0 ? ` · ${staleCount} 个运行中节点可刷新会话` : ''}`,
+          tr('{0} 已更新', entry.displayName),
+          `${res.previousVersion ? `v${res.previousVersion}` : tr('旧版')} → ${
+            res.currentVersion ? `v${res.currentVersion}` : tr('最新版')
+          }${staleCount > 0 ? tr(' · {0} 个运行中节点可刷新会话', staleCount) : ''}`,
           'success',
         );
       } else if (res.ok) {
         onNotify?.(
-          `${entry.displayName} 已是最新`,
-          res.currentVersion ? `当前版本 v${res.currentVersion}` : undefined,
+          tr('{0} 已是最新', entry.displayName),
+          res.currentVersion ? tr('当前版本 v{0}', res.currentVersion) : undefined,
           'success',
         );
       }
@@ -392,7 +393,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       setExpandedHarnessOutput((prev) => ({ ...prev, [entry.client]: true }));
       await loadHarnessUpdateCheck(false);
       onNotify?.(
-        `更新 ${entry.displayName} 失败`,
+        tr('更新 {0} 失败', entry.displayName),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -430,28 +431,28 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       await loadHarnessUpdateCheck(false);
       if (res.failed > 0) {
         onNotify?.(
-          `${displayName} 部分节点刷新失败`,
-          `成功 ${res.refreshed} 个，失败 ${res.failed} 个`,
+          tr('{0} 部分节点刷新失败', displayName),
+          tr('成功 {0} 个，失败 {1} 个', res.refreshed, res.failed),
           'warning',
         );
       } else if (res.refreshed > 0) {
         onNotify?.(
-          `已刷新 ${res.refreshed} 个 ${displayName} 会话`,
+          tr('已刷新 {0} 个 {1} 会话', res.refreshed, displayName),
           res.skippedWorkingCount > 0
-            ? `已自动跳过 ${res.skippedWorkingCount} 个正在执行中的节点`
-            : '终端已重启并恢复原会话上下文',
+            ? tr('已自动跳过 {0} 个正在执行中的节点', res.skippedWorkingCount)
+            : tr('终端已重启并恢复原会话上下文'),
           'success',
         );
       } else if (res.skippedWorkingCount > 0) {
         onNotify?.(
-          '当前旧版节点均在执行中',
-          `已跳过 ${res.skippedWorkingCount} 个工作中节点，可待其空闲后刷新或单独点击刷新`,
+          tr('当前旧版节点均在执行中'),
+          tr('已跳过 {0} 个工作中节点，可待其空闲后刷新或单独点击刷新', res.skippedWorkingCount),
           'info',
         );
       }
     } catch (err) {
       onNotify?.(
-        `刷新 ${displayName} 节点会话失败`,
+        tr('刷新 {0} 节点会话失败', displayName),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -468,7 +469,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       setMuhoUpdate(next);
     } catch (err) {
       onNotify?.(
-        '启动 Muho 更新失败',
+        tr('启动 Muho 更新失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -491,7 +492,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           return;
         } catch (err) {
           onNotify?.(
-            '重启桌面端失败',
+            tr('重启桌面端失败'),
             err instanceof Error ? err.message : String(err),
             'warning',
           );
@@ -514,15 +515,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       await loadHcUpdateCheck(true);
       const syncedCount = res.remoteResults.filter((r) => r.ok).length;
       onNotify?.(
-        'hc-core 更新完成',
-        `${res.previousVersion ?? '?'} → ${res.currentVersion ?? '?'}${
-          syncedCount > 0 ? ` · 已同步 ${syncedCount} 台远端机器` : ''
-        }（运行中的终端未中断）`,
+        tr('hc-core 更新完成'),
+        tr('{0} → {1}{2}（运行中的终端未中断）', res.previousVersion ?? '?', res.currentVersion ?? '?', syncedCount > 0 ? tr(' · 已同步 {0} 台远端机器', syncedCount) : ''),
         'success',
       );
     } catch (err) {
       onNotify?.(
-        '更新 hc-core 失败',
+        tr('更新 hc-core 失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -538,13 +537,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       const res = await daemonApi.restartHcLocal();
       await loadHcUpdateCheck(false);
       onNotify?.(
-        'hc-core 已重启',
-        `当前版本 ${res.version ?? 'online'}（运行中的终端已保留）`,
+        tr('hc-core 已重启'),
+        tr('当前版本 {0}（运行中的终端已保留）', res.version ?? 'online'),
         'success',
       );
     } catch (err) {
       onNotify?.(
-        '重启 hc-core 失败',
+        tr('重启 hc-core 失败'),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -559,10 +558,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     try {
       await daemonApi.updateMachineHc(machineName);
       await loadHcUpdateCheck(true);
-      onNotify?.('远端 hc-core 已同步更新', machineName, 'success');
+      onNotify?.(tr('远端 hc-core 已同步更新'), machineName, 'success');
     } catch (err) {
       onNotify?.(
-        `同步远端 ${machineName} hc-core 失败`,
+        tr('同步远端 {0} hc-core 失败', machineName),
         err instanceof Error ? err.message : String(err),
         'warning',
       );
@@ -577,9 +576,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     try {
       const res = await daemonApi.createServerPairing();
       setPairingUri(res.pairing_uri);
-      onNotify?.('一次性配对串已生成', '有效期 5 分钟，最多允许 3 次错误尝试。', 'success');
+      onNotify?.(tr('一次性配对串已生成'), tr('有效期 5 分钟，最多允许 3 次错误尝试。'), 'success');
     } catch (err) {
-      onNotify?.('生成配对串失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('生成配对串失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setPairingLoading(false);
     }
@@ -592,9 +591,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       await daemonApi.revokeServerToken(tokenId);
       setConfirmRevokeId(null);
       await loadServerTokens();
-      onNotify?.('已吊销客户端令牌', `令牌 ${tokenId} 已失效，活跃连接已立即断开。`, 'info');
+      onNotify?.(tr('已吊销客户端令牌'), tr('令牌 {0} 已失效，活跃连接已立即断开。', tokenId), 'info');
     } catch (err) {
-      onNotify?.('吊销失败', err instanceof Error ? err.message : String(err), 'warning');
+      onNotify?.(tr('吊销失败'), err instanceof Error ? err.message : String(err), 'warning');
     } finally {
       setRevokingId(null);
     }
@@ -617,12 +616,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
     muhoUpdate?.runtimeMode === 'desktop_sidecar' || onRestartDaemon,
   );
   const restartUpdateLabel = restartingDaemon
-    ? '正在重启…'
+    ? tr('正在重启…')
     : isRemoteServerContext()
-      ? '立即重启远端 Server'
+      ? tr('立即重启远端 Server')
       : muhoUpdate?.runtimeMode === 'desktop_sidecar'
-        ? '立即重启 Muho'
-        : '立即重启';
+        ? tr('立即重启 Muho')
+        : tr('立即重启');
 
   const outdatedRemoteMachines = (hcCheck?.remoteMachines ?? []).filter(
     (m) => m.state === 'connected' && m.outdated,
@@ -654,13 +653,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
   const heroStatusText = (() => {
     if (!daemonConnected) {
-      return '当前处于离线预览模式，连接 Muho Server 后可管理更新、服务与远程配对。';
+      return tr('当前处于离线预览模式，连接 Muho Server 后可管理更新、服务与远程配对。');
     }
     if (isMuhoReadyToRestart) {
-      return `新版本 v${muhoUpdate?.installedVersion ?? muhoUpdate?.latestVersion ?? ''} 已安装就位，重启后即可生效（运行中的终端不受影响）。`;
+      return tr('新版本 v{0} 已安装就位，重启后即可生效（运行中的终端不受影响）。', muhoUpdate?.installedVersion ?? muhoUpdate?.latestVersion ?? '');
     }
     if (isMuhoBusy) {
-      return muhoUpdate?.message ?? '正在后台准备 Muho 新版本…';
+      return muhoUpdate?.message ?? tr('正在后台准备 Muho 新版本…');
     }
     if (pendingUpdateCount > 0 || totalStaleHarnessNodes > 0) {
       const items: string[] = [];
@@ -671,22 +670,22 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         items.push(`hc-core ${hcCheck.latestVersion}`);
       }
       if (harnessUpdateCount > 0) {
-        items.push(`${harnessUpdateCount} 个本地 Harness 可更新`);
+        items.push(tr('{0} 个本地 Harness 可更新', harnessUpdateCount));
       }
       if (totalStaleHarnessNodes > 0) {
-        items.push(`${totalStaleHarnessNodes} 个旧版节点待刷新`);
+        items.push(tr('{0} 个旧版节点待刷新', totalStaleHarnessNodes));
       }
       if (outdatedRemoteMachines.length > 0) {
-        items.push(`${outdatedRemoteMachines.length} 台远端引擎待同步`);
+        items.push(tr('{0} 台远端引擎待同步', outdatedRemoteMachines.length));
       }
-      return `有可用更新或待刷新项：${items.join(' · ')}`;
+      return tr('有可用更新或待刷新项：{0}', items.join(' · '));
     }
     if (!systemInfo) {
-      return '正在获取本机服务与版本状态…';
+      return tr('正在获取本机服务与版本状态…');
     }
-    const parts = [`后台服务运行正常`, `已运行 ${formatUptime(systemInfo.uptimeSec)}`];
+    const parts = [tr('后台服务运行正常'), tr('已运行 {0}', formatUptime(systemInfo.uptimeSec))];
     if (hcCheck) {
-      parts.push(`${hcCheck.liveTerminals} 个活跃终端`);
+      parts.push(tr('{0} 个活跃终端', hcCheck.liveTerminals));
     }
     return parts.join(' · ');
   })();
@@ -696,9 +695,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       {/* Page Title */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-[20px] font-semibold text-primary">系统与更新</h1>
+          <h1 className="text-[20px] font-semibold text-primary">{tr('系统与更新')}</h1>
           <p className="mt-1 text-[13px] text-secondary">
-            统一管理软件与终端引擎更新、多设备远程配对以及后台服务状态。
+            {tr('统一管理软件与终端引擎更新、多设备远程配对以及后台服务状态。')}
           </p>
         </div>
         <button
@@ -710,7 +709,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           <RefreshCw
             className={`h-3.5 w-3.5 ${loadingSystemInfo || checkingAny ? 'animate-spin' : ''}`}
           />
-          <span>刷新</span>
+          <span>{tr('刷新')}</span>
         </button>
       </div>
 
@@ -753,7 +752,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   muhoUpdate?.latestVersion && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                       <Check className="h-3 w-3" />
-                      <span>已是最新</span>
+                      <span>{tr('已是最新')}</span>
                     </span>
                   )}
               </div>
@@ -791,7 +790,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>查看更新 ({pendingUpdateCount})</span>
+                  <span>{tr('查看更新 (')}{pendingUpdateCount})</span>
                 </button>
               ) : !isMuhoReadyToRestart ? (
                 <button
@@ -801,7 +800,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-hairline bg-canvas px-3.5 text-[12.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${checkingAny ? 'animate-spin' : ''}`} />
-                  <span>{checkingAny ? '正在检查…' : '检查更新'}</span>
+                  <span>{checkingAny ? tr('正在检查…') : tr('检查更新')}</span>
                 </button>
               ) : null}
             </div>
@@ -817,12 +816,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 <span className="font-medium text-primary">
                   {muhoUpdate.message ??
                     (muhoUpdate.phase === 'downloading'
-                      ? '正在下载更新包…'
+                      ? tr('正在下载更新包…')
                       : muhoUpdate.phase === 'verifying'
-                        ? '正在校验 SHA-256…'
+                        ? tr('正在校验 SHA-256…')
                         : muhoUpdate.phase === 'installing'
-                          ? '正在安装更新…'
-                          : '更新已就绪')}
+                          ? tr('正在安装更新…')
+                          : tr('更新已就绪'))}
                 </span>
                 <span className="font-mono-code text-[12px] text-secondary shrink-0">
                   {muhoUpdate.progressPercent}%
@@ -846,7 +845,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               {isMuhoReadyToRestart && !deferredRestart && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[12px] text-secondary">
-                    v{muhoUpdate.installedVersion} 已校验就位，重启期间运行中的终端保持存活。
+                    v{muhoUpdate.installedVersion} {tr('已校验就位，重启期间运行中的终端保持存活。')}
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -854,7 +853,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       onClick={() => setDeferredRestart(true)}
                       className="h-7.5 rounded-lg border border-hairline bg-surface px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                     >
-                      稍后重启
+                      {tr('稍后重启')}
                     </button>
                     {canRestartAfterUpdate && (
                       <button
@@ -879,14 +878,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
       {/* Segmented Sub-navigation */}
       <div
         role="tablist"
-        aria-label="系统与更新分区"
+        aria-label={tr('系统与更新分区')}
         className="inline-flex items-center gap-1 rounded-xl bg-rail p-1"
       >
         {(
           [
             {
               id: 'updates' as const,
-              label: '软件更新',
+              label: tr('软件更新'),
               icon: <Download className="h-3.5 w-3.5" />,
               badge:
                 pendingUpdateCount > 0 ? (
@@ -897,7 +896,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             },
             {
               id: 'remote' as const,
-              label: '远程访问',
+              label: tr('远程访问'),
               icon: <KeyRound className="h-3.5 w-3.5" />,
               badge:
                 activeTokens.length > 0 ? (
@@ -908,7 +907,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             },
             {
               id: 'runtime' as const,
-              label: '服务与诊断',
+              label: tr('服务与诊断'),
               icon: <Activity className="h-3.5 w-3.5" />,
               badge: null,
             },
@@ -941,7 +940,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
         <div className="space-y-4">
           {!daemonConnected ? (
             <div className="rounded-xl border border-hairline bg-surface p-5 text-[13px] text-muted">
-              连接 Muho Server 后可检查并更新 Muho 与 hc-core 终端引擎。
+              {tr('连接 Muho Server 后可检查并更新 Muho 与 hc-core 终端引擎。')}
             </div>
           ) : (
             <>
@@ -956,7 +955,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[14px] font-semibold text-primary">Muho 应用</span>
+                          <span className="text-[14px] font-semibold text-primary">{tr('Muho 应用')}</span>
                           {displayVersion && (
                             <span className="font-mono-code text-[12px] text-secondary">
                               v{displayVersion}
@@ -964,25 +963,25 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           )}
                           {isMuhoReadyToRestart ? (
                             <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                              v{muhoUpdate?.installedVersion} 待重启
+                              v{muhoUpdate?.installedVersion} {tr('待重启')}
                             </span>
                           ) : muhoUpdate?.updateAvailable && muhoUpdate.latestVersion ? (
                             <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                              新版本 v{muhoUpdate.latestVersion}
+                              {tr('新版本 v')}{muhoUpdate.latestVersion}
                             </span>
                           ) : muhoUpdate?.latestVersion ? (
-                            <span className="text-[11.5px] text-muted">已是最新</span>
+                            <span className="text-[11.5px] text-muted">{tr('已是最新')}</span>
                           ) : null}
                         </div>
                         <p className="mt-0.5 text-[12px] text-muted">
                           {muhoUpdate?.runtimeMode === 'dev_source' ? (
                             <>
-                              源码开发模式（仅提醒），请通过{' '}
-                              <code className="font-mono-code text-secondary">git pull</code> 更新。
+                              {tr('源码开发模式（仅提醒），请通过')}{' '}
+                              <code className="font-mono-code text-secondary">git pull</code> {tr('更新。')}
                             </>
                           ) : (
                             <>
-                              主控台与后台服务 · 来源 GitHub Releases（
+                              {tr('主控台与后台服务 · 来源 GitHub Releases（')}
                               {muhoUpdate?.repo ?? 'AjaxZhan/muho'}）
                             </>
                           )}
@@ -997,7 +996,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           onClick={() => setShowReleaseNotes((v) => !v)}
                           className="h-8 rounded-lg px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                         >
-                          {showReleaseNotes ? '收起日志' : '更新日志'}
+                          {showReleaseNotes ? tr('收起日志') : tr('更新日志')}
                         </button>
                       )}
                       {muhoUpdate?.release?.htmlUrl && (
@@ -1005,7 +1004,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           href={muhoUpdate.release.htmlUrl}
                           target="_blank"
                           rel="noreferrer"
-                          title="在 GitHub 查看 Release"
+                          title={tr('在 GitHub 查看 Release')}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-canvas/50 text-secondary hover:bg-elevated hover:text-primary transition-colors"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -1018,7 +1017,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 cursor-pointer"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          <span>下载并安装</span>
+                          <span>{tr('下载并安装')}</span>
                         </button>
                       )}
                     </div>
@@ -1030,8 +1029,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     !muhoUpdate.release.asset && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/60 px-3.5 py-2 text-[12px] text-secondary">
                         <span>
-                          当前 Release 未附带适配 {muhoUpdate.target} 的一键更新包，可前往 GitHub
-                          手动下载。
+                          {tr('当前 Release 未附带适配')} {muhoUpdate.target} {tr('的一键更新包，可前往 GitHub 手动下载。')}
                         </span>
                         <a
                           href={muhoUpdate.release.htmlUrl}
@@ -1039,7 +1037,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                         >
-                          <span>前往下载</span>
+                          <span>{tr('前往下载')}</span>
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       </div>
@@ -1068,21 +1066,21 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[14px] font-semibold text-primary">
-                            hc-core 终端引擎
+                            {tr('hc-core 终端引擎')}
                           </span>
                           <span className="font-mono-code text-[12px] text-secondary">
-                            {hcCheck ? (hcCheck.currentVersion ?? '未检测到') : '检测中…'}
+                            {hcCheck ? (hcCheck.currentVersion ?? tr('未检测到')) : tr('检测中…')}
                           </span>
                           {hcCheck?.updateAvailable && hcCheck.latestVersion ? (
                             <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                              可更新至 {hcCheck.latestVersion}
+                              {tr('可更新至')} {hcCheck.latestVersion}
                             </span>
                           ) : hcCheck?.currentVersion && hcCheck.latestVersion ? (
-                            <span className="text-[11.5px] text-muted">已是最新</span>
+                            <span className="text-[11.5px] text-muted">{tr('已是最新')}</span>
                           ) : null}
                         </div>
                         <p className="mt-0.5 text-[12px] text-muted">
-                          负责本机与远端终端会话托管，更新期间运行中的终端保持不断开。
+                          {tr('负责本机与远端终端会话托管，更新期间运行中的终端保持不断开。')}
                         </p>
                       </div>
                     </div>
@@ -1100,17 +1098,17 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       <Download className={`h-3.5 w-3.5 ${updatingHc ? 'animate-bounce' : ''}`} />
                       <span>
                         {updatingHc
-                          ? '正在更新…'
+                          ? tr('正在更新…')
                           : hcCheck?.updateAvailable
-                            ? `更新至 ${hcCheck.latestVersion}`
-                            : '更新引擎'}
+                            ? tr('更新至 {0}', hcCheck.latestVersion)
+                            : tr('更新引擎')}
                       </span>
                     </button>
                   </div>
 
                   {hcCheck?.error && (
                     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-                      版本清单检测告警：{hcCheck.error}
+                      {tr('版本清单检测告警：')}{hcCheck.error}
                     </div>
                   )}
 
@@ -1119,7 +1117,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     <div className="rounded-xl border border-hairline bg-canvas/50 overflow-hidden">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-3.5 py-2">
                         <span className="text-[12px] font-medium text-secondary">
-                          远端机器引擎版本 ({(hcCheck.remoteMachines ?? []).length})
+                          {tr('远端机器引擎版本 (')}{(hcCheck.remoteMachines ?? []).length})
                         </span>
                         {outdatedRemoteMachines.length > 0 && (
                           <button
@@ -1128,7 +1126,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             onClick={() => void handleUpdateHcLocal(true)}
                             className="text-[12px] font-medium text-accent hover:underline disabled:opacity-50 cursor-pointer"
                           >
-                            一键更新本机并同步 {outdatedRemoteMachines.length} 台落后机器
+                            {tr('一键更新本机并同步')} {outdatedRemoteMachines.length} {tr('台落后机器')}
                           </button>
                         )}
                       </div>
@@ -1151,11 +1149,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="font-mono-code text-[12px] text-secondary">
-                                  {rm.hcVersion ?? '未知'}
+                                  {rm.hcVersion ?? tr('未知')}
                                 </span>
                                 {rm.outdated && (
                                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                                    落后
+                                    {tr('落后')}
                                   </span>
                                 )}
                                 {rm.state === 'connected' && (
@@ -1165,7 +1163,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                     onClick={() => void handleSyncRemoteHc(rm.name)}
                                     className="rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
                                   >
-                                    {updatingRemoteHc === rm.name ? '同步中…' : '同步'}
+                                    {updatingRemoteHc === rm.name ? tr('同步中…') : tr('同步')}
                                   </button>
                                 )}
                               </div>
@@ -1188,21 +1186,21 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[14px] font-semibold text-primary">
-                          本地 Agent Harness
+                          {tr('本地 Agent Harness')}
                         </span>
                         {harnessUpdateCount > 0 && (
                           <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                            {harnessUpdateCount} 个可更新
+                            {harnessUpdateCount} {tr('个可更新')}
                           </span>
                         )}
                         {totalStaleHarnessNodes > 0 && (
                           <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                            {totalStaleHarnessNodes} 个旧版节点待刷新
+                            {totalStaleHarnessNodes} {tr('个旧版节点待刷新')}
                           </span>
                         )}
                       </div>
                       <p className="mt-0.5 text-[12px] text-muted">
-                        检测并就地升级本机 Coding CLI；升级后可无损重启并恢复仍运行旧版的节点会话。
+                        {tr('检测并就地升级本机 Coding CLI；升级后可无损重启并恢复仍运行旧版的节点会话。')}
                       </p>
                     </div>
                   </div>
@@ -1213,20 +1211,19 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${checkingHarnesses ? 'animate-spin' : ''}`} />
-                    <span>{checkingHarnesses ? '检测中…' : '检测更新'}</span>
+                    <span>{checkingHarnesses ? tr('检测中…') : tr('检测更新')}</span>
                   </button>
                 </div>
 
                 {!harnessCheck ? (
                   <div className="px-5 py-4 text-[12.5px] text-muted">
                     {checkingHarnesses
-                      ? '正在探测本机已安装的 Harness CLI 版本…'
-                      : '点击右上角「检测更新」扫描本机 Harness CLI。'}
+                      ? tr('正在探测本机已安装的 Harness CLI 版本…')
+                      : tr('点击右上角「检测更新」扫描本机 Harness CLI。')}
                   </div>
                 ) : installedHarnesses.length === 0 ? (
                   <div className="px-5 py-4 text-[12.5px] text-muted">
-                    当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY /
-                    Kimi / Pi / OpenCode）。
+                    {tr('当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY / Kimi / Pi / OpenCode）。')}
                   </div>
                 ) : (
                   <div className="divide-y divide-hairline">
@@ -1254,18 +1251,18 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                     {h.displayName}
                                   </span>
                                   <span className="font-mono-code text-[12px] text-secondary">
-                                    {h.currentVersion ? `v${h.currentVersion}` : '版本未知'}
+                                    {h.currentVersion ? `v${h.currentVersion}` : tr('版本未知')}
                                   </span>
                                   {h.updateAvailable && h.latestVersion ? (
                                     <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                                      可更新至 v{h.latestVersion}
+                                      {tr('可更新至 v')}{h.latestVersion}
                                     </span>
                                   ) : h.versionCheckSource === 'self_managed' ? (
                                     <span className="rounded-md bg-elevated px-1.5 py-0.5 text-[10.5px] text-muted">
-                                      内置更新器
+                                      {tr('内置更新器')}
                                     </span>
                                   ) : h.latestVersion ? (
-                                    <span className="text-[11.5px] text-muted">已是最新</span>
+                                    <span className="text-[11.5px] text-muted">{tr('已是最新')}</span>
                                   ) : null}
                                   <span className="rounded-md border border-hairline bg-canvas/60 px-1.5 py-0.5 text-[10.5px] text-muted">
                                     {formatInstallMethodLabel(h.installMethod)}
@@ -1273,11 +1270,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                   {staleNodes.length > 0 ? (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                                       <AlertTriangle className="h-3 w-3" />
-                                      <span>{staleNodes.length} 个旧版节点</span>
+                                      <span>{staleNodes.length} {tr('个旧版节点')}</span>
                                     </span>
                                   ) : h.runningNodeCount > 0 ? (
                                     <span className="text-[11px] text-muted">
-                                      {h.runningNodeCount} 个运行中节点
+                                      {h.runningNodeCount} {tr('个运行中节点')}
                                     </span>
                                   ) : null}
                                 </div>
@@ -1301,9 +1298,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                title={`复制更新命令：${h.updateCommand}`}
+                                title={tr('复制更新命令：{0}', h.updateCommand)}
                                 onClick={() =>
-                                  void handleCopy(copyKey, h.updateCommand, '请手动复制更新命令')
+                                  void handleCopy(copyKey, h.updateCommand, tr('请手动复制更新命令'))
                                 }
                                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-canvas/50 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                               >
@@ -1324,7 +1321,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                   }
                                   className="h-8 rounded-lg px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                                 >
-                                  {showOutput ? '隐藏日志' : '日志'}
+                                  {showOutput ? tr('隐藏日志') : tr('日志')}
                                 </button>
                               )}
                               <button
@@ -1342,12 +1339,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                 />
                                 <span>
                                   {isUpdating
-                                    ? '更新中…'
+                                    ? tr('更新中…')
                                     : h.updateAvailable && h.latestVersion
-                                      ? `更新至 v${h.latestVersion}`
+                                      ? tr('更新至 v{0}', h.latestVersion)
                                       : h.versionCheckSource === 'self_managed'
-                                        ? '检查并更新'
-                                        : '重新更新'}
+                                        ? tr('检查并更新')
+                                        : tr('重新更新')}
                                 </span>
                               </button>
                             </div>
@@ -1355,7 +1352,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
                           {h.error && (
                             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">
-                              检测告警：{h.error}
+                              {tr('检测告警：')}{h.error}
                             </div>
                           )}
 
@@ -1370,7 +1367,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] overflow-hidden">
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 px-3.5 py-2">
                                 <span className="text-[12px] font-medium text-amber-800 dark:text-amber-200">
-                                  以下运行中节点仍在使用旧版 {h.displayName}（刷新将无损恢复原会话）
+                                  {tr('以下运行中节点仍在使用旧版')} {h.displayName}{tr('（刷新将无损恢复原会话）')}
                                 </span>
                                 {idleStaleCount > 0 && (
                                   <button
@@ -1390,8 +1387,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                     />
                                     <span>
                                       {refreshingHarnessTarget === batchRefreshKey
-                                        ? '正在刷新…'
-                                        : `一键刷新 ${idleStaleCount} 个空闲节点`}
+                                        ? tr('正在刷新…')
+                                        : tr('一键刷新 {0} 个空闲节点', idleStaleCount)}
                                     </span>
                                   </button>
                                 )}
@@ -1408,12 +1405,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                       <div className="flex items-center gap-2 min-w-0">
                                         <span className="font-medium text-primary truncate">
                                           {sn.kind === 'superagent'
-                                            ? 'SuperAgent 总控'
+                                            ? tr('SuperAgent 总控')
                                             : `${sn.missionName || sn.missionId} / ${sn.nodeName}`}
                                         </span>
                                         {sn.status === 'working' && (
                                           <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                                            工作中
+                                            {tr('工作中')}
                                           </span>
                                         )}
                                       </div>
@@ -1436,7 +1433,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                                           <RotateCcw
                                             className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`}
                                           />
-                                          <span>{isRefreshing ? '刷新中…' : '刷新会话'}</span>
+                                          <span>{isRefreshing ? tr('刷新中…') : tr('刷新会话')}</span>
                                         </button>
                                       </div>
                                     </div>
@@ -1460,8 +1457,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       className="flex w-full items-center justify-between px-4 py-2.5 sm:px-5 text-[12px] text-muted hover:text-primary transition-colors cursor-pointer"
                     >
                       <span>
-                        未安装的 Harness（{uninstalledHarnesses.length}）：
-                        {uninstalledHarnesses.map((u) => u.displayName).join('、')}
+                        {tr('未安装的 Harness（{0}）：', uninstalledHarnesses.length)}
+                        {uninstalledHarnesses.map((u) => u.displayName).join(tr('、'))}
                       </span>
                       {showUninstalledHarnesses ? (
                         <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -1491,19 +1488,19 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void handleCopy(installKey, u.installCommand, '请手动复制安装命令')
+                                  void handleCopy(installKey, u.installCommand, tr('请手动复制安装命令'))
                                 }
                                 className="inline-flex h-6.5 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer shrink-0"
                               >
                                 {copiedKey === installKey ? (
                                   <>
                                     <Check className="h-3 w-3 text-emerald-500" />
-                                    <span>已复制</span>
+                                    <span>{tr('已复制')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy className="h-3 w-3" />
-                                    <span>复制安装命令</span>
+                                    <span>{tr('复制安装命令')}</span>
                                   </>
                                 )}
                               </button>
@@ -1522,9 +1519,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   {/* Auto-check toggle switch */}
                   <div className="flex items-center justify-between gap-4 px-5 py-3.5">
                     <div>
-                      <div className="text-[13.5px] font-medium text-primary">后台自动检查更新</div>
+                      <div className="text-[13.5px] font-medium text-primary">{tr('后台自动检查更新')}</div>
                       <div className="mt-0.5 text-[12px] text-muted">
-                        定期检测 GitHub Releases 并仅作提醒，绝不在未经确认时自动重启。
+                        {tr('定期检测 GitHub Releases 并仅作提醒，绝不在未经确认时自动重启。')}
                       </div>
                     </div>
                     <button
@@ -1556,16 +1553,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   {/* Release channel segmented pill */}
                   <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
                     <div>
-                      <div className="text-[13.5px] font-medium text-primary">更新通道</div>
+                      <div className="text-[13.5px] font-medium text-primary">{tr('更新通道')}</div>
                       <div className="mt-0.5 text-[12px] text-muted">
-                        稳定版适合日常使用；预览版可提前体验新功能。
+                        {tr('稳定版适合日常使用；预览版可提前体验新功能。')}
                       </div>
                     </div>
                     <div className="inline-flex items-center rounded-lg bg-rail p-0.5 text-[12px]">
                       {(
                         [
-                          { id: 'stable', label: '稳定版' },
-                          { id: 'prerelease', label: '预览版' },
+                          { id: 'stable', label: tr('稳定版') },
+                          { id: 'prerelease', label: tr('预览版') },
                         ] as const
                       ).map((ch) => {
                         const active = muhoUpdate.config.channel === ch.id;
@@ -1607,7 +1604,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-[14.5px] font-semibold text-primary">配对新设备</h2>
+                  <h2 className="text-[14.5px] font-semibold text-primary">{tr('配对新设备')}</h2>
                   {systemInfo?.serverDisplayName && (
                     <span className="rounded-md border border-hairline bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
                       {systemInfo.serverDisplayName}
@@ -1615,8 +1612,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   )}
                 </div>
                 <p className="mt-1 text-[12.5px] text-muted">
-                  让其他电脑安全接入本机 Muho Server。支持 SSH 隧道（无需暴露端口）或 5
-                  分钟一次性配对码直连。
+                  {tr('让其他电脑安全接入本机 Muho Server。支持 SSH 隧道（无需暴露端口）或 5 分钟一次性配对码直连。')}
                 </p>
               </div>
               <button
@@ -1626,7 +1622,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>{pairingLoading ? '生成中…' : '生成一次性配对串'}</span>
+                <span>{pairingLoading ? tr('生成中…') : tr('生成一次性配对串')}</span>
               </button>
             </div>
 
@@ -1634,16 +1630,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
               <div className="rounded-xl border border-sky-500/30 bg-sky-500/[0.06] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[12px]">
-                    <span className="font-medium text-primary">一次性 Direct 配对串已就绪</span>
+                    <span className="font-medium text-primary">{tr('一次性 Direct 配对串已就绪')}</span>
                     <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-600 dark:text-sky-400">
-                      5 分钟有效 · 单次使用
+                      {tr('5 分钟有效 · 单次使用')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() =>
-                        void handleCopy('pair-uri', pairingUri, '请手动选中上方配对串复制')
+                        void handleCopy('pair-uri', pairingUri, tr('请手动选中上方配对串复制'))
                       }
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                     >
@@ -1652,12 +1648,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
-                      <span>{copiedKey === 'pair-uri' ? '已复制' : '复制'}</span>
+                      <span>{copiedKey === 'pair-uri' ? tr('已复制') : tr('复制')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setPairingUri(null)}
-                      title="隐藏配对串"
+                      title={tr('隐藏配对串')}
                       className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -1673,7 +1669,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
             {/* Recommended SSH quick command */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5 text-[12px]">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="shrink-0 text-muted">推荐 SSH 接入：</span>
+                <span className="shrink-0 text-muted">{tr('推荐 SSH 接入：')}</span>
                 <code className="font-mono-code text-[11.5px] text-secondary truncate">
                   {sshQuickCmd}
                 </code>
@@ -1688,7 +1684,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 ) : (
                   <Copy className="h-3 w-3" />
                 )}
-                <span>{copiedKey === 'ssh-cmd' ? '已复制' : '复制命令'}</span>
+                <span>{copiedKey === 'ssh-cmd' ? tr('已复制') : tr('复制命令')}</span>
               </button>
             </div>
           </div>
@@ -1697,13 +1693,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
           <div className="rounded-xl border border-hairline bg-surface overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-3.5">
               <div className="flex items-center gap-2">
-                <h3 className="text-[13.5px] font-semibold text-primary">已授权设备</h3>
+                <h3 className="text-[13.5px] font-semibold text-primary">{tr('已授权设备')}</h3>
                 <span className="rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[11px] text-secondary">
-                  {activeTokens.length} 台生效中
+                  {activeTokens.length} {tr('台生效中')}
                 </span>
               </div>
               <span className="text-[11.5px] text-muted">
-                吊销令牌后，对应设备的终端会话将立即断开
+                {tr('吊销令牌后，对应设备的终端会话将立即断开')}
               </span>
             </div>
 
@@ -1712,9 +1708,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-elevated text-muted">
                   <Laptop className="h-4 w-4" />
                 </div>
-                <div className="text-[13px] font-medium text-secondary">暂无已授权的远程设备</div>
+                <div className="text-[13px] font-medium text-secondary">{tr('暂无已授权的远程设备')}</div>
                 <div className="text-[12px] text-muted">
-                  可通过上方按钮生成配对串，或在其他电脑运行 SSH 接入命令完成配对。
+                  {tr('可通过上方按钮生成配对串，或在其他电脑运行 SSH 接入命令完成配对。')}
                 </div>
               </div>
             ) : (
@@ -1738,14 +1734,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             </span>
                             <span className="font-mono-code text-[11px] text-muted">{tok.id}</span>
                             <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                              生效中
+                              {tr('生效中')}
                             </span>
                           </div>
                           <div className="mt-0.5 text-[11.5px] text-muted">
-                            设备 ID：{tok.client_machine_id || '未标注'} · 创建于{' '}
-                            {new Date(tok.created_at).toLocaleString()}
+                            {tr('设备 ID：')}{tok.client_machine_id || tr('未标注')} {tr('· 创建于')}{' '}
+                            {new Date(tok.created_at).toLocaleString(getLocale())}
                             {tok.last_used_at
-                              ? ` · 最近活跃 ${new Date(tok.last_used_at).toLocaleString()}`
+                              ? tr(' · 最近活跃 {0}', new Date(tok.last_used_at).toLocaleString(getLocale()))
                               : ''}
                           </div>
                         </div>
@@ -1760,7 +1756,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                               onClick={() => setConfirmRevokeId(null)}
                               className="h-7.5 rounded-lg border border-hairline bg-canvas px-2.5 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                             >
-                              取消
+                              {tr('取消')}
                             </button>
                             <button
                               type="button"
@@ -1769,7 +1765,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                               className="inline-flex h-7.5 items-center gap-1 rounded-lg bg-rose-600 px-2.5 text-[11.5px] font-medium text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
                             >
                               <Trash2 className="h-3 w-3" />
-                              <span>{busy ? '吊销中…' : '确认吊销'}</span>
+                              <span>{busy ? tr('吊销中…') : tr('确认吊销')}</span>
                             </button>
                           </>
                         ) : (
@@ -1779,7 +1775,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[11.5px] text-secondary hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
                           >
                             <Trash2 className="h-3 w-3" />
-                            <span>吊销</span>
+                            <span>{tr('吊销')}</span>
                           </button>
                         )}
                       </div>
@@ -1803,7 +1799,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5" />
                     )}
-                    <span>已吊销的历史令牌 ({revokedTokens.length})</span>
+                    <span>{tr('已吊销的历史令牌 (')}{revokedTokens.length})</span>
                   </span>
                 </button>
                 {showRevokedHistory && (
@@ -1820,13 +1816,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             </span>
                             <span className="font-mono-code text-[11px] text-muted">{tok.id}</span>
                             <span className="rounded-full bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">
-                              已吊销
+                              {tr('已吊销')}
                             </span>
                           </div>
                           <div className="mt-0.5 text-[11px] text-muted">
-                            创建于 {new Date(tok.created_at).toLocaleString()}
+                            {tr('创建于')} {new Date(tok.created_at).toLocaleString(getLocale())}
                             {tok.revoked_at
-                              ? ` · 吊销于 ${new Date(tok.revoked_at).toLocaleString()}`
+                              ? tr(' · 吊销于 {0}', new Date(tok.revoked_at).toLocaleString(getLocale()))
                               : ''}
                           </div>
                         </div>
@@ -1861,7 +1857,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                             daemonConnected ? 'bg-emerald-500' : 'bg-zinc-400'
                           }`}
                         />
-                        <span>{daemonConnected ? '运行中' : '未连接'}</span>
+                        <span>{daemonConnected ? tr('运行中') : tr('未连接')}</span>
                       </span>
                       {systemInfo && (
                         <span className="font-mono-code text-[11.5px] text-muted">
@@ -1871,8 +1867,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     </div>
                     <p className="mt-0.5 text-[12px] text-muted">
                       {systemInfo
-                        ? `主控后台服务 · 已运行 ${formatUptime(systemInfo.uptimeSec)} · 负责任务编排与控制台接口`
-                        : '主控后台服务 · 负责任务编排、状态同步与控制台接口'}
+                        ? tr('主控后台服务 · 已运行 {0} · 负责任务编排与控制台接口', formatUptime(systemInfo.uptimeSec))
+                        : tr('主控后台服务 · 负责任务编排、状态同步与控制台接口')}
                     </p>
                   </div>
                 </div>
@@ -1888,7 +1884,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                   >
                     <RotateCcw className={`h-3.5 w-3.5 ${restartingDaemon ? 'animate-spin' : ''}`} />
-                    <span>{restartingDaemon ? '正在重启…' : '重启服务'}</span>
+                    <span>{restartingDaemon ? tr('正在重启…') : tr('重启服务')}</span>
                   </button>
                 )}
               </div>
@@ -1902,7 +1898,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[14px] font-semibold text-primary">
-                        hc-core 终端引擎
+                        {tr('hc-core 终端引擎')}
                       </span>
                       {hcCheck?.currentVersion && (
                         <span className="font-mono-code text-[11.5px] text-secondary">
@@ -1912,8 +1908,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     </div>
                     <p className="mt-0.5 text-[12px] text-muted">
                       {hcCheck
-                        ? `当前托管 ${hcCheck.liveTerminals} 个活跃终端 · ${hcCheck.finishedTerminals} 个已结束`
-                        : '负责本机与远端 PTY 终端会话持久化'}
+                        ? tr('当前托管 {0} 个活跃终端 · {1} 个已结束', hcCheck.liveTerminals, hcCheck.finishedTerminals)
+                        : tr('负责本机与远端 PTY 终端会话持久化')}
                     </p>
                   </div>
                 </div>
@@ -1925,31 +1921,31 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-canvas/50 px-3 text-[12px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                 >
                   <RotateCcw className={`h-3.5 w-3.5 ${restartingHc ? 'animate-spin' : ''}`} />
-                  <span>{restartingHc ? '重启中…' : '重启引擎'}</span>
+                  <span>{restartingHc ? tr('重启中…') : tr('重启引擎')}</span>
                 </button>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 px-1 text-[11.5px] text-muted">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>所有 Agent 与纯终端均由底层引擎独立保活，重启上述服务不会中断运行中的会话。</span>
+              <span>{tr('所有 Agent 与纯终端均由底层引擎独立保活，重启上述服务不会中断运行中的会话。')}</span>
             </div>
           </div>
 
           {/* Environment & Diagnostics Key-Value Card */}
           <div className="rounded-xl border border-hairline bg-surface p-5 space-y-3.5">
-            <h3 className="text-[13px] font-semibold text-primary">运行环境与诊断信息</h3>
+            <h3 className="text-[13px] font-semibold text-primary">{tr('运行环境与诊断信息')}</h3>
 
             {!daemonConnected ? (
               <div className="text-[12.5px] text-muted">
-                当前处于离线模式，未获取到本机运行环境信息。
+                {tr('当前处于离线模式，未获取到本机运行环境信息。')}
               </div>
             ) : !systemInfo ? (
-              <div className="text-[12.5px] text-muted">正在加载运行环境信息…</div>
+              <div className="text-[12.5px] text-muted">{tr('正在加载运行环境信息…')}</div>
             ) : (
               <dl className="space-y-2.5 text-[12.5px]">
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-muted shrink-0">当前版本</dt>
+                  <dt className="text-muted shrink-0">{tr('当前版本')}</dt>
                   <dd className="font-mono-code text-primary text-right">
                     v{systemInfo.version}
                     {systemInfo.commitSha ? (
@@ -1961,7 +1957,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-muted shrink-0">运行模式</dt>
+                  <dt className="text-muted shrink-0">{tr('运行模式')}</dt>
                   <dd className="text-primary text-right">
                     {formatRuntimeModeLabel(systemInfo.runtimeMode)}
                     <span className="ml-1.5 font-mono-code text-[11.5px] text-muted">
@@ -1971,20 +1967,20 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-muted shrink-0">系统平台</dt>
+                  <dt className="text-muted shrink-0">{tr('系统平台')}</dt>
                   <dd className="font-mono-code text-primary text-right">
                     {muhoUpdate?.target ?? `${systemInfo.platform}/${systemInfo.arch}`}
                   </dd>
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-muted shrink-0">监听地址</dt>
+                  <dt className="text-muted shrink-0">{tr('监听地址')}</dt>
                   <dd className="flex items-center gap-2 min-w-0">
                     <span className="font-mono-code text-primary truncate">{systemInfo.url}</span>
                     <button
                       type="button"
                       onClick={() => void handleCopy('url', systemInfo.url)}
-                      title="复制监听地址"
+                      title={tr('复制监听地址')}
                       className="text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
                     >
                       {copiedKey === 'url' ? (
@@ -1997,7 +1993,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-muted shrink-0">数据目录 (MUHO_HOME)</dt>
+                  <dt className="text-muted shrink-0">{tr('数据目录 (MUHO_HOME)')}</dt>
                   <dd className="flex items-center gap-2 min-w-0">
                     <span
                       className="font-mono-code text-primary truncate"
@@ -2008,7 +2004,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopy('muho-home', systemInfo.muhoHome)}
-                      title="复制数据目录路径"
+                      title={tr('复制数据目录路径')}
                       className="text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
                     >
                       {copiedKey === 'muho-home' ? (
@@ -2022,7 +2018,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
 
                 {systemInfo.serverDisplayName && (
                   <div className="flex items-center justify-between gap-4">
-                    <dt className="text-muted shrink-0">服务端名称</dt>
+                    <dt className="text-muted shrink-0">{tr('服务端名称')}</dt>
                     <dd className="font-mono-code text-primary text-right">
                       {systemInfo.serverDisplayName}
                     </dd>

@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -139,7 +140,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           <GitBranch size={13} aria-label="worktree" />
         )}
         {queued > 0 && (
-          <span title={`${queued} 条消息待投递`} className="inline-flex items-center gap-1">
+          <span title={tr('{0} 条消息待投递', queued)} className="inline-flex items-center gap-1">
             <Clock size={12} />
             {queued}
           </span>
@@ -149,9 +150,9 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             <AlertTriangle size={14} className="text-rose-500" />
           </span>
         )}
-        {node.ownership === 'adopted' && <span className="shrink-0">已接入</span>}
+        {node.ownership === 'adopted' && <span className="shrink-0">{tr('已接入')}</span>}
         <span className="group-hover:hidden group-focus-within:hidden">
-          {node.agent?.client ?? '终端'}
+          {node.agent?.client ?? tr('终端')}
         </span>
         <div
           onClick={(event) => event.stopPropagation()}
@@ -159,17 +160,17 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         >
           <ToolButton
             icon={ArrowUpRight}
-            label={isOpenTab ? '切到终端' : '打开终端'}
+            label={isOpenTab ? tr('切到终端') : tr('打开终端')}
             onClick={() => data.onOpenNodeTab(node.id)}
           />
           <ToolButton
             icon={Pencil}
-            label={`编辑节点 ${node.id}`}
+            label={tr('编辑节点 {0}', node.id)}
             onClick={() => onEditNode(node.id)}
           />
           <ToolButton
             icon={Trash2}
-            label={`删除节点 ${node.id}`}
+            label={tr('删除节点 {0}', node.id)}
             onClick={() => onDeleteNode(node.id)}
           />
         </div>
@@ -186,7 +187,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
           event.stopPropagation();
           onSpawnChild(node.id);
         }}
-        title={`在 ${node.id} 下添加子节点`}
+        title={tr('在 {0} 下添加子节点', node.id)}
         className="nodrag nopan absolute -bottom-3 left-1/2 z-20 flex size-6 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-strong bg-surface text-secondary opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-accent hover:text-[var(--accent-fg)]"
       >
         <Plus size={14} />
@@ -508,9 +509,9 @@ const TopologyCanvasInner: React.FC<
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-hairline bg-rail text-secondary">
             <GitFork className="h-6 w-6" />
           </div>
-          <h3 className="mt-4 text-[16px] font-semibold text-primary">在拓扑画布中添加首个节点</h3>
+          <h3 className="mt-4 text-[16px] font-semibold text-primary">{tr('在拓扑画布中添加首个节点')}</h3>
           <p className="mt-1.5 text-[13.5px] text-secondary">
-            添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点
+            {tr('添加本机或远端节点开始协作，悬停节点底部可随时向下派生子节点')}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -519,7 +520,7 @@ const TopologyCanvasInner: React.FC<
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              添加首个节点
+              {tr('添加首个节点')}
             </button>
             {onOpenOperatorDrawer && (
               <button
@@ -528,7 +529,7 @@ const TopologyCanvasInner: React.FC<
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-strong bg-surface px-4 text-[13.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
               >
                 <Sparkles className="h-4 w-4 text-accent" />
-                让总控 Agent 编排
+                {tr('让总控 Agent 编排')}
               </button>
             )}
           </div>
@@ -547,13 +548,13 @@ const TopologyCanvasInner: React.FC<
       >
         <ToolButton
           icon={Share2}
-          label="横向通信流"
+          label={tr('横向通信流')}
           active={showLateralEdges}
           onClick={() => setShowLateralEdges((value) => !value)}
         >
-          <span className="hidden @[600px]:inline">横向通信流</span>
+          <span className="hidden @[600px]:inline">{tr('横向通信流')}</span>
         </ToolButton>
-        <ToolButton icon={RotateCcw} label="重置布局" onClick={handleResetLayout} />
+        <ToolButton icon={RotateCcw} label={tr('重置布局')} onClick={handleResetLayout} />
       </TopologyToolbar>
       <div className="relative min-h-0 flex-1 bg-rail/60">
         <ReactFlow
@@ -794,7 +795,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               }`}
             >
               <GitFork className={`h-3.5 w-3.5 ${activePane === 'topology' ? 'text-accent' : 'text-muted'}`} />
-              <span>拓扑</span>
+              <span>{tr('拓扑')}</span>
               <span className="font-mono-code text-[10px] text-muted">
                 {mission.nodes.length}
               </span>
@@ -818,7 +819,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     e.stopPropagation();
                     setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
                   }}
-                  title={`${nodeDisplayName(node)}${node.name && node.name !== node.id ? ` (${node.id})` : ''} · ${node.hc.machine} (${node.status}) — 右键打开操作菜单`}
+                  title={tr('{0}{1} · {2} ({3}) — 右键打开操作菜单', nodeDisplayName(node), node.name && node.name !== node.id ? ` (${node.id})` : '', node.hc.machine, node.status)}
                   className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
@@ -841,7 +842,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                       e.stopPropagation();
                       onCloseNodeTab(nodeId);
                     }}
-                    title="关闭标签"
+                    title={tr('关闭标签')}
                     className={`ml-0.5 flex h-4 w-4 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
                       isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80'
                     }`}
@@ -855,7 +856,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             {/* "+" Spawn Node button right after tabs */}
             <button
               onClick={() => onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null)}
-              title="派生新节点"
+              title={tr('派生新节点')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -868,7 +869,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenShared()}
-                title="快速打开当前 Mission 的公共 shared/ 共享空间"
+                title={tr('快速打开当前 Mission 的公共 shared/ 共享空间')}
                 className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
@@ -877,7 +878,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             )}
             <button
               onClick={handleToggleLogPanel}
-              title={logPanelOpen ? '收起右侧动态流' : '展开右侧动态流'}
+              title={logPanelOpen ? tr('收起右侧动态流') : tr('展开右侧动态流')}
               className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
                 logPanelOpen
                   ? 'bg-surface border border-hairline text-primary shadow-2xs'
@@ -885,7 +886,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               }`}
             >
               <PanelRight className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[340px]/tab-strip:inline">动态</span>
+              <span className="hidden @[340px]/tab-strip:inline">{tr('动态')}</span>
             </button>
           </div>
         </div>
@@ -923,10 +924,10 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     />
                     <span className="whitespace-nowrap">
                       {isRestarting
-                        ? '重启中…'
+                        ? tr('重启中…')
                         : targetNode.agent
-                          ? '重启并恢复会话'
-                          : '重启终端'}
+                          ? tr('重启并恢复会话')
+                          : tr('重启终端')}
                     </span>
                   </button>
                   {targetNode.agent && (
@@ -937,11 +938,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                         setTabMenu(null);
                         onRestartNode(targetNode.id, { fresh: true });
                       }}
-                      title="清空当前 Session ID 并重启终端新建会话"
+                      title={tr('清空当前 Session ID 并重启终端新建会话')}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                     >
                       <PowerOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                      <span className="whitespace-nowrap">重启并新建会话</span>
+                      <span className="whitespace-nowrap">{tr('重启并新建会话')}</span>
                     </button>
                   )}
                 </>
@@ -955,7 +956,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <Pencil className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">编辑节点</span>
+                <span className="whitespace-nowrap">{tr('编辑节点')}</span>
               </button>
               <div className="my-1 h-px bg-[var(--border-hairline)]" />
               <button
@@ -964,11 +965,11 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                   setTabMenu(null);
                   onCloseNodeTab(targetNode.id);
                 }}
-                title="关闭标签页（不停止后台终端）"
+                title={tr('关闭标签页（不停止后台终端）')}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <X className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">关闭标签页</span>
+                <span className="whitespace-nowrap">{tr('关闭标签页')}</span>
               </button>
             </div>
           );
@@ -1095,7 +1096,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           <div
             onMouseDown={startResize}
             onDoubleClick={() => setRightWidth(324)}
-            title="拖拽调整宽度（双击重置）"
+            title={tr('拖拽调整宽度（双击重置）')}
             className="group relative w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors border-l border-hairline"
           />
 

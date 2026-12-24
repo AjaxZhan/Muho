@@ -100,12 +100,21 @@
         <div class="muho-boot-title">MUHO</div>
         <div class="muho-boot-status">
           <span class="muho-boot-spinner"></span>
-          <span>正在加载工作台…</span>
+          <span id="muho-loading">正在加载…</span>
         </div>
       </div>
     </div>
     <script>
       (function () {
+        // The boot screen must work even if the main JavaScript bundle fails.
+        var choice;
+        try { choice = localStorage.getItem('muho_language_v1'); } catch (_) {}
+        var zh = choice === 'zh-CN' || (choice !== 'en' && /^zh(?:-|$)/i.test(navigator.language));
+        document.documentElement.lang = zh ? 'zh-CN' : 'en';
+        if (!zh) {
+          document.title = 'Muho — Coordinate coding agents across machines';
+          document.getElementById('muho-loading').textContent = 'Loading…';
+        }
         var errors = (window.__MUHO_BOOT_ERRORS__ = []);
         function invokeTauri(cmd, args) {
           try {
@@ -146,8 +155,8 @@
             '<div style="font-size:13px;line-height:1.55;color:#d4d4d8;margin-bottom:14px">' + escapeHtml(detail) + '</div>' +
             '<pre id="muho-boot-log" style="margin:0 0 16px;padding:12px;border-radius:8px;background:rgba(0,0,0,0.38);border:1px solid rgba(255,255,255,0.08);font-size:11.5px;line-height:1.45;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text;color:#e4e4e7">' + escapeHtml(logText) + '</pre>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
-            '<button id="muho-boot-copy" style="padding:8px 14px;border-radius:8px;border:none;background:#f4f4f6;color:#111215;font-size:13px;font-weight:500;cursor:pointer">复制诊断日志</button>' +
-            '<button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:#262a36;color:#fff;font-size:13px;cursor:pointer">重新加载</button>' +
+            '<button id="muho-boot-copy" style="padding:8px 14px;border-radius:8px;border:none;background:#f4f4f6;color:#111215;font-size:13px;font-weight:500;cursor:pointer">' + (zh ? '复制诊断日志' : 'Copy diagnostics') + '</button>' +
+            '<button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:#262a36;color:#fff;font-size:13px;cursor:pointer">' + (zh ? '重新加载' : 'Reload') + '</button>' +
             '</div></div></div>';
           var copyBtn = document.getElementById('muho-boot-copy');
           if (copyBtn) {
@@ -155,18 +164,18 @@
               var fullPromise = invokeTauri('copy_desktop_diagnostics', { extra: logText });
               if (fullPromise && typeof fullPromise.then === 'function') {
                 fullPromise.then(
-                  function () { copyBtn.textContent = '已复制完整诊断日志'; },
+                  function () { copyBtn.textContent = zh ? '已复制完整诊断日志' : 'Diagnostics copied'; },
                   function () {
                     var clip = invokeTauri('write_local_clipboard', { text: logText });
                     if (clip && typeof clip.then === 'function') {
-                      clip.then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+                      clip.then(function () { copyBtn.textContent = zh ? '已复制前端日志' : 'UI log copied'; }).catch(function () {});
                     } else if (navigator.clipboard) {
-                      navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+                      navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = zh ? '已复制前端日志' : 'UI log copied'; }).catch(function () {});
                     }
                   }
                 );
               } else if (navigator.clipboard) {
-                navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = '已复制前端日志'; }).catch(function () {});
+                navigator.clipboard.writeText(logText).then(function () { copyBtn.textContent = zh ? '已复制前端日志' : 'UI log copied'; }).catch(function () {});
               }
             };
           }
@@ -177,14 +186,14 @@
             if (ev && ev.target && ev.target !== window && (ev.target.tagName === 'SCRIPT' || ev.target.tagName === 'LINK')) {
               var src = ev.target.src || ev.target.href || '(unknown asset)';
               report('asset_error', 'Failed to load ' + ev.target.tagName + ': ' + src, '');
-              renderFallback('前端资源加载失败', '无法加载界面资源 ' + src + '，请复制诊断日志反馈排查。');
+              renderFallback(zh ? '前端资源加载失败' : 'Failed to load UI resources', zh ? '无法加载界面资源 ' + src + '，请复制诊断日志反馈排查。' : 'Could not load ' + src + '. Copy the diagnostics to report the issue.');
               return;
             }
             var msg = (ev && ev.message) || 'Unknown script error';
             var stack = (ev && ev.error && ev.error.stack) || (ev && ev.filename ? ev.filename + ':' + ev.lineno + ':' + ev.colno : '');
             report('window_error', msg, stack);
             if (!window.__MUHO_APP_MOUNTED__) {
-              renderFallback('界面初始化异常', msg);
+              renderFallback(zh ? '界面初始化异常' : 'Unable to start Muho', msg);
             }
           },
           true
@@ -197,7 +206,7 @@
         });
         window.setTimeout(function () {
           if (!window.__MUHO_APP_MOUNTED__) {
-            renderFallback('界面启动超时', 'Muho 前端在 12 秒内未完成挂载，可能是网络延迟或本机代理异常。请点击下方按钮重试或复制诊断日志。');
+            renderFallback(zh ? '界面启动超时' : 'UI startup timed out', zh ? 'Muho 前端在 12 秒内未完成挂载，可能是网络延迟或本机代理异常。请点击下方按钮重试或复制诊断日志。' : 'Muho did not load within 12 seconds. Reload or copy the diagnostics.');
           }
         }, 12000);
       })();

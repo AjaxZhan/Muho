@@ -1,3 +1,4 @@
+use crate::locale::{tr, tr_format};
 use crate::servers::{write_tunnels_file, ActiveTunnelEntry, ServerIdentity};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -58,13 +59,19 @@ pub struct SshPairResponse {
 pub fn validate_ssh_host(raw: &str) -> Result<String, String> {
     let host = raw.trim();
     if host.is_empty() {
-        return Err("SSH 主机名不能为空".to_string());
+        return Err(tr("SSH 主机名不能为空", "Enter an SSH hostname.").to_string());
     }
     if host.starts_with('-') {
-        return Err(format!("无效 SSH 主机名 \"{host}\"：不允许以 '-' 开头"));
+        return Err(tr_format!(
+            "无效 SSH 主机名 \"{host}\"：不允许以 '-' 开头",
+            "Invalid SSH hostname “{host}”. The first character cannot be a hyphen."
+        ));
     }
     if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("无效 SSH 主机名 \"{host}\"：不允许包含空白或控制字符"));
+        return Err(tr_format!(
+            "无效 SSH 主机名 \"{host}\"：不允许包含空白或控制字符",
+            "Invalid SSH hostname “{host}”. Remove spaces and control characters."
+        ));
     }
     Ok(host.to_string())
 }
@@ -82,11 +89,15 @@ fn unix_now_ms() -> u64 {
 }
 
 fn pick_ephemeral_port() -> Result<u16, String> {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法分配本机隧道端口: {e}"))?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
+        tr_format!(
+            "无法分配本机隧道端口: {e}",
+            "Could not allocate a local tunnel port: {e}"
+        )
+    })?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("读取端口失败: {e}"))?
+        .map_err(|e| tr_format!("读取端口失败: {e}", "Could not read the port: {e}"))?
         .port();
     Ok(port)
 }
@@ -154,7 +165,12 @@ fn spawn_ssh_forward(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("无法启动 ssh 隧道进程: {e}"))?;
+        .map_err(|e| {
+            tr_format!(
+                "无法启动 ssh 隧道进程: {e}",
+                "Could not start the SSH tunnel: {e}"
+            )
+        })?;
 
     // Continuously drain stderr so ssh NEVER deadlocks on a full 64 KiB pipe buffer (ADR-0010 P0-3)
     if let Some(mut stderr) = child.stderr.take() {
@@ -446,12 +462,19 @@ impl SshTunnelSupervisor {
                     || err_buf.contains("passphrase")
                     || err_buf.contains("Host key verification")
                 {
-                    "请先在终端运行 `ssh-add` 或确认 SSH 密钥免密登录正常，或改用 Direct 配对串。"
+                    tr(
+                        "请先在终端运行 `ssh-add` 或确认 SSH 密钥免密登录正常，或改用 Direct 配对串。",
+                        "Run `ssh-add` in a terminal, check that SSH key authentication works, or use a Direct pairing link.",
+                    )
                 } else {
-                    "请确认远端主机可达且 `muho serve` 正在运行。"
+                    tr(
+                        "请确认远端主机可达且 `muho serve` 正在运行。",
+                        "Check that the remote host is reachable and `muho serve` is running.",
+                    )
                 };
-                return Err(format!(
-                    "SSH 隧道连接 {safe_host} 失败（{status}）：{err_buf} {hint}"
+                return Err(tr_format!(
+                    "SSH 隧道连接 {safe_host} 失败（{status}）：{err_buf} {hint}",
+                    "SSH tunnel to {safe_host} failed ({status}): {err_buf} {hint}"
                 ));
             }
             if is_port_accepting(local_port) {
@@ -463,8 +486,9 @@ impl SshTunnelSupervisor {
 
         if !ready {
             reap_child(child);
-            return Err(format!(
-                "SSH 隧道连接 {safe_host} 超时（8s）。如使用加密私钥或 2FA，请先在终端执行 `ssh-add` 或使用 ControlMaster。"
+            return Err(tr_format!(
+                "SSH 隧道连接 {safe_host} 超时（8s）。如使用加密私钥或 2FA，请先在终端执行 `ssh-add` 或使用 ControlMaster。",
+                "SSH tunnel to {safe_host} timed out after 8 seconds. For encrypted keys or 2FA, run `ssh-add` in a terminal or use ControlMaster."
             ));
         }
 
@@ -609,23 +633,25 @@ pub fn pair_via_ssh(
         &remote_cmd,
     ]);
     let out = crate::run_command_with_timeout(&mut cmd, Duration::from_secs(20))
-        .map_err(|e| format!("执行 ssh 配对失败: {e}"))?;
+        .map_err(|e| tr_format!("执行 ssh 配对失败: {e}", "SSH pairing failed: {e}"))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!(
+        return Err(tr_format!(
             "远端 SSH 配对失败（{}）：{}。请确认远端已打开 Muho Desktop 或运行 `muho serve`，且 SSH 免密登录已就绪。",
+            "Remote SSH pairing failed ({}): {}. Make sure Muho Desktop or `muho serve` is running on the remote host and passwordless SSH is configured.",
             out.status, stderr
         ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let trimmed = stdout.trim();
-    let json_slice = trimmed
-        .find('{')
-        .map(|i| &trimmed[i..])
-        .unwrap_or(trimmed);
-    serde_json::from_str::<SshPairResponse>(json_slice)
-        .map_err(|e| format!("解析远端配对响应失败: {e}（输出: {trimmed}）"))
+    let json_slice = trimmed.find('{').map(|i| &trimmed[i..]).unwrap_or(trimmed);
+    serde_json::from_str::<SshPairResponse>(json_slice).map_err(|e| {
+        tr_format!(
+            "解析远端配对响应失败: {e}（输出: {trimmed}）",
+            "Could not parse the remote pairing response: {e} (output: {trimmed})"
+        )
+    })
 }
 
 #[cfg(test)]

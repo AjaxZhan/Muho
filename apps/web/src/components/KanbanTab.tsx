@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Kanban,
@@ -64,20 +65,20 @@ const PRIORITY_DOT: Record<'P0' | 'P1' | 'P2', string> = {
 };
 
 const ACCEPTANCE_LABELS: Record<CardAcceptanceType, string> = {
-  dispatcher_quick: '快速验收',
-  review_agent: 'Review Agent 验收',
-  ask_human: '人工验收',
+  get dispatcher_quick() { return tr('快速验收'); },
+  get review_agent() { return tr('Review Agent 验收'); },
+  get ask_human() { return tr('人工验收'); },
 };
 
 const COMPLEXITY_LABELS: Record<CardComplexity, string> = {
-  low: '低',
-  medium: '中',
-  high: '高',
+  get low() { return tr('低'); },
+  get medium() { return tr('中'); },
+  get high() { return tr('高'); },
 };
 
 const LIFECYCLE_LABELS: Record<NodeLifecycle, string> = {
-  ephemeral: '用完归档',
-  normal: '常驻节点',
+  get ephemeral() { return tr('用完归档'); },
+  get normal() { return tr('常驻节点'); },
 };
 
 export const KanbanTab: React.FC<KanbanTabProps> = ({
@@ -156,10 +157,10 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   );
   const assigneeOptions = useMemo<SelectOption[]>(
     () => [
-      { value: '', label: '未认领' },
+      { value: '', label: tr('未认领') },
       ...agentNodes.map((n) => ({ value: n.id, label: n.id, meta: n.hc.machine })),
     ],
-    [agentNodes]
+    [getLocale(), agentNodes]
   );
 
   const inspectedCard = useMemo(
@@ -286,7 +287,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               }`}
             >
               <Kanban className="h-3 w-3" />
-              看板
+              {tr('看板')}
             </button>
             <button
               onClick={() => setViewMode('table')}
@@ -297,7 +298,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               }`}
             >
               <Table2 className="h-3 w-3" />
-              表格
+              {tr('表格')}
             </button>
             <button
               onClick={() => setViewMode('dag')}
@@ -308,7 +309,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               }`}
             >
               <GitFork className="h-3 w-3" />
-              依赖图
+              {tr('依赖图')}
             </button>
           </div>
 
@@ -328,7 +329,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
           <Select
             size="sm"
             value={priorityFilter}
-            options={[{ value: 'ALL', label: '优先级' }, ...priorityOptions]}
+            options={[{ value: 'ALL', label: tr('优先级') }, ...priorityOptions]}
             onChange={setPriorityFilter}
             className="min-w-[84px]"
           />
@@ -338,7 +339,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             mono
             value={nodeFilter}
             options={[
-              { value: 'ALL', label: '节点' },
+              { value: 'ALL', label: tr('节点') },
               ...agentNodes.map((n) => ({ value: n.id, label: n.id })),
             ]}
             onChange={setNodeFilter}
@@ -355,20 +356,20 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               }`}
             />
             <span>
-              调度 {mission.scheduler?.enabled ? 'ON' : 'OFF'} · 并发{' '}
+              {tr('调度')} {mission.scheduler?.enabled ? 'ON' : 'OFF'} {tr('· 并发')}{' '}
               {mission.schedulerStatus?.activeCount ?? 0}/
               {mission.scheduler?.max_concurrent_nodes ?? 3}
             </span>
             {mission.recovery?.auto_resume && (
               <span className="rounded bg-sky-500/12 px-1 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
-                断网自愈
+                {tr('断网自愈')}
               </span>
             )}
             {onTickScheduler && mission.scheduler?.enabled && (
               <button
                 type="button"
                 onClick={onTickScheduler}
-                title="立即触发调度巡检"
+                title={tr('立即触发调度巡检')}
                 className="ml-0.5 rounded p-0.5 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <Play className="h-3 w-3" />
@@ -378,7 +379,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               <button
                 type="button"
                 onClick={onEditMission}
-                title="配置 Mission 调度与恢复策略"
+                title={tr('配置 Mission 调度与恢复策略')}
                 className="rounded p-0.5 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <SlidersHorizontal className="h-3 w-3" />
@@ -388,7 +389,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
           <button
             onClick={() => setShowSchemaDrawer(true)}
-            title="查看 shared/kanban/_schema.yaml"
+            title={tr('查看 shared/kanban/_schema.yaml')}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 font-mono-code text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             <FileCode2 className="h-3 w-3" />
@@ -397,11 +398,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
           <button
             onClick={() => setShowNewField(true)}
-            title="扩展自定义字段列"
+            title={tr('扩展自定义字段列')}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11.5px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
           >
             <Columns3 className="h-3 w-3" />
-            字段
+            {tr('字段')}
           </button>
 
           <button
@@ -409,7 +410,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建
+            {tr('新建')}
           </button>
         </div>
       </div>
@@ -516,7 +517,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                                   e.stopPropagation();
                                   patchCard(card, { status: nextCol });
                                 }}
-                                title={`移至 ${nextCol}`}
+                                title={tr('移至 {0}', nextCol)}
                                 className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-muted hover:bg-elevated hover:text-primary transition-all cursor-pointer"
                               >
                                 <ArrowRight className="h-3 w-3" />
@@ -589,7 +590,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                             {card.assigneeNodeId && (
                               <button
                                 onClick={() => onJumpToNode(card.assigneeNodeId!)}
-                                title={`打开 ${card.assigneeNodeId} 窗口`}
+                                title={tr('打开 {0} 窗口', card.assigneeNodeId)}
                                 className="opacity-60 hover:opacity-100 text-secondary hover:text-accent cursor-pointer"
                               >
                                 <ExternalLink className="h-3 w-3" />
@@ -611,16 +612,16 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-hairline bg-elevated text-[11px] font-medium text-muted">
                   <th className="px-3 py-2 font-mono-code">ID</th>
-                  <th className="px-3 py-2 min-w-[240px]">标题</th>
-                  <th className="px-3 py-2">状态</th>
-                  <th className="px-3 py-2">优先级</th>
-                  <th className="px-3 py-2">认领节点</th>
+                  <th className="px-3 py-2 min-w-[240px]">{tr('标题')}</th>
+                  <th className="px-3 py-2">{tr('状态')}</th>
+                  <th className="px-3 py-2">{tr('优先级')}</th>
+                  <th className="px-3 py-2">{tr('认领节点')}</th>
                   {mission.kanbanFields.map((f) => (
                     <th key={f.key} className="px-3 py-2 whitespace-nowrap">
                       {f.label}
                     </th>
                   ))}
-                  <th className="px-3 py-2">更新</th>
+                  <th className="px-3 py-2">{tr('更新')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -678,7 +679,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                           <button
                             onClick={() => onJumpToNode(card.assigneeNodeId!)}
                             className="text-muted hover:text-accent cursor-pointer"
-                            title="打开窗口"
+                            title={tr('打开窗口')}
                           >
                             <ExternalLink className="h-3 w-3" />
                           </button>
@@ -744,19 +745,19 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
       {inspectedCard && (() => {
         const agentMetaSummaryParts: string[] = [];
         if (inspectedCard.complexity) {
-          agentMetaSummaryParts.push(`复杂度 ${COMPLEXITY_LABELS[inspectedCard.complexity]}`);
+          agentMetaSummaryParts.push(tr('复杂度 {0}', COMPLEXITY_LABELS[inspectedCard.complexity]));
         }
         if (inspectedCard.acceptanceType && inspectedCard.acceptanceType !== 'dispatcher_quick') {
           agentMetaSummaryParts.push(ACCEPTANCE_LABELS[inspectedCard.acceptanceType]);
         }
         if ((inspectedCard.dependsOn ?? []).length > 0) {
-          agentMetaSummaryParts.push(`依赖 ${(inspectedCard.dependsOn ?? []).join(', ')}`);
+          agentMetaSummaryParts.push(tr('依赖 {0}', (inspectedCard.dependsOn ?? []).join(', ')));
         }
         if (inspectedCard.tMachine) {
-          agentMetaSummaryParts.push(`设备 ${inspectedCard.tMachine}`);
+          agentMetaSummaryParts.push(tr('设备 {0}', inspectedCard.tMachine));
         }
         const agentMetaSummary =
-          agentMetaSummaryParts.length > 0 ? agentMetaSummaryParts.join(' · ') : '由 Agent 自动评估';
+          agentMetaSummaryParts.length > 0 ? agentMetaSummaryParts.join(' · ') : tr('由 Agent 自动评估');
 
         return (
           <div
@@ -777,14 +778,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     {inspectedCard.id}
                   </span>
                   {inspectedCard.updatedAt && (
-                    <span className="text-[11px] text-muted">更新于 {inspectedCard.updatedAt}</span>
+                    <span className="text-[11px] text-muted">{tr('更新于')} {inspectedCard.updatedAt}</span>
                   )}
                 </div>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => setInspectorTab((t) => (t === 'edit' ? 'yaml' : 'edit'))}
-                    title={inspectorTab === 'yaml' ? '返回详情视图' : `查看原始 YAML (cards/${inspectedCard.id}.yaml)`}
+                    title={inspectorTab === 'yaml' ? tr('返回详情视图') : tr('查看原始 YAML (cards/{0}.yaml)', inspectedCard.id)}
                     className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono-code text-[11px] transition-colors cursor-pointer ${
                       inspectorTab === 'yaml'
                         ? 'bg-elevated text-primary'
@@ -804,7 +805,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         setInspectorTab('edit');
                         onDeleteCard(targetId);
                       }}
-                      title="删除卡片"
+                      title={tr('删除卡片')}
                       className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -817,7 +818,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       setShowInspectorAdvanced(false);
                       setInspectorTab('edit');
                     }}
-                    title="关闭"
+                    title={tr('关闭')}
                     className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                   >
                     <X className="h-4 w-4" />
@@ -831,7 +832,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   <input
                     key={`title-${inspectedCard.id}-v${inspectedCard.version}`}
                     defaultValue={inspectedCard.title}
-                    placeholder="任务标题…"
+                    placeholder={tr('任务标题…')}
                     onBlur={(e) => {
                       const nextTitle = e.target.value.trim();
                       if (nextTitle && nextTitle !== inspectedCard.title) {
@@ -885,23 +886,23 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                           setInspectCardId(null);
                           onJumpToNode(target);
                         }}
-                        title={`打开 ${inspectedCard.assigneeNodeId} 窗口`}
+                        title={tr('打开 {0} 窗口', inspectedCard.assigneeNodeId)}
                         className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] font-medium text-secondary hover:border-accent hover:text-primary transition-colors cursor-pointer"
                       >
                         <ExternalLink className="h-3 w-3" />
-                        <span>打开窗口</span>
+                        <span>{tr('打开窗口')}</span>
                       </button>
                     )}
                   </div>
 
                   {/* Spacious Task Description */}
                   <div className="space-y-1.5">
-                    <label className="block text-[12px] font-medium text-secondary">任务描述</label>
+                    <label className="block text-[12px] font-medium text-secondary">{tr('任务描述')}</label>
                     <textarea
                       key={`summary-${inspectedCard.id}-v${inspectedCard.version}`}
                       rows={6}
                       defaultValue={inspectedCard.summary}
-                      placeholder="补充任务背景、目标或具体要求…"
+                      placeholder={tr('补充任务背景、目标或具体要求…')}
                       onBlur={(e) => {
                         const nextSummary = e.target.value;
                         if (nextSummary !== inspectedCard.summary) {
@@ -915,7 +916,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   {/* Show Acceptance Criteria directly only when already filled */}
                   {inspectedCard.acceptanceCriteria && (
                     <div className="space-y-1.5">
-                      <label className="block text-[12px] font-medium text-secondary">验收标准</label>
+                      <label className="block text-[12px] font-medium text-secondary">{tr('验收标准')}</label>
                       <textarea
                         key={`ac-top-${inspectedCard.id}-v${inspectedCard.version}`}
                         rows={2}
@@ -1000,7 +1001,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5" />
                         )}
-                        <span>Agent 调度与验收配置</span>
+                        <span>{tr('Agent 调度与验收配置')}</span>
                       </span>
                       {!showInspectorAdvanced && (
                         <span className="truncate text-[11.5px] text-muted">
@@ -1013,7 +1014,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-hairline text-[12px]">
                         <div className="grid grid-cols-3 gap-2 pt-2">
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">复杂度</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('复杂度')}</label>
                             <select
                               value={inspectedCard.complexity ?? ''}
                               onChange={(e) =>
@@ -1023,14 +1024,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                               }
                               className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
                             >
-                              <option value="">待 Agent 评估</option>
+                              <option value="">{tr('待 Agent 评估')}</option>
                               <option value="low">{COMPLEXITY_LABELS.low}</option>
                               <option value="medium">{COMPLEXITY_LABELS.medium}</option>
                               <option value="high">{COMPLEXITY_LABELS.high}</option>
                             </select>
                           </div>
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">验收方式</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('验收方式')}</label>
                             <select
                               value={inspectedCard.acceptanceType ?? 'dispatcher_quick'}
                               onChange={(e) =>
@@ -1050,7 +1051,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                             </select>
                           </div>
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">节点周期</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('节点周期')}</label>
                             <select
                               value={inspectedCard.lifecycle ?? 'ephemeral'}
                               onChange={(e) =>
@@ -1068,11 +1069,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">目标设备</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('目标设备')}</label>
                             <input
                               key={`tm-${inspectedCard.id}-v${inspectedCard.version}`}
                               defaultValue={inspectedCard.tMachine ?? ''}
-                              placeholder="留空由调度决定"
+                              placeholder={tr('留空由调度决定')}
                               onBlur={(e) =>
                                 patchCard(inspectedCard, { tMachine: e.target.value.trim() || null })
                               }
@@ -1080,11 +1081,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">前置依赖</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('前置依赖')}</label>
                             <input
                               key={`dep-${inspectedCard.id}-v${inspectedCard.version}`}
                               defaultValue={(inspectedCard.dependsOn ?? []).join(', ')}
-                              placeholder="如 KB-01, KB-02"
+                              placeholder={tr('如 KB-01, KB-02')}
                               onBlur={(e) =>
                                 patchCard(inspectedCard, {
                                   dependsOn: e.target.value
@@ -1099,11 +1100,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         </div>
 
                         <div>
-                          <label className="block text-[11px] text-muted mb-1">目标工作区</label>
+                          <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
                           <input
                             key={`tw-${inspectedCard.id}-v${inspectedCard.version}`}
                             defaultValue={inspectedCard.tWorkspace ?? ''}
-                            placeholder="留空继承 Mission 工作区"
+                            placeholder={tr('留空继承 Mission 工作区')}
                             onBlur={(e) =>
                               patchCard(inspectedCard, { tWorkspace: e.target.value.trim() || null })
                             }
@@ -1113,12 +1114,12 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
                         {!inspectedCard.acceptanceCriteria && (
                           <div>
-                            <label className="block text-[11px] text-muted mb-1">验收标准</label>
+                            <label className="block text-[11px] text-muted mb-1">{tr('验收标准')}</label>
                             <textarea
                               key={`ac-${inspectedCard.id}-v${inspectedCard.version}`}
                               rows={2}
                               defaultValue={inspectedCard.acceptanceCriteria ?? ''}
-                              placeholder="可选：测试命令或产出文件预期"
+                              placeholder={tr('可选：测试命令或产出文件预期')}
                               onBlur={(e) =>
                                 patchCard(inspectedCard, {
                                   acceptanceCriteria: e.target.value.trim() || null,
@@ -1195,7 +1196,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
           >
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3">
-              <h3 className="text-[14px] font-semibold text-primary">新建任务</h3>
+              <h3 className="text-[14px] font-semibold text-primary">{tr('新建任务')}</h3>
               <button
                 type="button"
                 onClick={() => {
@@ -1215,7 +1216,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                 autoFocus
                 value={cardTitle}
                 onChange={(e) => setCardTitle(e.target.value)}
-                placeholder="任务标题…"
+                placeholder={tr('任务标题…')}
                 className="w-full rounded-lg border border-transparent bg-transparent px-1 py-1 -mx-1 text-[16px] font-semibold text-primary placeholder:text-muted focus:border-accent focus:bg-canvas focus:outline-none"
               />
 
@@ -1223,7 +1224,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                 rows={5}
                 value={cardSummary}
                 onChange={(e) => setCardSummary(e.target.value)}
-                placeholder="补充任务背景、目标或具体要求（可选）…"
+                placeholder={tr('补充任务背景、目标或具体要求（可选）…')}
                 className="min-h-[120px] w-full resize-y rounded-xl border border-hairline bg-canvas/70 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-primary placeholder:text-muted focus:border-accent focus:bg-canvas focus:outline-none"
               />
 
@@ -1257,7 +1258,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   ) : (
                     <ChevronRight className="h-3.5 w-3.5" />
                   )}
-                  <span>更多选项（默认由 Agent 填充）</span>
+                  <span>{tr('更多选项（默认由 Agent 填充）')}</span>
                 </button>
               </div>
 
@@ -1266,7 +1267,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                 <div className="rounded-xl border border-hairline bg-canvas/40 p-3.5 space-y-3 text-[12px]">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">指定认领节点</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('指定认领节点')}</label>
                       <Select
                         size="sm"
                         mono
@@ -1277,42 +1278,42 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">前置依赖</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('前置依赖')}</label>
                       <input
                         value={cardDependsOnRaw}
                         onChange={(e) => setCardDependsOnRaw(e.target.value)}
-                        placeholder="如 KB-01, KB-02"
+                        placeholder={tr('如 KB-01, KB-02')}
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-muted mb-1">验收标准</label>
+                    <label className="block text-[11px] text-muted mb-1">{tr('验收标准')}</label>
                     <input
                       value={cardAcceptanceCriteria}
                       onChange={(e) => setCardAcceptanceCriteria(e.target.value)}
-                      placeholder="可选：测试命令或产出文件预期"
+                      placeholder={tr('可选：测试命令或产出文件预期')}
                       className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-primary placeholder:text-muted"
                     />
                   </div>
 
                   <div className="grid grid-cols-3 gap-2">
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">复杂度</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('复杂度')}</label>
                       <select
                         value={cardComplexity}
                         onChange={(e) => setCardComplexity(e.target.value)}
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2 text-[12px] text-primary"
                       >
-                        <option value="">待 Agent 评估</option>
+                        <option value="">{tr('待 Agent 评估')}</option>
                         <option value="low">{COMPLEXITY_LABELS.low}</option>
                         <option value="medium">{COMPLEXITY_LABELS.medium}</option>
                         <option value="high">{COMPLEXITY_LABELS.high}</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">验收方式</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('验收方式')}</label>
                       <select
                         value={cardAcceptanceType}
                         onChange={(e) => setCardAcceptanceType(e.target.value as CardAcceptanceType)}
@@ -1326,7 +1327,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">节点周期</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('节点周期')}</label>
                       <select
                         value={cardLifecycle}
                         onChange={(e) => setCardLifecycle(e.target.value as NodeLifecycle)}
@@ -1340,20 +1341,20 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">目标设备</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('目标设备')}</label>
                       <input
                         value={cardTMachine}
                         onChange={(e) => setCardTMachine(e.target.value)}
-                        placeholder="留空由调度决定"
+                        placeholder={tr('留空由调度决定')}
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-muted mb-1">目标工作区</label>
+                      <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
                       <input
                         value={cardTWorkspace}
                         onChange={(e) => setCardTWorkspace(e.target.value)}
-                        placeholder="留空继承 Mission 工作区"
+                        placeholder={tr('留空继承 Mission 工作区')}
                         className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
                       />
                     </div>
@@ -1398,7 +1399,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-2 border-t border-hairline bg-elevated/30 px-5 py-3">
-              <span className="text-[11px] text-muted">⌘↵ 快速创建</span>
+              <span className="text-[11px] text-muted">{tr('⌘↵ 快速创建')}</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1408,14 +1409,14 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   }}
                   className="h-8 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] text-secondary hover:bg-elevated cursor-pointer"
                 >
-                  取消
+                  {tr('取消')}
                 </button>
                 <button
                   type="submit"
                   disabled={!cardTitle.trim()}
                   className="h-8 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-45 cursor-pointer"
                 >
-                  创建
+                  {tr('创建')}
                 </button>
               </div>
             </div>
@@ -1436,7 +1437,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
             className="w-full max-w-md rounded-2xl border border-strong bg-surface shadow-2xl overflow-hidden"
           >
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-              <h3 className="text-[14px] font-semibold text-primary">添加自定义字段</h3>
+              <h3 className="text-[14px] font-semibold text-primary">{tr('添加自定义字段')}</h3>
               <button
                 type="button"
                 onClick={() => setShowNewField(false)}
@@ -1448,17 +1449,17 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
             <div className="p-5 space-y-3 text-[12px]">
               <div>
-                <label className="text-[11px] text-muted">字段名</label>
+                <label className="text-[11px] text-muted">{tr('字段名')}</label>
                 <input
                   required
                   value={fieldLabel}
                   onChange={(e) => setFieldLabel(e.target.value)}
-                  placeholder="如：GPU 卡号 / 论文章节"
+                  placeholder={tr('如：GPU 卡号 / 论文章节')}
                   className="mt-1 w-full rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-primary focus:border-accent focus:outline-none"
                 />
               </div>
               <div>
-                <label className="text-[11px] text-muted">枚举值（逗号分隔，可留空）</label>
+                <label className="text-[11px] text-muted">{tr('枚举值（逗号分隔，可留空）')}</label>
                 <input
                   value={fieldOptionsRaw}
                   onChange={(e) => setFieldOptionsRaw(e.target.value)}
@@ -1474,13 +1475,13 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                 onClick={() => setShowNewField(false)}
                 className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary cursor-pointer"
               >
-                取消
+                {tr('取消')}
               </button>
               <button
                 type="submit"
                 className="rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
               >
-                添加
+                {tr('添加')}
               </button>
             </div>
           </form>

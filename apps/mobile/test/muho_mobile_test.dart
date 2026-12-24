@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:muho_mobile/core/app_state.dart';
 import 'package:muho_mobile/core/backend.dart';
@@ -12,6 +13,7 @@ import 'package:muho_mobile/features/machines/machines_tab.dart';
 import 'package:muho_mobile/features/missions/mission_detail_screen.dart';
 import 'package:muho_mobile/features/shell/home_shell.dart';
 import 'package:muho_mobile/features/terminal/node_terminal_screen.dart';
+import 'package:muho_mobile/main.dart';
 import 'package:xterm/xterm.dart';
 
 class FakeMuhoBackend implements MuhoBackend {
@@ -451,7 +453,145 @@ class CorruptProfileStore extends MemoryProfileStore {
   }
 }
 
+Widget _chineseApp({required Widget home}) => MaterialApp(
+      theme: buildMuhoTheme(),
+      locale: const Locale('zh'),
+      supportedLocales: const [Locale('zh')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: home,
+    );
+
 void main() {
+  testWidgets(
+      'System language, explicit preference, restart and reset to system',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearLocalesTestValue);
+    platform.localesTestValue = const [Locale('fr'), Locale('zh')];
+    final store = MemoryProfileStore();
+    Future<void> start() async {
+      final controller =
+          MuhoAppController(backend: FakeMuhoBackend(), store: store);
+      await controller.language.restore();
+      await controller.init();
+      await tester.pumpWidget(MuhoMobileApp(
+        controller: controller,
+        enableConnectivityListener: false,
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> choose(String option) async {
+      await tester.tap(find.byIcon(Icons.translate));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(option));
+      await tester.pumpAndSettle();
+    }
+
+    await start();
+    expect(find.text('No Muho Server configured'), findsOneWidget);
+    await tester.tap(find.text('Servers'));
+    await tester.pumpAndSettle();
+    platform.localesTestValue = const [
+      Locale.fromSubtags(
+          languageCode: 'zh', scriptCode: 'Hant', countryCode: 'TW')
+    ];
+    await tester.pumpAndSettle();
+    expect(find.text('连接你的第一台 Muho Server'), findsOneWidget);
+    await choose('English');
+    expect(find.text('Connect your first Muho Server'), findsOneWidget);
+    await tester.tap(find.text('Add server'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Direct pairing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verify and connect'));
+    await tester.pumpAndSettle();
+    expect(find.text('Paste a muho-pair:// link.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await start();
+    expect(find.text('Missions'), findsOneWidget);
+    await choose('简体中文');
+    platform.localesTestValue = const [Locale('en', 'US')];
+    await tester.pumpAndSettle();
+    expect(find.text('任务'), findsOneWidget);
+    await choose('跟随系统');
+    expect(find.text('Missions'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    platform.localesTestValue = const [Locale('zh', 'CN')];
+    await start();
+    expect(find.text('任务'), findsOneWidget);
+  });
+
+  testWidgets('Changing language updates active banners without reconnecting',
+      (tester) async {
+    const server = ServerProfileModel(
+      id: 'server',
+      name: '任务',
+      mode: TransportMode.direct,
+      credentialRef: 'server',
+    );
+    final backend = FakeMuhoBackend();
+    final store = MemoryProfileStore(initialProfiles: [server]);
+    final controller = MuhoAppController(backend: backend, store: store);
+    await controller.init();
+    await tester.pumpWidget(MuhoMobileApp(
+      controller: controller,
+      enableConnectivityListener: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Missing client token. Pair again.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Language'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('简体中文'));
+    await tester.pumpAndSettle();
+    expect(find.text('缺少客户端令牌，请重新配对'), findsOneWidget);
+    expect(find.text('任务 (直连)'), findsOneWidget);
+    expect(controller.connectionState, ConnectionBannerState.authRevoked);
+    expect(backend.pokeCount, 0);
+    expect(await store.loadProfiles(), [server]);
+  });
+
+  testWidgets(
+      'English node details preserve names, paths, drafts and raw errors',
+      (tester) async {
+    const node = NodeModel(
+      id: 'n1',
+      displayName: '创建节点',
+      missionId: 'M1',
+      effectivePath: '/项目/任务',
+      hcStatus: 'working',
+      hcLive: true,
+      queuedMessages: 2,
+      agentClient: 'codex',
+    );
+    final backend = FakeMuhoBackend()
+      ..missions = const [
+        MissionModel(id: 'M1', name: '任务', nodes: [node])
+      ];
+    final ctrl =
+        MuhoAppController(backend: backend, store: MemoryProfileStore())
+          ..missions = backend.missions
+          ..setDraft('M1', 'n1', '删除节点');
+    await tester.pumpWidget(MaterialApp(
+      theme: buildMuhoTheme(),
+      home: MissionDetailScreen(controller: ctrl, missionId: 'M1'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Create node'), findsOneWidget);
+    expect(find.text('/项目/任务'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('2 queued'), findsOneWidget);
+    await tester.tap(find.text('创建节点'));
+    await tester.pumpAndSettle();
+    expect(find.text('Read only'), findsOneWidget);
+    expect(find.text('删除节点'), findsOneWidget);
+    backend.latestTerminalController!.add(const TerminalErrorEvent('命令失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('Terminal error: 命令失败'), findsOneWidget);
+  });
+
   test('flattenNodeTree handles cycles, self-loops, and missing parents safely',
       () {
     final nodes = [
@@ -474,8 +614,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -491,8 +630,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -555,8 +693,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: MissionDetailScreen(controller: ctrl, missionId: 'Muho-Dev'),
     ));
     await tester.pumpAndSettle();
@@ -635,8 +772,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -670,8 +806,7 @@ void main() {
       throwsStateError,
     );
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -707,8 +842,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -717,8 +851,7 @@ void main() {
     // 0-Node Mission detail empty state
     backend.missions = const [MissionModel(id: 'M0', name: '空任务', nodes: [])];
     await ctrl.refreshMissions();
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: MissionDetailScreen(controller: ctrl, missionId: 'M0'),
     ));
     await tester.pumpAndSettle();
@@ -756,8 +889,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: HomeShell(controller: ctrl, enableConnectivityListener: false),
     ));
     await tester.pumpAndSettle();
@@ -807,8 +939,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: MissionDetailScreen(controller: ctrl, missionId: 'M1'),
     ));
     await tester.pumpAndSettle();
@@ -846,8 +977,7 @@ void main() {
       hcLive: true,
     );
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: NodeTerminalScreen(
         controller: ctrl,
         missionId: 'M1',
@@ -908,8 +1038,7 @@ void main() {
     final ctrl = MuhoAppController(backend: backend, store: store);
     await ctrl.init();
 
-    await tester.pumpWidget(MaterialApp(
-      theme: buildMuhoTheme(),
+    await tester.pumpWidget(_chineseApp(
       home: Scaffold(
         body: MachinesTab(controller: ctrl, onGoServers: () {}),
       ),

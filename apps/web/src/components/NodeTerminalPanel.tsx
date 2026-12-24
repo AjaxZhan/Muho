@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Send,
@@ -461,7 +462,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       const result = await daemonApi.setNodeDeliveryHold(missionId, node.id, node.deliveryHold ?? null);
       if (result.delivery_hold) focusTerminal();
     } catch (error) {
-      setHoldError(error instanceof Error ? error.message : '切换任务接管状态失败');
+      setHoldError(error instanceof Error ? error.message : tr('切换任务接管状态失败'));
     } finally {
       setChangingHold(false);
     }
@@ -485,7 +486,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 <button
                   type="button"
                   onClick={onEditNode}
-                  title="点击切换 Harness / 模型 / Effort"
+                  title={tr('点击切换 Harness / 模型 / Effort')}
                   className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[12px] font-semibold shrink-0 hover:bg-elevated transition-colors cursor-pointer ${harness.color}`}
                 >
                   {harness.icon}
@@ -519,7 +520,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
             <button
               onClick={copyCoord}
-              title={`点击复制 hc 坐标：${fullCoord}`}
+              title={tr('点击复制 hc 坐标：{0}', fullCoord)}
               className="hidden @[540px]/term-bar:inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <span className="truncate">
@@ -532,12 +533,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={focusTerminal}
-                title="在终端输入任务，按 Enter 发送"
+                title={tr('在终端输入任务，按 Enter 发送')}
                 className="hidden @[300px]/term-bar:inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <StatusDot status={node.status} size="sm" />
-                <span className="hidden @[700px]/term-bar:inline">{node.status === 'idle' ? '空闲' : '本轮结束'} · </span>
-                {node.status === 'idle' ? '输入任务' : '继续输入'}
+                <span className="hidden @[700px]/term-bar:inline">{node.status === 'idle' ? tr('空闲') : tr('本轮结束')} · </span>
+                {node.status === 'idle' ? tr('输入任务') : tr('继续输入')}
               </button>
             ) : (
               <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
@@ -551,12 +552,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={onOpenInbox}
-                title="打开收件箱查看待确认事项"
-                aria-label="查看收件箱待确认事项"
+                title={tr('打开收件箱查看待确认事项')}
+                aria-label={tr('查看收件箱待确认事项')}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 cursor-pointer"
               >
                 <Inbox className="size-3.5" />
-                <span className="hidden @[650px]/term-bar:inline">待确认</span>
+                <span className="hidden @[650px]/term-bar:inline">{tr('待确认')}</span>
               </button>
             )}
 
@@ -570,11 +571,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setDismissedStaleKey(null)}
-                title={`当前终端运行旧版 ${harness?.label ?? node.agent?.client} (v${node.harnessVersion})，本机已安装 v${node.installedHarnessVersion}，点击展开刷新提示`}
+                title={tr('当前终端运行旧版 {0} (v{1})，本机已安装 v{2}，点击展开刷新提示', harness?.label ?? node.agent?.client, node.harnessVersion, node.installedHarnessVersion)}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors cursor-pointer shrink-0"
               >
                 <ArrowUpCircle className="h-3 w-3" />
-                <span>旧版待刷新</span>
+                <span>{tr('旧版待刷新')}</span>
               </button>
             )}
 
@@ -582,11 +583,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={onOpenSystemUpdates}
-                title={`发现 ${harness?.label ?? node.agent?.client} 新版本 v${node.latestHarnessVersion}（当前 v${currentKnownHarnessVersion}），前往「系统与更新」升级`}
+                title={tr('发现 {0} 新版本 v{1}（当前 v{2}），前往「系统与更新」升级', harness?.label ?? node.agent?.client, node.latestHarnessVersion, currentKnownHarnessVersion)}
                 className="hidden @[580px]/term-bar:inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer shrink-0"
               >
                 <ArrowUpCircle className="h-3 w-3" />
-                <span>新版 v{node.latestHarnessVersion}</span>
+                <span>{tr('新版 v')}{node.latestHarnessVersion}</span>
               </button>
             )}
           </div>
@@ -596,19 +597,19 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             {/* Only show a quiet control pill if connecting or another tab currently owns PTY control */}
             {liveWsUrl && wsStatus === 'connecting' && (
               <span className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] text-muted">
-                连接中…
+                {tr('连接中…')}
               </span>
             )}
             {liveWsUrl && observeOnly && wsStatus === 'connected' && (
               <button
                 type="button"
                 onClick={focusTerminal}
-                title="另一个标签页正在控制终端，直接打字或点击即可接管"
+                title={tr('另一个标签页正在控制终端，直接打字或点击即可接管')}
                 className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <Eye className="h-3 w-3 shrink-0" />
-                <span className="hidden @[460px]/term-bar:inline">多端同步 · 接管</span>
-                <span className="inline @[460px]/term-bar:hidden">接管</span>
+                <span className="hidden @[460px]/term-bar:inline">{tr('多端同步 · 接管')}</span>
+                <span className="inline @[460px]/term-bar:hidden">{tr('接管')}</span>
               </button>
             )}
 
@@ -620,23 +621,23 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               >
                 <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
                 {restarting
-                  ? '重启中…'
+                  ? tr('重启中…')
                   : node.agent
                     ? hasRealSession
-                      ? '恢复会话'
-                      : '重新启动'
-                    : '重建 PTY'}
+                      ? tr('恢复会话')
+                      : tr('重新启动')
+                    : tr('重建 PTY')}
               </button>
             )}
 
             {!liveMode && !isTerminal && node.status === 'working' && !isOffline && (
               <button
                 onClick={onCompleteTurnFlush}
-                title="模拟完成当前回合 → done（自动合并投递队列消息）"
+                title={tr('模拟完成当前回合 → done（自动合并投递队列消息）')}
                 className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
               >
                 <CheckCircle2 className="h-3 w-3" />
-                <span>完成回合</span>
+                <span>{tr('完成回合')}</span>
                 {node.queuedMessages.length > 0 && (
                   <span className="font-mono-code text-[10px]">
                     ({node.queuedMessages.length})
@@ -663,11 +664,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             {diffCount > 0 && (
               <button
                 onClick={onJumpToDiff}
-                title="查看该节点改动 (Changes)"
+                title={tr('查看该节点改动 (Changes)')}
                 className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FileDiff className="h-3.5 w-3.5" />
-                <span className="hidden @[600px]/term-bar:inline">Changes</span>
+                <span className="hidden @[600px]/term-bar:inline">{tr('改动')}</span>
                 <span className="font-mono-code text-[10px] text-muted">{diffCount}</span>
               </button>
             )}
@@ -676,22 +677,22 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <button
                 type="button"
                 onClick={onJumpToFiles}
-                title="在只读文件浏览器中查看该节点目录"
+                title={tr('在只读文件浏览器中查看该节点目录')}
                 className="hidden @[420px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FolderTree className="h-3.5 w-3.5" />
-                <span className="hidden @[600px]/term-bar:inline">文件</span>
+                <span className="hidden @[600px]/term-bar:inline">{tr('文件')}</span>
               </button>
             )}
 
             {node.agent && (
               <button
                 onClick={onOpenSessionMirror}
-                title="查看 sessions/*.jsonl 镜像"
+                title={tr('查看 sessions/*.jsonl 镜像')}
                 className="hidden @[420px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <FileJson className="h-3.5 w-3.5" />
-                <span className="hidden @[600px]/term-bar:inline">Session</span>
+                <span className="hidden @[600px]/term-bar:inline">{tr('会话')}</span>
               </button>
             )}
 
@@ -700,12 +701,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 type="button"
                 disabled={restarting}
                 onClick={() => onRestartNode({ fresh: true })}
-                title={`重启终端并新开 ${harness?.label ?? node.agent.client} 会话（清空当前 Session ID）`}
+                title={tr('重启终端并新开 {0} 会话（清空当前 Session ID）', harness?.label ?? node.agent.client)}
                 className="hidden @[460px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" />
                 <span className="hidden @[680px]/term-bar:inline">
-                  {restarting ? '重启中…' : '新开会话'}
+                  {restarting ? tr('重启中…') : tr('新开会话')}
                 </span>
               </button>
             )}
@@ -719,8 +720,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     setShowMoreMenu(false);
                     setShowHarnessMenu((v) => !v);
                   }}
-                  title={`切换 Harness（当前：${harness.label}）`}
-                  aria-label={`切换 Harness（当前：${harness.label}）`}
+                  title={tr('切换 Harness（当前：{0}）', harness.label)}
+                  aria-label={tr('切换 Harness（当前：{0}）', harness.label)}
                   aria-expanded={showHarnessMenu}
                   className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
                     showHarnessMenu
@@ -738,7 +739,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 {showHarnessMenu && (
                   <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
                     <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted">
-                      切换 Harness
+                      {tr('切换 Harness')}
                     </div>
                     {HARNESS_ORDER.map((client) => {
                       const meta = HARNESS_META[client];
@@ -765,7 +766,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           {active && (
                             <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
                               <Check className="h-3 w-3" />
-                              <span>当前</span>
+                              <span>{tr('当前')}</span>
                             </span>
                           )}
                         </button>
@@ -774,9 +775,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     <div className="mt-1 px-2.5 py-1 text-[10.5px] leading-snug text-muted">
                       {liveMode
                         ? isOffline
-                          ? '机器离线，切换将先保存配置'
-                          : '切换后清空原会话并重启终端'
-                        : '切换将重置当前演示会话'}
+                          ? tr('机器离线，切换将先保存配置')
+                          : tr('切换后清空原会话并重启终端')
+                        : tr('切换将重置当前演示会话')}
                     </div>
                     {onEditNode && (
                       <>
@@ -790,7 +791,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                         >
                           <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                          <span className="whitespace-nowrap">自定义模型 / Effort…</span>
+                          <span className="whitespace-nowrap">{tr('自定义模型 / Effort…')}</span>
                         </button>
                       </>
                     )}
@@ -801,7 +802,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
             <button
               onClick={() => setShowMeta((v) => !v)}
-              title="节点元数据与工作区信息"
+              title={tr('节点元数据与工作区信息')}
               className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
                 showMeta
                   ? 'bg-accent-soft text-accent'
@@ -817,7 +818,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   setShowHarnessMenu(false);
                   setShowMoreMenu((v) => !v);
                 }}
-                title="更多节点操作"
+                title={tr('更多节点操作')}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
@@ -830,11 +831,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       type="button"
                       disabled={changingHold}
                       onClick={toggleDeliveryHold}
-                      title="接管期间暂停此节点的消息投递"
+                      title={tr('接管期间暂停此节点的消息投递')}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                     >
                       <Keyboard className="h-3.5 w-3.5 text-accent" />
-                      接管任务并暂停投递
+                      {tr('接管任务并暂停投递')}
                     </button>
                   )}
                   {node.agent && harness && onSwitchHarness && (
@@ -845,12 +846,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         setShowMoreMenu(false);
                         setShowHarnessMenu(true);
                       }}
-                      title={`当前：${harness.label}，点击切换 Harness`}
+                      title={tr('当前：{0}，点击切换 Harness', harness.label)}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
                         <ArrowLeftRight className="h-3.5 w-3.5 text-accent shrink-0" />
-                        <span>切换 Harness</span>
+                        <span>{tr('切换 Harness')}</span>
                       </span>
                       <span className="text-[11px] text-muted truncate max-w-[82px]">
                         {harness.label}
@@ -865,7 +866,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                   >
                     <GitBranch className="h-3.5 w-3.5 text-accent shrink-0" />
-                    <span className="whitespace-nowrap">派生子节点</span>
+                    <span className="whitespace-nowrap">{tr('派生子节点')}</span>
                   </button>
                   {node.agent && (
                     <>
@@ -873,7 +874,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         type="button"
                         disabled={copiedSessionState === 'probing'}
                         onClick={() => void handleCopySessionId()}
-                        title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制会话 ID'}
+                        title={effectiveSessionId ? tr('复制 {0}', effectiveSessionId) : tr('探测并复制会话 ID')}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-60 cursor-pointer"
                       >
                         <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
@@ -884,12 +885,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           )}
                           <span>
                             {copiedSessionState === 'probing'
-                              ? '探测中…'
+                              ? tr('探测中…')
                               : copiedSessionState === 'copied'
-                                ? '已复制 ID'
+                                ? tr('已复制 ID')
                                 : copiedSessionState === 'missing'
-                                  ? '暂无会话'
-                                  : '复制会话 ID'}
+                                  ? tr('暂无会话')
+                                  : tr('复制会话 ID')}
                           </span>
                         </span>
                         {effectiveSessionId && copiedSessionState === 'idle' && (
@@ -903,11 +904,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           setShowMoreMenu(false);
                           onOpenSessionMirror();
                         }}
-                        title="查看 sessions/*.jsonl 镜像"
+                        title={tr('查看 sessions/*.jsonl 镜像')}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                       >
                         <FileJson className="h-3.5 w-3.5 text-violet-500 shrink-0" />
-                        <span className="whitespace-nowrap">会话镜像</span>
+                        <span className="whitespace-nowrap">{tr('会话镜像')}</span>
                       </button>
                     </>
                   )}
@@ -920,7 +921,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                      <span className="whitespace-nowrap">模拟完成回合</span>
+                      <span className="whitespace-nowrap">{tr('模拟完成回合')}</span>
                     </button>
                   )}
                   {liveMode && !isOffline && onRestartNode && (
@@ -933,8 +934,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         }}
                         title={
                           node.agent
-                            ? '重启终端并重载环境，自动恢复当前会话'
-                            : '重启终端并重载环境'
+                            ? tr('重启终端并重载环境，自动恢复当前会话')
+                            : tr('重启终端并重载环境')
                         }
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
                       >
@@ -943,10 +944,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         />
                         <span className="whitespace-nowrap">
                           {restarting
-                            ? '重启中…'
+                            ? tr('重启中…')
                             : node.agent
-                              ? '重启并恢复会话'
-                              : '重启终端'}
+                              ? tr('重启并恢复会话')
+                              : tr('重启终端')}
                         </span>
                       </button>
                       {node.agent && (
@@ -956,11 +957,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                             setShowMoreMenu(false);
                             onRestartNode({ fresh: true });
                           }}
-                          title="清空当前 Session ID 并重启终端新建会话"
+                          title={tr('清空当前 Session ID 并重启终端新建会话')}
                           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                         >
                           <PowerOff className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                          <span className="whitespace-nowrap">重启并新建会话</span>
+                          <span className="whitespace-nowrap">{tr('重启并新建会话')}</span>
                         </button>
                       )}
                     </>
@@ -977,13 +978,13 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         <>
                           <RotateCcw className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                           <span className="whitespace-nowrap">
-                            {node.agent ? '恢复会话' : '重建终端'}
+                            {node.agent ? tr('恢复会话') : tr('重建终端')}
                           </span>
                         </>
                       ) : (
                         <>
                           <PowerOff className="h-3.5 w-3.5 text-rose-500 shrink-0" />
-                          <span className="whitespace-nowrap">模拟关闭</span>
+                          <span className="whitespace-nowrap">{tr('模拟关闭')}</span>
                         </>
                       )}
                     </button>
@@ -997,7 +998,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
                     >
                       <Pencil className="h-3.5 w-3.5 text-secondary shrink-0" />
-                      <span className="whitespace-nowrap">编辑节点</span>
+                      <span className="whitespace-nowrap">{tr('编辑节点')}</span>
                     </button>
                   )}
                   {onDeleteNode && (
@@ -1011,7 +1012,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="whitespace-nowrap">删除节点</span>
+                        <span className="whitespace-nowrap">{tr('删除节点')}</span>
                       </button>
                     </>
                   )}
@@ -1036,7 +1037,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               )}
             </div>
             <div className="grid grid-cols-[92px_1fr] gap-y-1 font-mono-code text-[11px]">
-              <span className="text-muted">hc 坐标</span>
+              <span className="text-muted">{tr('hc 坐标')}</span>
               <span className="text-secondary break-all">{fullCoord}</span>
               <span className="text-muted">effective cwd</span>
               <span className="text-secondary break-all">
@@ -1044,7 +1045,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 {node.workspace.inheritFrom && (
                   <span className="ml-1.5 inline-flex items-center gap-0.5 text-violet-600 dark:text-violet-300">
                     <GitBranch className="h-2.5 w-2.5" />
-                    继承 {node.workspace.inheritFrom}
+                    {tr('继承')} {node.workspace.inheritFrom}
                   </span>
                 )}
               </span>
@@ -1059,35 +1060,35 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopySessionId()}
-                      title={effectiveSessionId ? `复制 ${effectiveSessionId}` : '探测并复制 Session ID'}
+                      title={effectiveSessionId ? tr('复制 {0}', effectiveSessionId) : tr('探测并复制 Session ID')}
                       className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer shrink-0"
                     >
                       {copiedSessionState === 'copied' ? (
                         <>
                           <Check className="h-3 w-3 text-emerald-500" />
-                          <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                          <span className="text-emerald-600 dark:text-emerald-400">{tr('已复制')}</span>
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          <span>复制</span>
+                          <span>{tr('复制')}</span>
                         </>
                       )}
                     </button>
                   </span>
                   {(node.harnessVersion || node.installedHarnessVersion) && (
                     <>
-                      <span className="text-muted">harness 版本</span>
+                      <span className="text-muted">{tr('harness 版本')}</span>
                       <span className="text-secondary">
-                        {node.harnessVersion ? `v${node.harnessVersion}` : '未知'}
+                        {node.harnessVersion ? `v${node.harnessVersion}` : tr('未知')}
                         {isStaleHarnessVersion && node.installedHarnessVersion && (
                           <span className="ml-1.5 text-amber-700 dark:text-amber-300">
-                            （本机已更新至 v{node.installedHarnessVersion}，需刷新终端）
+                            {tr('（本机已更新至 v')}{node.installedHarnessVersion}{tr('，需刷新终端）')}
                           </span>
                         )}
                         {!isStaleHarnessVersion && hasUpstreamHarnessUpdate && node.latestHarnessVersion && (
                           <span className="ml-1.5 text-emerald-700 dark:text-emerald-300">
-                            （上游可更新至 v{node.latestHarnessVersion}）
+                            {tr('（上游可更新至 v')}{node.latestHarnessVersion}）
                           </span>
                         )}
                       </span>
@@ -1108,11 +1109,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <ArrowUpCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="leading-snug">
-                当前终端运行的是旧版 <strong>{harness?.label ?? node.agent?.client}</strong>（
+                {tr('当前终端运行的是旧版')} <strong>{harness?.label ?? node.agent?.client}</strong>（
                 <code className="font-mono-code text-[11px]">v{node.harnessVersion}</code>
-                ），本机已安装{' '}
+                {tr('），本机已安装')}{' '}
                 <code className="font-mono-code text-[11px]">v{node.installedHarnessVersion}</code>
-                。刷新会话并重启终端即可启用新版本（保留当前上下文）。
+                {tr('。刷新会话并重启终端即可启用新版本（保留当前上下文）。')}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1124,12 +1125,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
                   <RotateCcw className={`h-3 w-3 ${restarting ? 'animate-spin' : ''}`} />
-                  <span>{restarting ? '正在刷新…' : '刷新会话并重启终端'}</span>
+                  <span>{restarting ? tr('正在刷新…') : tr('刷新会话并重启终端')}</span>
                 </button>
               )}
               <button
                 type="button"
-                title="暂不提示"
+                title={tr('暂不提示')}
                 onClick={() => setDismissedStaleKey(staleVersionKey)}
                 className="flex h-7 w-7 items-center justify-center rounded-md text-amber-700/80 dark:text-amber-300/80 hover:bg-amber-500/15 hover:text-amber-900 dark:hover:text-amber-100 transition-colors cursor-pointer"
               >
@@ -1146,17 +1147,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <RotateCcw className="h-5 w-5 animate-spin text-emerald-500" />
               <div className="text-[13px] font-medium text-primary">
                 {restarting
-                  ? '正在重启终端…'
-                  : `正在自动恢复 ${harness?.label ?? node.agent?.client} 会话…`}
+                  ? tr('正在重启终端…')
+                  : tr('正在自动恢复 {0} 会话…', harness?.label ?? node.agent?.client)}
               </div>
               <p className="max-w-md text-[11.5px] text-secondary">
                 {restarting
-                  ? '正在应用最新 Harness 与环境配置，请稍候'
+                  ? tr('正在应用最新 Harness 与环境配置，请稍候')
                   : node.agentLostReason === 'shell_fallback'
-                    ? '检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文'
+                    ? tr('检测到终端已回退至裸 Shell（可能由重启导致），正在重建环境并恢复上下文')
                     : hasRealSession
-                      ? `正在按原会话 ${effectiveSessionId} 恢复进程并同步环境`
-                      : '正在重新拉起 Agent 进程并同步环境'}
+                      ? tr('正在按原会话 {0} 恢复进程并同步环境', effectiveSessionId)
+                      : tr('正在重新拉起 Agent 进程并同步环境')}
               </p>
             </div>
           )}
@@ -1189,7 +1190,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               <code className="font-mono-code font-semibold">
                 machine_offline ({node.hc.machine})
               </code>{' '}
-              · 请通过 Reconcile 或 Inbox 完成{' '}
+              {tr('· 请通过 Reconcile 或 Inbox 完成')}{' '}
               <code className="font-mono-code">hc machine login</code>
             </div>
           )}
@@ -1198,18 +1199,16 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             <div className="shrink-0 border-t border-rose-500/25 bg-rose-500/10 px-4 py-2 flex items-center justify-between gap-2 text-[11.5px] text-rose-700 dark:text-rose-300">
               <span className="min-w-0 truncate">
                 {autoRecoverIssue?.status === 'circuit_open'
-                  ? `自动恢复已暂停（连续退出）· ${autoRecoverIssue.error ?? '请手动重试或全新启动'}`
+                  ? tr('自动恢复已暂停（连续退出）· {0}', autoRecoverIssue.error ?? tr('请手动重试或全新启动'))
                   : autoRecoverIssue?.status === 'failed'
-                    ? `自动恢复失败 · ${autoRecoverIssue.error ?? '请手动重试'}`
+                    ? tr('自动恢复失败 · {0}', autoRecoverIssue.error ?? tr('请手动重试'))
                     : node.agentLostReason === 'shell_fallback'
-                      ? `${harness?.label ?? node.agent?.client ?? 'Agent'} 进程已退出至裸终端 · ${hasRealSession ? `可恢复会话 (${effectiveSessionId})` : '可重新拉起'}`
-                      : `进程已退出 · ${
-                          node.agent
+                      ? tr('{0} 进程已退出至裸终端 · {1}', harness?.label ?? node.agent?.client ?? 'Agent', hasRealSession ? tr('可恢复会话 ({0})', effectiveSessionId) : tr('可重新拉起'))
+                      : tr('进程已退出 · {0}', node.agent
                             ? hasRealSession
-                              ? `可原坐标恢复会话 (${effectiveSessionId})`
-                              : `点击重新启动 ${harness?.label ?? node.agent.client}，或切换 Harness 后重启`
-                            : '可原坐标重建纯 Terminal'
-                        }`}
+                              ? tr('可原坐标恢复会话 ({0})', effectiveSessionId)
+                              : tr('点击重新启动 {0}，或切换 Harness 后重启', harness?.label ?? node.agent.client)
+                            : tr('可原坐标重建纯 Terminal'))}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 {node.agent && onRestartNode && (
@@ -1221,7 +1220,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     }}
                     className="rounded-md border border-amber-500/35 bg-surface px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-elevated cursor-pointer"
                   >
-                    全新启动
+                    {tr('全新启动')}
                   </button>
                 )}
                 {node.agent && onEditNode && (
@@ -1230,7 +1229,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     onClick={onEditNode}
                     className="rounded-md border border-rose-500/30 bg-surface px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-elevated cursor-pointer"
                   >
-                    切换 Harness / 配置
+                    {tr('切换 Harness / 配置')}
                   </button>
                 )}
                 <button
@@ -1240,7 +1239,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   }}
                   className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 cursor-pointer"
                 >
-                  {node.agent ? (hasRealSession ? '恢复会话' : '重新启动') : '重建 PTY'}
+                  {node.agent ? (hasRealSession ? tr('恢复会话') : tr('重新启动')) : tr('重建 PTY')}
                 </button>
               </div>
             </div>
@@ -1250,24 +1249,24 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         {liveMode && node.agent && (node.deliveryHold || holdError) && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-surface px-3 py-2 text-xs">
             <span role="status" className="flex-1 basis-48 text-secondary">
-              {holdError || '任务已接管，消息暂停投递。请核对当前进度和待发指令。'}
+              {holdError || tr('任务已接管，消息暂停投递。请核对当前进度和待发指令。')}
             </span>
             {node.deliveryHold && node.status === 'working' && (
               <button
                 type="button"
                 disabled={!connected}
-                title="向当前节点终端发送一次 Ctrl+C，请查看终端确认是否中断"
+                title={tr('向当前节点终端发送一次 Ctrl+C，请查看终端确认是否中断')}
                 className="shrink-0 rounded-md border border-hairline px-2 py-1 text-rose-600 disabled:opacity-50 dark:text-rose-400"
                 onClick={() => {
                   if (!xtermRef.current?.sendRaw('\x03')) {
-                    setHoldError('终端未连接，无法发送中断键');
+                    setHoldError(tr('终端未连接，无法发送中断键'));
                     return;
                   }
                   setHoldError('');
                   xtermRef.current.focus({ scrollToBottom: true });
                 }}
               >
-                发送 Ctrl+C
+                {tr('发送 Ctrl+C')}
               </button>
             )}
             {node.deliveryHold && (
@@ -1277,18 +1276,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 disabled={changingHold}
                 className="shrink-0 rounded-md bg-accent px-2 py-1 text-[var(--accent-fg)] disabled:opacity-50"
               >
-                已核对，交回 Bot
+                {tr('已核对，交回 Bot')}
               </button>
             )}
             {holdError && (
-              <button type="button" title="关闭提示" onClick={() => setHoldError('')}>
+              <button type="button" title={tr('关闭提示')} onClick={() => setHoldError('')}>
                 <X className="h-4 w-4" />
               </button>
             )}
           </div>
         )}
         {!isTerminal && node.queuedMessages.length > 0 && (
-          <section aria-label="待发消息" className="shrink-0 border-t border-hairline bg-surface">
+          <section aria-label={tr('待发消息')} className="shrink-0 border-t border-hairline bg-surface">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-[12px]">
               <div role="status" className="flex min-w-0 flex-1 basis-52 items-center gap-2">
                 {needsAction ? (
@@ -1297,7 +1296,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   <Clock className="size-4 shrink-0 text-secondary" />
                 )}
                 <span className="font-medium text-primary whitespace-nowrap">
-                  {node.queuedMessages.length} 条{sending ? '发送中' : '待发'}
+                  {sending
+                    ? tr('{0} 条发送中', node.queuedMessages.length)
+                    : tr('{0} 条待发', node.queuedMessages.length)}
                 </span>
                 {!sending && !node.deliveryHold && <span className="text-secondary">{messageQueueHint(node)}</span>}
               </div>
@@ -1308,7 +1309,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     onClick={focusTerminal}
                     className="cursor-pointer rounded-md bg-accent px-2.5 py-1 font-medium text-[var(--accent-fg)]"
                   >
-                    {observeOnly ? '接管并处理' : '跳到提示'}
+                    {observeOnly ? tr('接管并处理') : tr('跳到提示')}
                   </button>
                 )}
                 {needsAction && node.status === 'need_human' && onOpenInbox && (
@@ -1317,17 +1318,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     onClick={onOpenInbox}
                     className="cursor-pointer rounded-md bg-accent px-2.5 py-1 font-medium text-[var(--accent-fg)]"
                   >
-                    查看收件箱
+                    {tr('查看收件箱')}
                   </button>
                 )}
                 {!liveMode && node.status === 'working' && (
                   <button type="button" onClick={onCompleteTurnFlush} className="cursor-pointer text-accent">
-                    模拟任务结束
+                    {tr('模拟任务结束')}
                   </button>
                 )}
                 {!liveMode && (
                   <button type="button" onClick={onFlushQueuedSteer} className="cursor-pointer text-amber-600">
-                    模拟立即发送
+                    {tr('模拟立即发送')}
                   </button>
                 )}
                 <button
@@ -1336,7 +1337,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   onClick={() => setQueueOpen((open) => !open)}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-hairline px-2 py-1 font-medium text-secondary hover:bg-elevated hover:text-primary"
                 >
-                  {queueOpen ? '收起消息' : '查看消息'}
+                  {queueOpen ? tr('收起消息') : tr('查看消息')}
                   <ChevronDown className={queueOpen ? 'size-3.5 rotate-180' : 'size-3.5'} />
                 </button>
               </div>
@@ -1348,11 +1349,11 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     <div className="flex items-center gap-2 text-[11px] text-secondary">
                       <span className="truncate font-medium text-primary">
                         {message.from === 'operator:superagent' ? 'Muho Bot'
-                          : message.from === 'user:web' ? '工作台' : message.from}
+                          : message.from === 'user:web' ? tr('工作台') : message.from}
                       </span>
                       <span className="tabular-nums">{message.timestamp}</span>
                       {message.status === 'delivering' ? (
-                        <span className="ml-auto">发送中</span>
+                        <span className="ml-auto">{tr('发送中')}</span>
                       ) : onCancelMessage && (message.status === 'queued' || message.status === 'pending') && (
                         <button
                           type="button"
@@ -1361,7 +1362,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                           className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 hover:bg-elevated hover:text-rose-600 disabled:opacity-50"
                         >
                           <Undo2 className="size-3.5" />
-                          {cancellingMessageId === message.id ? '撤回中…' : '撤回'}
+                          {cancellingMessageId === message.id ? tr('撤回中…') : tr('撤回')}
                         </button>
                       )}
                     </div>
@@ -1385,18 +1386,18 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setObserveOnly(true)}
-                    title="只读观察 (observe: true)，避免多端 PTY 尺寸冲突"
+                    title={tr('只读观察 (observe: true)，避免多端 PTY 尺寸冲突')}
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
                       observeOnly ? 'bg-surface text-primary shadow-2xs' : 'text-secondary'
                     }`}
                   >
                     <Eye className="h-3 w-3" />
-                    只读
+                    {tr('只读')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setObserveOnly(false)}
-                    title="接管 PTY 输入 (observe: false)"
+                    title={tr('接管 PTY 输入 (observe: false)')}
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium cursor-pointer ${
                       !observeOnly
                         ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
@@ -1404,7 +1405,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     }`}
                   >
                     <Keyboard className="h-3 w-3" />
-                    输入
+                    {tr('输入')}
                   </button>
                 </div>
               )}
@@ -1415,10 +1416,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   !liveWsUrl && observeOnly
-                    ? '只读观察中，切换「输入」可在终端直接打字或在此执行命令…'
+                    ? tr('只读观察中，切换「输入」可在终端直接打字或在此执行命令…')
                     : liveWsUrl && observeOnly
-                      ? `快捷发送命令至 ${nodeDisplayName(node)}（回车将自动接管并执行）…`
-                      : `输入命令至 ${nodeDisplayName(node)}（或直接点击上方终端键入）…`
+                      ? tr('快捷发送命令至 {0}（回车将自动接管并执行）…', nodeDisplayName(node))
+                      : tr('输入命令至 {0}（或直接点击上方终端键入）…', nodeDisplayName(node))
                 }
                 className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-canvas px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
               />
@@ -1451,7 +1452,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     (!liveWsUrl && observeOnly)
                   }
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent hover:opacity-90 disabled:opacity-35 cursor-pointer"
-                  title="执行"
+                  title={tr('执行')}
                 >
                   <Send className="h-3.5 w-3.5" />
                 </button>

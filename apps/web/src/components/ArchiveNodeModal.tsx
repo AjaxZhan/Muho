@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Archive, CheckCircle2, X } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
@@ -89,7 +90,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
           <div className="flex items-center gap-2 text-primary">
             <Archive className="h-4 w-4 text-accent" />
             <h2 className="text-[15px] font-semibold">
-              归档会话 · <span className="font-mono-code">{node.id}</span>
+              {tr('归档会话 ·')} <span className="font-mono-code">{node.id}</span>
             </h2>
           </div>
           <button
@@ -104,7 +105,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-[13px]">
           <div className="rounded-lg border border-hairline bg-canvas/50 p-3 text-[12.5px] text-secondary space-y-1">
             <div>
-              只归档会话记忆（不保留活跃节点）：释放 PTY 并从 <code className="font-mono-code">{missionId}/mission.yaml</code> 移除，随时可在「设置 → 会话归档」一键恢复。
+              {tr('只归档会话记忆（不保留活跃节点）：释放 PTY 并从')} <code className="font-mono-code">{missionId}/mission.yaml</code> {tr('移除，随时可在「设置 → 会话归档」一键恢复。')}
             </div>
             <div className="font-mono-code text-[11.5px] text-muted">
               {node.agent?.client ?? 'agent'} · {node.hc.machine} · {node.workspace.path}
@@ -112,32 +113,32 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-[12px] font-medium text-secondary mb-1">归档标题</label>
+            <label className="block text-[12px] font-medium text-secondary mb-1">{tr('归档标题')}</label>
             <input
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="如：导师国家自然基金申报书初稿"
+              placeholder={tr('如：导师国家自然基金申报书初稿')}
               className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 text-[13px] text-primary focus:border-strong focus:outline-none"
             />
           </div>
 
           <div>
             <label className="block text-[12px] font-medium text-secondary mb-1">
-              一句话摘要（便于日后检索）
+              {tr('一句话摘要（便于日后检索）')}
             </label>
             <textarea
               rows={2}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="记录当前进展或关键产出路径…"
+              placeholder={tr('记录当前进展或关键产出路径…')}
               className="w-full rounded-lg border border-hairline bg-canvas/50 p-2.5 text-[12.5px] text-primary focus:border-strong focus:outline-none"
             />
           </div>
 
           <div>
             <label className="block text-[12px] font-medium text-secondary mb-1">
-              标签（逗号分隔，可选）
+              {tr('标签（逗号分隔，可选）')}
             </label>
             <input
               value={tagsRaw}
@@ -155,7 +156,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
                     <div className="space-y-1">
                       <div className="font-medium">
-                        检测到 {wtStatus.changedFilesCount} 处未提交改动，建议保留 worktree
+                        {tr('检测到')} {wtStatus.changedFilesCount} {tr('处未提交改动，建议保留 worktree')}
                       </div>
                       {wtStatus.sampleFiles.length > 0 ? (
                         <div className="font-mono-code text-[11px] opacity-85 truncate">
@@ -167,7 +168,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
                 ) : (
                   <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[12px] text-emerald-300">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>工作树干净（无未提交改动），可按需保留或安全清理临时 worktree</span>
+                    <span>{tr('工作树干净（无未提交改动），可按需保留或安全清理临时 worktree')}</span>
                   </div>
                 )
               ) : null}
@@ -179,16 +180,16 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
                   className="mt-0.5"
                 />
                 <div>
-                  <div className="font-medium text-primary">同时清理临时 git-worktree 目录</div>
+                  <div className="font-medium text-primary">{tr('同时清理临时 git-worktree 目录')}</div>
                   <div className="text-[11.5px] text-muted">
-                    默认保留 worktree 以支持原目录原生 Resume；清理后下次恢复将自动切回主仓库并走镜像摘要降级恢复
+                    {tr('默认保留 worktree 以支持原目录原生 Resume；清理后下次恢复将自动切回主仓库并走镜像摘要降级恢复')}
                   </div>
                 </div>
               </label>
             </div>
           ) : (
             <div className="text-[11.5px] text-muted">
-              普通工作目录文件不会被删除，仅关闭终端并释放活跃节点。
+              {tr('普通工作目录文件不会被删除，仅关闭终端并释放活跃节点。')}
             </div>
           )}
 
@@ -198,7 +199,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
               onClick={onClose}
               className="h-9 rounded-lg border border-hairline px-4 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
             >
-              取消
+              {tr('取消')}
             </button>
             <button
               type="submit"
@@ -206,7 +207,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Archive className="h-3.5 w-3.5" />
-              <span>{submitting ? '归档中…' : '归档会话'}</span>
+              <span>{submitting ? tr('归档中…') : tr('归档会话')}</span>
             </button>
           </div>
         </form>

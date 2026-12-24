@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
 import '../../core/models.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 
 class MachinesTab extends StatefulWidget {
@@ -46,14 +47,14 @@ class _MachinesTabState extends State<MachinesTab> {
       await widget.controller.refreshMachines(forceProbe: true);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已向 ${machine.name} 发起重连')),
+          SnackBar(content: Text(context.strings.reconnectingTo(machine.name))),
         );
       }
     } catch (e) {
       widget.controller.checkAuthRevoked(e);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('重连失败: $e')),
+          SnackBar(content: Text(context.strings.reconnectFailed(e))),
         );
       }
     } finally {
@@ -71,7 +72,7 @@ class _MachinesTabState extends State<MachinesTab> {
         child: FilledButton.icon(
           onPressed: widget.onGoServers,
           icon: const Icon(Icons.add),
-          label: const Text('先添加 Muho Server'),
+          label: Text(context.strings.addServerFirst),
         ),
       );
     }
@@ -87,9 +88,10 @@ class _MachinesTabState extends State<MachinesTab> {
                   child: Center(
                     child: controller.loadingMachines
                         ? const CircularProgressIndicator()
-                        : const Text(
-                            '暂无执行机数据，下拉刷新',
-                            style: TextStyle(color: MuhoColors.textSecondary),
+                        : Text(
+                            context.strings.noMachines,
+                            style: const TextStyle(
+                                color: MuhoColors.textSecondary),
                           ),
                   ),
                 ),
@@ -141,7 +143,7 @@ class _MachinesTabState extends State<MachinesTab> {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  m.state,
+                                  context.strings.machineState(m.state),
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
@@ -173,7 +175,8 @@ class _MachinesTabState extends State<MachinesTab> {
                                   ),
                                 ),
                               Text(
-                                '活跃节点 ${m.activeNodeCount}/${m.totalNodeCount}',
+                                context.strings.activeNodes(
+                                    m.activeNodeCount, m.totalNodeCount),
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: MuhoColors.accent,
@@ -184,7 +187,7 @@ class _MachinesTabState extends State<MachinesTab> {
                           if (m.installedHarnesses.isNotEmpty) ...[
                             const SizedBox(height: 6),
                             Text(
-                              'Harnesses: ${m.installedHarnesses.join(", ")}',
+                              context.strings.harnesses(m.installedHarnesses),
                               style: const TextStyle(
                                 fontSize: 11.5,
                                 color: MuhoColors.textSecondary,
@@ -202,13 +205,13 @@ class _MachinesTabState extends State<MachinesTab> {
                             ),
                           ],
                           const SizedBox(height: 8),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
+                          Wrap(
+                            alignment: WrapAlignment.end,
                             children: [
                               TextButton.icon(
                                 onPressed: () => _showTelemetry(context, m),
                                 icon: const Icon(Icons.speed, size: 16),
-                                label: const Text('硬件遥测'),
+                                label: Text(context.strings.telemetry),
                               ),
                               if (!m.isHub && m.state != 'connected')
                                 FilledButton.tonalIcon(
@@ -225,8 +228,8 @@ class _MachinesTabState extends State<MachinesTab> {
                                       : const Icon(Icons.refresh, size: 16),
                                   label: Text(
                                     _reconnectingMachines.contains(m.name)
-                                        ? '重连中…'
-                                        : '重连',
+                                        ? context.strings.reconnecting
+                                        : context.strings.reconnect,
                                   ),
                                 ),
                             ],
@@ -304,12 +307,13 @@ class _MachineTelemetrySheetState extends State<_MachineTelemetrySheet> {
               children: [
                 Expanded(
                   child: Text(
-                    '实时遥测 · $label',
+                    context.strings.liveTelemetry(label),
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w700),
                   ),
                 ),
                 IconButton(
+                  tooltip: context.strings.refresh,
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh),
                 ),
@@ -335,19 +339,20 @@ class _MachineTelemetrySheetState extends State<_MachineTelemetrySheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
+                    Row(
                       children: [
-                        Icon(Icons.cloud_off,
+                        const Icon(Icons.cloud_off,
                             size: 18, color: MuhoColors.statusBlocked),
-                        SizedBox(width: 8),
-                        Text(
-                          '该执行机当前离线或不可达',
-                          style: TextStyle(
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: Text(
+                          context.strings.unreachable,
+                          style: const TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             color: MuhoColors.statusBlocked,
                           ),
-                        ),
+                        )),
                       ],
                     ),
                     if (_telemetry!.error != null &&
@@ -366,17 +371,18 @@ class _MachineTelemetrySheetState extends State<_MachineTelemetrySheet> {
               )
             else if (_telemetry != null) ...[
               _MetricRow(
-                label: '系统',
+                label: context.strings.system,
                 value:
                     '${_telemetry!.hostname ?? "--"} · ${_telemetry!.osName ?? "--"}',
               ),
               _MetricRow(
                 label: 'CPU',
-                value:
-                    '${_telemetry!.cpuUsagePercent?.toStringAsFixed(1) ?? "--"}% (${_telemetry!.cpuCores ?? "--"} 核)',
+                value: context.strings.cpuUsage(
+                    _telemetry!.cpuUsagePercent?.toStringAsFixed(1) ?? "--",
+                    _telemetry!.cpuCores),
               ),
               _MetricRow(
-                label: '内存',
+                label: context.strings.memory,
                 value:
                     '${formatBytes(_telemetry!.memUsedBytes)} / ${formatBytes(_telemetry!.memTotalBytes)} (${_telemetry!.memUsagePercent?.toStringAsFixed(1) ?? "--"}%)',
               ),

@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { HarnessClient, HarnessModelDiscoveryResult } from '../types/muho';
@@ -71,7 +72,7 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
   effort,
   liveMode = true,
   allowEmptyModel = true,
-  modelLabel = '模型',
+  modelLabel = tr('模型'),
   effortLabel = 'Effort',
   size = 'md',
   onChangeModel,
@@ -90,8 +91,8 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
     if (allowEmptyModel) {
       opts.push({
         value: '',
-        label: discovery?.defaultModel ? `原生默认 (${discovery.defaultModel})` : '原生默认模型',
-        meta: '默认',
+        label: discovery?.defaultModel ? tr('原生默认 ({0})', discovery.defaultModel) : tr('原生默认模型'),
+        meta: tr('默认'),
       });
       seen.add('');
     }
@@ -110,11 +111,11 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
         value: model.trim(),
         label: model.trim(),
         dotClass: 'bg-zinc-400',
-        meta: '自定义',
+        meta: tr('自定义'),
       });
     }
     return opts;
-  }, [discovery, allowEmptyModel, model]);
+  }, [getLocale(), discovery, allowEmptyModel, model]);
 
   const effortEmbedded = Boolean(selectedEntry?.effortEmbedded);
 
@@ -132,8 +133,8 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
         value: '',
         label:
           selectedEntry?.defaultEffort
-            ? `默认 (${selectedEntry.defaultEffort})`
-            : '默认 / 不指定',
+            ? tr('默认 ({0})', selectedEntry.defaultEffort)
+            : tr('默认 / 不指定'),
       },
     ];
     const seen = new Set<string>(['']);
@@ -143,18 +144,18 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
       opts.push({
         value: lv,
         label: lv,
-        meta: selectedEntry?.defaultEffort === lv ? '默认' : undefined,
+        meta: selectedEntry?.defaultEffort === lv ? tr('默认') : undefined,
       });
     }
     if (effort.trim() && !seen.has(effort.trim())) {
       opts.push({
         value: effort.trim(),
         label: effort.trim(),
-        meta: '自定义',
+        meta: tr('自定义'),
       });
     }
     return opts;
-  }, [availableEfforts, selectedEntry, effort]);
+  }, [getLocale(), availableEfforts, selectedEntry, effort]);
 
   const handleSelectModel = (nextModel: string) => {
     onChangeModel(nextModel);
@@ -194,8 +195,8 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
               onClick={refresh}
               title={
                 discovery?.source
-                  ? `重新探测本机模型（来源：${discovery.source}）`
-                  : '重新探测本机模型'
+                  ? tr('重新探测本机模型（来源：{0}）', discovery.source)
+                  : tr('重新探测本机模型')
               }
               className="inline-flex items-center gap-0.5 text-[10.5px] text-muted hover:text-primary cursor-pointer shrink-0"
             >
@@ -209,9 +210,9 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
           value={model}
           options={modelOptions}
           onChange={handleSelectModel}
-          placeholder={loading ? '探测中…' : allowEmptyModel ? '原生默认模型' : '选择或输入模型名'}
+          placeholder={loading ? tr('探测中…') : allowEmptyModel ? tr('原生默认模型') : tr('选择或输入模型名')}
           allowCustom
-          customPlaceholder="输入自定义模型名…"
+          customPlaceholder={tr('输入自定义模型名…')}
           minMenuWidth={280}
           className={`w-full ${selectHeight}`}
         />
@@ -221,10 +222,10 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
         <label className={`block truncate mb-1 ${labelCls}`}>{effortLabel}</label>
         {effortEmbedded ? (
           <div
-            title="该模型名已包含推理档位后缀，无需重复传递 --effort"
+            title={tr('该模型名已包含推理档位后缀，无需重复传递 --effort')}
             className={`${selectHeight} flex w-full items-center rounded-lg border border-hairline bg-rail px-2.5 text-[12px] text-muted truncate`}
           >
-            已内置在模型名中
+            {tr('已内置在模型名中')}
           </div>
         ) : (
           <Select
@@ -233,9 +234,9 @@ export const ModelEffortFields: React.FC<ModelEffortFieldsProps> = ({
             value={effort}
             options={effortOptions}
             onChange={onChangeEffort}
-            placeholder="默认 / 不指定"
+            placeholder={tr('默认 / 不指定')}
             allowCustom
-            customPlaceholder="自定义 effort…"
+            customPlaceholder={tr('自定义 effort…')}
             minMenuWidth={160}
             className={`w-full ${selectHeight}`}
           />

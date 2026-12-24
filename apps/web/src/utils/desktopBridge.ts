@@ -1,3 +1,4 @@
+import { tr, type Locale } from '../i18n';
 export interface DesktopBridgeInfo {
   apiVersion: number;
   clientMachineId: string;
@@ -68,6 +69,13 @@ export function getRuntimeServerDisplayName(): string | null {
 
 export function isTauriDesktop(): boolean {
   return getTauriInvoke() !== null;
+}
+
+export async function syncDesktopLocale(locale: Locale): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  // Older desktop clients can still display a localized remote Web UI.
+  await invoke('set_ui_locale', { locale }).catch(() => {});
 }
 
 export function getCachedDesktopBridge(): DesktopBridgeInfo | null {
@@ -156,13 +164,13 @@ export async function invokeListServers(): Promise<ServersConfigPayload | null> 
 
 export async function invokeSwitchServer(serverId: string): Promise<void> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持切换 Server');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持切换 Server'));
   await invoke('switch_server', { serverId });
 }
 
 export async function invokeOpenServerWindow(serverId: string): Promise<string> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持多窗口打开 Server');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持多窗口打开 Server'));
   return invoke<string>('open_server_window', { serverId });
 }
 
@@ -174,7 +182,7 @@ export async function invokeAddServerSsh(params: {
   switchNow?: boolean;
 }): Promise<ServerProfileConfig> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持添加远端 Server');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持添加远端 Server'));
   return invoke<ServerProfileConfig>('add_server_ssh', params);
 }
 
@@ -185,13 +193,13 @@ export async function invokeAddServerPair(params: {
   switchNow?: boolean;
 }): Promise<ServerProfileConfig> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持配对远端 Server');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持配对远端 Server'));
   return invoke<ServerProfileConfig>('add_server_pair', params);
 }
 
 export async function invokeRemoveServer(serverId: string): Promise<ServersConfigPayload> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持删除 Server');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持删除 Server'));
   return invoke<ServersConfigPayload>('remove_server', { serverId });
 }
 
@@ -329,7 +337,7 @@ export async function invokeStartPortForward(params: {
   targetMachine?: string;
 }): Promise<PortForwardItem> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('仅 Muho Desktop 支持端口转发');
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持端口转发'));
   return invoke<PortForwardItem>('start_port_forward', {
     serverId: params.serverId,
     targetPort: params.targetPort,
@@ -377,13 +385,13 @@ export async function invokeLocalOpenPath(params: {
 
 export async function invokeOpenTempImage(image: Blob): Promise<void> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error('桌面端不可用');
+  if (!invoke) throw new Error(tr('桌面端不可用'));
   const bytes = await image.arrayBuffer();
   try {
     await invoke('open_temp_image', bytes);
   } catch (err) {
     if (isUnsupportedDesktopIpcError(String(err))) {
-      throw new Error('请更新 Muho Desktop 后再打开图片');
+      throw new Error(tr('请更新 Muho Desktop 后再打开图片'));
     }
     throw err;
   }

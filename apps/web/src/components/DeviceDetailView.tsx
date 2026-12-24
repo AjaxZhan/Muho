@@ -1,3 +1,4 @@
+import { tr, getLocale } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -60,9 +61,9 @@ function formatUptime(seconds: number | null | undefined): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
   const mins = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-  if (hours > 0) return `${hours} 小时 ${mins} 分钟`;
-  return `${Math.max(1, mins)} 分钟`;
+  if (days > 0) return tr('{0} 天 {1} 小时', days, hours);
+  if (hours > 0) return tr('{0} 小时 {1} 分钟', hours, mins);
+  return tr('{0} 分钟', Math.max(1, mins));
 }
 
 function barToneClass(percent: number | null | undefined): string {
@@ -76,43 +77,43 @@ function skillStatusMeta(status: MachineSkillStatus): { label: string; className
   switch (status) {
     case 'synced':
       return {
-        label: '已同步',
+        label: tr('已同步'),
         className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
       };
     case 'outdated':
       return {
-        label: '待更新',
+        label: tr('待更新'),
         className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
       };
     case 'missing':
       return {
-        label: '未同步',
+        label: tr('未同步'),
         className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
       };
     case 'conflict':
       return {
-        label: '保留原目录',
+        label: tr('保留原目录'),
         className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
       };
     case 'offline':
-      return { label: '离线', className: 'bg-subtle text-muted' };
+      return { label: tr('离线'), className: 'bg-subtle text-muted' };
     case 'disabled':
-      return { label: '已停用', className: 'bg-subtle text-muted' };
+      return { label: tr('已停用'), className: 'bg-subtle text-muted' };
     default:
-      return { label: '异常', className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300' };
+      return { label: tr('异常'), className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300' };
   }
 }
 
 function harnessLinkMeta(h: HarnessSkillLinkState): { label: string; className: string } {
   switch (h.status) {
     case 'synced':
-      return { label: '已同步', className: 'text-emerald-700 dark:text-emerald-300' };
+      return { label: tr('已同步'), className: 'text-emerald-700 dark:text-emerald-300' };
     case 'local_unmanaged':
-      return { label: '保留原目录', className: 'text-amber-700 dark:text-amber-300' };
+      return { label: tr('保留原目录'), className: 'text-amber-700 dark:text-amber-300' };
     case 'outdated':
-      return { label: '需更新', className: 'text-amber-700 dark:text-amber-300' };
+      return { label: tr('需更新'), className: 'text-amber-700 dark:text-amber-300' };
     case 'missing':
-      return { label: '未映射', className: 'text-muted' };
+      return { label: tr('未映射'), className: 'text-muted' };
     default:
       return { label: h.status, className: 'text-rose-600 dark:text-rose-400' };
   }
@@ -271,7 +272,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
       } catch (err) {
         if (!silent && mountedRef.current) {
           onNotify?.(
-            '采集设备状态失败',
+            tr('采集设备状态失败'),
             err instanceof Error ? err.message : String(err),
             'warning',
           );
@@ -325,14 +326,14 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
       await navigator.clipboard.writeText(cmd);
       setCopiedCmd(true);
       setTimeout(() => setCopiedCmd(false), 1800);
-      onNotify?.('已复制登录命令', cmd, 'info');
+      onNotify?.(tr('已复制登录命令'), cmd, 'info');
     } catch {
-      onNotify?.('请在终端执行', cmd, 'info');
+      onNotify?.(tr('请在终端执行'), cmd, 'info');
     }
   };
 
   const collectedTimeLabel = telemetry?.collected_at
-    ? new Date(telemetry.collected_at).toLocaleTimeString([], {
+    ? new Date(telemetry.collected_at).toLocaleTimeString(getLocale(), {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
@@ -350,7 +351,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>设备概览</span>
+            <span>{tr('设备概览')}</span>
           </button>
 
           <span className="h-4 w-px bg-[var(--border-hairline)]" />
@@ -370,12 +371,12 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             </h1>
             {machine.is_hub && (
               <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                主节点 · Hub
+                {tr('主节点 · Hub')}
               </span>
             )}
             {machine.temporary && (
               <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                临时沙箱
+                {tr('临时沙箱')}
               </span>
             )}
             <span
@@ -388,12 +389,12 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               }`}
             >
               {isOnline
-                ? '在线'
+                ? tr('在线')
                 : machine.state === 'needs_login'
-                  ? '需登录'
+                  ? tr('需登录')
                   : machine.state === 'connecting'
-                    ? '连接中'
-                    : '离线'}
+                    ? tr('连接中')
+                    : tr('离线')}
             </span>
             {machine.hc_version && (
               <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
@@ -413,14 +414,14 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                   : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
               }`}
-              title="每 5 秒自动刷新资源与进程遥测"
+              title={tr('每 5 秒自动刷新资源与进程遥测')}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   autoRefresh ? 'bg-emerald-500 animate-pulse' : 'bg-zinc-400'
                 }`}
               />
-              <span>{autoRefresh ? '实时 5s' : '实时刷新'}</span>
+              <span>{autoRefresh ? tr('实时 5s') : tr('实时刷新')}</span>
             </button>
           )}
 
@@ -431,7 +432,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>{tr('刷新')}</span>
           </button>
 
           {isOnline && (
@@ -442,7 +443,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>同步 Skill</span>
+              <span>{tr('同步 Skill')}</span>
             </button>
           )}
 
@@ -456,17 +457,17 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
                 >
                   <PlugZap className={`h-3.5 w-3.5 ${connecting ? 'animate-pulse' : ''}`} />
-                  <span>{connecting ? '重连中…' : '重新连接'}</span>
+                  <span>{connecting ? tr('重连中…') : tr('重新连接')}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={onRename}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                title="重命名设备"
+                title={tr('重命名设备')}
               >
                 <Pencil className="h-3.5 w-3.5" />
-                <span>重命名</span>
+                <span>{tr('重命名')}</span>
               </button>
               {isOnline && (
                 <button
@@ -474,20 +475,20 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                   disabled={updatingHc}
                   onClick={() => void onUpdateHc()}
                   className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
-                  title="将本机 hc 版本同步并重启远端 hc（已有终端不断开）"
+                  title={tr('将本机 hc 版本同步并重启远端 hc（已有终端不断开）')}
                 >
                   <ArrowUpCircle className={`h-3.5 w-3.5 ${updatingHc ? 'animate-spin' : ''}`} />
-                  <span>{updatingHc ? '更新中…' : '更新 hc'}</span>
+                  <span>{updatingHc ? tr('更新中…') : tr('更新 hc')}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={onDelete}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                title="移除设备（远端终端继续运行）"
+                title={tr('移除设备（远端终端继续运行）')}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>删除</span>
+                <span>{tr('删除')}</span>
               </button>
             </>
           )}
@@ -502,8 +503,8 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             <div className="text-[12.5px] space-y-1">
               <div className="font-medium text-primary">
                 {machine.state === 'needs_login'
-                  ? '该设备需要交互式 SSH 登录验证（密码或二次验证）'
-                  : '当前无法连接到该设备，暂不能采集实时硬件与进程信息'}
+                  ? tr('该设备需要交互式 SSH 登录验证（密码或二次验证）')
+                  : tr('当前无法连接到该设备，暂不能采集实时硬件与进程信息')}
               </div>
               {machine.why && <div className="text-secondary">{machine.why}</div>}
             </div>
@@ -526,26 +527,26 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
             <Monitor className="h-4 w-4 text-muted" />
-            <span>设备信息</span>
+            <span>{tr('设备信息')}</span>
           </div>
           {collectedTimeLabel && (
             <span className="inline-flex items-center gap-1 text-[11.5px] text-muted font-mono-code">
               <Clock className="h-3 w-3" />
-              更新于 {collectedTimeLabel}
+              {tr('更新于')} {collectedTimeLabel}
             </span>
           )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-3.5 pt-3.5 text-[12.5px]">
           <div className="min-w-0">
-            <div className="text-[11px] text-muted">设备型号</div>
+            <div className="text-[11px] text-muted">{tr('设备型号')}</div>
             <div className="mt-0.5 font-medium text-primary truncate" title={telemetry?.system.model ?? undefined}>
-              {telemetry?.system.model ?? (loading ? '探测中…' : '—')}
+              {telemetry?.system.model ?? (loading ? tr('探测中…') : '—')}
             </div>
           </div>
 
           <div className="min-w-0">
-            <div className="text-[11px] text-muted">系统 / 架构</div>
+            <div className="text-[11px] text-muted">{tr('系统 / 架构')}</div>
             <div className="mt-0.5 font-medium text-primary truncate" title={telemetry?.system.kernel ?? undefined}>
               {telemetry?.system.os_name
                 ? `${telemetry.system.os_name}${telemetry.system.arch ? ` · ${telemetry.system.arch}` : ''}`
@@ -559,7 +560,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
           </div>
 
           <div className="min-w-0">
-            <div className="text-[11px] text-muted">主机名 / 地址</div>
+            <div className="text-[11px] text-muted">{tr('主机名 / 地址')}</div>
             <div className="mt-0.5 font-mono-code text-[12px] text-primary truncate">
               {telemetry?.system.hostname ?? machine.host ?? '—'}
             </div>
@@ -574,11 +575,11 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
           </div>
 
           <div className="min-w-0">
-            <div className="text-[11px] text-muted">运行时间 / 节点</div>
+            <div className="text-[11px] text-muted">{tr('运行时间 / 节点')}</div>
             <div className="mt-0.5 font-medium text-primary">
               {formatUptime(telemetry?.system.uptime_seconds)}
               <span className="ml-2 text-[11.5px] font-normal text-muted">
-                · 活跃节点 {machine.active_node_count}
+                {tr('· 活跃节点')} {machine.active_node_count}
                 {machine.total_node_count > machine.active_node_count
                   ? `/${machine.total_node_count}`
                   : ''}
@@ -594,7 +595,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
         {!machine.is_hub && machine.target && (
           <div className="mt-3 pt-2.5 border-t border-hairline flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted">
             <span className="truncate">
-              连接方式：
+              {tr('连接方式：')}
               <code className="ml-1 font-mono-code text-secondary">
                 {machine.via ? `via ${machine.target}` : machine.target}
               </code>
@@ -649,20 +650,20 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
             <div className="space-y-1 pt-2 border-t border-hairline text-[11.5px] text-muted">
               <div className="flex items-center justify-between">
-                <span>核心数</span>
+                <span>{tr('核心数')}</span>
                 <span className="font-mono-code text-secondary">
                   {telemetry?.cpu.cores_physical &&
                   telemetry.cpu.cores_logical &&
                   telemetry.cpu.cores_physical !== telemetry.cpu.cores_logical
-                    ? `${telemetry.cpu.cores_physical} 核 / ${telemetry.cpu.cores_logical} 线程`
+                    ? tr('{0} 核 / {1} 线程', telemetry.cpu.cores_physical, telemetry.cpu.cores_logical)
                     : telemetry?.cpu.cores_logical
-                      ? `${telemetry.cpu.cores_logical} 核`
+                      ? tr('{0} 核', telemetry.cpu.cores_logical)
                       : '—'}
                 </span>
               </div>
               {telemetry?.cpu.user_percent !== null && telemetry?.cpu.user_percent !== undefined && (
                 <div className="flex items-center justify-between">
-                  <span>用户 / 系统</span>
+                  <span>{tr('用户 / 系统')}</span>
                   <span className="font-mono-code text-secondary">
                     {telemetry.cpu.user_percent.toFixed(1)}% /{' '}
                     {(telemetry.cpu.system_percent ?? 0).toFixed(1)}%
@@ -671,7 +672,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               )}
               {telemetry?.cpu.load_avg && (
                 <div className="flex items-center justify-between">
-                  <span>负载 (1/5/15m)</span>
+                  <span>{tr('负载 (1/5/15m)')}</span>
                   <span className="font-mono-code text-secondary">
                     {telemetry.cpu.load_avg.map((n) => n.toFixed(2)).join(' · ')}
                   </span>
@@ -686,7 +687,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-primary">
                   <MemoryStick className="h-4 w-4 text-muted" />
-                  <span>内存</span>
+                  <span>{tr('内存')}</span>
                 </div>
                 <span className="text-[20px] font-semibold tabular-nums font-mono-code text-primary">
                   {telemetry?.memory.usage_percent !== null &&
@@ -716,19 +717,19 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
             <div className="space-y-1 pt-2 border-t border-hairline text-[11.5px] text-muted">
               <div className="flex items-center justify-between">
-                <span>可用内存</span>
+                <span>{tr('可用内存')}</span>
                 <span className="font-mono-code text-secondary">
                   {formatBytes(telemetry?.memory.available_bytes)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span>交换空间 (Swap)</span>
+                <span>{tr('交换空间 (Swap)')}</span>
                 <span className="font-mono-code text-secondary">
                   {telemetry?.memory.swap_total_bytes
                     ? `${formatBytes(telemetry.memory.swap_used_bytes)} / ${formatBytes(
                         telemetry.memory.swap_total_bytes,
                       )}`
-                    : '未启用'}
+                    : tr('未启用')}
                 </span>
               </div>
             </div>
@@ -740,10 +741,10 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-primary">
                   <HardDrive className="h-4 w-4 text-muted" />
-                  <span>磁盘存储</span>
+                  <span>{tr('磁盘存储')}</span>
                 </div>
                 <span className="text-[11.5px] text-muted font-mono-code">
-                  {telemetry?.disks?.length ? `${telemetry.disks.length} 个挂载点` : '—'}
+                  {telemetry?.disks?.length ? tr('{0} 个挂载点', telemetry.disks.length) : '—'}
                 </span>
               </div>
 
@@ -771,7 +772,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                 </div>
               ) : (
                 <div className="text-[12px] text-muted py-4 text-center">
-                  {loading ? '读取磁盘中…' : '暂无磁盘信息'}
+                  {loading ? tr('读取磁盘中…') : tr('暂无磁盘信息')}
                 </div>
               )}
             </div>
@@ -785,10 +786,10 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
               <Layers className="h-4 w-4 text-muted" />
-              <span>GPU 显卡</span>
+              <span>{tr('GPU 显卡')}</span>
               {telemetry?.gpus && telemetry.gpus.length > 0 && (
                 <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] font-normal text-muted">
-                  {telemetry.gpus.length} 块
+                  {telemetry.gpus.length} {tr('块')}
                 </span>
               )}
             </div>
@@ -803,11 +804,11 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
           {!telemetry ? (
             <div className="text-[12px] text-muted py-2">
-              {loading ? '正在检测 GPU…' : '暂无 GPU 遥测数据'}
+              {loading ? tr('正在检测 GPU…') : tr('暂无 GPU 遥测数据')}
             </div>
           ) : (telemetry.gpus ?? []).length === 0 ? (
             <div className="rounded-lg border border-dashed border-hairline px-3.5 py-2.5 text-[12px] text-muted">
-              未检测到独立 GPU（CPU 计算节点或未安装 `nvidia-smi` / `rocm-smi` 驱动）。
+              {tr('未检测到独立 GPU（CPU 计算节点或未安装 `nvidia-smi` / `rocm-smi` 驱动）。')}
             </div>
           ) : (
             <div
@@ -838,7 +839,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                         </span>
                         {gpu.cores && (
                           <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] text-muted shrink-0">
-                            {gpu.cores} 核
+                            {gpu.cores} {tr('核')}
                           </span>
                         )}
                       </div>
@@ -872,7 +873,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                     gpu.utilization_percent === null &&
                     vramPct === null ? (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-secondary">
-                        <span>Apple Silicon 集成 GPU · 共享统一内存（{formatBytes(telemetry.memory.total_bytes, 0)}）</span>
+                        <span>{tr('Apple Silicon 集成 GPU · 共享统一内存（')}{formatBytes(telemetry.memory.total_bytes, 0)}）</span>
                         {gpu.driver_version && (
                           <span className="font-mono-code text-[11.5px] text-muted">
                             {gpu.driver_version}
@@ -884,7 +885,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                         {/* Utilization */}
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-[11.5px]">
-                            <span className="text-muted">算力利用率</span>
+                            <span className="text-muted">{tr('算力利用率')}</span>
                             <span className="font-mono-code font-medium text-primary">
                               {gpu.utilization_percent != null
                                 ? `${gpu.utilization_percent.toFixed(0)}%`
@@ -906,7 +907,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                         {/* VRAM */}
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-[11.5px]">
-                            <span className="text-muted">显存 (VRAM)</span>
+                            <span className="text-muted">{tr('显存 (VRAM)')}</span>
                             <span className="font-mono-code font-medium text-primary">
                               {gpu.memory_total_bytes !== null
                                 ? `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(
@@ -927,7 +928,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
                     {gpu.processes && gpu.processes.length > 0 && (
                       <div className="pt-2 border-t border-hairline space-y-1">
-                        <div className="text-[11px] text-muted">显存占用进程</div>
+                        <div className="text-[11px] text-muted">{tr('显存占用进程')}</div>
                         <div className="flex flex-wrap gap-1.5">
                           {gpu.processes.map((gp) => (
                             <span
@@ -960,10 +961,10 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-hairline">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
               <Activity className="h-4 w-4 text-muted" />
-              <span>运行进程</span>
+              <span>{tr('运行进程')}</span>
               {telemetry?.process_count !== null && telemetry?.process_count !== undefined && (
                 <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] font-normal text-muted font-mono-code">
-                  共 {telemetry.process_count} 个
+                  {tr('共')} {telemetry.process_count} {tr('个')}
                 </span>
               )}
             </div>
@@ -974,7 +975,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                 <input
                   value={procQuery}
                   onChange={(e) => setProcQuery(e.target.value)}
-                  placeholder="搜索进程 / PID / 用户…"
+                  placeholder={tr('搜索进程 / PID / 用户…')}
                   className="w-40 sm:w-52 bg-transparent text-[12px] text-primary placeholder:text-muted focus:outline-none"
                 />
               </div>
@@ -989,7 +990,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                       : 'text-muted hover:text-primary'
                   }`}
                 >
-                  按 CPU
+                  {tr('按 CPU')}
                 </button>
                 <button
                   type="button"
@@ -1000,7 +1001,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                       : 'text-muted hover:text-primary'
                   }`}
                 >
-                  按内存
+                  {tr('按内存')}
                 </button>
               </div>
             </div>
@@ -1011,18 +1012,18 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               <thead className="sticky top-0 bg-surface/95 backdrop-blur-xs border-b border-hairline text-[11px] font-medium text-muted">
                 <tr>
                   <th className="py-2 pl-4 pr-2 w-20">PID</th>
-                  <th className="py-2 px-2">进程 / 命令</th>
-                  <th className="py-2 px-2 w-24">用户</th>
+                  <th className="py-2 px-2">{tr('进程 / 命令')}</th>
+                  <th className="py-2 px-2 w-24">{tr('用户')}</th>
                   <th className="py-2 px-2 w-20 text-right">CPU</th>
-                  <th className="py-2 px-2 w-28 text-right">内存</th>
-                  <th className="py-2 pl-2 pr-4 w-24 text-right">运行时长</th>
+                  <th className="py-2 px-2 w-28 text-right">{tr('内存')}</th>
+                  <th className="py-2 pl-2 pr-4 w-24 text-right">{tr('运行时长')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)] text-[12px]">
                 {filteredProcesses.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-muted">
-                      {loading ? '采集进程列表中…' : '没有匹配的进程'}
+                      {loading ? tr('采集进程列表中…') : tr('没有匹配的进程')}
                     </td>
                   </tr>
                 ) : (
@@ -1079,7 +1080,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-hairline">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-primary">
             <Terminal className="h-4 w-4 text-muted" />
-            <span>Harness 与 Skill 同步状态</span>
+            <span>{tr('Harness 与 Skill 同步状态')}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
             {machine.installed_harnesses.length > 0 ? (
@@ -1092,13 +1093,13 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                 </span>
               ))
             ) : (
-              <span className="text-muted text-[12px]">默认 ~/.agents/skills</span>
+              <span className="text-muted text-[12px]">{tr('默认 ~/.agents/skills')}</span>
             )}
           </div>
         </div>
 
         {machine.skill_states.length === 0 ? (
-          <div className="text-[12.5px] text-muted">暂无全局 Skill 记录。</div>
+          <div className="text-[12.5px] text-muted">{tr('暂无全局 Skill 记录。')}</div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {machine.skill_states.map((st) => {
@@ -1122,7 +1123,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                           onClick={() => void onSyncSkills({ skill_id: st.skill_id, force: true })}
                           className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                         >
-                          覆盖接管
+                          {tr('覆盖接管')}
                         </button>
                       )}
                     </div>
@@ -1156,7 +1157,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
         <div className="flex items-center gap-2 text-[11.5px] text-muted pt-1">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-          <span>主节点单向差量同步；未纳管的本机真实目录默认跳过保护，绝不静默覆写。</span>
+          <span>{tr('主节点单向差量同步；未纳管的本机真实目录默认跳过保护，绝不静默覆写。')}</span>
         </div>
       </section>
     </div>

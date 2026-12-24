@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useState } from 'react';
 import { AlertTriangle, X, Trash2 } from 'lucide-react';
 import { Mission } from '../types/muho';
@@ -48,7 +49,7 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
             <AlertTriangle className="h-4.5 w-4.5" />
-            <h2 className="text-[15px] font-semibold">删除 Mission · {mission.id}</h2>
+            <h2 className="text-[15px] font-semibold">{tr('删除 Mission ·')} {mission.id}</h2>
           </div>
           <button
             type="button"
@@ -61,14 +62,14 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
 
         <div className="p-5 space-y-4 text-[13px]">
           <p className="text-secondary leading-relaxed">
-            仅处置 Muho 托管的控制面资源（共 {mission.nodes.length} 个声明节点）。
-            <strong className="text-primary">绝不会删除你的业务源码仓库或外部工作目录。</strong>
+            {tr('仅处置 Muho 托管的控制面资源（共')} {mission.nodes.length} {tr('个声明节点）。')}
+            <strong className="text-primary">{tr('绝不会删除你的业务源码仓库或外部工作目录。')}</strong>
           </p>
 
           {workingNodes.length > 0 && (
             <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300 space-y-1">
               <div className="font-medium">
-                当前有 {workingNodes.length} 个运行中（working）节点：
+                {tr('当前有')} {workingNodes.length} {tr('个运行中（working）节点：')}
               </div>
               <div className="font-mono-code text-[12px]">
                 {workingNodes.map((n) => n.id).join(', ')}
@@ -85,9 +86,9 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-primary">终止关联的 hc 活终端</div>
+                <div className="font-medium text-primary">{tr('终止关联的 hc 活终端')}</div>
                 <div className="text-[12px] text-muted">
-                  取消勾选则仅解除 Muho 纳管，保留底层终端继续运行
+                  {tr('取消勾选则仅解除 Muho 纳管，保留底层终端继续运行')}
                 </div>
               </div>
             </label>
@@ -100,9 +101,9 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-primary">删除前归档活跃 Agent 会话（推荐）</div>
+                <div className="font-medium text-primary">{tr('删除前归档活跃 Agent 会话（推荐）')}</div>
                 <div className="text-[12px] text-muted">
-                  将所有带 session_id 的节点镜像转存至全局归档库，日后仍可在设置中检索恢复
+                  {tr('将所有带 session_id 的节点镜像转存至全局归档库，日后仍可在设置中检索恢复')}
                 </div>
               </div>
             </label>
@@ -116,10 +117,10 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
               />
               <div>
                 <div className="font-medium text-rose-600 dark:text-rose-400">
-                  物理清除 .muho/missions/{mission.id}/ 目录
+                  {tr('物理清除 .muho/missions/')}{mission.id}{tr('/ 目录')}
                 </div>
                 <div className="text-[12px] text-muted">
-                  默认仅移入 .muho/.trash/ 软删除；勾选后不可恢复
+                  {tr('默认仅移入 .muho/.trash/ 软删除；勾选后不可恢复')}
                 </div>
               </div>
             </label>
@@ -128,7 +129,7 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
           {requiresIdConfirm && (
             <div>
               <label className="block text-[12px] text-secondary mb-1.5">
-                为防止误删运行中任务，请输入 <code className="font-mono-code font-semibold">{mission.id}</code> 确认：
+                {tr('为防止误删运行中任务，请输入')} <code className="font-mono-code font-semibold">{mission.id}</code> {tr('确认：')}
               </label>
               <input
                 value={confirmInput}
@@ -146,7 +147,7 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
             onClick={onClose}
             className="h-9 rounded-lg border border-hairline px-4 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
           >
-            取消
+            {tr('取消')}
           </button>
           <button
             type="button"
@@ -155,7 +156,7 @@ export const DeleteMissionModal: React.FC<DeleteMissionModalProps> = ({
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-[13px] font-medium text-white hover:bg-rose-700 disabled:opacity-40 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span>{deleting ? '删除中…' : '确认删除'}</span>
+            <span>{deleting ? tr('删除中…') : tr('确认删除')}</span>
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { tr } from '../../i18n';
 import React, { useMemo } from 'react';
 
 export const HTML_SANDBOX = 'allow-scripts allow-forms allow-popups allow-downloads allow-modals';
@@ -32,7 +33,7 @@ export const HtmlPreviewViewer: React.FC<HtmlPreviewViewerProps> = ({ html, titl
   return (
     <div className="flex h-full w-full flex-col bg-white">
       <iframe
-        title={`HTML 预览：${title}`}
+        title={tr('HTML 预览：{0}', title)}
         sandbox={HTML_SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={preparedSrcDoc}

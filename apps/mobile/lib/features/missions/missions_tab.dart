@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
 import '../../core/models.dart';
+import '../../core/strings.dart';
 import '../../core/theme.dart';
 import 'mission_detail_screen.dart';
 
@@ -30,7 +31,7 @@ class MissionsTab extends StatelessWidget {
           builder: (ctx, setState) {
             return AlertDialog(
               backgroundColor: MuhoColors.surface,
-              title: const Text('新建 Mission'),
+              title: Text(ctx.strings.newMission),
               content: Form(
                 key: formKey,
                 child: SingleChildScrollView(
@@ -39,15 +40,15 @@ class MissionsTab extends StatelessWidget {
                     children: [
                       TextFormField(
                         controller: idCtrl,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Mission ID',
-                          hintText: '如 Muho-Mobile',
+                          hintText: ctx.strings.missionIdHint,
                         ),
                         validator: (v) {
                           final s = (v ?? '').trim();
-                          if (s.isEmpty) return '请输入 Mission ID';
+                          if (s.isEmpty) return ctx.strings.missionIdRequired;
                           if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(s)) {
-                            return '仅允许字母、数字、下划线和短横线';
+                            return ctx.strings.idCharacters;
                           }
                           return null;
                         },
@@ -55,19 +56,20 @@ class MissionsTab extends StatelessWidget {
                       const SizedBox(height: 10),
                       TextFormField(
                         controller: nameCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '名称',
-                          hintText: '如 移动端研发',
+                        decoration: InputDecoration(
+                          labelText: ctx.strings.name,
+                          hintText: ctx.strings.nameHint,
                         ),
-                        validator: (v) =>
-                            (v ?? '').trim().isEmpty ? '请输入名称' : null,
+                        validator: (v) => (v ?? '').trim().isEmpty
+                            ? ctx.strings.nameRequired
+                            : null,
                       ),
                       const SizedBox(height: 10),
                       TextFormField(
                         controller: bgCtrl,
                         maxLines: 2,
-                        decoration: const InputDecoration(
-                          labelText: '背景说明（可选）',
+                        decoration: InputDecoration(
+                          labelText: ctx.strings.background,
                         ),
                       ),
                       if (error != null) ...[
@@ -87,7 +89,7 @@ class MissionsTab extends StatelessWidget {
               actions: [
                 TextButton(
                   onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
-                  child: const Text('取消'),
+                  child: Text(ctx.strings.cancel),
                 ),
                 FilledButton(
                   onPressed: submitting
@@ -121,7 +123,7 @@ class MissionsTab extends StatelessWidget {
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('创建'),
+                      : Text(ctx.strings.create),
                 ),
               ],
             );
@@ -161,21 +163,23 @@ class MissionsTab extends StatelessWidget {
               const Icon(Icons.cloud_off_outlined,
                   size: 48, color: MuhoColors.textSecondary),
               const SizedBox(height: 12),
-              const Text(
-                '还没有配置 Muho Server',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              Text(
+                context.strings.noServer,
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 6),
-              const Text(
-                '通过 SSH 隧道或 Direct 配对串连接家里电脑或服务器上的 Muho Server，即可在地铁上随时创建节点与派发任务。',
+              Text(
+                context.strings.connectInfo,
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: MuhoColors.textSecondary),
+                style: const TextStyle(
+                    fontSize: 13, color: MuhoColors.textSecondary),
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: onGoServers,
                 icon: const Icon(Icons.add),
-                label: const Text('添加 Muho Server'),
+                label: Text(context.strings.addMuhoServer),
               ),
             ],
           ),
@@ -185,15 +189,15 @@ class MissionsTab extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: controller.connectionState ==
-              ConnectionBannerState.connected
-          ? FloatingActionButton.extended(
-              heroTag: 'new_mission_fab',
-              onPressed: () => _showCreateMissionDialog(context),
-              icon: const Icon(Icons.add),
-              label: const Text('新建 Mission'),
-            )
-          : null,
+      floatingActionButton:
+          controller.connectionState == ConnectionBannerState.connected
+              ? FloatingActionButton.extended(
+                  heroTag: 'new_mission_fab',
+                  onPressed: () => _showCreateMissionDialog(context),
+                  icon: const Icon(Icons.add),
+                  label: Text(context.strings.newMission),
+                )
+              : null,
       body: RefreshIndicator(
         onRefresh: () => controller.refreshMissions(),
         child: controller.missions.isEmpty
@@ -211,17 +215,18 @@ class MissionsTab extends StatelessWidget {
                                 const Icon(Icons.workspaces_outline,
                                     size: 44, color: MuhoColors.textSecondary),
                                 const SizedBox(height: 10),
-                                const Text(
-                                  '当前 Server 暂无 Mission',
-                                  style: TextStyle(
+                                Text(
+                                  context.strings.noMissions,
+                                  style: const TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
                                 const SizedBox(height: 6),
-                                const Text(
-                                  '点击右下角新建 Mission，或下拉刷新',
-                                  style: TextStyle(
+                                Text(
+                                  context.strings.newMissionHint,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
                                     fontSize: 13,
                                     color: MuhoColors.textSecondary,
                                   ),
@@ -308,17 +313,17 @@ class _MissionCard extends StatelessWidget {
                 runSpacing: 6,
                 children: [
                   _Badge(
-                    label: '${mission.nodes.length} 节点',
+                    label: context.strings.nodeCount(mission.nodes.length),
                     color: MuhoColors.textSecondary,
                   ),
                   if (mission.workingCount > 0)
                     _Badge(
-                      label: '${mission.workingCount} 运行中',
+                      label: context.strings.working(mission.workingCount),
                       color: MuhoColors.statusWorking,
                     ),
                   if (mission.attentionCount > 0)
                     _Badge(
-                      label: '${mission.attentionCount} 需关注',
+                      label: context.strings.attention(mission.attentionCount),
                       color: MuhoColors.statusBlocked,
                     ),
                 ],

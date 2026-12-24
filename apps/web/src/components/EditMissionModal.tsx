@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { X, Plus, Trash2, SlidersHorizontal, FileText } from 'lucide-react';
 import {
@@ -134,10 +135,10 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div>
             <h2 className="text-[15.5px] font-semibold text-primary">
-              编辑 Mission · <span className="font-mono-code">{mission.id}</span>
+              {tr('编辑 Mission ·')} <span className="font-mono-code">{mission.id}</span>
             </h2>
             <p className="text-[12px] text-muted mt-0.5">
-              修改会保留注释原子写回 mission.yaml 并同步 SQLite（Mission ID 不可变）
+              {tr('修改会保留注释原子写回 mission.yaml 并同步 SQLite（Mission ID 不可变）')}
             </p>
           </div>
           <button
@@ -161,7 +162,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
             }`}
           >
             <FileText className="h-3.5 w-3.5" />
-            <span>基础信息与知识库</span>
+            <span>{tr('基础信息与知识库')}</span>
           </button>
           <button
             type="button"
@@ -173,7 +174,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>自动调度与恢复</span>
+            <span>{tr('自动调度与恢复')}</span>
           </button>
         </div>
 
@@ -184,7 +185,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
-                      Mission 名称
+                      {tr('Mission 名称')}
                     </label>
                     <input
                       required
@@ -195,22 +196,22 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
-                      运行状态
+                      {tr('运行状态')}
                     </label>
                     <select
                       value={status}
                       onChange={(e) => setStatus(e.target.value as 'active' | 'paused')}
                       className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[13px] text-primary"
                     >
-                      <option value="active">active (运行中)</option>
-                      <option value="paused">paused (已暂停)</option>
+                      <option value="active">{tr('active (运行中)')}</option>
+                      <option value="paused">{tr('paused (已暂停)')}</option>
                     </select>
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-[12.5px] font-medium text-secondary mb-1.5">
-                    背景说明 (Background)
+                    {tr('背景说明 (Background)')}
                   </label>
                   <textarea
                     rows={4}
@@ -223,7 +224,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-[12.5px] font-medium text-secondary">
-                      共享参考资料 (Knowledge)
+                      {tr('共享参考资料 (Knowledge)')}
                     </label>
                     <button
                       type="button"
@@ -231,7 +232,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>添加条目</span>
+                      <span>{tr('添加条目')}</span>
                     </button>
                   </div>
                   <div className="space-y-2">
@@ -246,7 +247,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                               ),
                             )
                           }
-                          placeholder="名称（如 审稿意见）"
+                          placeholder={tr('名称（如 审稿意见）')}
                           className="h-8 w-1/3 rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[12.5px] text-primary"
                         />
                         <input
@@ -258,7 +259,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                               ),
                             )
                           }
-                          placeholder="路径或 URL（如 shared/reviews/）"
+                          placeholder={tr('路径或 URL（如 shared/reviews/）')}
                           className="h-8 flex-1 rounded-lg border border-hairline bg-canvas/50 px-2.5 font-mono-code text-[12px] text-primary"
                         />
                         <button
@@ -282,7 +283,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                     onChange={(e) => setNotifyNodes(e.target.checked)}
                     className="rounded border-hairline"
                   />
-                  <span>保存后通知已开展对话的节点刷新 muho context（跳过空白会话）</span>
+                  <span>{tr('保存后通知已开展对话的节点刷新 muho context（跳过空白会话）')}</span>
                 </label>
               </>
             ) : (
@@ -292,10 +293,10 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-[13.5px] font-semibold text-primary">
-                        看板自动调度 (scheduler)
+                        {tr('看板自动调度 (scheduler)')}
                       </div>
                       <div className="text-[12px] text-muted">
-                        只派发经独立审核、用户授权且依赖已完成的 Todo 卡片
+                        {tr('只派发经独立审核、用户授权且依赖已完成的 Todo 卡片')}
                       </div>
                     </div>
                     <input
@@ -317,7 +318,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[12px] text-muted mb-1">
-                        并发上限（不含 dispatcher）
+                        {tr('并发上限（不含 dispatcher）')}
                       </label>
                       <input
                         type="number"
@@ -330,7 +331,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[12px] text-muted mb-1">
-                        验收最大返工轮次
+                        {tr('验收最大返工轮次')}
                       </label>
                       <input
                         type="number"
@@ -349,9 +350,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                         <div className="flex items-center gap-2 text-secondary">
                           <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                           <span>
-                            调度节点{' '}
+                            {tr('调度节点')}{' '}
                             <code className="font-mono-code text-primary">{targetDispatcherId}</code>{' '}
-                            已存在（{existingDispatcher.agent?.client ?? 'agent'}
+                            {tr('已存在（')}{existingDispatcher.agent?.client ?? 'agent'}
                             {existingDispatcher.agent?.config?.model
                               ? ` / ${existingDispatcher.agent.config.model}`
                               : ''}
@@ -366,7 +367,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                         <>
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-secondary">
-                              保存后将自动创建并启动常驻调度节点{' '}
+                              {tr('保存后将自动创建并启动常驻调度节点')}{' '}
                               <code className="font-mono-code text-primary">
                                 {targetDispatcherId}
                               </code>
@@ -384,7 +385,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                 }}
                                 className="h-7 rounded-md border border-hairline bg-canvas px-2 text-[11.5px] text-secondary"
                               >
-                                <option value="">快速套用模型档位…</option>
+                                <option value="">{tr('快速套用模型档位…')}</option>
                                 {catalogModels.map((m) => (
                                   <option key={m.id} value={m.id}>
                                     {m.id} ({m.client}/{m.model_name}
@@ -423,7 +424,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                               effort={dispatcherEffort}
                               liveMode={liveMode}
                               allowEmptyModel
-                              modelLabel="模型"
+                              modelLabel={tr('模型')}
                               effortLabel="Effort"
                               size="sm"
                               onChangeModel={setDispatcherModel}
@@ -441,10 +442,10 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-[13.5px] font-semibold text-primary">
-                        断网与休眠自愈 (recovery)
+                        {tr('断网与休眠自愈 (recovery)')}
                       </div>
                       <div className="text-[12px] text-muted">
-                        独立于自动调度生效：网络恢复或电脑休眠唤醒后，自动向中断节点发送续跑指令
+                        {tr('独立于自动调度生效：网络恢复或电脑休眠唤醒后，自动向中断节点发送续跑指令')}
                       </div>
                     </div>
                     <input
@@ -457,7 +458,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 
                   <div className="max-w-xs">
                     <label className="block text-[12px] text-muted mb-1">
-                      单节点最大自动续跑次数（超限升级 Inbox）
+                      {tr('单节点最大自动续跑次数（超限升级 Inbox）')}
                     </label>
                     <input
                       type="number"
@@ -479,14 +480,14 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
               onClick={onClose}
               className="h-9 rounded-lg border border-hairline px-4 text-[13px] text-secondary hover:bg-elevated cursor-pointer"
             >
-              取消
+              {tr('取消')}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
-              {saving ? '保存中…' : '保存更改'}
+              {saving ? tr('保存中…') : tr('保存更改')}
             </button>
           </div>
         </form>

@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import {
   X,
@@ -39,23 +40,23 @@ const GENERIC_WATCHDOG_DETAIL =
 
 function getKindMeta(item: InboxItem): { dotClass: string; label: string } {
   if (item.kind === 'machine_offline') {
-    return { dotClass: 'bg-rose-500', label: '机器离线' };
+    return { dotClass: 'bg-rose-500', label: tr('机器离线') };
   }
   if (item.kind === 'blocked_dialog') {
-    return { dotClass: 'bg-amber-500', label: '等待确认' };
+    return { dotClass: 'bg-amber-500', label: tr('等待确认') };
   }
   if (item.kind === 'drift') {
-    return { dotClass: 'bg-amber-500', label: '状态漂移' };
+    return { dotClass: 'bg-amber-500', label: tr('状态漂移') };
   }
   if (item.kind === 'error') {
     if (/\bfinished\b/i.test(item.title)) {
-      return { dotClass: 'bg-zinc-400', label: '已结束' };
+      return { dotClass: 'bg-zinc-400', label: tr('已结束') };
     }
-    return { dotClass: 'bg-rose-500', label: '异常告警' };
+    return { dotClass: 'bg-rose-500', label: tr('异常告警') };
   }
   return item.severity === 'urgent'
-    ? { dotClass: 'bg-amber-500', label: '需决策' }
-    : { dotClass: 'bg-sky-500', label: '请示' };
+    ? { dotClass: 'bg-amber-500', label: tr('需决策') }
+    : { dotClass: 'bg-sky-500', label: tr('请示') };
 }
 
 export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
@@ -141,7 +142,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            title="关闭"
+            title={tr('关闭')}
             className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -152,7 +153,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
         <div className="flex items-center justify-between gap-2 border-b border-hairline bg-rail px-5 py-2">
           <div
             role="tablist"
-            aria-label="Inbox 筛选"
+            aria-label={tr('Inbox 筛选')}
             className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]"
           >
             <button
@@ -169,7 +170,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                   : 'border-transparent text-secondary hover:text-primary'
               }`}
             >
-              <span>待处理</span>
+              <span>{tr('待处理')}</span>
               <span className="font-mono-code text-[10.5px] text-muted">
                 {pendingItems.length}
               </span>
@@ -188,7 +189,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                   : 'border-transparent text-secondary hover:text-primary'
               }`}
             >
-              <span>已处理</span>
+              <span>{tr('已处理')}</span>
               <span className="font-mono-code text-[10.5px] text-muted">
                 {resolvedItems.length}
               </span>
@@ -203,11 +204,11 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void runBusy('read-all', onMarkAllRead)}
-                    title="将全部待处理事项静默标为已读（不向终端发送消息）"
+                    title={tr('将全部待处理事项静默标为已读（不向终端发送消息）')}
                     className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors disabled:opacity-45 cursor-pointer"
                   >
                     <CheckCheck className="h-3.5 w-3.5" />
-                    <span>全部已读</span>
+                    <span>{tr('全部已读')}</span>
                   </button>
                 )}
                 {onClearInbox && (
@@ -222,7 +223,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                       setConfirmClearAll(false);
                       void runBusy('clear-all', () => onClearInbox('all'));
                     }}
-                    title="清空当前 Mission 的全部 Inbox 消息"
+                    title={tr('清空当前 Mission 的全部 Inbox 消息')}
                     className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors disabled:opacity-45 cursor-pointer ${
                       confirmClearAll
                         ? 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300'
@@ -230,7 +231,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                     }`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>{confirmClearAll ? '确认清空?' : '清空'}</span>
+                    <span>{confirmClearAll ? tr('确认清空?') : tr('清空')}</span>
                   </button>
                 )}
               </>
@@ -241,11 +242,11 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runBusy('clear-resolved', () => onClearInbox('resolved'))}
-                title="删除全部已处理记录"
+                title={tr('删除全部已处理记录')}
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-secondary hover:border-rose-500/30 hover:text-rose-600 dark:hover:text-rose-400 transition-colors disabled:opacity-45 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>清空记录</span>
+                <span>{tr('清空记录')}</span>
               </button>
             )}
           </div>
@@ -259,9 +260,9 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                 <div className="flex h-10 w-10 items-center justify-center rounded-full border border-hairline bg-surface text-emerald-600 dark:text-emerald-400 mb-3">
                   <CheckCircle2 className="h-5 w-5" />
                 </div>
-                <div className="text-[13.5px] font-medium text-primary">暂无待处理事项</div>
+                <div className="text-[13.5px] font-medium text-primary">{tr('暂无待处理事项')}</div>
                 <p className="mt-1 text-[12px] text-muted">
-                  节点需要人工确认或出现异常时会在此汇总
+                  {tr('节点需要人工确认或出现异常时会在此汇总')}
                 </p>
                 {resolvedItems.length > 0 && (
                   <button
@@ -269,7 +270,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                     onClick={() => setActiveTab('resolved')}
                     className="mt-3 text-[12px] text-secondary hover:text-primary underline underline-offset-4 cursor-pointer"
                   >
-                    查看 {resolvedItems.length} 条已处理记录
+                    {tr('查看')} {resolvedItems.length} {tr('条已处理记录')}
                   </button>
                 )}
               </div>
@@ -323,7 +324,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                               onJumpToNode(item.nodeId);
                               onClose();
                             }}
-                            title="查看终端窗口"
+                            title={tr('查看终端窗口')}
                             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                           >
                             <ArrowUpRight className="h-3.5 w-3.5" />
@@ -336,7 +337,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                             onClick={() =>
                               void runBusy(`dismiss-${item.id}`, () => onDismissItem(item))
                             }
-                            title="标为已读（不向终端发送消息）"
+                            title={tr('标为已读（不向终端发送消息）')}
                             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors disabled:opacity-45 cursor-pointer"
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -349,7 +350,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                             onClick={() =>
                               void runBusy(`delete-${item.id}`, () => onDeleteItem(item))
                             }
-                            title="删除该条消息"
+                            title={tr('删除该条消息')}
                             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-colors disabled:opacity-45 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -436,7 +437,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2.5 text-[11.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                         >
                           <Terminal className="h-3 w-3 text-muted" />
-                          查看终端
+                          {tr('查看终端')}
                         </button>
                       )}
 
@@ -461,7 +462,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                               {copiedLoginCmd === loginCmd ? (
                                 <>
                                   <Check className="h-3 w-3 shrink-0 text-emerald-500" />
-                                  <span>已复制</span>
+                                  <span>{tr('已复制')}</span>
                                 </>
                               ) : (
                                 <>
@@ -486,7 +487,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           }`}
                         >
                           <MessageSquare className="h-3 w-3" />
-                          <span>回复</span>
+                          <span>{tr('回复')}</span>
                         </button>
                       )}
 
@@ -500,7 +501,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-muted hover:bg-elevated hover:text-primary transition-colors disabled:opacity-45 cursor-pointer"
                         >
                           <Check className="h-3 w-3" />
-                          <span>已读</span>
+                          <span>{tr('已读')}</span>
                         </button>
                       )}
                     </div>
@@ -529,7 +530,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                               submitCustom(item);
                             }
                           }}
-                          placeholder={`回注指令给 ${item.nodeId}（Cmd+Enter 发送）…`}
+                          placeholder={tr('回注指令给 {0}（Cmd+Enter 发送）…', item.nodeId)}
                           className="h-8 flex-1 rounded-lg border border-hairline bg-canvas px-2.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
                         />
                         <button
@@ -538,7 +539,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                           className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
                         >
                           <Send className="h-3 w-3" />
-                          发送
+                          {tr('发送')}
                         </button>
                       </form>
                     )}
@@ -548,9 +549,9 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
             )
           ) : resolvedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-hairline bg-rail px-6 py-12 text-center">
-              <div className="text-[13px] font-medium text-secondary">暂无已处理记录</div>
+              <div className="text-[13px] font-medium text-secondary">{tr('暂无已处理记录')}</div>
               <p className="mt-1 text-[12px] text-muted">
-                已回复或已读忽略的事项会保留在这里，可随时清空
+                {tr('已回复或已读忽略的事项会保留在这里，可随时清空')}
               </p>
             </div>
           ) : (
@@ -574,7 +575,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => void runBusy(`del-res-${item.id}`, () => onDeleteItem(item))}
-                      title="删除该条记录"
+                      title={tr('删除该条记录')}
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted opacity-70 group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-all disabled:opacity-40 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -587,8 +588,8 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                 {item.resolvedNote && (
                   <div className="text-[11.5px] text-muted break-words">
                     {item.resolvedNote === '已读' || item.resolvedNote === '已一键标为已读'
-                      ? item.resolvedNote
-                      : `回复：${item.resolvedNote}`}
+                      ? tr('已读')
+                      : tr('回复：{0}', item.resolvedNote)}
                   </div>
                 )}
               </div>

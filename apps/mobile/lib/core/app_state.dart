@@ -5,6 +5,38 @@ import 'package:flutter/foundation.dart';
 import 'backend.dart';
 import 'models.dart';
 import 'storage.dart';
+import 'strings.dart';
+
+enum AppLanguage { system, en, zh }
+
+class LanguagePreference extends ValueNotifier<AppLanguage> {
+  static const _key = 'muho_mobile_language_v1';
+  final ProfileStore _store;
+
+  LanguagePreference(this._store) : super(AppLanguage.system);
+
+  Future<void> restore() async {
+    try {
+      final saved = await _store.readSecret(_key);
+      value = AppLanguage.values
+              .where((language) => language.name == saved)
+              .firstOrNull ??
+          AppLanguage.system;
+    } catch (_) {
+      // A preference read failure should never trigger a profile reset.
+      value = AppLanguage.system;
+    }
+  }
+
+  Future<void> save(AppLanguage language) async {
+    await _store.writeSecret(_key, language.name);
+    value = language;
+  }
+}
+
+class ProtectedStorageError extends StateError {
+  ProtectedStorageError() : super(MuhoStrings.en.storageProtected);
+}
 
 /// Central reactive controller for Muho Mobile MVP:
 /// manages Server Profiles, active connection state, subway reconnects,
@@ -12,6 +44,13 @@ import 'storage.dart';
 class MuhoAppController extends ChangeNotifier {
   final MuhoBackend backend;
   final ProfileStore store;
+  late final language = LanguagePreference(store);
+
+  @override
+  void dispose() {
+    language.dispose();
+    super.dispose();
+  }
 
   bool initialized = false;
   String clientMachineId = '';
@@ -20,8 +59,8 @@ class MuhoAppController extends ChangeNotifier {
   List<ServerProfileModel> profiles = const [];
   String? activeProfileId;
   ConnectionBannerState connectionState = ConnectionBannerState.disconnected;
-  String? bannerError;
-  String? storageCorruptionError;
+  LocalizedMessage? bannerError;
+  LocalizedMessage? storageCorruptionError;
   String? serverDisplayName;
   String? serverVersion;
 
@@ -75,25 +114,25 @@ class MuhoAppController extends ChangeNotifier {
   }
 
   Future<void> init() async {
-    String? corruption;
+    LocalizedMessage? corruption;
     try {
       clientMachineId = await store.getOrCreateClientMachineId();
     } catch (e) {
       clientMachineId = generateRandomId('mob_ephemeral', 6);
-      corruption = '安全存储读取失败（已保护未覆盖）: $e';
+      corruption = (strings) => strings.secureReadFailed(e);
     }
     try {
       windowId = await store.getOrCreateWindowId();
     } catch (e) {
       windowId = generateRandomId('mob_win_ephemeral', 6);
-      corruption ??= '安全存储读取失败（已保护未覆盖）: $e';
+      corruption ??= (strings) => strings.secureReadFailed(e);
     }
 
     try {
       profiles = await store.loadProfiles();
     } catch (e) {
       // Never wipe profiles on parse error (LESSONS_LEARNED §2.2)
-      corruption = '本地 Server 配置解析失败（已保护未覆盖）: $e';
+      corruption = (strings) => strings.profilesFailed(e);
       profiles = const [];
     }
 
@@ -101,7 +140,7 @@ class MuhoAppController extends ChangeNotifier {
     try {
       savedActive = await store.loadActiveServerId();
     } catch (e) {
-      corruption ??= '本地状态读取失败（已保护未覆盖）: $e';
+      corruption ??= (strings) => strings.localReadFailed(e);
     }
 
     storageCorruptionError = corruption;
@@ -119,6 +158,7 @@ class MuhoAppController extends ChangeNotifier {
   Future<void> resetCorruptStorage() async {
     _serverEpoch++;
     await store.clearAllCorruptStorage();
+    language.value = AppLanguage.system;
     clientMachineId = await store.getOrCreateClientMachineId();
     windowId = await store.getOrCreateWindowId();
     profiles = const [];
@@ -147,7 +187,7 @@ class MuhoAppController extends ChangeNotifier {
 
   void _guardAgainstCorruptStorage() {
     if (storageCorruptionError != null) {
-      throw StateError('本地存储处于损坏保护模式，请先确认重置损坏配置后再修改 Server 列表');
+      throw ProtectedStorageError();
     }
   }
 
@@ -274,7 +314,7 @@ class MuhoAppController extends ChangeNotifier {
     if (token == null || token.trim().isEmpty) {
       if (epoch != _serverEpoch) return const ServerConnectOutcomeModel();
       connectionState = ConnectionBannerState.authRevoked;
-      bannerError = '缺少客户端令牌，请重新配对';
+      bannerError = (strings) => strings.missingToken;
       notifyListeners();
       return const ServerConnectOutcomeModel(authRevokedMessage: '缺少客户端令牌');
     }
@@ -329,11 +369,12 @@ class MuhoAppController extends ChangeNotifier {
         unawaited(refreshAll());
       } else if (outcome.authRevokedMessage != null) {
         connectionState = ConnectionBannerState.authRevoked;
-        bannerError = outcome.authRevokedMessage;
+        bannerError =
+            (strings) => outcome.authRevokedMessage ?? strings.invalidToken;
         notifyListeners();
       } else if (outcome.untrustedHostKey != null) {
         connectionState = ConnectionBannerState.disconnected;
-        bannerError = 'SSH 主机指纹变更或未受信任，请确认';
+        bannerError = (strings) => strings.untrustedKey;
         pendingHostKeyPrompt = outcome.untrustedHostKey;
         pendingHostKeyProfileId = profile.id;
         notifyListeners();
@@ -357,7 +398,7 @@ class MuhoAppController extends ChangeNotifier {
     final epoch = _serverEpoch;
     reconnecting = true;
     connectionState = ConnectionBannerState.reconnecting;
-    bannerError = '重连中…';
+    bannerError = (strings) => strings.reconnecting;
     notifyListeners();
     try {
       final st = await backend.pokeActiveReconnect();
@@ -369,7 +410,7 @@ class MuhoAppController extends ChangeNotifier {
         notifyListeners();
         await refreshAll();
       } else if (st == ConnectionBannerState.authRevoked) {
-        bannerError = '令牌已失效，请重新配对';
+        bannerError = (strings) => strings.tokenExpired;
         notifyListeners();
       }
     } catch (e) {
@@ -482,7 +523,7 @@ class MuhoAppController extends ChangeNotifier {
 
   void markAuthRevokedFromStream([String? msg]) {
     connectionState = ConnectionBannerState.authRevoked;
-    bannerError = msg ?? '客户端令牌已被服务端吊销，请重新配对';
+    bannerError = (strings) => msg ?? strings.tokenRevoked;
     notifyListeners();
   }
 
@@ -503,13 +544,13 @@ class MuhoAppController extends ChangeNotifier {
     }
     if (msg.contains('AUTH_REVOKED:')) {
       connectionState = ConnectionBannerState.authRevoked;
-      bannerError = '令牌已失效或被吊销，请重新配对';
+      bannerError = (strings) => strings.invalidOrRevoked;
     } else if (msg.contains('SSH_AUTH_FAILED:')) {
       connectionState = ConnectionBannerState.disconnected;
-      bannerError = msg.replaceFirst('SSH_AUTH_FAILED:', '').trim();
+      bannerError = (_) => msg.replaceFirst('SSH_AUTH_FAILED:', '').trim();
     } else {
       connectionState = ConnectionBannerState.reconnecting;
-      bannerError = msg;
+      bannerError = (_) => msg;
     }
     notifyListeners();
   }

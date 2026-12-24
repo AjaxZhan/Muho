@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import {
   Activity,
@@ -39,11 +40,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'mission',
     target: 'mission-list',
-    title: 'Mission：项目级多 Agent 协作空间',
-    badge: '核心概念 1/8',
-    description:
-      '左侧是 Mission 列表。每个 Mission 代表一个完整的研发或实验项目，把任务目标、跨机器的节点树、共享看板、代码改动和通信记录统一收拢在一起。',
-    tip: '现在展示的是纯前端「新手引导示例」，退出后会自动消失，不占磁盘。',
+    get title() { return tr('Mission：项目级多 Agent 协作空间'); },
+    get badge() { return tr('核心概念 1/8'); },
+    get description() { return tr('左侧是 Mission 列表。每个 Mission 代表一个完整的研发或实验项目，把任务目标、跨机器的节点树、共享看板、代码改动和通信记录统一收拢在一起。'); },
+    get tip() { return tr('现在展示的是纯前端「新手引导示例」，退出后会自动消失，不占磁盘。'); },
     placement: 'right',
     tab: 'topology',
     icon: <Layers className="h-4 w-4 text-accent" />,
@@ -51,11 +51,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'nodes',
     target: 'mission-node-tree',
-    title: '节点树：Agent 节点与纯终端',
-    badge: '核心概念 2/8',
-    description:
-      '展开 Mission 可以看到它的节点树。每个节点对应本机或远端机器上的一个独立终端：既可以是 Claude / Codex 等 Agent 节点，也可以是跑训练脚本、看日志的纯终端节点。',
-    tip: '树形父子关系定义了清晰的分工结构与默认向上汇报路径。',
+    get title() { return tr('节点树：Agent 节点与纯终端'); },
+    get badge() { return tr('核心概念 2/8'); },
+    get description() { return tr('展开 Mission 可以看到它的节点树。每个节点对应本机或远端机器上的一个独立终端：既可以是 Claude / Codex 等 Agent 节点，也可以是跑训练脚本、看日志的纯终端节点。'); },
+    get tip() { return tr('树形父子关系定义了清晰的分工结构与默认向上汇报路径。'); },
     placement: 'right',
     tab: 'topology',
     icon: <Cpu className="h-4 w-4 text-accent" />,
@@ -63,10 +62,9 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'topology',
     target: 'topology-canvas',
-    title: '拓扑：可视化跨机节点画布',
-    badge: '工作台 3/8',
-    description:
-      '在拓扑画布里可以一眼看清所有节点的父子关系、所在机器与实时状态。点击任意节点卡片就会打开对应终端页签直接对话，也可以点「+」从该节点派生子节点。',
+    get title() { return tr('拓扑：可视化跨机节点画布'); },
+    get badge() { return tr('工作台 3/8'); },
+    get description() { return tr('在拓扑画布里可以一眼看清所有节点的父子关系、所在机器与实时状态。点击任意节点卡片就会打开对应终端页签直接对话，也可以点「+」从该节点派生子节点。'); },
     placement: 'bottom-right',
     tab: 'topology',
     icon: <GitFork className="h-4 w-4 text-accent" />,
@@ -74,11 +72,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'activity',
     target: 'activity-feed',
-    title: '动态：实时全局进展流',
-    badge: '工作台 4/8',
-    description:
-      '右侧「动态」面板实时聚合整个 Mission 的节点汇报、状态变更、代码改动与看板推进。不用逐个切换终端窗口，也能随时掌握团队整体进度。',
-    tip: '空间紧张时可随时点击右上角「动态」按钮收起或展开。',
+    get title() { return tr('动态：实时全局进展流'); },
+    get badge() { return tr('工作台 4/8'); },
+    get description() { return tr('右侧「动态」面板实时聚合整个 Mission 的节点汇报、状态变更、代码改动与看板推进。不用逐个切换终端窗口，也能随时掌握团队整体进度。'); },
+    get tip() { return tr('空间紧张时可随时点击右上角「动态」按钮收起或展开。'); },
     placement: 'left',
     tab: 'topology',
     requireLogPanel: true,
@@ -87,10 +84,9 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'kanban',
     target: 'console-main-content',
-    title: '看板：人与 Agent 共享的任务板',
-    badge: '协作视图 5/8',
-    description:
-      '每个 Mission 内置一份共享看板（shared/kanban/）。你可以像普通项目一样建卡、排优先级和依赖关系，所有 Agent 节点也能通过 CLI 认领与推进状态，配合自动调度持续运转。',
+    get title() { return tr('看板：人与 Agent 共享的任务板'); },
+    get badge() { return tr('协作视图 5/8'); },
+    get description() { return tr('每个 Mission 内置一份共享看板（shared/kanban/）。你可以像普通项目一样建卡、排优先级和依赖关系，所有 Agent 节点也能通过 CLI 认领与推进状态，配合自动调度持续运转。'); },
     placement: 'bottom-right',
     tab: 'kanban',
     icon: <Kanban className="h-4 w-4 text-accent" />,
@@ -98,10 +94,9 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'files',
     target: 'console-main-content',
-    title: '文件与 Git 变更：共享区与实时提交一站查看',
-    badge: '协作视图 6/8',
-    description:
-      '「文件」页签整合了公共 shared/ 共享区、各节点只读目录与实时 Git 变更（未提交、近期 Commits 与分支对比）。HTML、Markdown 与代码改动都可以直接在线预览并发送行级批注。',
+    get title() { return tr('文件与 Git 变更：共享区与实时提交一站查看'); },
+    get badge() { return tr('协作视图 6/8'); },
+    get description() { return tr('「文件」页签整合了公共 shared/ 共享区、各节点只读目录与实时 Git 变更（未提交、近期 Commits 与分支对比）。HTML、Markdown 与代码改动都可以直接在线预览并发送行级批注。'); },
     placement: 'bottom-right',
     tab: 'files',
     icon: <FileDiff className="h-4 w-4 text-accent" />,
@@ -109,10 +104,9 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'audit',
     target: 'console-main-content',
-    title: '通信：跨节点消息与投递账本',
-    badge: '协作视图 7/8',
-    description:
-      '「通信」页签完整记录了节点之间的委派、汇报、平级协作与状态感知排队过程——当目标 Agent 正在执行工具调用时，消息会自动排队，待空闲后无损投递，不打断思路。',
+    get title() { return tr('通信：跨节点消息与投递账本'); },
+    get badge() { return tr('协作视图 7/8'); },
+    get description() { return tr('「通信」页签完整记录了节点之间的委派、汇报、平级协作与状态感知排队过程——当目标 Agent 正在执行工具调用时，消息会自动排队，待空闲后无损投递，不打断思路。'); },
     placement: 'bottom-right',
     tab: 'audit',
     icon: <ScrollText className="h-4 w-4 text-accent" />,
@@ -120,11 +114,10 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
   {
     id: 'operator',
     target: 'operator-nav',
-    title: 'Muho Bot：全局总管（⌘J）',
-    badge: '开始使用 8/8',
-    description:
-      '日常使用无需记忆复杂命令——打开「Muho Bot」，直接用自然语言告诉全局总管你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。',
-    tip: '以后想重温引导，随时可以点击侧边栏左下角的导览图标。',
+    get title() { return tr('Muho Bot：全局总管（⌘J）'); },
+    get badge() { return tr('开始使用 8/8'); },
+    get description() { return tr('日常使用无需记忆复杂命令——打开「Muho Bot」，直接用自然语言告诉全局总管你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。'); },
+    get tip() { return tr('以后想重温引导，随时可以点击侧边栏左下角的导览图标。'); },
     placement: 'right',
     tab: 'topology',
     icon: <Sparkles className="h-4 w-4 text-accent" />,
@@ -176,7 +169,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="欢迎来到 Muho"
+      aria-label={tr('欢迎来到 Muho')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4 muho-onboarding-fade-in"
     >
       <div className="relative w-full max-w-[540px] overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl muho-onboarding-scale-in">
@@ -184,7 +177,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
         <button
           type="button"
           onClick={onSkip}
-          title="跳过引导 (Esc)"
+          title={tr('跳过引导 (Esc)')}
           className="absolute right-3.5 top-3.5 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
         >
           <X className="h-4 w-4" />
@@ -255,10 +248,10 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
                   <div className="text-left leading-tight">
                     <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-primary">
                       <Sparkles className="h-3 w-3 text-accent" />
-                      <span>主控架构师</span>
+                      <span>{tr('主控架构师')}</span>
                     </div>
                     <div className="mt-0.5 font-mono-code text-[10px] text-muted">
-                      local · Agent 节点
+                      {tr('local · Agent 节点')}
                     </div>
                   </div>
                 </div>
@@ -273,7 +266,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
                 <div className="text-left leading-tight">
                   <div className="flex items-center gap-1 text-[12px] font-medium text-primary">
                     <Cpu className="h-3 w-3 text-blue-500" />
-                    <span>接口开发</span>
+                    <span>{tr('接口开发')}</span>
                   </div>
                   <div className="mt-0.5 font-mono-code text-[10px] text-muted">
                     local · Worktree
@@ -290,10 +283,10 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
                 <div className="text-left leading-tight">
                   <div className="flex items-center gap-1 text-[12px] font-medium text-primary">
                     <Terminal className="h-3 w-3 text-violet-500" />
-                    <span>远端评测终端</span>
+                    <span>{tr('远端评测终端')}</span>
                   </div>
                   <div className="mt-0.5 font-mono-code text-[10px] text-muted">
-                    gpu-01 · 纯终端
+                    {tr('gpu-01 · 纯终端')}
                   </div>
                 </div>
               </div>
@@ -312,10 +305,10 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
             />
             <div>
               <h2 className="text-[17px] font-semibold tracking-tight text-primary">
-                欢迎使用 Muho
+                {tr('欢迎使用 Muho')}
               </h2>
               <p className="text-[12.5px] text-secondary">
-                跨机器多 Agent 协作总控台 · 用 1 分钟通过交互示例熟悉核心概念
+                {tr('跨机器多 Agent 协作总控台 · 用 1 分钟通过交互示例熟悉核心概念')}
               </p>
             </div>
           </div>
@@ -323,19 +316,19 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
           <div className="mt-4 grid grid-cols-2 gap-2 text-[12px]">
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <Layers className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>Mission 与跨机节点树</span>
+              <span>{tr('Mission 与跨机节点树')}</span>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <GitFork className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>拓扑画布与实时动态流</span>
+              <span>{tr('拓扑画布与实时动态流')}</span>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <Kanban className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>共享看板与代码改动审查</span>
+              <span>{tr('共享看板与代码改动审查')}</span>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>节点通信账本与 Muho Bot</span>
+              <span>{tr('节点通信账本与 Muho Bot')}</span>
             </div>
           </div>
 
@@ -345,7 +338,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
               onClick={onSkip}
               className="rounded-lg px-3 py-2 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
-              先自己看看
+              {tr('先自己看看')}
             </button>
             <button
               type="button"
@@ -353,7 +346,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
               className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Compass className="h-4 w-4" />
-              <span>开始交互引导</span>
+              <span>{tr('开始交互引导')}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -527,7 +520,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`新手引导：${step.title}`}
+      aria-label={tr('新手引导：{0}', step.title)}
       className="fixed inset-0 z-[70] select-none"
     >
       {/* Click-blocking transparent shield so users don't accidentally mutate sandbox controls */}
@@ -536,14 +529,14 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
       {/* Top Sandbox Status Pill */}
       <div className="fixed top-2.5 left-1/2 -translate-x-1/2 z-[74] flex items-center gap-2.5 rounded-full border border-strong bg-surface/95 px-3.5 py-1.5 text-[12px] shadow-lg backdrop-blur-xs">
         <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-        <span className="font-medium text-primary">新手引导示例模式</span>
-        <span className="hidden sm:inline text-muted">· 纯前端只读，退出后自动恢复</span>
+        <span className="font-medium text-primary">{tr('新手引导示例模式')}</span>
+        <span className="hidden sm:inline text-muted">{tr('· 纯前端只读，退出后自动恢复')}</span>
         <button
           type="button"
           onClick={() => onFinish()}
           className="ml-1 rounded-full bg-elevated px-2.5 py-0.5 text-[11.5px] font-medium text-secondary hover:text-primary transition-colors cursor-pointer"
         >
-          退出引导
+          {tr('退出引导')}
         </button>
       </div>
 
@@ -585,7 +578,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
           <button
             type="button"
             onClick={() => onFinish()}
-            title="退出引导 (Esc)"
+            title={tr('退出引导 (Esc)')}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
@@ -632,7 +625,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>上一步</span>
+                <span>{tr('上一步')}</span>
               </button>
             ) : (
               <button
@@ -640,7 +633,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
                 onClick={() => onFinish()}
                 className="inline-flex h-8 items-center rounded-lg px-2 text-[12.5px] text-muted hover:text-primary transition-colors cursor-pointer"
               >
-                跳过
+                {tr('跳过')}
               </button>
             )}
           </div>
@@ -654,14 +647,14 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 text-[12.5px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  <span>打开 Muho Bot</span>
+                  <span>{tr('打开 Muho Bot')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onFinish()}
                   className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
                 >
-                  <span>开始使用</span>
+                  <span>{tr('开始使用')}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </>
@@ -671,7 +664,7 @@ export const OnboardingSpotlightOverlay: React.FC<OnboardingSpotlightOverlayProp
                 onClick={() => onStepChange(clampedIndex + 1)}
                 className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
               >
-                <span>下一步</span>
+                <span>{tr('下一步')}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}
