@@ -66,8 +66,10 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           commit=$(git rev-parse HEAD)
           draft="muho-build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # This draft only holds files. Leave its unpublished ref on the default
+          # branch so a retry never needs to create a tag at an older workflow SHA.
           draft_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -F draft=true \
-            -f tag_name="$draft" -f target_commitish="$commit" \
+            -f tag_name="$draft" \
             -f name="Staging $RELEASE_TAG ($draft)" --jq .id)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
