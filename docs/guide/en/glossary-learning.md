@@ -1,69 +1,41 @@
 # Terminal Glossary Learning
 
-When you watch coding agents run experiments, debug kernels, or summarize papers across terminals, unfamiliar acronyms, CLI flags, and domain terms pop up constantly. **Terminal Glossary Learning** lets you capture them without breaking flow, batch-explain them grounded in your Mission's context, and build a shared glossary that both you and your agents can query.
+Unfamiliar acronyms, flags, and domain terms fly past constantly while watching agents work. **Terminal Glossary Learning** lets you grab them straight from terminal output, batch-explain them in Mission context, and share the definitions across your team.
 
-## How the Workflow Works
+## How It Works
 
-1. **Capture in Context**: Hold your configured modifier key and select any unfamiliar term inside a live terminal. Muho captures the selected term together with surrounding terminal lines (`context_snippet`), source node, CLI client, and workspace.
-2. **Collect in the Glossary Basket**: Captured terms queue up quietly in your **Glossary Basket** (`status: queued`) while you keep reading or working—no disruptive popups.
-3. **Batch-Explain in Read-Only Mode**: When ready, click **Explain Basket** (or run `muho glossary explain`). Muho runs a single read-only explanation pass grounded in your Mission's background and the captured terminal snippets, populating:
-   - **`summary`**: Concise definition
-   - **`context_meaning`**: What the term means specifically in your terminal snippet / project
-   - **`example`**: Practical usage or concrete example
-   - **`tags` & `aliases`**: Searchable labels
-4. **Edit & Reuse Everywhere**: Refine any entry manually (`user_edited`) in the Glossary panel. Every completed Mission-scoped entry automatically syncs to `shared/glossary.md` and becomes searchable by all agents in that Mission.
+1. **Capture in place**: Hold your modifier key (`Cmd` by default on macOS) and select a term in any live terminal. Muho saves the term, surrounding lines (`context_snippet`), node, and workspace into your **Glossary Basket**—no disruptive popups.
+2. **Batch-explain**: Click **Explain Basket** (or run `muho glossary explain`) for one read-only pass grounded in your Mission's background, filling in `summary`, `context_meaning`, `example`, `tags`, and `aliases`.
+3. **Edit & reuse**: Refine entries anytime in the Glossary panel. Completed Mission-scoped entries auto-sync to `shared/glossary.md` so every agent uses consistent terminology.
 
-## Configuring Trigger & Explanation Model
+## Settings & Scopes
 
-Open **Settings → Glossary** (stored in `$MUHO_HOME/models.yaml` under `glossary_defaults`) to configure:
+Configure defaults in **Settings → Glossary** (`$MUHO_HOME/models.yaml` → `glossary_defaults`):
 
-| Setting | Default | Options / Notes |
+| Setting | Default | Notes |
 | :--- | :--- | :--- |
-| **`enabled`** | `false` | Toggle terminal modifier-selection capture on or off |
-| **`trigger_modifier`** | `meta` (`Cmd` on macOS) | `meta`, `alt`, `shift`, or `meta+alt` |
-| **`context_lines`** | `8` | Number of surrounding terminal lines captured with each term (`0–30`) |
-| **`default_scope`** | `mission` | Save captured terms to the active `mission` or to your `global` personal glossary |
-| **`client` / `model` / `effort`** | `codex` | Independent Harness, model, and reasoning effort used for read-only batch explanation |
-| **`custom_instructions`** | *(optional)* | Extra guidance (up to 1000 chars), such as preferred explanation language or depth |
+| **`enabled`** | `false` | Toggle modifier-selection capture in terminals |
+| **`trigger_modifier`** | `meta` | `meta`, `alt`, `shift`, or `meta+alt` |
+| **`context_lines`** | `8` | Surrounding lines captured per term (`0–30`) |
+| **`default_scope`** | `mission` | **`mission`** syncs to `shared/glossary.md`; **`global`** follows you across all Missions |
+| **`client` / `model` / `effort`** | `codex` | Independent harness for batch explanations (pick a fast model to keep it snappy) |
+| **`custom_instructions`** | *(optional)* | Extra guidance up to 1000 chars (e.g. explanation language or depth) |
 
-> [!TIP]
-> Picking a fast model for `glossary_defaults` keeps batch explanations snappy while your primary Agent Nodes continue using heavier coding models.
+## CLI Usage
 
-## Mission Scope vs. Global Scope
-
-Muho supports two glossary scopes so project jargon never clutters your personal knowledge base:
-
-- **Mission Glossary (`mission_id` set)**: Ideal for paper-specific metrics, internal service codenames, or repo-specific flags. Automatically mirrored to `.muho/missions/<id>/shared/glossary.md` so any agent (or human browsing Files) sees consistent definitions.
-- **Global Glossary (`mission_id: null`)**: Ideal for general concepts (CUDA flags, distributed systems terms, compiler options) that you want available across all Missions.
-
-## Using `muho glossary` from the CLI
-
-### Operator Commands (Read + Write + Batch Explain)
+**Operators** can add, explain, list, and search terms:
 
 ```sh
-# Add a term to the active Mission basket (or pass --global for your personal glossary)
 muho glossary add "FlashAttention-3" -m icse27 \
   --context "Enabled warp-specialized async GEMM with FP8 block scaling" \
   --note "Check hardware requirement on A100 vs H100"
-
-# Add a pre-defined term directly as done
-muho glossary add "Reconcile" -m icse27 \
-  --summary "Aligning mission.yaml desired topology against live hc-core terminals" \
-  --tag architecture
-
-# Batch-explain queued basket terms in read-only mode
-muho glossary explain -m icse27
+muho glossary add "Reconcile" -m icse27 --summary "Aligning mission.yaml against live hc-core terminals" --tag architecture
 muho glossary explain -m icse27 --client claude --effort low
-
-# List or search terms
 muho glossary ls -m icse27 --scope all --status all
 muho glossary search "attention" -m icse27
-muho glossary get "FlashAttention-3" -m icse27
 ```
 
-### Managed Node Commands (Read-Only)
-
-Managed Agent Nodes automatically have read-only access to the Mission and Global glossary (in addition to `shared/glossary.md`), ensuring consistent terminology across papers, docs, and code reviews:
+**Managed Nodes** have read-only access to both the Mission and Global glossary (plus `shared/glossary.md`):
 
 ```sh
 muho glossary search "reconcile" --limit 10

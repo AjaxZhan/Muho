@@ -1,60 +1,42 @@
 # Missions & Shared Context
 
-A **Mission** is Muho's top-level unit of organization. Instead of scattering prompts across unrelated terminal tabs, a Mission gives every local and remote agent a single shared brain: background, reference paths, team rules, a `shared/` workspace, a task board, and readable session mirrors.
+A **Mission** is the shared workspace for one multi-agent project. Instead of scattering prompts across unrelated tabs, every local and remote node reads the same background, rules, `shared/` files, Kanban board, and session mirrors.
 
 ## The Zero-FUSE `.muho/` Control Tree
 
-Muho deliberately avoids FUSE mounts, NFS mirrors, and remote source-code projection. Every Execution Machine keeps its own native local Git checkout for full disk I/O speed, while Muho Server stores only the lightweight control tree under `$MUHO_HOME` (default `~/.muho`):
+Every Execution Machine keeps its own local Git checkout at native SSD speed—no macFUSE, no kernel extensions, no slow network mounts. Muho Server stores only a lightweight control tree in `$MUHO_HOME` (default `~/.muho`):
 
 ```text
 $MUHO_HOME/
-├── muho.db                         # SQLite WAL index & audit ledger
-├── models.yaml                     # Global model catalog & defaults
+├── muho.db                         # SQLite index & audit ledger
+├── models.yaml                     # Global model presets
 ├── AGENTS.md                       # Global worker collaboration protocol
-├── superagent/                     # Global SuperAgent Router (AGENTS.md & MEMORY.md)
-├── skills/                         # Curated global Skill library (registry.yaml + packages)
+├── superagent/                     # Muho Bot workspace (AGENTS.md & MEMORY.md)
+├── skills/                         # Curated global Skill library
 └── missions/<mission-id>/
     ├── mission.yaml                # Desired topology, background, knowledge[], scheduler
-    ├── AGENTS.md                   # Mission-specific rules & accumulated learnings
-    ├── skills/                     # Mission-scoped Skills
-    ├── events.jsonl                # Redacted append-only audit mirror
-    ├── sessions/<session_id>.jsonl # Incremental line-offset session mirrors
+    ├── AGENTS.md                   # Mission rules & accumulated learnings
+    ├── sessions/<session_id>.jsonl # Redacted session mirrors
     └── shared/
-        ├── kanban/                 # Built-in 1-Card-1-File DAG board
-        ├── glossary.md             # Auto-synced Mission terminology glossary
-        └── ...                     # Any project files you and your agents organize
+        ├── kanban/                 # 1-Card-1-File DAG board
+        ├── glossary.md             # Auto-synced Mission glossary
+        └── ...                     # Project reports, tables, scripts
 ```
 
-### Why Zero FUSE?
-- **No kernel extensions**: Works out of the box on macOS Apple Silicon and Linux without macFUSE or root permissions.
-- **No slow network filesystems**: Builds, `git` operations, and dataset reads run natively on each Execution Machine's local SSD.
-- **Clean remote access**: Remote nodes read and write `shared/` over the `muho shared` CLI through the Server's path-jailed API, and stage large artifacts on demand via `muho shared stage`.
+## `mission.yaml` & Layered Rules
 
-## Inside `mission.yaml`
+`mission.yaml` declares a Mission's desired state: `background`, `knowledge[]` paths, `nodes[]` bound to `hc` coordinates, and optional `scheduler` / `recovery` settings. Automated updates edit the YAML AST in place, preserving your comments and formatting.
 
-`mission.yaml` declares the desired state of a Mission:
+Rules stay split across two layers so collaboration mechanics don't get mixed into project notes:
 
-- **`background`**: Concise project summary and goals returned whenever any agent calls `muho context`.
-- **`knowledge[]`**: Pointers to key documents, papers, design specs, or remote directories every node should know about.
-- **`nodes[]`**: Flat list of Agent Nodes and Pure Terminal Nodes linked by `parent`, each bound to an `hc` coordinate (`machine`, `space`, `tag`, `address`).
-- **`scheduler` & `recovery`**: Optional Kanban auto-dispatch settings (`enabled`, `dispatcher_node`, `max_concurrent`) and independent network/sleep auto-resume (`auto_resume`, `max_attempts`).
+1. **Global `$MUHO_HOME/AGENTS.md`**: Short protocol teaching managed nodes to run `muho context`, prefer artifacts & Kanban (*Silence by Default*), respect `<muho_msg>` authority, and never bypass Muho.
+2. **Mission `missions/<id>/AGENTS.md`**: Project-specific conventions, experiment parameters, and human decisions.
 
-Whenever Muho updates `mission.yaml` (such as backfilling `hc.address` or adding a delegated node), it uses comment-preserving YAML AST editing plus atomic rename so your hand-written comments and formatting stay intact.
+Both inject non-destructively at launch—never polluting your Git repository. Editing Mission `AGENTS.md` with `--notify-nodes` (or in the Workbench) pushes updates to active nodes right away.
 
-## Layered Rules: Global vs. Mission `AGENTS.md`
+## Shared Space (`shared/`)
 
-Muho separates collaboration mechanics from domain rules:
-
-1. **Global `$MUHO_HOME/AGENTS.md`**: A compact worker protocol (< 18 lines) that teaches every managed Agent Node how to run `muho context`, prefer artifacts & Kanban over chatty messages (*Silence by Default*), respect `<muho_msg>` authority boundaries, and never bypass Muho.
-2. **Mission `missions/<id>/AGENTS.md`**: Your project's living playbook—experiment settings, coding conventions, branch policies, or decisions approved by humans.
-
-When a node launches, Muho injects both files non-destructively (for example via `-c developer_instructions=...` on Codex, `--append-system-prompt` on Claude Code / Pi, or `SessionStart` hooks on `agy` / `kimi`)—**never polluting your Git repository** or overwriting user home configs. Editing Mission `AGENTS.md` in the Workbench can also notify active nodes immediately (`--notify-nodes`).
-
-## The Shared Space (`shared/`)
-
-`shared/` is an open collaboration directory accessible to every node in the Mission regardless of which machine it runs on. Aside from the built-in `shared/kanban/` directory (and `shared/glossary.md` when you use Glossary Learning), Muho imposes **no rigid folder structure**—organize reports, tables, plots, or scripts however your project prefers.
-
-Local and remote agents access `shared/` identically through the CLI:
+`shared/` is an open folder accessible to every node on any machine. Beyond `shared/kanban/` and `shared/glossary.md`, Muho imposes no fixed layout. Local and remote agents use the exact same path-jailed commands:
 
 ```sh
 muho shared ls
@@ -66,24 +48,13 @@ EOF
 muho shared stage datasets/eval_subset.json --dest /tmp/eval
 ```
 
-> [!NOTE]
-> All `muho shared` operations enforce strict `realpath` sandboxing inside the Mission's `shared/` directory and record audit entries in the Event Ledger.
+## Cross-Machine Visibility
 
-## Read-Only Files Viewer & Session Mirrors
+- **Files Viewer (Web / Desktop)**: Browse local or remote workspaces and `shared/`, preview Markdown, images, HTML reports, and `.excalidraw` diagrams, and leave inline **Git Changes** review comments that deliver back to the owning node.
+- **Session Mirrors**: Muho incrementally mirrors redacted native transcripts to `sessions/<session_id>.jsonl`. Inspect any node's recent turns without interrupting it:
+  ```sh
+  muho session read bench -m first-run --tail 10
+  ```
+- **One-Command Context**: Every managed node starts by running `muho context`, receiving Mission `background`, `knowledge[]`, live `nodes[]` (workspace paths, roles, status), model presets, and its own `{ id, parent, role }`.
 
-Even without FUSE, both humans and agents can inspect work across machines:
-
-- **Files Viewer (Web / Desktop)**: Browse any node's live workspace or `shared/` lazily across local and remote machines, preview text/Markdown, images, sandboxed HTML reports, and `.excalidraw` diagrams, and inspect per-repository **Git Changes** with inline Diff Review comments.
-- **Session Mirrors (`muho session read`)**: Muho incrementally mirrors each Agent Node's native JSONL transcript (redacting tokens and API keys) to `missions/<id>/sessions/<session_id>.jsonl`. Any agent, Operator, or Muho Bot can inspect another node's recent turns without interrupting it:
-
-```sh
-muho session read bench -m first-run --tail 10
-```
-
-## Context Alignment in One Command
-
-Every managed Agent Node starts by running `muho context` (which automatically infers its Mission and identity from `MUHO_NODE_TOKEN`). It returns:
-- Mission `background` and `knowledge[]` paths
-- Live `nodes[]` with each node's `effective_workspace_path`, `role`, and live `hc_status`
-- Global model catalog profiles (`models.yaml`)
-- The node's own `{ id, parent, role }` identity
+For full schemas and storage rules, see [`01-domain-and-data.md`](../../architecture/01-domain-and-data.md) and [`05-shared-and-kanban.md`](../../architecture/05-shared-and-kanban.md).

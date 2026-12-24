@@ -1,100 +1,57 @@
 # 安装指南
 
-Muho 运行在 **Herdr Core（`hc`）** 与你已安装的编程 CLI 之上。你可以使用开箱即用的**桌面版（推荐）**、独立的 **CLI + Web 套件**，或直接从源码启动。
+Muho 跑在 **Herdr Core（`hc`）** 和你现有的编程 CLI 之上。最省事的方式是直接装桌面版；想挂在常开服务器上给多台电脑共用，就装 CLI + Web。
 
-## 前置依赖
+## 先准备好两样东西
 
-1. **Herdr Core（`hc`）**：在准备运行 **Muho Server** 的机器上安装 [Herdr Core](https://herdr.dev/core/)（若使用桌面版内置本机 Server，装在本机即可）。远端 SSH 执行机无需提前手工安装——后续可通过 `muho machine add ... --install` 自动在远端安装。
-2. **编程 CLI**：在哪台机器上运行 Agent，就在哪台机器上安装并登录对应的原生 CLI：
-   - Codex（`codex`）
-   - Claude Code（`claude`）
-   - OpenCode（`opencode`）
-   - Kimi Code（`kimi`）
-   - Antigravity（`agy`）
-   - Pi（`pi`）
+1. **Herdr Core（`hc`）**：在运行 **Muho Server** 的机器上装好 [Herdr Core](https://herdr.dev/core/)（用桌面版的话，装在本机就行）。远端 SSH 机器不用提前手装，后面 `muho machine add --install` 会自动装。
+2. **编程 CLI**：准备在哪台机器跑哪种 Agent，就在那台机器上装好并登录好：`codex`、`claude`、`opencode`、`kimi`、`agy`、`pi` 任选。
 
 > [!IMPORTANT]
-> 请选择可信的项目目录。默认情况下，Muho 会以免审批模式启动受管编程 CLI（例如 Codex 默认 `--yolo`，Claude Code 默认 `--dangerously-skip-permissions`），以便 Agent 自主执行而不会卡在常规确认弹窗上。你可以在 [支持的编程 CLI](./supported-clis.md) 中查看或自定义权限策略。
+> 请只在可信的项目目录里用 Muho。默认情况下，受管 CLI 会以免审批模式启动（比如 Codex 的 `--yolo`、Claude Code 的 `--dangerously-skip-permissions`），免得 Agent 动不动卡在弹窗上。要收紧权限，见 [支持的编程 CLI](./supported-clis.md)。
 
-## 方式一：Muho 桌面版（推荐）
+## 方式一：桌面版（推荐）
 
-**Muho 桌面版**内置本机 Muho Server，开箱即可编排本机与远端 SSH 执行机；同时也支持在单窗口切换或多窗口并行连接多台常开远端 Muho Server。
+桌面版自带本机 Muho Server，装完就能编排本机和远端 SSH 机器，也可以切去连多台远端 Server。
 
-- **下载安装包**：前往 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应平台版本：
-  - **macOS**：Apple Silicon（`arm64`）或 Intel（`x64`）`.dmg`
-  - **Linux**：`x64` `.AppImage` 或 `.deb`
-- **macOS 终端一键安装并启动**：
+- 从 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应安装包（macOS `arm64`/`x64` `.dmg`，Linux `x64` `.AppImage`/`.deb`）。
+- macOS 也可以一行命令安装并打开：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
 ```
 
 > [!NOTE]
-> 日常使用推荐 **Muho 桌面版**（或 CLI + Web 界面）。移动端伴侣 App（`apps/mobile`）目前尚不成熟，仍处于早期 **Beta** 阶段。
+> 日常请用桌面版或 CLI + Web。移动端伴侣 App 目前还在早期 Beta，功能还不完整。
 
 ## 方式二：CLI + Web 工作台
 
-适用于 macOS 与 Linux（`x64` / `arm64`）。安装脚本会自动校验发布包 SHA-256 哈希，并默认将 `muho` 安装至 `~/.local/bin`：
+适合 macOS / Linux（`x64` / `arm64`），安装脚本会校验 SHA-256 并把 `muho` 装到 `~/.local/bin`：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-muho version
+export PATH="$HOME/.local/bin:$PATH" && muho version
+muho serve            # 终端输出一次性登录链接 http://127.0.0.1:3721/?bootstrap=...
+muho serve --headless # 在常开 Mac Mini / Linux 服务器上无头运行
 ```
 
-启动 Muho Server：
+后续升级 Muho 或底层 `hc-core`（不会中断正在跑的终端）：
 
 ```sh
-muho serve
+muho update --check && muho update --restart
+muho hc check-update && muho hc update --sync-remotes
 ```
 
-终端会输出一次性登录地址（`http://127.0.0.1:3721/?bootstrap=...`），在浏览器中打开即可完成安全登录。
+## 方式三：从源码跑
 
-如果要在常在线的 Mac Mini 或 Linux 服务器上后台运行，请加上 `--headless`：
+装好 [Bun](https://bun.sh/) `1.4+` 后直接启动前端（不连 Server 时会自动加载演示数据）；如需连接真实终端，另开窗口跑开发态 Server 并输入一次性登录码：
 
 ```sh
-muho serve --headless
+git clone https://github.com/AjaxZhan/muho.git && cd muho
+bun install && bun run dev:web
+bun run packages/cli/src/bin.ts serve   # 另开终端
 ```
 
-### 检查与安装更新
+界面默认跟随系统语言，支持**简体中文**与 **English**，在左侧栏图标或 **设置 → 外观** 里随时切换（只改界面文案，不动终端和文件内容）。
 
-可以直接通过 CLI（或在界面的 **设置 → 系统** 中）检测并更新 Muho 官方 Release：
-
-```sh
-muho update --check
-muho update --restart
-```
-
-如需更新 `hc-core`（不会中断正在运行的终端）：
-
-```sh
-muho hc check-update
-muho hc update --sync-remotes
-```
-
-## 方式三：从源码运行
-
-安装 [Bun](https://bun.sh/)（`1.4+`）后，可以直接拉取仓库并在浏览器中体验内置的跨机演示 Mission：
-
-```sh
-git clone https://github.com/AjaxZhan/muho.git
-cd muho
-bun install
-bun run dev:web
-```
-
-当 Vite 未连接到本机 Muho Server 时，前端会自动加载跨机器协作示例数据供体验。如需连接真实会话，在另一个终端启动开发态 Server：
-
-```sh
-bun run packages/cli/src/bin.ts serve
-```
-
-然后在浏览器中打开 Vite 地址，输入 Server 输出的一次性登录码即可。
-
-## 界面语言
-
-Muho 默认跟随系统语言，支持**简体中文（`zh-CN`）**与 **English**。点击左侧栏语言图标或进入 **设置 → 外观** 即可即时切换——切换仅影响内置界面文案，终端输出、文件内容与消息正文保持原样。
-
-## 下一步
-
-继续阅读 [快速开始](./quickstart.md)，5 分钟跑通你的第一个跨机器 Mission。
+继续看 [快速开始](./quickstart.md)，5 分钟拉起第一个跨机器 Mission。

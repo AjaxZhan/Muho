@@ -1,41 +1,20 @@
 name: Feature Request
-description: Propose a new capability or workflow improvement for Muho
+description: Suggest an idea or workflow improvement
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Have an idea that would make cross-machine multi-agent orchestration smoother? Share the workflow problem first so we can design the cleanest solution together.
-
   - type: textarea
     id: problem
     attributes:
-      label: Workflow problem
-      description: What friction or limitation are you running into today? Include the machines, coding CLIs, or Mission topology involved.
+      label: What are you trying to do?
+      description: Describe the workflow or pain point you ran into.
     validations:
       required: true
 
   - type: textarea
-    id: solution
+    id: idea
     attributes:
-      label: Proposed solution
-      description: Describe how you envision Muho solving this (UI, CLI, Muho Bot, Kanban, harness integration, etc.).
-    validations:
-      required: true
-
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives considered
-      description: Have you tried any workarounds or considered other designs?
-    validations:
-      required: false
-
-  - type: textarea
-    id: context
-    attributes:
-      label: Additional context
-      description: Add screenshots, links to relevant ADRs/specs, or example workflows.
+      label: How could Muho help?
+      description: Share your ideal behavior or any rough ideas (optional).
     validations:
       required: false

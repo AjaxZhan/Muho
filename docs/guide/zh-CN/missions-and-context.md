@@ -1,89 +1,60 @@
 # Mission 与共享上下文
 
-**Mission（任务域）** 是 Muho 最核心的组织单元。与其把提示词和背景散落在十几个毫无关联的终端标签页里，不如围绕一个 Mission 为所有本机和远端 Agent 建立统一的共享大脑：项目背景、知识路径、团队规范、共享目录 `shared/`、任务看板与会话镜像。
+**Mission（任务域）** 就是同一批本机与远端 Agent 共用的大脑。Muho 不搞跨机源码同步，也不依赖 FUSE 挂载：每台机器照旧在自己本地硬盘上跑编译和训练，只有背景、规范、共享文件和看板收拢在 `~/.muho/missions/<id>/` 里。
 
-## 极简零 FUSE `.muho/` 控制树
+## 为什么不要 FUSE
 
-Muho 刻意**不引入 FUSE 挂载、NFS 同步或跨机源码投影**。每台执行机保留各自原生的本地 Git 仓库以获得满速磁盘 I/O，而 Muho Server 只在 `$MUHO_HOME`（默认 `~/.muho`）维护一份极轻量的控制树：
+- **零系统依赖**：不用装 macFUSE，也不用 Linux root 权限，开箱就跑。
+- **磁盘满速**：`git`、编译、读数据集都在各执行机的本地 SSD 上原生运行。
+- **跨机干净可控**：远端节点通过自动下发的 `muho shared` 命令读写共享区，大文件需要落盘时再按需拉取。
+
+控制树长这样（默认在 `$MUHO_HOME`，即 `~/.muho`）：
 
 ```text
 $MUHO_HOME/
-├── muho.db                         # SQLite WAL 结构化索引与审计账本
-├── models.yaml                     # 全局模型能力目录与默认配置
-├── AGENTS.md                       # 全局受管 Worker 静默协作规范
-├── superagent/                     # 全局常驻 SuperAgent Router 空间（AGENTS.md 与 MEMORY.md）
-├── skills/                         # 精选全局 Skill 权威库（registry.yaml + Skill 包）
+├── muho.db                  # 运行状态、队列与审计索引
+├── models.yaml              # 全局模型目录
+├── AGENTS.md                # 全局协作纪律（所有受管节点通用）
+├── superagent/              # Muho Bot 空间（AGENTS.md 与 MEMORY.md）
+├── skills/                  # 托管全局 Skill 库
 └── missions/<mission-id>/
-    ├── mission.yaml                # 期望拓扑、背景、knowledge[] 与调度配置
-    ├── AGENTS.md                   # 本 Mission 专属业务规则与沉淀经验
-    ├── skills/                     # 本 Mission 专属 Skill
-    ├── events.jsonl                # 脱敏后的不可变审计镜像
-    ├── sessions/<session_id>.jsonl # 按行偏移增量镜像的原生会话记录
+    ├── mission.yaml         # 节点拓扑、项目背景、knowledge[] 与调度配置
+    ├── AGENTS.md            # 本项目专属规范
+    ├── sessions/<id>.jsonl  # 脱敏后的原生会话增量镜像
     └── shared/
-        ├── kanban/                 # 内置单卡单文件 DAG 看板
-        ├── glossary.md             # 自动同步的本 Mission 术语词库
-        └── ...                     # 其余资料由你和 Agent 自由组织
+        ├── kanban/          # 单卡单文件 DAG 看板
+        ├── glossary.md      # 本 Mission 术语词库（自动同步）
+        └── ...              # 其余实验表格、文档、脚本随你组织
 ```
 
-### 为什么坚持零 FUSE？
-- **零内核依赖**：不依赖 macFUSE 或 Linux root 权限，macOS Apple Silicon 与 Linux 开箱即用。
-- **不拖慢编译与训练**：构建、`git` 操作与数据集读取全部直接跑在各自执行机的本地 SSD 上。
-- **远端访问干净可控**：远端节点通过自动下发的 `muho shared` CLI 经 Server 路径沙箱读写 `shared/`，大文件按需用 `muho shared stage` 分片拉取。
+## `mission.yaml` 与两层 `AGENTS.md`
 
-## `mission.yaml` 里有什么
+`mission.yaml` 声明一个 Mission 应该长什么样：项目背景（`background`）、必读资料路径（`knowledge[]`）、节点树（`nodes[]`），以及可选的自动调度和断网自愈开关。你随时可以手改它——Muho 回写地址或新增节点时会保留你的注释和格式。
 
-`mission.yaml` 声明了一个 Mission 的期望状态：
+规范刻意拆成两层，互不打架：
+1. **全局 `$MUHO_HOME/AGENTS.md`**：教 Agent 怎么在 Muho 里好好协作（先看 `muho context`、写产出别刷屏、别绕过 Muho 乱调底层）。
+2. **项目 `missions/<id>/AGENTS.md`**：放你这个项目的规矩——实验口径、代码风格、拍板后的新约束。在界面改完可以勾选通知在线节点。
 
-- **`background`**：简明的项目背景与目标，任意节点调用 `muho context` 时都会立刻获取。
-- **`knowledge[]`**：所有节点都需要知晓的关键文档、论文、设计规范或远端目录指针。
-- **`nodes[]`**：扁平节点列表，通过 `parent` 构成跨机器节点树，每个节点绑定唯一 `hc` 坐标（`machine`、`space`、`tag`、`address`）。
-- **`scheduler` 与 `recovery`**：可选的看板自动调度开关（`enabled`、`dispatcher_node`、`max_concurrent`）以及独立生效的断网/休眠自愈配置（`auto_resume`、`max_attempts`）。
+两层规则都在启动 CLI 时动态注入，**不会污染你仓库的 `git status`**。
 
-每当 Muho 自动更新 `mission.yaml`（如回填 `hc.address` 或写入新委托的子节点）时，都会使用保留注释的 YAML AST 编辑 + 原子重命名，绝不破坏你手工写下的注释与排版。
+## 开放共享区 `shared/`
 
-## 分层规则：全局与项目 `AGENTS.md`
-
-Muho 将“协作纪律”与“业务规范”清晰解耦：
-
-1. **全局 `$MUHO_HOME/AGENTS.md`**：精简（< 18 行）的受管 Worker 协作准则——教每个 Agent 先执行 `muho context`，遵循**产物与看板优先（沉默是金）**，按 `<muho_msg>` 的 `relation` 区分指令与报告，并禁止绕过 Muho。
-2. **项目 `missions/<id>/AGENTS.md`**：本项目的活规范——实验口径、代码风格、分支策略或用户拍板后的新约束。
-
-节点启动时，Muho 会将两层规则无损注入（例如 Codex 走 `-c developer_instructions=...`，Claude Code / Pi 走 `--append-system-prompt`，`agy` / `kimi` 走 `SessionStart` Hook）——**绝不污染业务仓库 Git 状态**，也绝不覆写用户本机配置目录。在工作台修改项目 `AGENTS.md` 时，还可一键通知在线节点（`--notify-nodes`）。
-
-## 开放共享区（`shared/`）
-
-`shared/` 是同一 Mission 下所有本机与远端节点共享的文件空间。除了内置的 `shared/kanban/`（以及启用术语学习时自动生成的 `shared/glossary.md`），Muho **不强加任何目录模板**——实验表格、审稿回复、图表或脚本完全按你的项目习惯自由组织。
-
-本机与远端节点使用完全一致的命令读写 `shared/`：
+除了内置的 `kanban/` 和 `glossary.md`，`shared/` 不强加任何目录结构。本机和远端节点用同一套命令读写：
 
 ```sh
 muho shared ls
 muho shared read bench.md --offset 1 --limit 80
 muho shared write summary.md - <<'EOF'
 # 基线评测汇总
-gpu1 上吞吐量提升 18.4%。
+gpu1 吞吐量提升 18.4%。
 EOF
 muho shared stage datasets/eval_subset.json --dest /tmp/eval
 ```
 
-> [!NOTE]
-> 所有 `muho shared` 读写都经过严格的 `realpath` 沙箱防越狱校验，并全量记入 Mission 审计账本。
+## 不靠 FUSE 也能看跨机文件与会话
 
-## 只读文件浏览器与跨机会话镜像
+- **只读文件浏览器与 Diff**：在工作台的 **文件** 页签里按需浏览任意本机或远端节点的工作区和 `shared/`，直接预览 Markdown、图片、HTML 和 `.excalidraw`，查看按仓库去重的 Git 变更，并直接在 Diff 行上写批注发给对应 Agent。
+- **静默读会话镜像**：各节点的原生对话会脱敏镜像到 `sessions/<id>.jsonl`。你、Muho Bot 或其他节点随时可以用 `muho session read bench -m first-run --tail 10` 看对方最近干了什么，完全不打扰对方。
+- **一条命令对齐上下文**：受管节点开工时跑 `muho context`，就能一次拿到项目背景、`knowledge[]`、全树节点位置与实时状态、模型目录和自身角色。
 
-即使没有 FUSE，人机两边依然能透明查看跨机进展：
-
-- **只读文件浏览器（桌面版 / Web）**：按需懒加载浏览任意节点（本机或远端）的工作目录与 `shared/`，支持文本/Markdown、图片、安全沙箱 HTML 报告与 `.excalidraw` 图纸预览，并内置按仓库去重的 **Git 变更** 与行级 Diff 批注。
-- **跨机会话镜像（`muho session read`）**：Muho 会将各 Agent 节点的原生 JSONL 会话轨迹按行增量镜像到 `missions/<id>/sessions/<session_id>.jsonl`（自动脱敏 Token 与 API Key）。其他节点、Operator 或 Muho Bot 可随时静默读取最近回合，完全不打扰对方执行：
-
-```sh
-muho session read bench -m first-run --tail 10
-```
-
-## 一条命令完成上下文对齐
-
-每个受管 Agent 节点开工时只需运行 `muho context`（通过 `MUHO_NODE_TOKEN` 自动识别所属 Mission 与身份），即可一次性拿到：
-- Mission 的 `background` 与 `knowledge[]` 路径
-- 实时 `nodes[]`（含每个节点的 `effective_workspace_path`、`role` 与当前 `hc_status`）
-- 全局模型目录（`models.yaml`）
-- 自身身份 `{ id, parent, role }`
+想了解数据结构和权限沙箱实现，见 [领域模型与数据层](../../architecture/01-domain-and-data.md) 与 [共享区与看板设计](../../architecture/05-shared-and-kanban.md)。

@@ -1,100 +1,29 @@
 name: Bug Report
-description: Report a bug or unexpected behavior in Muho
+description: Something isn't working as expected
 title: "[Bug]: "
 labels: ["bug"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for reporting a bug! Please fill out the details below so we can reproduce and fix it quickly.
-        If this is a **security vulnerability**, do **not** open a public issue — report it privately via [GitHub Security Advisories](https://github.com/AjaxZhan/muho/security/advisories/new).
-
-  - type: dropdown
-    id: client
-    attributes:
-      label: Client
-      description: Which Muho client or deployment mode were you using?
-      options:
-        - Muho Desktop (macOS)
-        - Muho Desktop (Linux)
-        - CLI + Web Workbench
-        - Mobile App (Beta)
-        - Muho Server (headless)
-    validations:
-      required: true
-
-  - type: dropdown
-    id: coding_cli
-    attributes:
-      label: Coding CLI / Harness
-      description: Which coding CLI or node type was involved?
-      options:
-        - Codex
-        - Claude Code
-        - OpenCode
-        - Kimi Code
-        - Antigravity (agy)
-        - Pi
-        - Pure Terminal
-        - N/A
-    validations:
-      required: true
-
-  - type: input
-    id: muho_version
-    attributes:
-      label: Muho version
-      description: Run `muho --version` or check Settings -> Updates.
-      placeholder: "e.g., v1.1.7"
-    validations:
-      required: true
-
-  - type: input
-    id: hc_version
-    attributes:
-      label: Herdr Core (`hc`) version
-      description: Run `hc --version` on the Server host (and remote Execution Machine if different).
-      placeholder: "e.g., 0.1.23"
-    validations:
-      required: false
-
-  - type: input
-    id: os
-    attributes:
-      label: Operating System & Architecture
-      description: Include both client and remote Execution Machine OS if this is a cross-machine issue.
-      placeholder: "e.g., macOS 15.3 (arm64) -> Ubuntu 24.04 (x64)"
-    validations:
-      required: true
-
   - type: textarea
     id: description
     attributes:
       label: What happened?
-      description: Describe the bug clearly, including what you expected to happen instead.
+      description: Tell us what broke, what you expected instead, and how to reproduce it.
     validations:
       required: true
 
-  - type: textarea
-    id: steps
+  - type: input
+    id: env
     attributes:
-      label: Steps to reproduce
-      description: Provide minimal steps to trigger the issue.
-      placeholder: |
-        1. Create or open Mission '...'
-        2. Add a node on machine '...'
-        3. Click / run '...'
-        4. Observe error '...'
+      label: Environment
+      description: OS, client (Desktop / CLI / Web / Mobile Beta), Muho & `hc` versions, and coding CLI if relevant.
+      placeholder: "macOS 15 arm64 · Desktop v1.1.7 · hc 0.1.23 · Codex"
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: logs
     attributes:
-      label: Relevant logs / diagnostics
-      description: |
-        Paste any error output, terminal snippet, or sanitized Desktop diagnostics (`Diagnostics -> Copy Diagnostic Logs` / `⌘⇧D`, or `~/.muho/logs/desktop.log`).
-        **Please redact any tokens, API keys, hostnames, or private paths before submitting.**
-      render: shell
+      label: Logs or screenshots (optional)
+      description: Paste relevant errors or `Diagnostics -> Copy Diagnostic Logs` (`⌘⇧D`). Please remove tokens or private paths first.
     validations:
       required: false
