@@ -211,7 +211,7 @@ jobs:
 
       - name: Cache Tauri bundler tools (Linux)
         if: runner.os == 'Linux'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/tauri
           key: tauri-tools-${{ runner.os }}-${{ matrix.target }}-v1
@@ -406,7 +406,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
