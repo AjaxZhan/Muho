@@ -30,7 +30,7 @@ Muho v1.0 将桌面客户端（`apps/desktop`）与控制面进程（`muho serve
 
 ## 2. 严格无环三层领域模型与规范命名
 
-遵循 [GLOSSARY.md](../../GLOSSARY.md) 词汇红线（严禁使用 `Workspace` 作为顶层域名称，亦避免与现有 7 个 CLI 命令的 `--workspace <path>` 参数冲突），Layer 2 控制面实体统一命名为 **`Muho Server`**（客户端登记项称 **`Server Profile`**）：
+遵循 [GLOSSARY.md](../GLOSSARY.md) 词汇红线（严禁使用 `Workspace` 作为顶层域名称，亦避免与现有 7 个 CLI 命令的 `--workspace <path>` 参数冲突），Layer 2 控制面实体统一命名为 **`Muho Server`**（客户端登记项称 **`Server Profile`**）：
 
 ```text
   [Muho App / CLI / 浏览器]   ────────▶   [Muho Server]   ────────▶   [hc Machines]
@@ -185,7 +185,7 @@ Muho v1.0 将桌面客户端（`apps/desktop`）与控制面进程（`muho serve
 
 ### 4.2 强制同步的活文档与协议资产（遵循 `AGENTS.md`）
 实施 Phase 1–3 时必须同步更新：
-1. [GLOSSARY.md](../../GLOSSARY.md)：新增 `Muho Server` / `Server Profile` 规范词条，继续保留 `Workspace` 为禁用词；
+1. [GLOSSARY.md](../GLOSSARY.md)：新增 `Muho Server` / `Server Profile` 规范词条，继续保留 `Workspace` 为禁用词；
 2. `packages/core/src/storage/mission-store.ts`：更新 `GLOBAL_MUHO_SKILL_MD` 与 `GLOBAL_AGENTS_MD`；
 3. `packages/cli/src/runner.ts`：同步 Operator/Node 模式感知与子命令 `--help`；
 4. `docs/architecture/`：`00-system-overview.md`、`01-domain-and-data.md`（`client_tokens`、`identity.json`、`servers.yaml`）、`06-web-api-and-security.md`（`POST /api/auth/pair`、`LoopbackProxy` 安全契约）、`07-cli-spec.md`（`muho serve --headless`、`muho server` 与 `--server`）。

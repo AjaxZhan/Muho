@@ -1,5 +1,8 @@
 # Muho Mobile (`apps/mobile`)
 
+> [!NOTE]
+> **Early Beta**：移动端 App 目前尚不成熟，日常使用推荐优先使用 **Muho Desktop**（或 CLI + Web 工作台）。
+
 Muho 移动端客户端（[ADR-0013](../../docs/adr/0013-mobile-app-flutter-rust-core.md)），基于 **Flutter + `flutter_rust_bridge` v2 + 共享 Rust Core（[`crates/muho-client-core`](../../crates/muho-client-core)）**。
 
 ## Phase 1 MVP 范围

@@ -9,7 +9,7 @@
 在笔记本、Mac Mini 和远端 GPU / 研发服务器上统一编排 **Claude Code、Codex、OpenCode、Kimi Code、Antigravity、Pi** 与纯终端。<br />
 通过 **Muho Bot** 或飞书私聊派发任务，实时查看跨机拓扑与逐行 Diff，随时接管任意终端。
 
-[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [架构设计](#架构设计) · [快速开始](#快速开始) · [文档](./docs/README.md) · [English](./README.md)
+[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [架构设计](#架构设计) · [快速开始](#快速开始) · [文档](./docs/README.md) · [MIT 协议](./LICENSE) · [English](./README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-zh-CN-dark.png" />
@@ -38,7 +38,7 @@
 
 Muho 采用**严格无环三层控制面架构**（`纯客户端 → Muho Server → 执行机`）—— 零内核依赖、零厂商锁定、唯一状态真源：
 
-- **纯客户端层 · 多 Server 切换与客户端端口转发**：桌面端（Tauri 每 Server 独立 `LoopbackProxy` 三重安全门禁 + 多窗口并行）、Web、移动端、`muho` CLI（`--server`）与飞书私聊均不存业务真值；经零公网暴露的 `ssh -L` 隧道或可吊销 `muho-pair://` HTTPS 令牌接入本机或常开远端 Server，并支持基于 Raw TCP-over-WS（`WS /ws/ports/tunnel`）的远端开发端口转发。
+- **纯客户端层 · 多 Server 切换与客户端端口转发**：桌面端（Tauri 每 Server 独立 `LoopbackProxy` 三重安全门禁 + 多窗口并行）、Web、移动端（Beta）、`muho` CLI（`--server`）与飞书私聊均不存业务真值；经零公网暴露的 `ssh -L` 隧道或可吊销 `muho-pair://` HTTPS 令牌接入本机或常开远端 Server，并支持基于 Raw TCP-over-WS（`WS /ws/ports/tunnel`）的远端开发端口转发。
 - **统筹与直控双轨并存（`SuperAgent + 原生 PTY 直控`）**：既可在 **Muho Bot**（后台常驻本机 CLI Harness 投影的纯净对话流，具备保 Prefix Cache 周期轮转、`MEMORY.md` 长期记忆与按 ID 链式召回）中跨 Mission 统筹派活，也完整保留左侧 Mission 节点树与随时接管任意单节点终端的一级入口。
 - **状态感知投递 & 活体待办（Live Attention）**：直接继承 `hc-core` 原生五态生命周期（`idle | working | done | blocked | error`）。节点忙碌时自动入队并在回合结束合并为 `<muho_inbox>` 无损送达；`2.5s` 入站防抖 + 状态恢复毫秒级自动消解彻底终结幽灵审批，`[SILENT_ACK]` 自动折叠无意义通知。
 - **零侵入执行底座（`零 ACP · 零 FUSE · 绝不覆盖 CODEX_HOME`）**：下行通过 **Herdr（`hc-core`）** 单条 Framed JSON-RPC + CREDIT 流控连接直接驱动各 CLI 原生订阅；上行自动推送零依赖 POSIX `muho` 薄客户端至远端机器，自适应协商 **Direct / SSH `-R`（TCP 或 Unix Socket）/ `hc-relay`** 并以节点级 `MUHO_NODE_TOKEN` 鉴权回连。
@@ -58,9 +58,12 @@ Muho 采用**严格无环三层控制面架构**（`纯客户端 → Muho Server
 
 **支持的 CLI** · Codex（`codex`）· Claude Code（`claude`）· OpenCode（`opencode`）· Kimi Code（`kimi`）· Antigravity（`agy`）· Pi（`pi`）
 
-### 桌面版
+### 桌面版（推荐）
 
 [下载 Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest)。**macOS** 提供 Apple Silicon 和 Intel 版 DMG，**Linux** 提供 x64 版 AppImage 和 DEB。桌面版内置本机 Muho Server，也可连接任意远端 Server。
+
+> [!NOTE]
+> 日常使用推荐 **Muho 桌面版**（或 CLI + Web 界面）。移动端 App（`apps/mobile`）目前尚不成熟，仍处于早期 **Beta** 阶段。
 
 在 macOS 上，也可以从终端一键安装并打开桌面版：
 
@@ -130,6 +133,10 @@ bun run dev:web
 
 ## 参与贡献
 
-提交 PR 前请阅读[仓库指南](./AGENTS.md)和[术语表](./GLOSSARY.md)，并运行 `bun run typecheck`、`bun run test` 和 `bun run build` 检查改动。
+提交 PR 前请阅读[仓库指南](./AGENTS.md)和[术语表](./docs/GLOSSARY.md)，并运行 `bun run typecheck`、`bun run test` 和 `bun run build` 检查改动。
+
+## 开源协议
+
+Muho 基于 [MIT License](./LICENSE) 开源。
 
 [文档目录](./docs/README.md) · [CLI 参考](./docs/architecture/07-cli-spec.md) · [架构概览](./docs/architecture/00-system-overview.md) · [反馈问题](https://github.com/AjaxZhan/muho/issues)

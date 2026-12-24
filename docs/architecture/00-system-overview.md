@@ -23,12 +23,16 @@ diagram: ../diagrams/01-system-architecture.html
 ## 3. Monorepo 目录规划
 ```text
 muho/
-├── PRD.md                       # v1.0 需求入口（与 docs/prd/v1.0-mvp.md 同步）
-├── GLOSSARY.md                  # 领域词汇表
+├── README.md                    # 项目主页（含简体中文 README.zh-CN.md）
+├── LICENSE                      # MIT License
 ├── AGENTS.md                    # 仓库开发地图与 ADR 红线
-├── docs/                        # v1.0 模块化文档与 diagram-design 架构图集
+├── docs/                        # 全部文档资产（GLOSSARY、PRD、活架构、ADR、图表）
 ├── apps/
-│   └── web/                     # Web 工作台（React 19 + Vite + 5 套主题）
+│   ├── desktop/                 # Tauri 2 桌面客户端（推荐主入口）
+│   ├── web/                     # Web 工作台（React 19 + Vite + 5 套主题）
+│   └── mobile/                  # Flutter + Rust Core 移动端（Beta）
+├── crates/
+│   └── muho-client-core/        # 跨客户端共享 Rust 核心（配对 / SSH 隧道 / 协议）
 ├── packages/
 │   ├── shared/                  # Zod Schema、TS 类型、AST 保留注释的 mission.yaml 编解码
 │   ├── hc-client/               # hc connect Framed JSON-RPC 2.0 + CREDIT 流控 + 监督器

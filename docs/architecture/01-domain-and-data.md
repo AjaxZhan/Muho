@@ -9,7 +9,7 @@ diagram: ../diagrams/02-domain-class-er.html
 # 01 · 领域模型、数据 Schema 与 `.muho/` 规范（v1.0）
 
 ## 1. 核心领域对象关系
-规范定义见 [GLOSSARY.md](../../GLOSSARY.md)：
+规范定义见 [GLOSSARY.md](../GLOSSARY.md)：
 - **`Mission` (1) → `Node` (0..N)**：扁平化节点集合，节点间通过 `parent_id` 构成跨机 **Node Tree（支持多根节点森林）**。
 - **`Node` (1) → `HcCoordinate` (1)**：每个节点唯一对应一个 `hc` 坐标 `(machine, space, tag, address)`，不同机器各自拥有独立的 `space`。
 - **`Node` (1) → `AgentBinding` (0..1)**：`agent !== null` 为智能体节点（与原生 `session_id` 严格 1:1 绑定）；`agent === null` 为纯 Terminal 节点（可选持久化 `cmd` 启动命令，重启/恢复时自动重跑）。

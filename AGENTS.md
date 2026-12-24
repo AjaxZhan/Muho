@@ -1,7 +1,7 @@
 # Muho Repository Guide (`AGENTS.md`)
 
 - **Current Release Target**: `v1.1+`
-- **Canonical Vocabulary**: Read [GLOSSARY.md](./GLOSSARY.md) before introducing or renaming domain terms.
+- **Canonical Vocabulary**: Read [docs/GLOSSARY.md](./docs/GLOSSARY.md) before introducing or renaming domain terms.
 - **Engineering Lessons & Guardrails**: **MUST READ** [docs/LESSONS_LEARNED.md](./docs/LESSONS_LEARNED.md) before modifying frontend state, Desktop/Tauri proxy & packaging, disk/credential/symlink writes, or CI/release workflows.
 - **Documentation Hub**: Start at [docs/README.md](./docs/README.md).
 

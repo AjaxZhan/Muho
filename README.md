@@ -9,7 +9,7 @@
 Orchestrate **Claude Code, Codex, OpenCode, Kimi Code, Antigravity, Pi**, and live shells across your laptop and remote GPU/dev servers.<br />
 Delegate through **Muho Bot** or Feishu, inspect cross-machine topology & diffs, or step straight into any live terminal.
 
-[**Download**](https://github.com/AjaxZhan/muho/releases/latest) · [Architecture](#architecture) · [Quick start](#quick-start) · [Docs](./docs/README.md) · [简体中文](./README.zh-CN.md)
+[**Download**](https://github.com/AjaxZhan/muho/releases/latest) · [Architecture](#architecture) · [Quick start](#quick-start) · [Docs](./docs/README.md) · [MIT License](./LICENSE) · [简体中文](./README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
@@ -38,7 +38,7 @@ Each **Mission** organizes coding agents and pure terminals into a declarative c
 
 Muho is built as a **strict 3-layer acyclic control plane** (`Pure Clients → Muho Server → Execution Machines`) — zero kernel extensions, zero vendor lock-in, and zero duplicated truth:
 
-- **Pure Clients · Multi-Server & Port Forwarding** — Desktop (Tauri with per-Server `LoopbackProxy` and multi-window isolation), Web, Mobile, `muho` CLI (`--server`), and Feishu P2P Bot hold zero business state. Connect to local or always-on headless Servers over zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and forward remote dev servers to localhost over raw TCP-over-WS (`WS /ws/ports/tunnel`).
+- **Pure Clients · Multi-Server & Port Forwarding** — Desktop (Tauri with per-Server `LoopbackProxy` and multi-window isolation), Web, Mobile (Beta), `muho` CLI (`--server`), and Feishu P2P Bot hold zero business state. Connect to local or always-on headless Servers over zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and forward remote dev servers to localhost over raw TCP-over-WS (`WS /ws/ports/tunnel`).
 - **Dual-Track Orchestration (`SuperAgent + Direct PTY`)** — Coordinate across Missions via **Muho Bot** (an always-on native CLI Harness projected into a clean chat stream with Prefix-Cache-safe epoch compaction, `MEMORY.md`, and on-demand session recall), while keeping the full Mission tree and every live terminal one click away.
 - **State-Aware Delivery & Live Attention** — Inherits `hc-core`'s native 5-state lifecycle (`idle | working | done | blocked | error`). Routine messages queue and coalesce into `<muho_inbox>` while a node is busy; `2.5s` debounce + millisecond auto-resolve on recovery eliminate zombie alerts, while `[SILENT_ACK]` suppresses noise.
 - **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI subscriptions. Upstream callbacks run through an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
@@ -58,9 +58,12 @@ Muho is built as a **strict 3-layer acyclic control plane** (`Pure Clients → M
 
 **Supported CLIs** · Codex (`codex`) · Claude Code (`claude`) · OpenCode (`opencode`) · Kimi Code (`kimi`) · Antigravity (`agy`) · Pi (`pi`)
 
-### Desktop
+### Desktop (Recommended)
 
 [Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG) or **Linux** (x64, AppImage or DEB). Desktop bundles a local Muho Server and can also connect to remote Servers.
+
+> [!NOTE]
+> **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
 
 On macOS you can also install and launch Desktop from the terminal:
 
@@ -130,6 +133,10 @@ Open the URL printed by Vite. The web interface loads the sample multi-machine M
 
 ## Contributing
 
-Read the [repository guide](./AGENTS.md) and [glossary](./GLOSSARY.md) before opening a pull request. Run `bun run typecheck`, `bun run test` and `bun run build` to verify your changes.
+Read the [repository guide](./AGENTS.md) and [glossary](./docs/GLOSSARY.md) before opening a pull request. Run `bun run typecheck`, `bun run test` and `bun run build` to verify your changes.
+
+## License
+
+Muho is open-source software licensed under the [MIT License](./LICENSE).
 
 [Documentation](./docs/README.md) · [CLI reference](./docs/architecture/07-cli-spec.md) · [Architecture specs](./docs/architecture/00-system-overview.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)
