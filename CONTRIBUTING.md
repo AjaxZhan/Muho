@@ -33,6 +33,8 @@ Other handy scripts:
 
 ## Before Opening a PR
 
+Create your topic branch from `dev` and choose **dev** as the base of your pull request (`gh pr create --base dev`). The repository owner reviews and merges contributions, promotes changes to `main`, and publishes releases.
+
 ```sh
 bun run typecheck
 bun run test

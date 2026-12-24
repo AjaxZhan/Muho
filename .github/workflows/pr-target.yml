@@ -1,0 +1,18 @@
+name: Pull request target
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+jobs:
+  target:
+    name: Check contribution branch
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Direct contributions to dev
+        if: github.event.pull_request.user.login != github.repository_owner && github.base_ref != 'dev'
+        run: |
+          echo '::error::Please edit this pull request and select dev as the base branch. The repository owner promotes changes from dev to main.'
+          exit 1
