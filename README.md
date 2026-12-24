@@ -6,8 +6,8 @@
 
 **Coordinate coding agents across machines.**
 
-Codex runs a benchmark on a GPU server. Claude Code uses the results to update the report on your laptop.<br />
-Answer questions in one inbox, review diffs line by line, or step into any live terminal.
+Run Codex, Claude Code, and OpenCode on your laptop and remote servers.<br />
+Delegate work through Muho Bot, review changes line by line, or step into any live terminal.
 
 [**Download**](https://github.com/AjaxZhan/muho/releases/latest) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Docs](./docs/README.md) · [简体中文](./README.zh-CN.md)
 
@@ -16,21 +16,13 @@ Answer questions in one inbox, review diffs line by line, or step into any live 
   <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho groups six nodes by machine. A GPU benchmark has run out of memory, a reviewer is checking the logs, and the lead is waiting for a decision." />
 </picture>
 
-<em>Demo · Two machines, five coding agents and a shell.</em>
+<em>One Mission across two machines · Five coding agents and a shell</em>
 
 </div>
 
-## When the GPU runs out of memory
+Each **Mission** gives agents a shared task board and a folder for exchanging files. In the example above, Codex runs benchmarks on `gpu-01` and saves the results in `shared/`. Claude Code on `studio` reads those results to update the report.
 
-On `gpu-01`, the baseline is done but the latency test failed at batch size 64. If Codex retries at 32, can you still compare the two runs?
-
-- **Inspect the run.** Open the `latency` terminal on `gpu-01` and compare its logs with the baseline.
-- **Decide how to retry.** An agent can ask you through `muho ask-human`. Your Inbox reply goes back to that agent. Routine messages queue while it’s busy.
-- **Hand off the results.** When `latency` writes the results to `shared/metrics.md` on the GPU server, `review` and `report` can read them on `studio`. Open **Files** to review the diff and send a line comment directly to the author.
-
-This experiment is a **Mission** with its own agents, terminals, shared files and Kanban board. **Muho Bot** can coordinate work across Missions or handle a request about this run.
-
-> Ask the reviewer whether we can compare batch sizes 32 and 64. If we need to rerun the baseline, check with me first.
+When an agent needs a decision, its question appears in your **Inbox**. You can open the terminal to check the logs or reply directly from the Inbox.
 
 ## Quick start
 

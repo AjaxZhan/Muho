@@ -6,8 +6,8 @@
 
 **让不同机器上的编程 Agent 分工协作。**
 
-Codex 在 GPU 服务器上跑基准测试，笔记本上的 Claude Code 接着把结果写进报告。<br />
-各个 Agent 的问题汇到同一个收件箱。你可以逐行审阅改动，也可以随时接管终端。
+在笔记本和远端服务器上运行 Codex、Claude Code 和 OpenCode。<br />
+让 Muho Bot 分派任务。你可以逐行审阅代码改动，随时接管任意终端。
 
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [快速开始](#快速开始) · [工作原理](#工作原理) · [文档](./docs/README.md) · [English](./README.md)
 
@@ -16,21 +16,13 @@ Codex 在 GPU 服务器上跑基准测试，笔记本上的 Claude Code 接着�
   <img src="./docs/assets/workbench-zh-CN-light.png" width="100%" alt="Muho 按机器展示六个节点。GPU 延迟测试遇到显存不足，审查节点正在核对记录，主控节点等待用户决定。" />
 </picture>
 
-<em>演示数据 · 两台机器、五个 Agent 和一个终端</em>
+<em>一个 Mission · 两台机器 · 五个 Agent 和一个终端</em>
 
 </div>
 
-## 实验跑到一半，显存不够了
+每个 **Mission** 都有自己的任务看板和共享目录。图中的 Codex 在 `gpu-01` 上跑基准测试，把结果写进 `shared/`。另一台机器上的 Claude Code 就能直接读取数据，更新报告。
 
-图中 `gpu-01` 上的基线测试已经完成，延迟测试却在 batch size 为 64 时耗尽了显存。如果 Codex 改用 32 重跑，结果还能和基线直接比较吗？
-
-- **查看运行记录。** 打开 `gpu-01` 上的 `latency` 终端，对照基线检查日志。
-- **决定怎么重跑。** Agent 可以用 `muho ask-human` 提问。你在 Inbox 里的答复会发回提问的节点。节点忙碌时，普通消息会排队等候。
-- **交接测试结果。** GPU 服务器上的 `latency` 把结果写入 `shared/metrics.md`，`studio` 上的 `review` 和 `report` 就能读取数据、核验并更新报告。在「文件」中查看差异，点击具体行即可把意见发给负责修改的 Agent。
-
-在 Muho 里，这轮实验就是一个 **Mission**，有自己的 Agent、终端、共享文件和看板。侧栏里的 **Muho Bot** 可以跨 Mission 协调工作，也能帮你安排这次重跑。
-
-> 让审查节点确认 batch size 为 32 和 64 时的结果能不能直接比较。如果需要重跑基线，先问我。
+需要你做决定时，Agent 会把问题发到**收件箱（Inbox）**。你可以直接回复，也可以先打开对应的终端查看日志。
 
 ## 快速开始
 
