@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-25
+
 ### Added
+- Windows x64 support for Muho Desktop and the standalone CLI and Server, with a per-user installer and a ZIP containing the Web Workbench.
+- One-command Desktop installation and launch from PowerShell on Windows and Terminal on macOS. Both installers verify the release checksum.
+- A bilingual website and user guides covering installation, Missions, and remote machines.
 - MIT License (`LICENSE`) and open-source governance, security, contributing, issue/PR templates, and GitHub Pages deployment workflow.
 - Refined cross-machine narrative, branching topology showcase, and three-machine architecture diagrams in `README.md` and `README.zh-CN.md`.
 
@@ -127,7 +132,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Kanban, Archiving & Device Management**: 1-Card-1-File Kanban with auto-dispatch & scheduler (ADR-0007), session-centric archiving & native harness resume (ADR-0008), and top-level Machines management with live hardware telemetry and two-stage global Skill sync (ADR-0009).
 - **Web Workbench & Tauri v2 Desktop App**: Interactive React + xterm.js workbench with Kitty Graphics Protocol inline images, Diff review comments, Terminal Glossary capture & batch explainer, native macOS notifications (`UNUserNotificationCenter`), and GitHub Releases self-updater.
 
-[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.7...HEAD
+[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.8...HEAD
+[1.1.8]: https://github.com/AjaxZhan/muho/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/AjaxZhan/muho/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/AjaxZhan/muho/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/AjaxZhan/muho/compare/v1.1.4...v1.1.5

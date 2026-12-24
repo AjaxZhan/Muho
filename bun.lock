@@ -12,14 +12,14 @@
     },
     "apps/desktop": {
       "name": "muho-desktop",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "devDependencies": {
         "@tauri-apps/cli": "^2.5.0",
       },
     },
     "apps/site": {
       "name": "muho-site",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "dependencies": {
         "highlight.js": "^11.12.0",
         "lucide-react": "^0.511.0",
@@ -40,7 +40,7 @@
     },
     "apps/web": {
       "name": "muho-web",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "dependencies": {
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/addon-unicode11": "^0.9.0",
@@ -72,7 +72,7 @@
     },
     "packages/cli": {
       "name": "@muho/cli",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "bin": {
         "muho": "./src/bin.ts",
       },
@@ -84,7 +84,7 @@
     },
     "packages/core": {
       "name": "@muho/core",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "dependencies": {
         "@larksuiteoapi/node-sdk": "1.78.0",
         "@muho/hc-client": "workspace:*",
@@ -97,14 +97,14 @@
     },
     "packages/hc-client": {
       "name": "@muho/hc-client",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "dependencies": {
         "@muho/shared": "workspace:*",
       },
     },
     "packages/shared": {
       "name": "@muho/shared",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "dependencies": {
         "yaml": "^2.7.0",
         "zod": "^3.24.0",
