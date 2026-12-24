@@ -37,8 +37,44 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
+  prepare:
+    name: Prepare release draft
+    if: github.event_name == 'push' || inputs.build_standalone || inputs.build_desktop || inputs.build_mobile
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.stage.outputs.commit }}
+      draft: ${{ steps.stage.outputs.draft }}
+      draft_id: ${{ steps.stage.outputs.draft_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - id: stage
+        name: Pin the tagged commit and create a draft for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          commit=$(git rev-parse HEAD)
+          draft="muho-build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          draft_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -F draft=true \
+            -f tag_name="$draft" -f target_commitish="$commit" \
+            -f name="Staging $RELEASE_TAG ($draft)" --jq .id)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+          echo "draft_id=$draft_id" >> "$GITHUB_OUTPUT"
+
   build-standalone:
+    needs: prepare
     name: Build Standalone (${{ matrix.target }})
     if: >-
       github.event_name == 'push' ||
@@ -62,8 +98,10 @@ jobs:
             bun_target: bun-linux-arm64
 
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -78,16 +116,10 @@ jobs:
 
       - name: Compile standalone muho binary and package archive
         shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          fi
-          VERSION="${TAG#v}"
-          COMMIT_SHA="${GITHUB_SHA}"
+          VERSION="${RELEASE_TAG#v}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           ARCHIVE="muho-${VERSION}-${{ matrix.target }}.tar.gz"
 
@@ -105,13 +137,14 @@ jobs:
           chmod 0755 dist-stage/muho
           tar -czf "dist-release/${ARCHIVE}" -C dist-stage muho web-dist
 
-      - name: Upload standalone artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: standalone-${{ matrix.target }}
-          path: dist-release/*.tar.gz
+      - name: Stage packages on the run draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: gh release upload "$DRAFT" dist-release/muho-* --clobber
 
   build-desktop:
+    needs: prepare
     name: Build Desktop (${{ matrix.target }})
     if: >-
       github.event_name == 'push' ||
@@ -132,8 +165,10 @@ jobs:
             rust_target: x86_64-unknown-linux-gnu
 
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -181,18 +216,13 @@ jobs:
       - name: Build Muho Desktop app and package update archive
         shell: bash
         env:
-          INPUT_TAG: ${{ inputs.tag }}
           TARGET_ID: ${{ matrix.target }}
           RUST_TARGET: ${{ matrix.rust_target }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          fi
-          VERSION="${TAG#v}"
+          VERSION="${RELEASE_TAG#v}"
 
           # Stamp release version into Tauri bundle metadata so macOS Info.plist matches
           VERSION="${VERSION}" bun -e '
@@ -204,7 +234,8 @@ jobs:
           '
 
           export MUHO_BUILD_VERSION="${VERSION}"
-          export MUHO_BUILD_COMMIT_SHA="${GITHUB_SHA}"
+          MUHO_BUILD_COMMIT_SHA=$(git rev-parse HEAD)
+          export MUHO_BUILD_COMMIT_SHA
           export MUHO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export MUHO_TAURI_TARGET="${RUST_TARGET}"
 
@@ -259,21 +290,24 @@ jobs:
             fi
           fi
 
-      - name: Upload desktop artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-${{ matrix.target }}
-          path: dist-release/*
+      - name: Stage packages on the run draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: gh release upload "$DRAFT" dist-release/muho-* --clobber
 
   build-mobile-android:
+    needs: prepare
     name: Build Mobile Android APK
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.build_mobile) ||
       (github.event_name == 'push' && (contains(github.ref_name, '-mobile') || vars.ENABLE_MOBILE_RELEASE == 'true'))
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
 
       - name: Free unused runner disk space
         shell: bash
@@ -374,18 +408,13 @@ jobs:
       - name: Build Android Rust native libraries and release APK
         shell: bash
         env:
-          INPUT_TAG: ${{ inputs.tag }}
           INPUT_MOBILE_ABIS: ${{ inputs.mobile_abis }}
           MUHO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MUHO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MUHO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          fi
-          VERSION="${TAG#v}"
+          VERSION="${RELEASE_TAG#v}"
           export MUHO_ANDROID_ABIS="${INPUT_MOBILE_ABIS:-arm64-v8a}"
 
           # Compute strictly monotonic Android versionCode from semver (e.g. 1.2.3 -> 1020399, 1.2.3-rc.1 -> 1020301)
@@ -473,15 +502,15 @@ jobs:
         shell: bash
         run: rm -f "${RUNNER_TEMP}/muho-android-release.jks"
 
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mobile-android
-          path: dist-release/*.apk
+      - name: Stage packages on the run draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+        run: gh release upload "$DRAFT" dist-release/muho-* --clobber
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-standalone, build-desktop, build-mobile-android]
+    needs: [prepare, build-standalone, build-desktop, build-mobile-android]
     if: >-
       always() &&
       !contains(needs.*.result, 'failure') &&
@@ -489,29 +518,22 @@ jobs:
       contains(needs.*.result, 'success')
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged source
         uses: actions/checkout@v4
-
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
         with:
-          path: release-artifacts
-          merge-multiple: true
+          ref: ${{ needs.prepare.outputs.commit }}
 
-      - name: Generate SHA256SUMS.txt
+      - name: Download staged packages and generate SHA256SUMS.txt
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.tag }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          fi
+          gh release download "$DRAFT" --pattern 'muho-*' --dir release-artifacts
           cd release-artifacts
           sha256sum muho-* > SHA256SUMS.new.txt
-          if gh release download "${TAG}" -p SHA256SUMS.txt -O SHA256SUMS.existing.txt 2>/dev/null; then
+          if gh release download "$RELEASE_TAG" -p SHA256SUMS.txt -O SHA256SUMS.existing.txt 2>/dev/null; then
             python3 - <<'PY'
           from pathlib import Path
           entries = {}
@@ -535,9 +557,21 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           files: |
             release-artifacts/muho-*
             release-artifacts/SHA256SUMS.txt
+
+      - name: Remove the temporary draft after publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          DRAFT_ID: ${{ needs.prepare.outputs.draft_id }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID"
+          gh api "$endpoint" | jq -e --arg tag "$DRAFT" '.draft and .tag_name == $tag'
+          gh api --method DELETE "$endpoint"
