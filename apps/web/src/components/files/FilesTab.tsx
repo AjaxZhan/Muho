@@ -67,10 +67,13 @@ import { HTML_EXT_RE, openHtmlInBrowser } from '../../utils/openHtml';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer, MarkdownImageCache } from './MarkdownFileViewer';
 import {
+  hasDesktopCapability,
   invokeLocalOpenPath,
   invokeOpenTempImage,
+  invokePickDownloadDestination,
   invokeSaveDownloadedFile,
   invokeSaveExcalidrawCopy,
+  invokeWriteDownloadChunk,
   isRemoteServerContext,
   isTauriDesktop,
 } from '../../utils/desktopBridge';
@@ -384,6 +387,32 @@ interface BrowserNoticeState {
   savedPath?: string;
 }
 
+interface DownloadProgressState {
+  key: string;
+  name: string;
+  destPath?: string;
+  phase: 'picking' | 'downloading';
+  loaded: number;
+  total: number;
+  percent: number | null;
+  speedBps: number;
+}
+
+interface FileSystemWritableLike {
+  write(data: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  abort?(): Promise<void>;
+}
+
+interface SaveFilePickerHandleLike {
+  name?: string;
+  createWritable(): Promise<FileSystemWritableLike>;
+}
+
+type ShowSaveFilePickerFn = (options?: {
+  suggestedName?: string;
+}) => Promise<SaveFilePickerHandleLike>;
+
 async function openOriginalImage(load: () => Promise<Blob | null>) {
   // Reserve the browser tab before an SSH transfer uses up the user activation.
   const desktop = isTauriDesktop();
@@ -601,11 +630,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   } | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [openingDrawing, setOpeningDrawing] = useState(false);
-  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState | null>(null);
   const [browserNotice, setBrowserNotice] = useState<BrowserNoticeState | null>(null);
   const [fileContextMenu, setFileContextMenu] = useState<FileContextMenuState | null>(null);
   const fileContextMenuRef = useRef<HTMLDivElement>(null);
   const downloadControllerRef = useRef<AbortController | null>(null);
+  const downloadTokenRef = useRef<string | null>(null);
+  const downloadingKey = downloadProgress?.key ?? null;
 
   const showFileContextMenu = (
     event: React.MouseEvent,
@@ -736,6 +767,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       fileControllerRef.current?.abort();
       htmlControllerRef.current?.abort();
       downloadControllerRef.current?.abort();
+      if (downloadTokenRef.current) {
+        const orphanToken = downloadTokenRef.current;
+        downloadTokenRef.current = null;
+        void invokeWriteDownloadChunk(orphanToken, new Uint8Array(0), 2).catch(() => {});
+      }
       gitOverviewCtrlRef.current?.abort();
       gitCommitCtrlRef.current?.abort();
       gitDiffCtrlRef.current?.abort();
@@ -1922,9 +1958,21 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }, ttlMs);
   }, []);
 
+  const handleCancelDownload = useCallback(() => {
+    downloadControllerRef.current?.abort();
+    downloadControllerRef.current = null;
+    if (downloadTokenRef.current) {
+      const token = downloadTokenRef.current;
+      downloadTokenRef.current = null;
+      void invokeWriteDownloadChunk(token, new Uint8Array(0), 2).catch(() => {});
+    }
+    setDownloadProgress(null);
+    flashBrowserNotice(tr('已取消下载'));
+  }, [flashBrowserNotice]);
+
   const handleDownloadFile = useCallback(
     async (target: DownloadTarget) => {
-      if (!liveMode || downloadingKey !== null) return;
+      if (!liveMode || downloadProgress !== null) return;
       const maxBytes = maxDownloadBytesForMachine(target.machine ?? activeMachine);
       if (typeof target.size === 'number' && target.size > maxBytes) {
         flashBrowserNotice(
@@ -1932,42 +1980,202 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         );
         return;
       }
+
       const key = `${target.scope}:${target.externalPath ?? target.path}`;
+      const expectedTotal = typeof target.size === 'number' && target.size > 0 ? target.size : 0;
+      const inDesktop = isTauriDesktop();
+
+      let desktopStreamToken: string | null = null;
+      let desktopDestPath: string | undefined;
+      let desktopLegacySave = false;
+      let webWritable: FileSystemWritableLike | null = null;
+      let webPickedName: string | undefined;
+
+      // 1) Let user choose save location FIRST before transferring megabytes over SSH
+      if (inDesktop) {
+        setDownloadProgress({
+          key,
+          name: target.name,
+          phase: 'picking',
+          loaded: 0,
+          total: expectedTotal,
+          percent: null,
+          speedBps: 0,
+        });
+        try {
+          const picked = await invokePickDownloadDestination(target.name);
+          if (picked.kind === 'cancelled') {
+            setDownloadProgress(null);
+            return;
+          }
+          if (picked.kind === 'selected') {
+            desktopStreamToken = picked.token;
+            desktopDestPath = picked.path;
+            downloadTokenRef.current = picked.token;
+          } else if (hasDesktopCapability('save_downloaded_file')) {
+            desktopLegacySave = true;
+          } else {
+            // Old Muho Desktop binary: WKWebView ignores <a download>, so inform user immediately
+            setDownloadProgress(null);
+            flashBrowserNotice(
+              tr('当前本机 Muho Desktop 版本暂不支持本机保存文件，请更新并重启本机 Muho Desktop 后再试'),
+            );
+            return;
+          }
+        } catch (err) {
+          setDownloadProgress(null);
+          flashBrowserNotice(
+            tr('下载失败：{0}', err instanceof Error ? err.message : String(err)),
+          );
+          return;
+        }
+      } else if (typeof window !== 'undefined') {
+        const picker = (window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn })
+          .showSaveFilePicker;
+        if (typeof picker === 'function') {
+          setDownloadProgress({
+            key,
+            name: target.name,
+            phase: 'picking',
+            loaded: 0,
+            total: expectedTotal,
+            percent: null,
+            speedBps: 0,
+          });
+          try {
+            const handle = await picker({ suggestedName: target.name });
+            webPickedName = handle.name || target.name;
+            webWritable = await handle.createWritable();
+          } catch (err) {
+            setDownloadProgress(null);
+            if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+              return;
+            }
+            // Fall back to standard browser blob download if picker fails
+            webWritable = null;
+          }
+        }
+      }
+
+      // 2) Stream download in 1 MiB Range chunks with real-time progress bar & cancel support
       const ctrl = new AbortController();
       downloadControllerRef.current = ctrl;
-      setDownloadingKey(key);
+      setDownloadProgress({
+        key,
+        name: target.name,
+        destPath: desktopDestPath,
+        phase: 'downloading',
+        loaded: 0,
+        total: expectedTotal,
+        percent: expectedTotal > 0 ? 0 : null,
+        speedBps: 0,
+      });
+
+      const finalizedDesktop: { path: string | null } = { path: null };
       try {
-        const { blob, filename } = await daemonApi.downloadMissionFile(
+        const result = await daemonApi.downloadMissionFile(
           mission.id,
           target.scope,
           target.path,
           {
             externalPath: target.externalPath,
             fallbackName: target.name,
+            expectedSize: expectedTotal,
+            machine: target.machine ?? activeMachine,
             signal: ctrl.signal,
+            onProgress: (p) => {
+              if (ctrl.signal.aborted) return;
+              setDownloadProgress((cur) =>
+                cur && cur.key === key
+                  ? {
+                      ...cur,
+                      phase: 'downloading',
+                      loaded: p.loaded,
+                      total: p.total || cur.total,
+                      percent: p.percent,
+                      speedBps: p.speedBps,
+                    }
+                  : cur,
+              );
+            },
+            onChunk: desktopStreamToken
+              ? async (chunk, meta) => {
+                  const token = desktopStreamToken;
+                  if (!token) return;
+                  const saved = await invokeWriteDownloadChunk(token, chunk, meta.done ? 1 : 0);
+                  if (meta.done) {
+                    downloadTokenRef.current = null;
+                    desktopStreamToken = null;
+                    finalizedDesktop.path = saved ?? desktopDestPath ?? null;
+                  }
+                }
+              : webWritable
+                ? async (chunk, meta) => {
+                    if (!webWritable) return;
+                    if (chunk.byteLength > 0) {
+                      await webWritable.write(chunk);
+                    }
+                    if (meta.done) {
+                      await webWritable.close();
+                      webWritable = null;
+                    }
+                  }
+                : undefined,
           },
         );
         if (ctrl.signal.aborted) return;
-        if (isTauriDesktop()) {
-          const buffer = await blob.arrayBuffer();
+
+        if (finalizedDesktop.path) {
+          const savedPath = finalizedDesktop.path;
+          const savedName = savedPath.split(/[\\/]/).pop() || result.filename;
+          flashBrowserNotice(tr('已保存到：{0}', savedName), {
+            savedPath,
+          });
+          return;
+        }
+
+        if (webPickedName && !webWritable && !result.blob) {
+          flashBrowserNotice(tr('已保存到：{0}', webPickedName));
+          return;
+        }
+
+        if (inDesktop && desktopLegacySave && result.blob) {
+          const buffer = await result.blob.arrayBuffer();
           if (ctrl.signal.aborted) return;
-          const savedPath = await invokeSaveDownloadedFile(filename, buffer);
+          const savedPath = await invokeSaveDownloadedFile(result.filename, buffer);
           if (savedPath) {
-            const savedName = savedPath.split(/[\\/]/).pop() || filename;
+            const savedName = savedPath.split(/[\\/]/).pop() || result.filename;
             flashBrowserNotice(tr('已下载到本机下载文件夹：{0}', savedName), { savedPath });
             return;
           }
+          flashBrowserNotice(
+            tr('当前本机 Muho Desktop 版本暂不支持本机保存文件，请更新并重启本机 Muho Desktop 后再试'),
+          );
+          return;
         }
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        flashBrowserNotice(tr('已开始下载：{0}', filename));
+
+        if (result.blob) {
+          const url = URL.createObjectURL(result.blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = result.filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+          flashBrowserNotice(tr('已开始下载：{0}', result.filename));
+        }
       } catch (err) {
+        if (desktopStreamToken) {
+          const token = desktopStreamToken;
+          desktopStreamToken = null;
+          downloadTokenRef.current = null;
+          void invokeWriteDownloadChunk(token, new Uint8Array(0), 2).catch(() => {});
+        }
+        if (webWritable) {
+          void webWritable.abort?.().catch(() => {});
+          webWritable = null;
+        }
         if (!ctrl.signal.aborted) {
           flashBrowserNotice(
             tr('下载失败：{0}', err instanceof Error ? err.message : String(err)),
@@ -1977,10 +2185,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         if (downloadControllerRef.current === ctrl) {
           downloadControllerRef.current = null;
         }
-        setDownloadingKey((cur) => (cur === key ? null : cur));
+        setDownloadProgress((cur) => (cur?.key === key ? null : cur));
       }
     },
-    [activeMachine, downloadingKey, flashBrowserNotice, liveMode, mission.id],
+    [activeMachine, downloadProgress, flashBrowserNotice, liveMode, mission.id],
   );
 
   const openDrawing = async () => {
@@ -3100,7 +3308,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   >
                     <Download className="h-3 w-3" />
                     <span className="hidden sm:inline">
-                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
+                      {isDownloadingSelectedFile
+                        ? downloadProgress?.percent !== null && downloadProgress?.percent !== undefined
+                          ? `${downloadProgress.percent}%`
+                          : tr('正在下载…')
+                        : tr('下载到本机')}
                     </span>
                   </button>
                 )}
@@ -3255,6 +3467,57 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             )}
           </div>
         </div>
+
+        {/* Live remote file download progress bar */}
+        {downloadProgress && !isGitMode && (
+          <div className="shrink-0 border-b border-hairline bg-sky-500/8 px-3.5 py-2 text-[11.5px]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Download className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                <span
+                  title={downloadProgress.destPath || downloadProgress.name}
+                  className="truncate font-medium text-primary"
+                >
+                  {downloadProgress.phase === 'picking'
+                    ? tr('正在选择保存位置…')
+                    : downloadProgress.name}
+                </span>
+                {downloadProgress.phase === 'downloading' && (
+                  <span className="shrink-0 font-mono-code text-[11px] text-secondary">
+                    {formatByteSize(downloadProgress.loaded)}
+                    {downloadProgress.total > 0 ? ` / ${formatByteSize(downloadProgress.total)}` : ''}
+                    {downloadProgress.percent !== null ? ` (${downloadProgress.percent}%)` : ''}
+                    {downloadProgress.speedBps > 0 ? ` · ${formatByteSize(downloadProgress.speedBps)}/s` : ''}
+                  </span>
+                )}
+              </div>
+              {downloadProgress.phase === 'downloading' && (
+                <button
+                  type="button"
+                  onClick={handleCancelDownload}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  {tr('取消下载')}
+                </button>
+              )}
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-hairline">
+              <div
+                className={`h-full rounded-full bg-sky-500 transition-[width] duration-150 ${
+                  downloadProgress.phase === 'picking' || downloadProgress.percent === null
+                    ? 'w-1/3 animate-pulse'
+                    : ''
+                }`}
+                style={
+                  downloadProgress.phase === 'downloading' && downloadProgress.percent !== null
+                    ? { width: `${Math.max(2, downloadProgress.percent)}%` }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        )}
 
         {/* Subtle browser-open / download feedback bar */}
         {browserNotice && !isGitMode && (
@@ -3466,15 +3729,27 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {selectedDownloadTarget && canDownloadSelectedFile && !canOpenDrawing && (
-                    <button
-                      type="button"
-                      disabled={downloadingKey !== null}
-                      onClick={() => void handleDownloadFile(selectedDownloadTarget)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
-                    </button>
+                    isDownloadingSelectedFile && downloadProgress?.phase === 'downloading' ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelDownload}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        {tr('取消下载')}
+                        {downloadProgress.percent !== null ? ` (${downloadProgress.percent}%)` : ''}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={downloadingKey !== null}
+                        onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {isDownloadingSelectedFile ? tr('正在选择保存位置…') : tr('下载到本机')}
+                      </button>
+                    )
                   )}
                   {isHtmlFile &&
                     (fileData.size <= MAX_DOCUMENT_BYTES ||
@@ -3539,23 +3814,35 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   {selectedDownloadTarget && (
-                    <button
-                      type="button"
-                      disabled={downloadingKey !== null || !canDownloadSelectedFile}
-                      onClick={() => void handleDownloadFile(selectedDownloadTarget)}
-                      title={
-                        canDownloadSelectedFile
-                          ? tr('将远端文件下载到本机')
-                          : tr(
-                              '文件超过下载上限（{0}），请使用 scp 复制到本机',
-                              formatByteSize(selectedMaxDownloadBytes),
-                            )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
-                    </button>
+                    isDownloadingSelectedFile && downloadProgress?.phase === 'downloading' ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelDownload}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[12px] font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        {tr('取消下载')}
+                        {downloadProgress.percent !== null ? ` (${downloadProgress.percent}%)` : ''}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={downloadingKey !== null || !canDownloadSelectedFile}
+                        onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+                        title={
+                          canDownloadSelectedFile
+                            ? tr('将远端文件下载到本机')
+                            : tr(
+                                '文件超过下载上限（{0}），请使用 scp 复制到本机',
+                                formatByteSize(selectedMaxDownloadBytes),
+                              )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {isDownloadingSelectedFile ? tr('正在选择保存位置…') : tr('下载到本机')}
+                      </button>
+                    )
                   )}
                   <button
                     type="button"

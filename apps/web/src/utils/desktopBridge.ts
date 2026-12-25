@@ -408,6 +408,56 @@ export async function invokeSaveExcalidrawCopy(name: string, content: string): P
   }
 }
 
+export type PickDownloadDestinationResult =
+  | { kind: 'selected'; token: string; path: string }
+  | { kind: 'cancelled' }
+  | { kind: 'unsupported' };
+
+export async function invokePickDownloadDestination(
+  suggestedName: string,
+): Promise<PickDownloadDestinationResult> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return { kind: 'unsupported' };
+  try {
+    const res = await invoke<{ token: string; path: string } | null>('pick_download_destination', {
+      suggestedName: suggestedName || 'download',
+    });
+    if (!res || !res.token || !res.path) {
+      return { kind: 'cancelled' };
+    }
+    return { kind: 'selected', token: res.token, path: res.path };
+  } catch (err) {
+    if (isUnsupportedDesktopIpcError(String(err))) {
+      return { kind: 'unsupported' };
+    }
+    throw err;
+  }
+}
+
+export async function invokeWriteDownloadChunk(
+  token: string,
+  chunk: Uint8Array,
+  flags: 0 | 1 | 2,
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('Desktop IPC unavailable');
+  const tokenBytes = new TextEncoder().encode(token);
+  const payload = new Uint8Array(7 + tokenBytes.byteLength + chunk.byteLength);
+  // Magic header "MHD2" + flags (0=chunk, 1=finish, 2=abort) + big-endian uint16 token byte length
+  payload[0] = 0x4d;
+  payload[1] = 0x48;
+  payload[2] = 0x44;
+  payload[3] = 0x32;
+  payload[4] = flags;
+  const view = new DataView(payload.buffer);
+  view.setUint16(5, tokenBytes.byteLength, false);
+  payload.set(tokenBytes, 7);
+  if (chunk.byteLength > 0) {
+    payload.set(chunk, 7 + tokenBytes.byteLength);
+  }
+  return invoke<string | null>('write_download_chunk', payload.buffer);
+}
+
 export async function invokeSaveDownloadedFile(
   name: string,
   bytes: ArrayBuffer,

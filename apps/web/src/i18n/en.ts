@@ -2686,6 +2686,11 @@ export const english = {
   '打开目录': 'Open Folder',
   '无法在本机打开：{0}': 'Could not open locally: {0}',
   '当前通过远端连接浏览文件，点击或右键可下载到本机': 'Viewing remote files — click or right-click to download locally',
+  '已保存到：{0}': 'Saved to: {0}',
+  '已取消下载': 'Download cancelled',
+  '正在选择保存位置…': 'Choosing save location…',
+  '取消下载': 'Cancel download',
+  '当前本机 Muho Desktop 版本暂不支持本机保存文件，请更新并重启本机 Muho Desktop 后再试': 'This Muho Desktop build does not yet support local file downloads. Update and restart Muho Desktop to download files.',
 };
 
 // English count messages with a singular form. The first argument is the count.

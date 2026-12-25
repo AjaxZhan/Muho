@@ -8782,11 +8782,54 @@ export class MuhoDaemon {
           const headers: Record<string, string> = {
             'Content-Type': 'application/octet-stream',
             'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8Name}`,
-            'Content-Length': String(result.size),
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'X-Muho-Filename': encodedUtf8Name,
+            'X-Muho-Total-Size': String(result.size),
+            'Accept-Ranges': result.kind === 'local_file' ? 'bytes' : 'none',
           };
+
+          const rangeHeader = c.req.header('range')?.trim() ?? '';
+          if (rangeHeader && result.kind === 'local_file' && result.size > 0) {
+            const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+            if (!match || (!match[1] && !match[2])) {
+              return new Response('Invalid Range', {
+                status: 416,
+                headers: { 'Content-Range': `bytes */${result.size}` },
+              });
+            }
+            let start: number;
+            let end: number;
+            if (!match[1]) {
+              const suffixLen = Number.parseInt(match[2] ?? '', 10);
+              if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+                return new Response('Invalid Range', {
+                  status: 416,
+                  headers: { 'Content-Range': `bytes */${result.size}` },
+                });
+              }
+              start = Math.max(0, result.size - suffixLen);
+              end = result.size - 1;
+            } else {
+              start = Number.parseInt(match[1], 10);
+              end = match[2] ? Math.min(Number.parseInt(match[2], 10), result.size - 1) : result.size - 1;
+            }
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= result.size || start > end) {
+              return new Response('Range Not Satisfiable', {
+                status: 416,
+                headers: { 'Content-Range': `bytes */${result.size}` },
+              });
+            }
+            const chunkLen = end - start + 1;
+            headers['Content-Range'] = `bytes ${start}-${end}/${result.size}`;
+            headers['Content-Length'] = String(chunkLen);
+            return new Response(Bun.file(result.realPath).slice(start, end + 1), {
+              status: 206,
+              headers,
+            });
+          }
+
+          headers['Content-Length'] = String(result.size);
           if (result.kind === 'local_file') {
             return new Response(Bun.file(result.realPath), {
               status: 200,

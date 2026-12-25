@@ -1597,6 +1597,8 @@ impl DesktopServerHub {
                 "local_open_temp_image".to_string(),
                 "save_excalidraw_copy".to_string(),
                 "save_downloaded_file".to_string(),
+                "pick_download_destination".to_string(),
+                "write_download_chunk".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
             ],
@@ -3134,6 +3136,74 @@ async fn save_downloaded_file(
 }
 
 #[tauri::command]
+async fn pick_download_destination(
+    app: tauri::AppHandle,
+    sessions: tauri::State<'_, std::sync::Arc<local_ops::DownloadSessionManager>>,
+    suggested_name: String,
+) -> Result<Option<local_ops::PickedDownloadDestination>, String> {
+    let default_dir = app.path().download_dir().ok();
+    #[cfg(target_os = "macos")]
+    let picked = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let name_clone = suggested_name.clone();
+        let dir_clone = default_dir.clone();
+        app.run_on_main_thread(move || {
+            let res = local_ops::pick_save_destination_macos(dir_clone.as_deref(), &name_clone);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| tr_format!("无法打开保存对话框：{e}", "Could not open Save dialog: {e}"))?;
+        rx.await
+            .map_err(|_| tr("保存对话框已关闭", "Save dialog closed unexpectedly.").to_string())??
+    };
+    #[cfg(not(target_os = "macos"))]
+    let picked = {
+        let name_clone = suggested_name.clone();
+        let dir_clone = default_dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            local_ops::pick_save_destination_other(dir_clone.as_deref(), &name_clone)
+        })
+        .await
+        .map_err(|e| tr_format!("无法打开保存对话框：{e}", "Could not open Save dialog: {e}"))??
+    };
+
+    let Some(dest_path) = picked else {
+        return Ok(None);
+    };
+    let (token, registered_path) = sessions.register_target(dest_path)?;
+    Ok(Some(local_ops::PickedDownloadDestination {
+        token,
+        path: registered_path.display().to_string(),
+    }))
+}
+
+#[tauri::command]
+async fn write_download_chunk(
+    sessions: tauri::State<'_, std::sync::Arc<local_ops::DownloadSessionManager>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(tr("请提供下载数据块", "Provide the raw download chunk.").into());
+    };
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(tr("单个下载分片超过限制", "Download chunk exceeds size limit.").into());
+    }
+    let sessions = std::sync::Arc::clone(sessions.inner());
+    let payload = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions
+            .handle_chunk_payload(&payload)
+            .map(|opt| opt.map(|p| p.display().to_string()))
+    })
+    .await
+    .map_err(|e| {
+        tr_format!(
+            "写入下载分片失败：{e}",
+            "Could not write download chunk: {e}"
+        )
+    })?
+}
+
+#[tauri::command]
 async fn open_temp_image(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
@@ -3370,6 +3440,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(managed)
         .manage(server_hub)
+        .manage(std::sync::Arc::new(local_ops::DownloadSessionManager::new()))
         .invoke_handler(tauri::generate_handler![
             relaunch_desktop_app,
             set_ui_locale,
@@ -3390,6 +3461,8 @@ pub fn run() {
             open_temp_image,
             save_excalidraw_copy,
             save_downloaded_file,
+            pick_download_destination,
+            write_download_chunk,
             report_frontend_error,
             copy_desktop_diagnostics,
             notifications::desktop_notification_status,
@@ -3810,6 +3883,8 @@ mod tests {
             "open_temp_image",
             "save_excalidraw_copy",
             "save_downloaded_file",
+            "pick_download_destination",
+            "write_download_chunk",
             "report_frontend_error",
             "copy_desktop_diagnostics",
             "desktop_notification_status",

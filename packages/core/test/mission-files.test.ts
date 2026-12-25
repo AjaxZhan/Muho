@@ -1052,6 +1052,33 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       expect(dlRes.headers.get('content-disposition')).toContain(`filename*=UTF-8''${encodeURIComponent(pdfName)}`);
       const downloadedBuf = Buffer.from(await dlRes.arrayBuffer());
       expect(downloadedBuf.equals(pdfBytes)).toBe(true);
+      expect(dlRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(dlRes.headers.get('x-muho-total-size')).toBe(String(pdfBytes.length));
+
+      // 1b) HTTP Range 206 chunked download + 416 out-of-bounds
+      const part1 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=${encodeURIComponent(`output/${pdfName}`)}`,
+        { headers: { ...env.headers, Range: 'bytes=0-3' } },
+      );
+      expect(part1.status).toBe(206);
+      expect(part1.headers.get('content-range')).toBe(`bytes 0-3/${pdfBytes.length}`);
+      expect(Buffer.from(await part1.arrayBuffer()).equals(pdfBytes.subarray(0, 4))).toBe(true);
+
+      const part2 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=${encodeURIComponent(`output/${pdfName}`)}`,
+        { headers: { ...env.headers, Range: 'bytes=4-9999' } },
+      );
+      expect(part2.status).toBe(206);
+      expect(part2.headers.get('content-range')).toBe(
+        `bytes 4-${pdfBytes.length - 1}/${pdfBytes.length}`,
+      );
+      expect(Buffer.from(await part2.arrayBuffer()).equals(pdfBytes.subarray(4))).toBe(true);
+
+      const badRange = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=${encodeURIComponent(`output/${pdfName}`)}`,
+        { headers: { ...env.headers, Range: 'bytes=999-1000' } },
+      );
+      expect(badRange.status).toBe(416);
 
       // 2) Single external file download
       const extFile = join(env.outsideDir, 'export.bin');

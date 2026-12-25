@@ -8,7 +8,14 @@ use std::process::{Command, Stdio};
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOWNLOAD_FILE_BYTES: usize = 100 * 1024 * 1024;
 const DOWNLOAD_PAYLOAD_MAGIC: &[u8; 4] = b"MHD1";
+const DOWNLOAD_CHUNK_MAGIC: &[u8; 4] = b"MHD2";
 const MAX_DOWNLOAD_NAME_BYTES: usize = 1024;
+const DOWNLOAD_SESSION_TTL_SECS: u64 = 30 * 60;
+const MAX_ACTIVE_DOWNLOAD_SESSIONS: usize = 16;
+
+pub const DOWNLOAD_FLAG_CHUNK: u8 = 0;
+pub const DOWNLOAD_FLAG_FINISH: u8 = 1;
+pub const DOWNLOAD_FLAG_ABORT: u8 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -915,6 +922,327 @@ pub fn save_downloaded_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<Path
     .into())
 }
 
+pub fn sanitized_download_filename(raw_name: &str) -> String {
+    let (stem, ext) = split_sanitized_download_filename(raw_name);
+    format!("{stem}{ext}")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedDownloadDestination {
+    pub token: String,
+    pub path: String,
+}
+
+#[derive(Debug)]
+struct ActiveDownloadSession {
+    dest_path: PathBuf,
+    tmp_path: PathBuf,
+    file: Option<std::fs::File>,
+    written_bytes: usize,
+    created_at: std::time::Instant,
+}
+
+#[derive(Default)]
+pub struct DownloadSessionManager {
+    sessions: std::sync::Mutex<std::collections::HashMap<String, ActiveDownloadSession>>,
+}
+
+impl DownloadSessionManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_target(&self, dest_path: PathBuf) -> Result<(String, PathBuf), String> {
+        let parent = dest_path.parent().ok_or_else(|| {
+            tr("无效的保存路径", "Invalid save destination.").to_string()
+        })?;
+        if !parent.is_dir() {
+            return Err(tr(
+                "所选保存目录不存在",
+                "The selected destination directory does not exist.",
+            )
+            .into());
+        }
+        let token = crate::servers::random_hex(16);
+        let tmp_path = parent.join(format!(".muho-dl-{token}.tmp"));
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| "Download session lock poisoned".to_string())?;
+        let now = std::time::Instant::now();
+        let ttl = std::time::Duration::from_secs(DOWNLOAD_SESSION_TTL_SECS);
+        let expired: Vec<String> = guard
+            .iter()
+            .filter(|(_, s)| now.duration_since(s.created_at) > ttl)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired {
+            if let Some(mut old) = guard.remove(&key) {
+                old.file.take();
+                let _ = std::fs::remove_file(&old.tmp_path);
+            }
+        }
+        if guard.len() >= MAX_ACTIVE_DOWNLOAD_SESSIONS {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, s)| s.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some(mut old) = guard.remove(&oldest_key) {
+                    old.file.take();
+                    let _ = std::fs::remove_file(&old.tmp_path);
+                }
+            }
+        }
+        guard.insert(
+            token.clone(),
+            ActiveDownloadSession {
+                dest_path: dest_path.clone(),
+                tmp_path,
+                file: None,
+                written_bytes: 0,
+                created_at: now,
+            },
+        );
+        Ok((token, dest_path))
+    }
+
+    pub fn handle_chunk_payload(&self, raw_payload: &[u8]) -> Result<Option<PathBuf>, String> {
+        if raw_payload.len() < 7 || &raw_payload[..4] != DOWNLOAD_CHUNK_MAGIC {
+            return Err(tr("无效的下载数据块", "Invalid download chunk payload.").into());
+        }
+        let flags = raw_payload[4];
+        if !matches!(
+            flags,
+            DOWNLOAD_FLAG_CHUNK | DOWNLOAD_FLAG_FINISH | DOWNLOAD_FLAG_ABORT
+        ) {
+            return Err(tr("无效的下载控制标志", "Invalid download chunk flag.").into());
+        }
+        let token_len = u16::from_be_bytes([raw_payload[5], raw_payload[6]]) as usize;
+        if token_len == 0 || token_len > 128 || 7 + token_len > raw_payload.len() {
+            return Err(tr("下载会话令牌无效", "Invalid download session token.").into());
+        }
+        let token = std::str::from_utf8(&raw_payload[7..7 + token_len])
+            .map_err(|_| tr("下载会话令牌编码无效", "Invalid download token encoding.").to_string())?;
+        let chunk = &raw_payload[7 + token_len..];
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| "Download session lock poisoned".to_string())?;
+
+        if flags == DOWNLOAD_FLAG_ABORT {
+            if let Some(mut session) = guard.remove(token) {
+                session.file.take();
+                let _ = std::fs::remove_file(&session.tmp_path);
+            }
+            return Ok(None);
+        }
+
+        let Some(session) = guard.get_mut(token) else {
+            return Err(tr(
+                "下载会话不存在或已过期，请重新下载",
+                "Download session expired or not found. Please start again.",
+            )
+            .into());
+        };
+
+        let next_total = session.written_bytes.saturating_add(chunk.len());
+        if next_total > MAX_DOWNLOAD_FILE_BYTES {
+            if let Some(mut removed) = guard.remove(token) {
+                removed.file.take();
+                let _ = std::fs::remove_file(&removed.tmp_path);
+            }
+            return Err(tr(
+                "文件超过 100 MiB 下载限制",
+                "The file exceeds the 100 MiB download limit.",
+            )
+            .into());
+        }
+
+        if session.file.is_none() {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&session.tmp_path) {
+                Ok(f) => session.file = Some(f),
+                Err(e) => {
+                    guard.remove(token);
+                    return Err(tr_format!(
+                        "无法创建临时下载文件：{e}",
+                        "Could not create temporary download file: {e}"
+                    ));
+                }
+            }
+        }
+
+        if !chunk.is_empty() {
+            if let Some(ref mut file) = session.file {
+                if let Err(e) = file.write_all(chunk) {
+                    if let Some(mut removed) = guard.remove(token) {
+                        removed.file.take();
+                        let _ = std::fs::remove_file(&removed.tmp_path);
+                    }
+                    return Err(tr_format!(
+                        "写入下载文件失败：{e}",
+                        "Could not write downloaded data: {e}"
+                    ));
+                }
+                session.written_bytes = next_total;
+            }
+        }
+
+        if flags == DOWNLOAD_FLAG_FINISH {
+            let mut session = guard.remove(token).expect("session checked above");
+            let sync_res = if let Some(file) = session.file.take() {
+                file.sync_all()
+            } else {
+                Ok(())
+            };
+            if let Err(e) = sync_res.and_then(|_| std::fs::rename(&session.tmp_path, &session.dest_path)) {
+                let _ = std::fs::remove_file(&session.tmp_path);
+                return Err(tr_format!(
+                    "无法保存下载文件：{e}",
+                    "Could not finalize the downloaded file: {e}"
+                ));
+            }
+            return Ok(Some(session.dest_path));
+        }
+
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_save_destination_macos(
+    default_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Result<Option<PathBuf>, String> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
+    use objc2_foundation::{NSString, NSURL};
+
+    objc2::rc::autoreleasepool(|_| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Err(tr("保存对话框必须在主线程打开", "Save dialog must run on main thread.").into());
+        };
+        let panel = NSSavePanel::savePanel(mtm);
+        panel.setCanCreateDirectories(true);
+        let safe_name = sanitized_download_filename(suggested_name);
+        panel.setNameFieldStringValue(&NSString::from_str(&safe_name));
+        if let Some(dir) = default_dir.filter(|d| d.is_dir()) {
+            let dir_str = dir.to_string_lossy();
+            let dir_url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&dir_str), true);
+            panel.setDirectoryURL(Some(&dir_url));
+        }
+        let response = panel.runModal();
+        if response == NSModalResponseOK {
+            if let Some(url) = panel.URL() {
+                if let Some(path_ns) = url.path() {
+                    return Ok(Some(PathBuf::from(path_ns.to_string())));
+                }
+            }
+        }
+        Ok(None)
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_save_destination_other(
+    default_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Result<Option<PathBuf>, String> {
+    let safe_name = sanitized_download_filename(suggested_name);
+    let initial_dir = default_dir
+        .filter(|d| d.is_dir())
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let script = r#"
+        Add-Type -AssemblyName System.Windows.Forms
+        $dlg = New-Object System.Windows.Forms.SaveFileDialog
+        $dlg.FileName = $env:MUHO_SAVE_NAME
+        if ($env:MUHO_SAVE_DIR) { $dlg.InitialDirectory = $env:MUHO_SAVE_DIR }
+        $dlg.OverwritePrompt = $true
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            [Console]::OutputEncoding = [Text.Encoding]::UTF8
+            [Console]::Out.Write($dlg.FileName)
+        }
+    "#;
+    let output = crate::background_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .env("MUHO_SAVE_NAME", safe_name)
+        .env("MUHO_SAVE_DIR", initial_dir)
+        .output()
+        .map_err(|e| tr_format!("无法打开保存对话框：{e}", "Could not open Save dialog: {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(PathBuf::from(chosen)))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn pick_save_destination_other(
+    default_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Result<Option<PathBuf>, String> {
+    let safe_name = sanitized_download_filename(suggested_name);
+    let default_target = default_dir
+        .filter(|d| d.is_dir())
+        .map(|d| d.join(&safe_name))
+        .unwrap_or_else(|| PathBuf::from(&safe_name));
+    let default_str = default_target.to_string_lossy().to_string();
+
+    if let Ok(out) = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--save",
+            "--confirm-overwrite",
+            &format!("--filename={default_str}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Ok(Some(PathBuf::from(chosen)));
+            }
+        }
+        return Ok(None);
+    }
+    if let Ok(out) = Command::new("kdialog")
+        .args(["--getsavefilename", &default_str])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Ok(Some(PathBuf::from(chosen)));
+            }
+        }
+        return Ok(None);
+    }
+    Err(tr(
+        "未检测到系统保存对话框工具（zenity/kdialog）",
+        "No system file save dialog utility found (zenity/kdialog).",
+    )
+    .into())
+}
+
 fn spawn_os_open(arg: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -951,6 +1279,63 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streams_download_chunks_atomically_and_cleans_up_on_abort() {
+        let dir =
+            std::env::temp_dir().join(format!("muho-stream-{}", crate::servers::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let manager = DownloadSessionManager::new();
+
+        let make_frame = |flags: u8, token: &str, chunk: &[u8]| -> Vec<u8> {
+            let tb = token.as_bytes();
+            let mut out = Vec::with_capacity(7 + tb.len() + chunk.len());
+            out.extend_from_slice(b"MHD2");
+            out.push(flags);
+            out.extend_from_slice(&(tb.len() as u16).to_be_bytes());
+            out.extend_from_slice(tb);
+            out.extend_from_slice(chunk);
+            out
+        };
+
+        let dest = dir.join("深圳中考化学贯通复习讲义.pdf");
+        let (token, _) = manager.register_target(dest.clone()).unwrap();
+        assert_eq!(
+            manager
+                .handle_chunk_payload(&make_frame(DOWNLOAD_FLAG_CHUNK, &token, b"%PDF-"))
+                .unwrap(),
+            None
+        );
+        // Destination file does not appear until final atomic rename
+        assert!(!dest.exists());
+        let saved = manager
+            .handle_chunk_payload(&make_frame(DOWNLOAD_FLAG_FINISH, &token, b"1.7\n%%EOF"))
+            .unwrap();
+        assert_eq!(saved, Some(dest.clone()));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.7\n%%EOF");
+
+        // Reusing a finalized token is rejected
+        assert!(manager
+            .handle_chunk_payload(&make_frame(DOWNLOAD_FLAG_CHUNK, &token, b"more"))
+            .is_err());
+
+        // Abort deletes temporary file cleanly
+        let dest2 = dir.join("cancelled.pdf");
+        let (token2, _) = manager.register_target(dest2.clone()).unwrap();
+        manager
+            .handle_chunk_payload(&make_frame(DOWNLOAD_FLAG_CHUNK, &token2, b"partial"))
+            .unwrap();
+        assert_eq!(
+            manager
+                .handle_chunk_payload(&make_frame(DOWNLOAD_FLAG_ABORT, &token2, b""))
+                .unwrap(),
+            None
+        );
+        assert!(!dest2.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn saves_downloaded_files_with_unicode_names_and_deduplication() {

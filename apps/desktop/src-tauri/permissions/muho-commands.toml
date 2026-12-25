@@ -21,6 +21,8 @@ commands.allow = [
   "open_temp_image",
   "save_excalidraw_copy",
   "save_downloaded_file",
+  "pick_download_destination",
+  "write_download_chunk",
   "report_frontend_error",
   "copy_desktop_diagnostics",
   "desktop_notification_status",

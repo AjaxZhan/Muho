@@ -1925,23 +1925,47 @@ export const daemonApi = {
     missionId: string,
     scope: MissionFileScope,
     path: string,
-    options?: { externalPath?: string; fallbackName?: string; signal?: AbortSignal },
-  ): Promise<{ blob: Blob; filename: string; size: number }> {
+    options?: {
+      externalPath?: string;
+      fallbackName?: string;
+      expectedSize?: number;
+      machine?: string;
+      signal?: AbortSignal;
+      onProgress?: (progress: {
+        loaded: number;
+        total: number;
+        percent: number | null;
+        speedBps: number;
+      }) => void;
+      onChunk?: (
+        chunk: Uint8Array,
+        meta: { filename: string; loaded: number; total: number; done: boolean },
+      ) => Promise<void> | void;
+    },
+  ): Promise<{ blob: Blob | null; filename: string; size: number }> {
+    const CHUNK_SIZE = 1024 * 1024; // 1 MiB per Range request for smooth progress over SSH
     const qs = new URLSearchParams({ scope });
     if (options?.externalPath) {
       qs.set('external_path', options.externalPath);
     } else {
       qs.set('path', path);
     }
-    const res = await fetch(
-      `/api/ui/missions/${encodeURIComponent(missionId)}/files/download?${qs.toString()}`,
-      {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: options?.signal,
-      },
-    );
-    if (!res.ok) {
+    const url = `/api/ui/missions/${encodeURIComponent(missionId)}/files/download?${qs.toString()}`;
+    const fallbackName =
+      options?.fallbackName || (options?.externalPath || path).split(/[\\/]/).pop() || 'download';
+
+    const parseFilename = (res: Response, current: string): string => {
+      const encodedHeader = res.headers.get('x-muho-filename');
+      if (!encodedHeader) return current;
+      try {
+        const decoded = decodeURIComponent(encodedHeader).trim();
+        return decoded || current;
+      } catch {
+        return current;
+      }
+    };
+
+    const parseErrorAndThrow = async (res: Response): Promise<never> => {
       const raw = (await res.json().catch(() => ({}))) as {
         error?: { kind?: string; message?: string };
       };
@@ -1952,19 +1976,138 @@ export const daemonApi = {
       err.kind = raw.error?.kind;
       err.status = res.status;
       throw err;
-    }
-    const encodedHeader = res.headers.get('x-muho-filename');
-    let filename = options?.fallbackName || (options?.externalPath || path).split(/[\\/]/).pop() || 'download';
-    if (encodedHeader) {
-      try {
-        const decoded = decodeURIComponent(encodedHeader).trim();
-        if (decoded) filename = decoded;
-      } catch {
-        // Keep fallback filename
+    };
+
+    const startTime = Date.now();
+    let filename = fallbackName;
+    let total = typeof options?.expectedSize === 'number' && options.expectedSize > 0
+      ? options.expectedSize
+      : 0;
+    let loaded = 0;
+    const parts: BlobPart[] = [];
+
+    const reportProgress = () => {
+      const elapsedSec = (Date.now() - startTime) / 1000;
+      const speedBps = elapsedSec > 0.05 ? Math.round(loaded / elapsedSec) : 0;
+      const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+      options?.onProgress?.({ loaded, total, percent, speedBps });
+    };
+
+    const consumeFullResponse = async (res: Response) => {
+      filename = parseFilename(res, filename);
+      const headerTotal = Number.parseInt(
+        res.headers.get('x-muho-total-size') ?? res.headers.get('content-length') ?? '',
+        10,
+      );
+      if (Number.isFinite(headerTotal) && headerTotal >= 0) {
+        total = headerTotal;
       }
+      reportProgress();
+
+      const reader = res.body?.getReader();
+      if (!reader) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        loaded = bytes.byteLength;
+        if (total === 0) total = loaded;
+        if (options?.onChunk) {
+          await options.onChunk(bytes, { filename, loaded, total, done: true });
+        } else {
+          parts.push(bytes);
+        }
+        reportProgress();
+        return;
+      }
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            loaded += value.byteLength;
+            if (options?.onChunk) {
+              await options.onChunk(value, { filename, loaded, total, done: false });
+            } else {
+              parts.push(value);
+            }
+            reportProgress();
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (total === 0) total = loaded;
+      if (options?.onChunk) {
+        await options.onChunk(new Uint8Array(0), { filename, loaded, total, done: true });
+      }
+      reportProgress();
+    };
+
+    const useChunkedRanges =
+      (!options?.machine || options.machine === 'local') &&
+      (options?.expectedSize ?? 0) > CHUNK_SIZE;
+
+    if (useChunkedRanges) {
+      reportProgress();
+      let offset = 0;
+      while (true) {
+        const rangeEnd = total > 0 ? Math.min(offset + CHUNK_SIZE - 1, total - 1) : offset + CHUNK_SIZE - 1;
+        const res = await fetch(url, {
+          credentials: 'include',
+          cache: 'no-store',
+          signal: options?.signal,
+          headers: { Range: `bytes=${offset}-${rangeEnd}` },
+        });
+        if (!res.ok) {
+          await parseErrorAndThrow(res);
+        }
+        if (res.status !== 206) {
+          // Server returned full 200 (e.g. older daemon without Range support); stream it cleanly
+          await consumeFullResponse(res);
+          break;
+        }
+        filename = parseFilename(res, filename);
+        const contentRange = res.headers.get('content-range') ?? '';
+        const totalMatch = /\/(\d+)$/.exec(contentRange);
+        if (totalMatch && totalMatch[1]) {
+          const parsedTotal = Number.parseInt(totalMatch[1], 10);
+          if (Number.isFinite(parsedTotal) && parsedTotal >= 0) {
+            total = parsedTotal;
+          }
+        }
+        const chunk = new Uint8Array(await res.arrayBuffer());
+        offset += chunk.byteLength;
+        loaded = offset;
+        const done = total > 0 ? loaded >= total : chunk.byteLength < CHUNK_SIZE;
+        if (options?.onChunk) {
+          await options.onChunk(chunk, { filename, loaded, total, done });
+        } else if (chunk.byteLength > 0) {
+          parts.push(chunk);
+        }
+        reportProgress();
+        if (done || chunk.byteLength === 0) {
+          if (!done && options?.onChunk) {
+            await options.onChunk(new Uint8Array(0), { filename, loaded, total: loaded, done: true });
+          }
+          break;
+        }
+      }
+    } else {
+      const res = await fetch(url, {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: options?.signal,
+      });
+      if (!res.ok) {
+        await parseErrorAndThrow(res);
+      }
+      await consumeFullResponse(res);
     }
-    const blob = await res.blob();
-    return { blob, filename, size: blob.size };
+
+    return {
+      blob: options?.onChunk ? null : new Blob(parts, { type: 'application/octet-stream' }),
+      filename,
+      size: loaded,
+    };
   },
 
   async fetchMissionGitOverview(
