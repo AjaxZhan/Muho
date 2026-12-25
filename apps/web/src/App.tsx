@@ -3598,6 +3598,9 @@ export const App: React.FC<AppProps> = ({
       if (closed) return;
       ws = new WebSocket(buildWebSocketUrl('/ws/superagent/stream'));
       ws.onopen = () => {
+        // The stream only sends new events. Catch up on replies and delivery
+        // updates that arrived while this socket was disconnected.
+        if (!closed && retryCount > 0) void refreshSuperAgentData();
         retryCount = 0;
       };
       ws.onmessage = (ev) => {
@@ -3640,7 +3643,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, superAgentBackendMissing]);
+  }, [daemonConnected, superAgentBackendMissing, refreshSuperAgentData]);
 
   const refreshGlossary = useCallback(async () => {
     if (!daemonConnected) return;
