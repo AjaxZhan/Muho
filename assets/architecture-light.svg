@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 448" width="960" height="448" role="img" aria-labelledby="title description" lang="en">
+  <title id="title">How Muho coordinates three machines</title>
+  <desc id="description">Clients send work to Muho Server. Herdr Core hosts coding agents and terminals on local, gpu1 and dev-box.</desc>
+  <style>
+    text { fill: #24211f; font: 600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; text-anchor: middle; }
+    .line, .icon, .device, .service { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+    .line { stroke: #95908a; stroke-width: 2; }
+    .icon { stroke: #24211f; stroke-width: 2.2; fill: #ffffff; }
+    .device { stroke: #24211f; stroke-width: 2.6; fill: #ffffff; }
+    .icon path, .device path { fill: none; }
+    .signal { stroke: #d94c1e; stroke-width: 3; }
+    .service { stroke: #ff9975; stroke-width: 2; }
+    .bar text { fill: #fffaf4; text-anchor: start; font-size: 19px; }
+    .bar .brand { font-size: 24px; font-weight: 700; }
+    .host, .engine { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .host { font-size: 22px; }
+    .engine { font-size: 18px; }
+    .tools { fill: #56514d; font-size: 19px; font-weight: 500; }
+  </style>
+  <rect x="1" y="1" width="958" height="446" rx="20" fill="#faf9f6" stroke="#e5e2db"/>
+
+  <!-- Entry points -->
+  <g transform="translate(120 39)">
+    <g class="icon"><rect x="-17" y="-14" width="34" height="23" rx="3"/><path d="M0 9v6m-8 0H8M-17 3h34"/></g>
+    <text y="42">Desktop</text>
+  </g>
+  <g transform="translate(300 39)">
+    <g class="icon"><rect x="-17" y="-13" width="34" height="26" rx="3"/><path d="M-17-5h34m-28-4h.4m5 0h.4"/></g>
+    <text y="42">Web</text>
+  </g>
+  <g transform="translate(480 39)">
+    <g class="icon"><rect x="-10" y="-17" width="20" height="34" rx="4"/><path d="M-3-13h6M-2 12h4"/></g>
+    <text y="42">Mobile</text>
+  </g>
+  <g transform="translate(660 39)">
+    <g class="icon"><rect x="-17" y="-13" width="34" height="26" rx="3"/><path d="m-10-5 5 5-5 5M0 5h8"/></g>
+    <text y="42">CLI</text>
+  </g>
+  <g transform="translate(840 39)">
+    <g class="icon"><path d="M-4-14h8a12 12 0 0 1 0 24h-8l-10 5 2-8a12 12 0 0 1 8-21Z"/><path d="M-7-4H7M-7 2h9"/></g>
+    <text y="42">Feishu</text>
+  </g>
+  <path class="line" d="M120 97v4q0 12 12 12h696q12 0 12-12v-4M300 97v16M480 97v43M660 97v16"/>
+  <circle cx="480" cy="113" r="4.5" fill="#d94c1e"/>
+
+  <!-- One server per Mission -->
+  <g class="bar">
+    <rect x="60" y="138" width="840" height="82" rx="16" fill="#272421" stroke="#272421"/>
+    <g transform="translate(88 160)">
+      <rect width="38" height="38" rx="10" fill="#f7ecdc"/>
+      <path d="M10 0H30L18 38H10Q0 38 0 28V10Q0 0 10 0Z" fill="#161513"/>
+      <path d="M24 0h6L18 38h-6Z" fill="#fb5524"/>
+      <circle cx="24" cy="19" r="2.5" fill="#fff"/>
+    </g>
+    <text x="140" y="187" class="brand">Muho Server</text>
+    <path d="M305 157v44" stroke="#635d57" stroke-width="1.5"/>
+    <g transform="translate(334 179)">
+      <g class="service"><path d="M0-9v-4m-3 0h6M-12-2h-2m26 0h2"/><rect x="-11" y="-8" width="22" height="17" rx="5"/><path d="M-4-2v3m8-3v3"/></g>
+      <text x="22" y="7">Muho Bot</text>
+    </g>
+    <g transform="translate(491 179)">
+      <g class="service"><rect x="-11" y="-11" width="22" height="22" rx="3"/><path d="M-6-5v8m6-8v12m6-12v5"/></g>
+      <text x="22" y="7">Kanban</text>
+    </g>
+    <g transform="translate(631 179)">
+      <g class="service"><path d="m-12 2 5-11H7l5 11v7h-24ZM-12 2h7l2 3h6l2-3h7"/></g>
+      <text x="22" y="7">Inbox</text>
+    </g>
+    <g transform="translate(758 179)">
+      <g class="service"><path d="M-12-7q0-3 3-3h6l4 4h8q3 0 3 3v10q0 3-3 3H-9q-3 0-3-3ZM-12-2h24"/></g>
+      <text x="22" y="7">shared/</text>
+    </g>
+  </g>
+
+  <!-- Herdr Core runs the terminals on each machine -->
+  <path class="line" d="M480 221v81M166 302v-26q0-12 12-12h604q12 0 12 12v26"/>
+  <rect x="423" y="246" width="114" height="36" rx="18" fill="#ffffff" stroke="#95908a" stroke-width="1.5"/>
+  <text x="480" y="270" class="engine">hc-core</text>
+  <g transform="translate(166 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-26" y="-20" width="52" height="35" rx="4"/><path d="M-34 15h68l-3 5h-62Z"/><path class="signal" d="m-8-9-7 6 7 6m16-12 7 6-7 6M2-11-2 5"/></g>
+    <text y="55" class="host">local</text>
+    <text y="83" class="tools">Codex · Claude Code</text>
+  </g>
+  <g transform="translate(480 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-28" y="-22" width="56" height="20" rx="4"/><rect x="-28" y="2" width="56" height="20" rx="4"/><path d="M-19-15v6m5-6v6m5-6v6m-10 18v6m5-6v6m5-6v6"/><path class="signal" d="M12-12h1m5 0h1M12 12h1m5 0h1"/></g>
+    <text y="55" class="host">gpu1</text>
+    <text y="83" class="tools">OpenCode · Codex · Shell</text>
+  </g>
+  <g transform="translate(794 344)">
+    <path d="M-6-47 0-40 6-47" class="line"/>
+    <g class="device"><rect x="-26" y="-18" width="36" height="29" rx="3"/><path d="M-26 4h36M-8 11v8m-9 0H1"/><rect x="15" y="-22" width="15" height="42" rx="3"/><path d="M20 10h5m-5 4h5"/><path class="signal" d="M22-14h1"/></g>
+    <text y="55" class="host">dev-box</text>
+    <text y="83" class="tools">Kimi Code</text>
+  </g>
+</svg>

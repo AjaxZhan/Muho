@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Muho: Turn scattered coding agents across machines into one team</title>
+    <meta
+      name="description"
+      content="Connect Claude Code, Codex, OpenCode, Kimi Code, and live shells across your laptop and GPU servers into one shared Mission with a visual node tree and state-aware messaging."
+    />
+    <meta name="theme-color" content="#090a0d" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Muho: Turn scattered coding agents across machines into one team" />
+    <meta
+      property="og:description"
+      content="Unite Claude Code, Codex, OpenCode, Kimi Code, and live shells across machines into one shared Mission."
+    />
+    <meta property="og:image" content="assets/workbench-dark.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Muho: Turn scattered coding agents across machines into one team" />
+    <meta
+      name="twitter:description"
+      content="Connect coding CLIs and remote machines into one shared Mission with a live node tree, state-aware messaging, and Muho Bot."
+    />
+    <meta name="twitter:image" content="assets/workbench-dark.png" />
+    <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('muho-site-theme');
+          var theme = stored === 'light' || stored === 'dark' ? stored : 'dark';
+          var root = document.documentElement;
+          root.classList.toggle('dark', theme === 'dark');
+          root.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#090a0d' : '#ffffff');
+        } catch (_) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="/muho/assets/index-z4rI0RoS.js"></script>
+    <link rel="modulepreload" crossorigin href="/muho/assets/icons-UOaTr0QU.js">
+    <link rel="modulepreload" crossorigin href="/muho/assets/markdown-D9cSt8Rs.js">
+    <link rel="modulepreload" crossorigin href="/muho/assets/highlight-BKD46Gmy.js">
+    <link rel="stylesheet" crossorigin href="/muho/assets/index-DZRwZWgw.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
