@@ -737,53 +737,57 @@ export class SuperAgentService {
     const limit = Math.min(Math.max(options?.recent ?? 20, 1), 200);
 
     if (options?.aroundId?.trim()) {
-      const targetId = options.aroundId.trim();
-      const all = this.store.db
-        .select()
-        .from(schema.superagentEntries)
-        .orderBy(asc(schema.superagentEntries.createdAt), asc(schema.superagentEntries.id))
-        .all();
-      const idx = all.findIndex((r) => r.id === targetId);
-      if (idx === -1) {
-        return { entries: [], replyChain: [] };
-      }
+      const target = this.getEntry(options.aroundId.trim());
+      if (!target) return { entries: [], replyChain: [] };
+      const table = schema.superagentEntries;
       const half = Math.max(2, Math.floor(limit / 2));
-      const start = Math.max(0, idx - half);
-      const end = Math.min(all.length, idx + half + 1);
-      const entries = all.slice(start, end).map((r) => this.rowToEntry(r));
+      const key = sql`(${table.createdAt}, ${table.id})`;
+      const anchor = sql`(${target.created_at}, ${target.id})`;
+      const before = this.store.db.select().from(table)
+        .where(sql`${key} < ${anchor}`)
+        .orderBy(desc(table.createdAt), desc(table.id)).limit(half).all().reverse();
+      const after = this.store.db.select().from(table)
+        .where(sql`${key} > ${anchor}`)
+        .orderBy(asc(table.createdAt), asc(table.id)).limit(half).all();
+      const entries = [
+        ...before.map((row) => this.rowToEntry(row)),
+        target,
+        ...after.map((row) => this.rowToEntry(row)),
+      ];
 
-      // Walk reply_to_id chain upward for full decision lineage
-      const byId = new Map(all.map((r) => [r.id, r]));
+      // Follow only the quoted lineage, including ancestors outside the window.
       const chain: SuperAgentEntry[] = [];
       const seen = new Set<string>();
-      let cur = byId.get(targetId);
+      let cur: SuperAgentEntry | null = target;
       while (cur && !seen.has(cur.id)) {
         seen.add(cur.id);
-        chain.unshift(this.rowToEntry(cur));
-        cur = cur.replyToId ? byId.get(cur.replyToId) : undefined;
+        chain.push(cur);
+        cur = cur.reply_to_id ? this.getEntry(cur.reply_to_id) : null;
       }
-      return { entries, replyChain: chain };
+      return { entries, replyChain: chain.reverse() };
     }
 
     if (options?.search?.trim()) {
       const q = options.search.trim().toLowerCase();
-      const all = this.store.db
-        .select()
-        .from(schema.superagentEntries)
-        .orderBy(desc(schema.superagentEntries.createdAt), desc(schema.superagentEntries.id))
-        .all();
-      const matched = all
-        .filter(
-          (r) =>
-            r.content.toLowerCase().includes(q) ||
-            r.metaJson.toLowerCase().includes(q) ||
-            (r.focusMissionId?.toLowerCase().includes(q) ?? false) ||
-            (r.focusNodeId?.toLowerCase().includes(q) ?? false),
-        )
-        .slice(0, limit)
-        .reverse()
-        .map((r) => this.rowToEntry(r));
-      return { entries: matched, replyChain: [] };
+      const table = schema.superagentEntries;
+      const matched: SuperAgentEntry[] = [];
+      // Keep Unicode case folding in JS, but read only one page of text at a time.
+      let cursor: { createdAt: number; id: string } | undefined;
+      while (matched.length < limit) {
+        const rows: (typeof table.$inferSelect)[] = this.store.db.select().from(table)
+          .where(cursor && sql`(${table.createdAt}, ${table.id}) < (${cursor.createdAt}, ${cursor.id})`)
+          .orderBy(desc(table.createdAt), desc(table.id)).limit(128).all();
+        for (const row of rows) {
+          if ([row.content, row.metaJson, row.focusMissionId, row.focusNodeId]
+            .some((value) => value?.toLowerCase().includes(q))) {
+            matched.push(this.rowToEntry(row));
+            if (matched.length === limit) break;
+          }
+        }
+        if (rows.length < 128) break;
+        cursor = rows.at(-1);
+      }
+      return { entries: matched.reverse(), replyChain: [] };
     }
 
     return {
@@ -910,19 +914,20 @@ export class SuperAgentService {
         false,
       );
       if (reference && Array.isArray(referencedOrigins) && referencedOrigins.length) {
-        // Keep a pending update in force across a stop until the user explicitly
-        // quotes it. Transfer its hold to that follow-up in the same transaction.
-        const interrupted = this.store.db.delete(schema.pendingRefs)
+        // An explicit follow-up can resolve an earlier unclassified request
+        // once it leaves the queue. Never release a task between the two holds.
+        const previousHold = this.store.db.delete(schema.pendingRefs)
           .where(inArray(schema.pendingRefs.entryId, this.store.db
             .select({ id: prompts.entryId }).from(prompts)
-            .where(and(eq(prompts.entryId, reference.id), eq(prompts.status, 'interrupted')))))
+            .where(and(eq(prompts.entryId, reference.id),
+              inArray(prompts.status, ['interrupted', 'failed', 'unconfirmed', 'processed'])))))
           .returning().get();
         this.store.db
           .insert(schema.pendingRefs)
           .values({
             entryId: user.id,
             originIds: referencedOrigins.filter((id): id is string => typeof id === 'string'),
-            roundId: interrupted?.roundId ??
+            roundId: previousHold?.roundId ??
               (typeof reference.meta.roundId === 'string' ? reference.meta.roundId : null),
           })
           .run();
@@ -1131,14 +1136,16 @@ export class SuperAgentService {
     let history = '';
     let scope: string | null = null;
     if (!callbacks) {
-      const entry = this.getEntry(first.entryId);
-      if (entry && batch.every((item) => item.source === first.source &&
-        this.getEntry(item.entryId)?.focus_mission_id === entry.focus_mission_id)) {
+      const inputs = batch.map((item) => this.getEntry(item.entryId));
+      const entry = inputs[0];
+      if (entry && batch.every((item, index) => item.source === first.source &&
+        inputs[index]?.focus_mission_id === entry.focus_mission_id)) {
         scope = JSON.stringify([row.hcAddress, first.source, entry.focus_mission_id]);
         try {
           history = recallHistory(this.store.db, {
             source: first.source, mission: entry.focus_mission_id,
-            text: entry.content, replyTo: entry.reply_to_id,
+            text: inputs.map((item) => item?.content).join('\n'),
+            replyTo: inputs.flatMap((item) => item?.reply_to_id ? [item.reply_to_id] : []),
           }, scope !== this.lastContextScope);
         } catch {
           // Optional recall must never prevent a new message from being delivered.
@@ -1922,7 +1929,12 @@ export class SuperAgentService {
     const appended: SuperAgentEntry[] = [];
     // A late transcript may span several Router batches. Recover its own envelope even
     // when polling resumed partway through a turn or after the next batch was sent.
-    let batch = this.activeBatch();
+    const readBatchId = (text: string) => client === 'agy'
+      ? agyBatchId(text)
+      : /^\s*\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(text)?.[1];
+    // Only legacy transcripts without Router envelopes need implicit attribution.
+    const hasEnvelopes = turns.some((t) => t.role === 'user' && !t.intermediate && readBatchId(t.text));
+    let batch = hasEnvelopes ? [] : this.activeBatch();
     let witnessedBatch = false;
     let start = this.syncedTurnCount;
     for (let i = start - 1; i >= 0; i--) {
@@ -1934,8 +1946,8 @@ export class SuperAgentService {
     for (let index = start; index < turns.length; index++) {
       const turn = turns[index];
       if (turn.role === 'user' && !turn.intermediate) {
-        const batchId = client === 'agy' ? agyBatchId(turn.text)
-          : /^\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(turn.text.trim())?.[1];
+        const batchId = readBatchId(turn.text);
+        if (!batchId && hasEnvelopes) batch = [];
         witnessedBatch = Boolean(batchId);
         if (batchId) {
           batch = this.store.db
@@ -1986,6 +1998,7 @@ export class SuperAgentService {
             return items?.some((item) => item.roundId && item.reason !== 'blocked_confirmed');
           });
           const silent = managed || isSilentAckText(text);
+          const focus = covered.length === 1 ? this.getEntry(covered[0].entryId) : null;
           const entry = this.appendEntry(
             {
               role: 'assistant',
@@ -1993,6 +2006,8 @@ export class SuperAgentService {
               visibility: silent ? 'folded' : 'visible',
               epochSessionId,
               replyToId: ids[0] ?? null,
+              focusMissionId: focus?.focus_mission_id,
+              focusNodeId: focus?.focus_node_id,
               content: silent ? SILENT_ACK_TOKEN : text,
               meta: {
                 transcript_turn_index: index,
@@ -2014,7 +2029,7 @@ export class SuperAgentService {
             },
             false,
           );
-          this.cover(covered);
+          if (!turn.intermediate && (!silent || events.length)) this.cover(covered);
           entries.push(entry);
         }
         return entries;

@@ -329,6 +329,37 @@ test('Router recovers recent exchanges automatically after restart and isolates 
   expect(prompt).toEndWith('刚才定了多少？');
 });
 
+test('batched follow-ups retain the quoted replies, project focus and the end of long messages', async () => {
+  const { routerWrites, router } = await setup();
+  const bot = daemon.superagent;
+  const transcript: string[] = [];
+  const scope = { focusMissionId: 'demo', focusNodeId: 'dev' };
+  const exchange = async (text: string, answer: string) => {
+    const user = await bot.sendUserMessage({ ...scope, text });
+    transcript.push(line('user', routerWrites().at(-1)!.text),
+      line('assistant', `[reply_to=${user.entry_id}] ${answer}`));
+    const [entry] = bot.ingestRawTranscript('codex', transcript.join('\n'));
+    await bot.onRuntimeTransition('working', 'idle');
+    return entry;
+  };
+  const first = await exchange('第一版', '发布到预览环境');
+  const second = await exchange('正文'.repeat(3000) + '保留结尾要求', '['.repeat(5200) + '最终结论');
+  bot.appendEntry({ role: 'assistant', replyToId: first.reply_to_id, content: '后续的另一份答复' });
+  router.status = { state: 'working' };
+  await bot.sendUserMessage({ ...scope, text: '按这版继续', replyToId: first.id });
+  await bot.sendUserMessage({ ...scope, text: '还有这条', replyToId: second.id });
+  router.status = { state: 'idle' };
+  await bot.onRuntimeTransition('working', 'idle');
+  const prompt = routerWrites().at(-1)!.text;
+  expect(prompt).toContain('发布到预览环境');
+  expect(prompt).not.toContain('后续的另一份答复');
+  expect(prompt).toContain('保留结尾要求');
+  expect(prompt).toContain('最终结论');
+  const history = prompt.match(/<muho_history>[\s\S]*?<\/muho_history>/)?.[0];
+  expect(Buffer.byteLength(history!)).toBeLessThanOrEqual(8192);
+  expect(first).toMatchObject({ focus_mission_id: 'demo', focus_node_id: 'dev' });
+});
+
 test('auto rotation runs once at idle, keeps notes intact and recalls relevant older results', async () => {
   const { routerWrites, hc } = await setup();
   const bot = daemon.superagent;
@@ -389,6 +420,12 @@ test('an explicit reference retrieves the verified result past the recent window
       }).run();
     }
   });
+  expect(bot.queryHistory({ search: '坐标稳定' }).entries.map((entry) => entry.id)).toEqual([result.id]);
+  const window = bot.queryHistory({ aroundId: result.id, recent: 4 });
+  expect(window.entries.map((entry) => entry.content)).toEqual([
+    original.entry.content, result.content, '其他话题 0', '其他话题 1',
+  ]);
+  expect(window.replyChain.map((entry) => entry.id)).toEqual([original.entry.id, result.id]);
   expect(recallHistory(daemon.store.db, {
     text: '继续测试', mission: null, source: 'feishu:owner', replyTo: result.id,
   }, false)).toContain('检查拓扑图');
@@ -448,6 +485,23 @@ test('an interrupted follow-up keeps the original result on hold until explicitl
   expect((await control('resume', { pause_id: state.pause_id })).status).toBe(200);
   const again = await input('继续核对这个要求', '--reply-to', update.entry_id);
   expect(daemon.tasks.list().tasks[0].pending).toEqual([again.entry_id]);
+});
+
+test('quoting a failed follow-up transfers its hold and lets the task resume after classification', async () => {
+  const { input, task, router, prompts } = await setup();
+  const first = await input('检查布局');
+  const round = await task('route', {
+    entryId: first.entry_id, missionId: 'demo', nodeId: 'dev',
+    goal: '检查布局', acceptance: '检查重叠',
+  });
+  router.status = { state: 'idle' };
+  const update = await input('补测窄窗口', '--reply-to', round.receipt);
+  for (let i = 0; i < 3; i++) await daemon.superagent.onRuntimeTransition('working', 'idle');
+  expect(prompts().find((p) => p.entryId === update.entry_id)?.status).toBe('failed');
+  const retry = await input('这条仅供参考', '--reply-to', update.entry_id);
+  expect(daemon.tasks.list().tasks[0].pending).toEqual([retry.entry_id]);
+  await task('context', { entryId: retry.entry_id });
+  expect(daemon.tasks.list().tasks[0].pending).toEqual([]);
 });
 
 test('a delayed terminal acknowledgement cannot restart an interrupted prompt', async () => {
@@ -546,6 +600,29 @@ test('A stays active while B queues, including CLI action, transcript, duplicate
   ]);
   await daemon.delivery.flushTarget('demo', 'dev');
   expect(daemon.delivery.listMessages('demo')).toHaveLength(2);
+});
+
+test('narration, silent acknowledgements and unrelated terminal input cannot settle a user request', async () => {
+  const { input, routerWrites, prompts } = await setup();
+  const request = await input('检查进展');
+  const tag = `[reply_to=${request.entry_id}]`;
+  const transcript = [
+    line('user', routerWrites()[0].text),
+    JSON.stringify({ type: 'response_item', payload: {
+      role: 'assistant', phase: 'commentary', content: [{ text: '我先检查' }],
+    } }),
+    line('assistant', tag + ' [SILENT_ACK]'),
+    line('user', '独立的终端操作'),
+    line('assistant', tag + ' 另一轮的答复'),
+  ];
+  daemon.superagent.ingestRawTranscript('codex', transcript.slice(0, -1).join('\n'));
+  expect(prompts()[0].covered).toBe(false);
+  const replies = daemon.superagent.ingestRawTranscript('codex', transcript.join('\n'));
+  expect(replies.at(-1)?.reply_to_id).toBeNull();
+  expect(prompts()[0].covered).toBe(false);
+  transcript.push(line('user', routerWrites()[0].text), line('assistant', tag + ' 已完成'));
+  daemon.superagent.ingestRawTranscript('codex', transcript.join('\n'));
+  expect(prompts()[0].covered).toBe(true);
 });
 
 test('same Node and turn preserve each track through callback batching, rollback, restart and replies', async () => {
