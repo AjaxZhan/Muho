@@ -1019,6 +1019,7 @@ export class MuhoDaemon {
     this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite);
     this.superagent = new SuperAgentService({
       memory: this.memory,
+      localHomeDir: this.localHomeDir,
       onEntryStored: (entry) => this.feishu?.ledger?.onEntry(entry),
       muhoHome: this.muhoHome,
       store: this.store,
@@ -3181,6 +3182,9 @@ export class MuhoDaemon {
   }): Promise<string | null> {
     if (session.client === 'terminal') return null;
     if (session.sessionId) return session.sessionId;
+    // The AGY Router binds its own transcript by batch. A cwd lookup here can
+    // pin the previous conversation before the new process writes its first log.
+    if (session.id === SUPERAGENT_OPERATOR_ID && session.client === 'agy') return null;
     const originalAddress = this.store.getOperatorSession(session.id)?.hcAddress;
     const client = session.client as HarnessClient;
     const adapter = getHarnessAdapter(client);

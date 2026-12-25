@@ -105,6 +105,7 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 
 - Server 在同一 SQLite 事务内保存用户条目与待发提示。用户输入先于回调分批投递，每批至多 32 条。写入终端前持久化 `sending` 和 `[muho_batch id=…]`，确认启动后记录 `active` 与目标回合。转录以原批次标记及回答中的 `[reply_to=…]` 关联，多条来源保存在 `meta.origin_entry_ids`。单条活动提示可省略回答标签。委派和回答分别与对应提示的覆盖标记一起提交。
 - 回合结束后，已覆盖的提示转为 `processed`。未覆盖项与明确拒收项重新排队，累计三次后转为 `failed` 并在时间线说明原因。重启恢复排队项并核对活动批次。写入中断、回执不明或 `started=false` 的提示进入 `unconfirmed`，通过 Router 转录的批次标记核对。节点侧按绑定 Session 的用户信封与 `message_id` 核对，缺少证据时保留待核实状态。
+- AGY Router 新会话按本机转录中用户输入的批次标记绑定，恢复时按已绑定的 Session 查找。终端进入 `done` 或 `idle` 后，Server 最多再等约 2.5 秒核对转录。若仍缺少该批次的回答，未覆盖的提示进入 `unconfirmed`，避免重复执行。迟到的回答按原批次和输入 ID 回填对话流。仅含思考内容的步骤不计为回答。
 - 每项委派对应独立 track。消息送达、Session 匹配、回合越过基线且满足 `target_turn` 后，Server 在同一事务内更新投递卡、结算跟踪、保存事件和待发回调。按 track、原因和回合去重。`blocked_confirmed` 只产生等待提醒，跟踪仍为 `watching`。关闭主动回调时继续记录回合结束。
 - 每个 `<muho_event>` 项携带 `event_id`、全部输入 ID、track、消息、Session 和回合信息。Server 入队和发出前分别查找引用原输入或回执的后续要求。Router 逐项核验，未覆盖新增要求时只报告进展。回调重试只重发对应事件。投递卡的 `completed` 表示节点回合已结束，任务验收由后续轮次处理。
 

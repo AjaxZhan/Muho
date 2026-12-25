@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -34,6 +34,7 @@ async function setup(empty = false) {
   const start = async () => {
     daemon = new MuhoDaemon({
       muhoHome: home,
+      localHomeDir: home,
       hc,
       enableBackgroundLoops: false,
       superagentCallbackBatchMs: 10000,
@@ -611,6 +612,98 @@ test('a confirmed block survives repeated signals and restart, then the same tra
   expect(routerWrites().filter((write) => write.text.includes('turn_completed'))).toHaveLength(1);
   expect(routerWrites().at(-1)?.text).toContain(receipt.track_id);
   expect(tracks()[0].status).toBe('settled');
+});
+
+function agyLog(session: string, filename = 'transcript_full.jsonl') {
+  const dir = join(home, '.gemini', 'antigravity-cli', 'brain', session, '.system_generated', 'logs');
+  mkdirSync(dir, { recursive: true });
+  return join(dir, filename);
+}
+
+test('AGY cold start finds the Router batch without Python and waits for the final reply after done', async () => {
+  const { input, routerWrites, prompts, router, restart } = await setup();
+  daemon.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { client: 'agy' });
+  const receipt = await input('查看 Compression 目录');
+  const text = routerWrites()[0].text;
+  const answer = JSON.stringify({
+    type: 'PLANNER_RESPONSE',
+    response: `[reply_to=${receipt.entry_id}]\r\n已确认目录\r\n\r\n- 方案与笔记`,
+  });
+  const path = agyLog('current', 'transcript.jsonl');
+  const prefix = JSON.stringify({ type: 'USER_INPUT', content: text });
+  const thinking = JSON.stringify({ type: 'PLANNER_RESPONSE', thinking: '检查目录' });
+  writeFileSync(path, prefix + '\r\n' + thinking);
+  writeFileSync(agyLog('other'), [
+    JSON.stringify({ type: 'GENERIC', content: text }), answer,
+  ].join('\n'));
+  await daemon.superagent.syncTranscriptFromHarness();
+  expect(daemon.superagent.ensureOperatorRow().sessionId).toBe('current');
+  expect(prompts()[0].covered).toBe(false);
+  router.status = { state: 'done' };
+  const done = daemon.superagent.onRuntimeTransition('working', 'done');
+  await Bun.sleep(30);
+  writeFileSync(path, prefix + '\r\n' + answer);
+  await done;
+  await daemon.superagent.syncTranscriptFromHarness();
+  expect(routerWrites()).toHaveLength(1);
+  expect(prompts()[0]).toMatchObject({ status: 'processed', attempts: 1 });
+  const replies = daemon.superagent.listEntries().filter((entry) => entry.role === 'assistant');
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toMatchObject({
+    reply_to_id: receipt.entry_id,
+    content: '已确认目录\r\n\r\n- 方案与笔记',
+    meta: { explicit_answer: true, origin_entry_ids: [receipt.entry_id] },
+  });
+  await restart();
+  expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+  expect(daemon.superagent.listEntries().filter((entry) => entry.role === 'assistant')).toHaveLength(1);
+});
+
+test('AGY recovers an unbound batch after a lost receipt and ignores stale sessions after rotation', async () => {
+  const { input, routerWrites, prompts, router, restart, hc } = await setup();
+  daemon.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { client: 'agy' });
+  const original = hc.terminalSend.bind(hc);
+  hc.terminalSend = async (params) => {
+    await original(params);
+    throw new Error('lost receipt');
+  };
+  const receipt = await input('进度如何');
+  expect(prompts()[0].status).toBe('unconfirmed');
+  const request = `<USER_REQUEST>\n${routerWrites()[0].text}\n</USER_REQUEST>`;
+  writeFileSync(agyLog('previous'), [
+    JSON.stringify({ type: 'USER_INPUT', content: request }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', response: `[reply_to=${receipt.entry_id}] 正在执行` }),
+  ].join('\n'));
+  router.status = { state: 'done' };
+  await restart();
+  expect(prompts()[0].status).toBe('processed');
+  expect(daemon.superagent.ensureOperatorRow().sessionId).toBe('previous');
+  expect(routerWrites()).toHaveLength(1);
+  await daemon.superagent.rotateSession();
+  expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+  expect(daemon.superagent.ensureOperatorRow().sessionId).toBeNull();
+});
+
+test('AGY missing transcript does not replay work and a late tagged reply resolves the original prompt', async () => {
+  const { input, routerWrites, prompts, router } = await setup();
+  daemon.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { client: 'agy', sessionId: 'bound' });
+  const receipt = await input('创建节点');
+  const request = JSON.stringify({ type: 'USER_INPUT', content: routerWrites()[0].text });
+  const response = JSON.stringify({ type: 'PLANNER_RESPONSE', response: `[reply_to=${receipt.entry_id}] 已创建` });
+  writeFileSync(agyLog('other'), request + '\n' + response);
+  router.status = { state: 'done' };
+  await daemon.superagent.onRuntimeTransition('working', 'done');
+  expect(routerWrites()).toHaveLength(1);
+  expect(prompts()[0].status).toBe('unconfirmed');
+  const path = agyLog('bound');
+  writeFileSync(path, request);
+  await daemon.superagent.syncTranscriptFromHarness();
+  expect(prompts()[0].status).toBe('unconfirmed');
+  writeFileSync(path, request + '\n' + response);
+  const [reply] = await daemon.superagent.syncTranscriptFromHarness();
+  expect(reply?.reply_to_id).toBe(receipt.entry_id);
+  expect(prompts()[0].status).toBe('processed');
+  expect(routerWrites()).toHaveLength(1);
 });
 
 test('HTTP concurrent dedupe, queue recovery and partial coverage only retry the uncovered input', async () => {

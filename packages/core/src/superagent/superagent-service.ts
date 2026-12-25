@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
 import {
@@ -24,6 +25,7 @@ import { type MissionStore, sha256Hex, writeAtomicFile } from '../storage/missio
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { isNewerSemver } from '../system/runtime-info.ts';
+import { agyBatchId, findAgyRouterTranscript } from './agy-transcript.ts';
 import { recallHistory } from './router-memory.ts';
 import type { OpenVikingMemory } from './openviking.ts';
 
@@ -149,6 +151,7 @@ export class SuperAgentService {
   readonly memoryMdPath: string;
 
   private readonly muhoHome: string;
+  private readonly localHomeDir: string;
   private readonly store: MissionStore;
   private readonly modelCatalog: ModelCatalogService;
   private readonly hc: HcClient;
@@ -171,6 +174,8 @@ export class SuperAgentService {
   private lastToolPillKey = '';
   private lastToolPillAt = 0;
   private workingBatchId: string | null = null;
+  private pendingAgyBatch?: Pick<Prompt, 'batchId' | 'createdAt'>;
+  private lastAgyAnswerBatchId: string | null = null;
 
   private transcriptTimer: ReturnType<typeof setInterval> | null = null;
   private callbackBatchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -218,6 +223,7 @@ export class SuperAgentService {
   constructor(options: {
     memory?: OpenVikingMemory;
     muhoHome: string;
+    localHomeDir?: string;
     store: MissionStore;
     modelCatalog: ModelCatalogService;
     hc: HcClient;
@@ -231,6 +237,7 @@ export class SuperAgentService {
     };
   }) {
     this.muhoHome = options.muhoHome;
+    this.localHomeDir = options.localHomeDir ?? homedir();
     this.memory = options.memory;
     this.superagentDir = join(options.muhoHome, 'superagent');
     this.agentsMdPath = join(this.superagentDir, 'AGENTS.md');
@@ -331,6 +338,17 @@ export class SuperAgentService {
     }
     if (this.paused || !this.hasPrompts(['queued', 'active', 'unconfirmed'])) return;
     if (this.hasPrompts(['active', 'unconfirmed'])) {
+      const operator = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
+      if (operator?.client === 'agy' && !operator.sessionId) {
+        const latest = this.listEntries({ limit: 1 })[0];
+        if (latest?.meta.prompt_status === 'unconfirmed' && latest.reply_to_id) {
+          this.pendingAgyBatch = this.store.db
+            .select({ batchId: prompts.batchId, createdAt: prompts.createdAt })
+            .from(prompts)
+            .where(eq(prompts.entryId, latest.reply_to_id))
+            .get();
+        }
+      }
       await this.syncTranscriptFromHarness().catch(() => []);
       const row = this.ensureOperatorRow();
       const term = row.hcAddress
@@ -1046,7 +1064,9 @@ export class SuperAgentService {
     if (stale()) return;
     const active = this.activeBatch();
     if (endedBatchId && active[0]?.batchId === endedBatchId) {
-      this.finishBatch(active);
+      const missingReply = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID)?.client === 'agy' &&
+        this.lastAgyAnswerBatchId !== endedBatchId;
+      this.finishBatch(active, missingReply ? 'unknown' : undefined);
     } else if (active.length && !active.every((item) => item.covered)) {
       return;
     }
@@ -1136,6 +1156,7 @@ export class SuperAgentService {
       if (stale() || this.paused || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
     }
     const text = [`[muho_batch id=${batchId}]`, history, memory, body].filter(Boolean).join('\n');
+    if (row.client === 'agy') this.pendingAgyBatch = { batchId, createdAt: first.createdAt };
     this.store.db
       .update(prompts)
       .set({
@@ -1695,6 +1716,8 @@ export class SuperAgentService {
 
   resetTranscriptCursor(newSessionId: string | null, logPath: string | null = null): void {
     this.lastContextScope = null;
+    this.pendingAgyBatch = undefined;
+    this.lastAgyAnswerBatchId = null;
     this.syncedSessionId = newSessionId;
     this.activeLogPath = logPath;
     this.syncedTurnCount = 0;
@@ -1816,56 +1839,65 @@ export class SuperAgentService {
     const client = (
       row.client === 'terminal' ? this.getConfig().client : row.client
     ) as HarnessClient;
-    const adapter = getHarnessAdapter(client);
-
     if (!this.activeLogPath || !existsSync(this.activeLogPath)) {
-      const discovered = await adapter
-        .discoverSessionFallback(
-          {
-            missionId: '_superagent',
-            node: {
-              id: SUPERAGENT_OPERATOR_ID,
-              description: 'Muho SuperAgent',
-              parent: null,
-              hc: {
-                machine: 'local',
-                space: SUPERAGENT_HC_SPACE,
-                tag: SUPERAGENT_HC_TAG,
-                address: row.hcAddress,
-              },
-              workspace: { path: this.superagentDir, isolation: 'none' },
-              agent: { client, session_id: row.sessionId, role: 'Muho SuperAgent', config: {} },
-              node_role: 'normal',
-              lifecycle: 'normal',
-              ownership: 'managed',
-            },
-            effectiveWorkspacePath: this.superagentDir,
-            nodeToken: '',
-            developerInstructions: '',
-            operatorMode: true,
-            muhoHome: this.muhoHome,
-          },
-          this.hc,
-        )
-        .catch(() => null);
+      const discovered = await this.discoverRouterTranscript(client, row);
+      const current = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
+      if (
+        !discovered?.sessionId || !discovered.logPath || this.stopped ||
+        generation !== this.generation || current?.hcAddress !== row.hcAddress ||
+        current.client !== row.client || (current.sessionId && current.sessionId !== discovered.sessionId)
+      ) return [];
 
-      if (this.stopped || generation !== this.generation) return [];
-      if (discovered?.sessionId && discovered.logPath) {
-        const ownedByMission = this.store.findSessionOwner(discovered.sessionId, {
-          machine: 'local',
-        });
-        if (!ownedByMission && (!row.sessionId || row.sessionId === discovered.sessionId)) {
-          this.bindSessionTranscript(discovered.sessionId, discovered.logPath);
-        }
-      }
+      const ownedByMission = this.store.findSessionOwner(discovered.sessionId, { machine: 'local' });
+      const ownedByOperator = this.store.listOperatorSessions().some(
+        (op) => op.id !== SUPERAGENT_OPERATOR_ID && op.sessionId === discovered.sessionId,
+      );
+      if (ownedByMission || ownedByOperator) return [];
+      this.bindSessionTranscript(discovered.sessionId, discovered.logPath);
     }
 
-    if (!this.activeLogPath || !existsSync(this.activeLogPath)) {
-      return [];
-    }
-
+    if (!this.activeLogPath || !existsSync(this.activeLogPath)) return [];
     const raw = readFileSync(this.activeLogPath, 'utf8');
     return this.ingestRawTranscript(client, raw, this.syncedSessionId);
+  }
+
+  private discoverRouterTranscript(
+    client: HarnessClient,
+    row: { sessionId: string | null; hcAddress: string | null },
+  ) {
+    if (client === 'agy') {
+      const batch = this.activeBatch()[0] ?? this.pendingAgyBatch;
+      return findAgyRouterTranscript(this.localHomeDir, row.sessionId, batch);
+    }
+    return getHarnessAdapter(client)
+      .discoverSessionFallback(
+        {
+          missionId: '_superagent',
+          node: {
+            id: SUPERAGENT_OPERATOR_ID,
+            description: 'Muho SuperAgent',
+            parent: null,
+            hc: {
+              machine: 'local',
+              space: SUPERAGENT_HC_SPACE,
+              tag: SUPERAGENT_HC_TAG,
+              address: row.hcAddress,
+            },
+            workspace: { path: this.superagentDir, isolation: 'none' },
+            agent: { client, session_id: row.sessionId, role: 'Muho SuperAgent', config: {} },
+            node_role: 'normal',
+            lifecycle: 'normal',
+            ownership: 'managed',
+          },
+          effectiveWorkspacePath: this.superagentDir,
+          nodeToken: '',
+          developerInstructions: '',
+          operatorMode: true,
+          muhoHome: this.muhoHome,
+        },
+        this.hc,
+      )
+      .catch(() => null);
   }
 
   /** Parses normalized turns from raw JSONL and appends newly completed assistant turns. */
@@ -1876,6 +1908,10 @@ export class SuperAgentService {
   ): SuperAgentEntry[] {
     const adapter = getHarnessAdapter(client);
     const turns = adapter.normalizeSessionTurns(rawJsonl, 0);
+    // AGY can replace a trailing thinking step in place with the final response.
+    if (client === 'agy') {
+      while (turns.at(-1)?.intermediate) turns.pop();
+    }
     if (epochSessionId && this.syncedTurnCount === 0) {
       this.restoreTranscriptCursorFromDb(epochSessionId, turns);
     }
@@ -1898,27 +1934,31 @@ export class SuperAgentService {
     for (let index = start; index < turns.length; index++) {
       const turn = turns[index];
       if (turn.role === 'user' && !turn.intermediate) {
-        const marker = /^\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(turn.text.trim());
-        witnessedBatch = Boolean(marker);
-        if (marker) {
+        const batchId = client === 'agy' ? agyBatchId(turn.text)
+          : /^\[muho_batch id=(SAB-[a-f0-9]+)\]/.exec(turn.text.trim())?.[1];
+        witnessedBatch = Boolean(batchId);
+        if (batchId) {
           batch = this.store.db
             .select()
             .from(prompts)
-            .where(eq(prompts.batchId, marker[1]))
+            .where(eq(prompts.batchId, batchId))
             .all()
             .filter(
               (item) => !item.sessionId || !epochSessionId || item.sessionId === epochSessionId,
             );
-          if (batch.length && !this.hasPrompts(['active', 'sending'])) {
+          if (client !== 'agy' && batch.length && !this.hasPrompts(['active', 'sending'])) {
             this.store.db
               .update(prompts)
               .set({ status: 'active', error: null })
-              .where(and(eq(prompts.batchId, marker[1]), eq(prompts.status, 'unconfirmed')))
+              .where(and(eq(prompts.batchId, batchId), eq(prompts.status, 'unconfirmed')))
               .run();
           }
         }
       }
       if (index < this.syncedTurnCount || turn.role !== 'assistant' || !turn.text.trim()) continue;
+      // AGY may persist thinking before the final PLANNER_RESPONSE. Neither
+      // that nor a prior conversation's output is evidence of a Router answer.
+      if (client === 'agy' && (turn.intermediate || !witnessedBatch || !batch.length)) continue;
       if (batch.some((item) => item.status === 'interrupted')) continue;
       const replies = this.store.db.transaction(() => {
         const entries: SuperAgentEntry[] = [];
@@ -1980,6 +2020,7 @@ export class SuperAgentService {
         return entries;
       });
       this.syncedTurnCount = index + 1;
+      if (client === 'agy' && replies.length) this.lastAgyAnswerBatchId = batch[0].batchId;
       for (const entry of replies) this.publishEntry(entry);
       appended.push(...replies);
     }
@@ -2009,6 +2050,17 @@ export class SuperAgentService {
     if (ready) this.workingBatchId = null;
     if (ready) {
       newEntries = await this.syncTranscriptFromHarness().catch(() => []);
+      // AGY can emit done before it flushes the JSONL. Re-read the same
+      // batch before deciding whether any inputs should be sent again.
+      if (endedBatch && this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID)?.client === 'agy') {
+        for (const delay of [100, 300, 700, 1400]) {
+          if (this.lastAgyAnswerBatchId === endedBatch) break;
+          await Bun.sleep(delay);
+          if (this.stopped || generation !== this.generation ||
+              this.activeBatch()[0]?.batchId !== endedBatch) break;
+          newEntries = newEntries.concat(await this.syncTranscriptFromHarness().catch(() => []));
+        }
+      }
     }
 
     if (this.stopped || generation !== this.generation) return { newEntries, suppressNotification: true };
