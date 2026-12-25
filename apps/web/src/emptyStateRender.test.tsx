@@ -820,6 +820,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         mission: multiMission,
         selectedNodeId: 'gpu-trainer',
         liveMode: true,
+        isRemoteServer: true,
         onJumpToNode: noop,
       }),
     );

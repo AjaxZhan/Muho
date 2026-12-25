@@ -1066,9 +1066,12 @@ async fn handle_http_proxy(
                 .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
         });
 
-    let res_bytes = match tokio::time::timeout(Duration::from_secs(60), up_res.into_body().collect())
-        .await
-    {
+    let body_timeout = if path_and_query.contains("/files/download") {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(60)
+    };
+    let res_bytes = match tokio::time::timeout(body_timeout, up_res.into_body().collect()).await {
         Ok(Ok(c)) => c.to_bytes(),
         Ok(Err(e)) => {
             return text_response(
@@ -1079,7 +1082,7 @@ async fn handle_http_proxy(
         Err(_) => {
             return text_response(
                 StatusCode::GATEWAY_TIMEOUT,
-                "Upstream body read timed out (60s)",
+                "Upstream body read timed out",
             )
         }
     };

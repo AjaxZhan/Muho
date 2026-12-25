@@ -408,6 +408,32 @@ export async function invokeSaveExcalidrawCopy(name: string, content: string): P
   }
 }
 
+export async function invokeSaveDownloadedFile(
+  name: string,
+  bytes: ArrayBuffer,
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  const nameBytes = new TextEncoder().encode(name || 'download');
+  const raw = new Uint8Array(bytes);
+  const payload = new Uint8Array(8 + nameBytes.byteLength + raw.byteLength);
+  // Magic header "MHD1" + big-endian uint32 filename byte length
+  payload[0] = 0x4d;
+  payload[1] = 0x48;
+  payload[2] = 0x44;
+  payload[3] = 0x31;
+  const view = new DataView(payload.buffer);
+  view.setUint32(4, nameBytes.byteLength, false);
+  payload.set(nameBytes, 8);
+  payload.set(raw, 8 + nameBytes.byteLength);
+  try {
+    return await invoke<string>('save_downloaded_file', payload.buffer);
+  } catch (err) {
+    if (isUnsupportedDesktopIpcError(String(err))) return null;
+    throw err;
+  }
+}
+
 export type OpenTempHtmlResult =
   | { kind: 'opened'; path: string }
   | { kind: 'unsupported'; message: string }

@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DOWNLOAD_FILE_BYTES: usize = 100 * 1024 * 1024;
+const DOWNLOAD_PAYLOAD_MAGIC: &[u8; 4] = b"MHD1";
+const MAX_DOWNLOAD_NAME_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -755,6 +758,163 @@ pub fn save_excalidraw_copy(dir: &Path, name: &str, content: &str) -> Result<Pat
     .into())
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn split_sanitized_download_filename(raw_name: &str) -> (String, String) {
+    let base = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == ' ' || c == '.');
+    if trimmed.is_empty() {
+        return ("download".to_string(), String::new());
+    }
+
+    let (raw_stem, raw_ext) = match trimmed.rfind('.') {
+        Some(dot_idx) if dot_idx > 0 && dot_idx + 1 < trimmed.len() => {
+            let candidate_ext = &trimmed[dot_idx..];
+            if candidate_ext.chars().count() <= 16
+                && candidate_ext
+                    .chars()
+                    .skip(1)
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                (&trimmed[..dot_idx], candidate_ext)
+            } else {
+                (trimmed, "")
+            }
+        }
+        _ => (trimmed, ""),
+    };
+
+    let mut stem: String = raw_stem
+        .trim_matches(|c| c == ' ' || c == '.')
+        .chars()
+        .take(100)
+        .collect();
+    if stem.is_empty() {
+        stem = "download".to_string();
+    } else if is_windows_reserved_stem(&stem) {
+        stem = format!("_{stem}");
+    }
+    (stem, raw_ext.to_string())
+}
+
+/// Parses a `MHD1` framed binary download payload (`[b"MHD1"][u32 BE name_len][utf8 name][bytes]`)
+/// and writes it into `dir` (typically the user's Downloads folder) without overwriting existing files.
+pub fn save_downloaded_file_payload(dir: &Path, raw_payload: &[u8]) -> Result<PathBuf, String> {
+    if raw_payload.len() < 8 || &raw_payload[..4] != DOWNLOAD_PAYLOAD_MAGIC {
+        return Err(tr("无效的下载文件载荷", "Invalid downloaded file payload.").into());
+    }
+    let name_len = u32::from_be_bytes([
+        raw_payload[4],
+        raw_payload[5],
+        raw_payload[6],
+        raw_payload[7],
+    ]) as usize;
+    if name_len == 0 || name_len > MAX_DOWNLOAD_NAME_BYTES || 8 + name_len > raw_payload.len() {
+        return Err(tr("下载文件名无效", "Invalid downloaded filename.").into());
+    }
+    let name = std::str::from_utf8(&raw_payload[8..8 + name_len])
+        .map_err(|_| tr("下载文件名编码无效", "Invalid UTF-8 download filename.").to_string())?;
+    let bytes = &raw_payload[8 + name_len..];
+    save_downloaded_file(dir, name, bytes)
+}
+
+pub fn save_downloaded_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.len() > MAX_DOWNLOAD_FILE_BYTES {
+        return Err(tr(
+            "文件超过 100 MiB 下载限制",
+            "The file exceeds the 100 MiB download limit.",
+        )
+        .into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| {
+        tr_format!(
+            "无法访问下载文件夹：{e}",
+            "Could not access the Downloads folder: {e}"
+        )
+    })?;
+    let (stem, ext) = split_sanitized_download_filename(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for index in 0..1000 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" ({index})")
+        };
+        let path = dir.join(format!("{stem}{suffix}{ext}"));
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(tr_format!(
+                    "无法在下载文件夹创建文件：{e}",
+                    "Could not create the file in Downloads: {e}"
+                ))
+            }
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(tr_format!(
+                "无法保存下载文件：{e}",
+                "Could not save the downloaded file: {e}"
+            ));
+        }
+        return Ok(path);
+    }
+    Err(tr(
+        "下载文件夹中同名文件过多",
+        "Too many files with this name in Downloads.",
+    )
+    .into())
+}
+
 fn spawn_os_open(arg: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -791,6 +951,51 @@ fn spawn_os_open(arg: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_downloaded_files_with_unicode_names_and_deduplication() {
+        let dir =
+            std::env::temp_dir().join(format!("muho-dl-{}", crate::servers::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+
+        let make_payload = |name: &str, body: &[u8]| -> Vec<u8> {
+            let name_bytes = name.as_bytes();
+            let mut out = Vec::with_capacity(8 + name_bytes.len() + body.len());
+            out.extend_from_slice(b"MHD1");
+            out.extend_from_slice(&(name_bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(body);
+            out
+        };
+
+        let pdf_bytes = b"%PDF-1.7\nhello world\n%%EOF\n";
+        let p1 = save_downloaded_file_payload(
+            &dir,
+            &make_payload("../../深圳中考化学贯通复习讲义.pdf", pdf_bytes),
+        )
+        .unwrap();
+        assert_eq!(p1, dir.join("深圳中考化学贯通复习讲义.pdf"));
+        assert_eq!(std::fs::read(&p1).unwrap(), pdf_bytes);
+
+        let p2 = save_downloaded_file_payload(
+            &dir,
+            &make_payload("深圳中考化学贯通复习讲义.pdf", b"v2"),
+        )
+        .unwrap();
+        assert_eq!(p2, dir.join("深圳中考化学贯通复习讲义 (1).pdf"));
+        assert_eq!(std::fs::read(&p2).unwrap(), b"v2");
+        assert_eq!(std::fs::read(&p1).unwrap(), pdf_bytes);
+
+        // Windows reserved stem & forbidden chars are sanitized
+        let p3 = save_downloaded_file_payload(&dir, &make_payload("CON.txt", b"safe")).unwrap();
+        assert_eq!(p3, dir.join("_CON.txt"));
+
+        // Invalid magic or truncated header is rejected
+        assert!(save_downloaded_file_payload(&dir, b"BAD1\0\0\0\x01a").is_err());
+        assert!(save_downloaded_file_payload(&dir, b"MHD1\0\0\0\x05ab").is_err());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn saves_only_excalidraw_scenes_without_overwriting_downloads() {

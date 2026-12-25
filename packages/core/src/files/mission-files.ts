@@ -24,6 +24,8 @@ export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 export const MAX_PREVIEW_HTML_BYTES = MAX_DOCUMENT_BYTES;
+export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_REMOTE_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_DIR_ENTRIES = 1000;
 const BINARY_SNIFF_BYTES = 8192;
 
@@ -177,6 +179,24 @@ interface RawDocument {
 export interface MissionFileRawHtmlResult extends Omit<RawDocument, 'content'> {
   html: string;
 }
+
+export type MissionFileDownloadResult =
+  | {
+      kind: 'local_file';
+      realPath: string;
+      name: string;
+      size: number;
+      absPath: string;
+      machine: 'local';
+    }
+  | {
+      kind: 'bytes';
+      bytes: Uint8Array;
+      name: string;
+      size: number;
+      absPath: string;
+      machine: string;
+    };
 
 export function isHtmlFilename(name: string): boolean {
   return /\.html?$/i.test(name.trim());
@@ -716,6 +736,26 @@ if mode == "document":
     }))
     sys.exit(0)
 
+if mode == "download":
+    if size > max_image:
+        fail("payload_too_large", "File exceeds download size limit", rel)
+    try:
+        with open(real_target, "rb") as f:
+            data = f.read(max_image + 1)
+            if len(data) > max_image:
+                fail("payload_too_large", "File exceeds download size limit", rel)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading file: {rel}", rel)
+    except OSError as e:
+        fail("io", str(e), rel)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
 head = b""
 try:
     with open(real_target, "rb") as f:
@@ -907,7 +947,7 @@ const REMOTE_READ_SH_FALLBACK = [
   'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
   'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
   'SZ=$(file_size_bytes "$ABS")',
-  'if [ "$MODE" = "image" ] || [ "$MODE" = "document" ]; then',
+  'if [ "$MODE" = "image" ] || [ "$MODE" = "document" ] || [ "$MODE" = "download" ]; then',
   '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "File exceeds limit"; exit 0; fi',
   '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
   '  echo "---B64---"',
@@ -1033,6 +1073,26 @@ if mode == "document":
     }))
     sys.exit(0)
 
+if mode == "download":
+    if size > max_image:
+        fail("payload_too_large", "File exceeds download size limit", raw_path)
+    try:
+        with open(real_target, "rb") as f:
+            data = f.read(max_image + 1)
+            if len(data) > max_image:
+                fail("payload_too_large", "File exceeds download size limit", raw_path)
+    except PermissionError:
+        fail("permission_denied", f"Permission denied reading file: {raw_path}", raw_path)
+    except OSError as e:
+        fail("io", str(e), raw_path)
+    print(json.dumps({
+        "ok": True,
+        "absPath": real_target,
+        "size": len(data),
+        "dataBase64": base64.b64encode(data).decode("ascii"),
+    }))
+    sys.exit(0)
+
 try:
     with open(real_target, "rb") as f:
         head = f.read(16)
@@ -1105,7 +1165,7 @@ const REMOTE_READ_EXTERNAL_SH_FALLBACK = [
   'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
   'if [ ! -r "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "Permission denied"; exit 0; fi',
   'SZ=$(file_size_bytes "$ABS")',
-  'if [ "$MODE" = "image" ] || [ "$MODE" = "document" ]; then',
+  'if [ "$MODE" = "image" ] || [ "$MODE" = "document" ] || [ "$MODE" = "download" ]; then',
   '  if [ "$SZ" -gt "$MAX_IMG" ]; then echo "---ERR---"; echo "payload_too_large"; echo "File exceeds limit"; exit 0; fi',
   '  printf "OK\\t%s\\t%s\\n" "$ABS" "$SZ"',
   '  echo "---B64---"',
@@ -1376,6 +1436,34 @@ export class MissionFilesService {
       throw new MissionFilesError('unsupported_media_type', '文件不是有效的 Excalidraw 图纸', { path });
     }
     return doc;
+  }
+
+  async prepareDownload(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+  }): Promise<MissionFileDownloadResult> {
+    const normRel = normalizeRelativeSubpath(options.relPath);
+    if (!normRel) {
+      throw new MissionFilesError('is_a_directory', '不能直接下载根目录', { path: '' });
+    }
+    const { machine, rootPath, ensureExists } = options.resolvedRoot;
+    if (machine === 'local') {
+      const { realTarget } = this.resolveLocalSafeTarget(rootPath, normRel, ensureExists);
+      return this.prepareLocalDownloadTarget(realTarget, normRel);
+    }
+    return this.readDownloadBytesRemote({ machine, rootPath, relPath: normRel });
+  }
+
+  async prepareExternalDownload(options: {
+    machine: string;
+    externalPath: string;
+  }): Promise<MissionFileDownloadResult> {
+    const normExt = normalizeExternalFilePath(options.externalPath);
+    if (options.machine === 'local') {
+      const { expanded, realTarget } = this.resolveLocalExternalTarget(normExt);
+      return this.prepareLocalDownloadTarget(realTarget, normExt, basename(expanded));
+    }
+    return this.readExternalDownloadBytesRemote(options.machine, normExt);
   }
 
   /**
@@ -2356,13 +2444,18 @@ export class MissionFilesService {
     return { bytes, mime, size: bytes.length, absPath: realTarget };
   }
 
-  private async runRemoteExec(machine: string, script: string, args: string[]): Promise<string> {
+  private async runRemoteExec(
+    machine: string,
+    script: string,
+    args: string[],
+    timeout = 10,
+  ): Promise<string> {
     let execRes;
     try {
       execRes = await this.hc.machineExec({
         on: machine,
         argv: ['sh', '-c', script, 'muho-files', ...args],
-        timeout: 10,
+        timeout,
       });
     } catch (err) {
       if (
@@ -2989,6 +3082,160 @@ export class MissionFilesService {
     return {
       content: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
       name: basename(absPath),
+      size: bytes.length,
+      absPath,
+      machine,
+    };
+  }
+
+  private prepareLocalDownloadTarget(
+    realTarget: string,
+    displayPath: string,
+    preferredName?: string,
+  ): MissionFileDownloadResult {
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, displayPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录，暂不支持直接下载：${displayPath}`, {
+        path: displayPath,
+      });
+    }
+    if (!st.isFile()) {
+      throw new MissionFilesError('unsupported_media_type', `目标路径不是普通文件：${displayPath}`, {
+        path: displayPath,
+      });
+    }
+    if (st.size > MAX_DOWNLOAD_BYTES) {
+      throw new MissionFilesError('payload_too_large', '文件超过 100 MiB 下载限制', {
+        path: displayPath,
+      });
+    }
+    try {
+      accessSync(realTarget, fsConstants.R_OK);
+    } catch (err) {
+      throw this.mapFsError(err, displayPath);
+    }
+    const name = (preferredName && preferredName.trim()) || basename(realTarget) || 'download';
+    return {
+      kind: 'local_file',
+      realPath: realTarget,
+      name,
+      size: st.size,
+      absPath: realTarget,
+      machine: 'local',
+    };
+  }
+
+  private async readDownloadBytesRemote(options: {
+    machine: string;
+    rootPath: string;
+    relPath: string;
+  }): Promise<MissionFileDownloadResult> {
+    const script = wrapRemoteScript(REMOTE_READ_PYTHON, REMOTE_READ_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(
+      options.machine,
+      script,
+      [
+        options.rootPath,
+        options.relPath,
+        String(MAX_PREVIEW_TEXT_BYTES),
+        String(MAX_REMOTE_DOWNLOAD_BYTES),
+        'download',
+      ],
+      30,
+    );
+    return this.parseRemoteDownloadOutput(
+      stdout,
+      options.machine,
+      options.relPath,
+      `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`,
+    );
+  }
+
+  private async readExternalDownloadBytesRemote(
+    machine: string,
+    externalPath: string,
+  ): Promise<MissionFileDownloadResult> {
+    const script = wrapRemoteScript(REMOTE_READ_EXTERNAL_PYTHON, REMOTE_READ_EXTERNAL_SH_FALLBACK);
+    const stdout = await this.runRemoteExec(
+      machine,
+      script,
+      [
+        externalPath,
+        String(MAX_PREVIEW_TEXT_BYTES),
+        String(MAX_REMOTE_DOWNLOAD_BYTES),
+        'download',
+      ],
+      30,
+    );
+    return this.parseRemoteDownloadOutput(stdout, machine, externalPath, externalPath);
+  }
+
+  private parseRemoteDownloadOutput(
+    stdout: string,
+    machine: string,
+    displayPath: string,
+    fallbackAbsPath: string,
+  ): MissionFileDownloadResult {
+    if (stdout.startsWith('---SH-FALLBACK---')) {
+      const lines = stdout.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '无法下载远端文件';
+        throw new MissionFilesError(kind, msg, { path: displayPath });
+      }
+      const header = (lines[0] ?? '').split('\t');
+      const absPath = header[1] || fallbackAbsPath;
+      const b64Idx = lines.indexOf('---B64---');
+      const b64 = b64Idx !== -1 ? lines.slice(b64Idx + 1).join('').trim() : '';
+      const bytes = Buffer.from(b64, 'base64');
+      if (bytes.length > MAX_REMOTE_DOWNLOAD_BYTES) {
+        throw new MissionFilesError('payload_too_large', '远端文件超过 16 MiB 下载限制', {
+          path: displayPath,
+        });
+      }
+      return {
+        kind: 'bytes',
+        bytes,
+        name: basename(absPath) || 'download',
+        size: bytes.length,
+        absPath,
+        machine,
+      };
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+    } catch {
+      throw new MissionFilesError('io', `无法解析远端文件下载响应：${stdout.slice(0, 160)}`);
+    }
+    if (!parsed || parsed.ok !== true) {
+      const kind = asErrorKind(parsed?.kind);
+      const message =
+        typeof parsed?.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '无法下载远端文件';
+      throw new MissionFilesError(kind, message, { path: displayPath });
+    }
+    const b64 = typeof parsed.dataBase64 === 'string' ? parsed.dataBase64 : '';
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length > MAX_REMOTE_DOWNLOAD_BYTES) {
+      throw new MissionFilesError('payload_too_large', '远端文件超过 16 MiB 下载限制', {
+        path: displayPath,
+      });
+    }
+    const absPath =
+      typeof parsed.absPath === 'string' && parsed.absPath ? parsed.absPath : fallbackAbsPath;
+    return {
+      kind: 'bytes',
+      bytes,
+      name: basename(absPath) || 'download',
       size: bytes.length,
       absPath,
       machine,

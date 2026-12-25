@@ -1921,6 +1921,52 @@ export const daemonApi = {
     return result.content;
   },
 
+  async downloadMissionFile(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    options?: { externalPath?: string; fallbackName?: string; signal?: AbortSignal },
+  ): Promise<{ blob: Blob; filename: string; size: number }> {
+    const qs = new URLSearchParams({ scope });
+    if (options?.externalPath) {
+      qs.set('external_path', options.externalPath);
+    } else {
+      qs.set('path', path);
+    }
+    const res = await fetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/download?${qs.toString()}`,
+      {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: options?.signal,
+      },
+    );
+    if (!res.ok) {
+      const raw = (await res.json().catch(() => ({}))) as {
+        error?: { kind?: string; message?: string };
+      };
+      const err = new Error(raw.error?.message ?? `HTTP ${res.status}`) as Error & {
+        kind?: string;
+        status?: number;
+      };
+      err.kind = raw.error?.kind;
+      err.status = res.status;
+      throw err;
+    }
+    const encodedHeader = res.headers.get('x-muho-filename');
+    let filename = options?.fallbackName || (options?.externalPath || path).split(/[\\/]/).pop() || 'download';
+    if (encodedHeader) {
+      try {
+        const decoded = decodeURIComponent(encodedHeader).trim();
+        if (decoded) filename = decoded;
+      } catch {
+        // Keep fallback filename
+      }
+    }
+    const blob = await res.blob();
+    return { blob, filename, size: blob.size };
+  },
+
   async fetchMissionGitOverview(
     missionId: string,
     scope: MissionFileScope,

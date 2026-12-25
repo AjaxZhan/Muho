@@ -4,8 +4,12 @@ import {
   extractHrefAnchor,
   formatByteSize,
   getAncestorDirPaths,
+  isRemoteFileContext,
   isSafeExternalHref,
   isSensitiveFilename,
+  MAX_LOCAL_SERVER_DOWNLOAD_BYTES,
+  MAX_REMOTE_NODE_DOWNLOAD_BYTES,
+  maxDownloadBytesForMachine,
   resolveRelativeExternalPath,
   resolveRelativeSandboxPath,
   resolveTerminalPathToMissionFile,
@@ -230,6 +234,16 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
     expect(extractHrefAnchor('#1-%E8%83%8C%E6%99%AF')).toBe('1-背景');
     expect(extractHrefAnchor('./06-web-api.md#3-%E5%AE%89%E5%85%A8')).toBe('3-安全');
     expect(extractHrefAnchor('./plain.md')).toBeUndefined();
+
+    // Remote file detection for SSH/Direct remote servers and remote execution machines
+    expect(isRemoteFileContext('local', false)).toBe(false);
+    expect(isRemoteFileContext(undefined, false)).toBe(false);
+    expect(isRemoteFileContext('local', true)).toBe(true);
+    expect(isRemoteFileContext('gpu-box', false)).toBe(true);
+    expect(isRemoteFileContext('gpu-box', true)).toBe(true);
+
+    expect(maxDownloadBytesForMachine('local')).toBe(MAX_LOCAL_SERVER_DOWNLOAD_BYTES);
+    expect(maxDownloadBytesForMachine('gpu-box')).toBe(MAX_REMOTE_NODE_DOWNLOAD_BYTES);
   });
 
   test('highlightEngine escapes raw HTML/XSS payloads and preserves balanced multi-line spans', () => {

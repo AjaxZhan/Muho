@@ -5120,6 +5120,9 @@ export const App: React.FC<AppProps> = ({
                       active={displayActiveTab === 'files'}
                       selectedNodeId={displaySelectedNodeId}
                       liveMode={displayLiveMode}
+                      isRemoteServer={
+                        desktopBridge ? Boolean(desktopBridge.isRemoteServer) : isRemoteServerContext()
+                      }
                       jumpTarget={isTourActive ? null : filesJumpTarget}
                       onConsumeJumpTarget={handleConsumeFilesJumpTarget}
                       onJumpToNode={handleJumpToNode}

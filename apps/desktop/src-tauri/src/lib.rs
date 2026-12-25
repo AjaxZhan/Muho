@@ -1596,6 +1596,7 @@ impl DesktopServerHub {
                 "local_open_temp_html".to_string(),
                 "local_open_temp_image".to_string(),
                 "save_excalidraw_copy".to_string(),
+                "save_downloaded_file".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
             ],
@@ -3103,6 +3104,36 @@ async fn save_excalidraw_copy(
 }
 
 #[tauri::command]
+async fn save_downloaded_file(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(tr("请提供文件原始数据", "Provide the raw file payload.").into());
+    };
+    if bytes.len() > local_ops::MAX_DOWNLOAD_FILE_BYTES + 2048 {
+        return Err(tr(
+            "文件超过 100 MiB 下载限制",
+            "The file exceeds the 100 MiB download limit.",
+        )
+        .into());
+    }
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let payload = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        local_ops::save_downloaded_file_payload(&dir, &payload)
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|e| {
+        tr_format!(
+            "保存下载文件失败：{e}",
+            "Could not save the downloaded file: {e}"
+        )
+    })?
+}
+
+#[tauri::command]
 async fn open_temp_image(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
@@ -3358,6 +3389,7 @@ pub fn run() {
             open_temp_html_in_browser,
             open_temp_image,
             save_excalidraw_copy,
+            save_downloaded_file,
             report_frontend_error,
             copy_desktop_diagnostics,
             notifications::desktop_notification_status,
@@ -3777,6 +3809,7 @@ mod tests {
             "open_temp_html_in_browser",
             "open_temp_image",
             "save_excalidraw_copy",
+            "save_downloaded_file",
             "report_frontend_error",
             "copy_desktop_diagnostics",
             "desktop_notification_status",

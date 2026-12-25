@@ -20,6 +20,7 @@ commands.allow = [
   "open_temp_html_in_browser",
   "open_temp_image",
   "save_excalidraw_copy",
+  "save_downloaded_file",
   "report_frontend_error",
   "copy_desktop_diagnostics",
   "desktop_notification_status",

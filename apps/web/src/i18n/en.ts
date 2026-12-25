@@ -2674,6 +2674,18 @@ export const english = {
   '调用 hc terminal.run 创建受管窗口并回填 hc.address': 'Create a terminal with hc terminal.run and record hc.address',
   '未在 mission.yaml 中声明': 'Missing from mission.yaml',
   '保留运行态并收编入 mission.yaml（绝不静默误杀）': 'Adopt the running terminal into mission.yaml',
+  '文件操作': 'File actions',
+  '正在下载…': 'Downloading…',
+  '将远端文件下载到本机': 'Download remote file to local machine',
+  '文件超过下载上限（{0}），请使用 scp 复制到本机': 'File exceeds the download limit ({0}). Use scp to copy it locally.',
+  '可直接点击「下载到本机」保存到本地查看。': 'Click "Download to Local" to save and view it locally.',
+  '已下载到本机下载文件夹：{0}': 'Downloaded to Downloads: {0}',
+  '已开始下载：{0}': 'Download started: {0}',
+  '下载失败：{0}': 'Download failed: {0}',
+  '打开文件': 'Open File',
+  '打开目录': 'Open Folder',
+  '无法在本机打开：{0}': 'Could not open locally: {0}',
+  '当前通过远端连接浏览文件，点击或右键可下载到本机': 'Viewing remote files — click or right-click to download locally',
 };
 
 // English count messages with a singular form. The first argument is the count.

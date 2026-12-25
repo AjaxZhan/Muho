@@ -1027,4 +1027,89 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       await env.cleanup();
     }
   });
+
+  test('downloads sandbox, external, and remote files as binary attachments while enforcing sandbox and safety rules', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+      const sharedDir = join(env.muhoHome, 'missions', 'files-demo', 'shared');
+
+      // 1) Local binary PDF with Chinese filename in shared/
+      const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0xfe]);
+      const pdfName = '深圳中考化学贯通复习讲义.pdf';
+      mkdirSync(join(sharedDir, 'output'), { recursive: true });
+      writeFileSync(join(sharedDir, 'output', pdfName), pdfBytes);
+
+      const dlRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=${encodeURIComponent(`output/${pdfName}`)}`,
+        { headers: env.headers },
+      );
+      expect(dlRes.status).toBe(200);
+      expect(dlRes.headers.get('content-type')).toBe('application/octet-stream');
+      expect(dlRes.headers.get('cache-control')).toBe('no-store');
+      expect(dlRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(decodeURIComponent(dlRes.headers.get('x-muho-filename') ?? '')).toBe(pdfName);
+      expect(dlRes.headers.get('content-disposition')).toContain(`filename*=UTF-8''${encodeURIComponent(pdfName)}`);
+      const downloadedBuf = Buffer.from(await dlRes.arrayBuffer());
+      expect(downloadedBuf.equals(pdfBytes)).toBe(true);
+
+      // 2) Single external file download
+      const extFile = join(env.outsideDir, 'export.bin');
+      writeFileSync(extFile, Buffer.from([1, 2, 3, 4, 5]));
+      const extDl = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=node:dev&external_path=${encodeURIComponent(extFile)}`,
+        { headers: env.headers },
+      );
+      expect(extDl.status).toBe(200);
+      expect(Buffer.from(await extDl.arrayBuffer())).toEqual(Buffer.from([1, 2, 3, 4, 5]));
+
+      // 3) Rejects directory, path traversal, and escaping symlink
+      const dirRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=output`,
+        { headers: env.headers },
+      );
+      expect(dirRes.status).toBe(400);
+
+      const escapeRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=shared&path=${encodeURIComponent('../mission.yaml')}`,
+        { headers: env.headers },
+      );
+      expect(escapeRes.status).toBe(400);
+
+      symlinkSync(extFile, join(env.workspaceDir, 'leak.bin'));
+      const symlinkRes = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=node:dev&path=leak.bin`,
+        { headers: env.headers },
+      );
+      expect(symlinkRes.status).toBe(403);
+
+      // 4) Remote hc execution machine download returns raw binary bytes
+      const remotePayload = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02]);
+      env.hc.machineExec = async () => ({
+        code: 0,
+        signal: null,
+        ms: 5,
+        timed_out: false,
+        truncated: false,
+        stdout: Buffer.from(
+          JSON.stringify({
+            ok: true,
+            absPath: '/data/remote/archive.zip',
+            size: remotePayload.length,
+            dataBase64: remotePayload.toString('base64'),
+          }),
+        ).toString('base64'),
+        stderr: '',
+      });
+      const remoteDl = await fetch(
+        `${base}/api/ui/missions/files-demo/files/download?scope=node:gpu&path=archive.zip`,
+        { headers: env.headers },
+      );
+      expect(remoteDl.status).toBe(200);
+      expect(decodeURIComponent(remoteDl.headers.get('x-muho-filename') ?? '')).toBe('archive.zip');
+      expect(Buffer.from(await remoteDl.arrayBuffer()).equals(remotePayload)).toBe(true);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

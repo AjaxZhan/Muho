@@ -334,6 +334,30 @@ function shellSingleQuote(text: string): string {
   return `'${text.replace(/'/g, `'"'"'`)}'`;
 }
 
+export const MAX_LOCAL_SERVER_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_REMOTE_NODE_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+
+export function maxDownloadBytesForMachine(machine: string | undefined | null): number {
+  const normalized = (machine ?? 'local').trim();
+  return !normalized || normalized === 'local'
+    ? MAX_LOCAL_SERVER_DOWNLOAD_BYTES
+    : MAX_REMOTE_NODE_DOWNLOAD_BYTES;
+}
+
+/**
+ * Returns true when a file resides on a remote host relative to the user's local device:
+ * either the client is connected to a remote Muho Server (SSH tunnel, Direct, or remote Web host),
+ * or the file belongs to a downstream remote execution machine (`machine !== 'local'`).
+ */
+export function isRemoteFileContext(
+  fileMachine: string | undefined | null,
+  remoteServer: boolean,
+): boolean {
+  if (remoteServer) return true;
+  const normalized = (fileMachine ?? 'local').trim();
+  return Boolean(normalized && normalized !== 'local');
+}
+
 export function buildRemoteInspectCommand(machine: string, absPath: string): string {
   const remoteLess = `less -- ${shellSingleQuote(absPath)}`;
   if (!machine || machine === 'local') {

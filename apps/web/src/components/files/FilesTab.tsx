@@ -55,7 +55,9 @@ import {
   formatByteSize,
   formatMtimeShort,
   getAncestorDirPaths,
+  isRemoteFileContext,
   isSensitiveFilename,
+  maxDownloadBytesForMachine,
 } from '../../utils/fileSandbox';
 import { formatCompactRelativeTime } from '../../utils/relativeTime';
 import { shortHost, StatusDot } from '../StatusBadge';
@@ -67,6 +69,7 @@ import { MarkdownFileViewer, MarkdownImageCache } from './MarkdownFileViewer';
 import {
   invokeLocalOpenPath,
   invokeOpenTempImage,
+  invokeSaveDownloadedFile,
   invokeSaveExcalidrawCopy,
   isRemoteServerContext,
   isTauriDesktop,
@@ -77,6 +80,7 @@ interface FilesTabProps {
   active?: boolean;
   selectedNodeId: string;
   liveMode?: boolean;
+  isRemoteServer?: boolean;
   jumpTarget?: MissionFileJumpTarget | null;
   onConsumeJumpTarget?: (nonce: number) => void;
   onJumpToNode: (nodeId: string) => void;
@@ -359,13 +363,28 @@ function buildDemoFileRead(mission: Mission, scope: MissionFileScope, relPath: s
   };
 }
 
-interface ImageMenu {
-  x: number;
-  y: number;
-  load: () => Promise<Blob | null>;
+interface DownloadTarget {
+  scope: MissionFileScope;
+  path: string;
+  externalPath?: string;
+  name: string;
+  size?: number;
+  machine?: string;
 }
 
-async function openOriginalImage(load: ImageMenu['load']) {
+interface FileContextMenuState {
+  x: number;
+  y: number;
+  openImage?: () => Promise<Blob | null>;
+  download?: DownloadTarget;
+}
+
+interface BrowserNoticeState {
+  message: string;
+  savedPath?: string;
+}
+
+async function openOriginalImage(load: () => Promise<Blob | null>) {
   // Reserve the browser tab before an SSH transfer uses up the user activation.
   const desktop = isTauriDesktop();
   const tab = desktop ? null : window.open('about:blank', '_blank');
@@ -399,7 +418,7 @@ const SandboxedStandaloneImage: React.FC<{
   scope: MissionFileScope;
   file: MissionFileReadResponse;
   liveMode: boolean;
-  onImageMenu: (event: React.MouseEvent, load: ImageMenu['load']) => void;
+  onImageMenu: (event: React.MouseEvent, load: () => Promise<Blob | null>) => void;
 }> = ({ missionId, scope, file, liveMode, onImageMenu }) => {
   const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -490,12 +509,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   active = true,
   selectedNodeId,
   liveMode = false,
+  isRemoteServer,
   jumpTarget = null,
   onConsumeJumpTarget,
   onJumpToNode,
   diffComments = [],
   onAddDiffComment,
 }) => {
+  const effectiveRemoteServer = isRemoteServer ?? isRemoteServerContext();
   const [scope, setScope] = useState<MissionFileScope>(() =>
     defaultScopeForMission(mission, selectedNodeId),
   );
@@ -580,29 +601,50 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   } | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [openingDrawing, setOpeningDrawing] = useState(false);
-  const [browserNotice, setBrowserNotice] = useState<string | null>(null);
-  const [imageMenu, setImageMenu] = useState<ImageMenu | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [browserNotice, setBrowserNotice] = useState<BrowserNoticeState | null>(null);
+  const [fileContextMenu, setFileContextMenu] = useState<FileContextMenuState | null>(null);
+  const fileContextMenuRef = useRef<HTMLDivElement>(null);
+  const downloadControllerRef = useRef<AbortController | null>(null);
 
-  const showImageMenu = (event: React.MouseEvent, load: ImageMenu['load']) => {
+  const showFileContextMenu = (
+    event: React.MouseEvent,
+    actions: { openImage?: () => Promise<Blob | null>; download?: DownloadTarget },
+  ) => {
+    if (!actions.openImage && !actions.download) return;
     event.preventDefault();
-    setImageMenu({ x: event.clientX, y: event.clientY, load });
+    setFileContextMenu({ x: event.clientX, y: event.clientY, ...actions });
   };
 
   useEffect(() => {
-    if (!imageMenu) return;
-    const dismiss = () => setImageMenu(null);
+    if (!fileContextMenu) return;
+    const dismiss = () => setFileContextMenu(null);
+    const onMouseDown = (event: MouseEvent) => {
+      if (fileContextMenuRef.current?.contains(event.target as Node)) return;
+      setFileContextMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setFileContextMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('scroll', dismiss, true);
     window.addEventListener('resize', dismiss);
     window.addEventListener('blur', dismiss);
     return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', dismiss, true);
       window.removeEventListener('resize', dismiss);
       window.removeEventListener('blur', dismiss);
     };
-  }, [imageMenu]);
+  }, [fileContextMenu]);
 
   useEffect(() => {
-    setImageMenu(null);
+    setFileContextMenu(null);
   }, [mission.id, scope, viewMode, selectedFilePath, fileData]);
 
   const syncDirCacheSnapshot = useCallback(() => {
@@ -693,6 +735,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       dirControllersRef.current.clear();
       fileControllerRef.current?.abort();
       htmlControllerRef.current?.abort();
+      downloadControllerRef.current?.abort();
       gitOverviewCtrlRef.current?.abort();
       gitCommitCtrlRef.current?.abort();
       gitDiffCtrlRef.current?.abort();
@@ -1655,16 +1698,34 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           const cycleDetected = isDir && nextVisited.has(entry.path);
           if (isDir) nextVisited.add(entry.path);
 
+          const isScopeRemoteForTree = isRemoteFileContext(activeMachine, effectiveRemoteServer);
+          const treeDownloadTarget: DownloadTarget | undefined =
+            liveMode &&
+            isScopeRemoteForTree &&
+            !isDir &&
+            !isBlockedSymlink &&
+            entry.readable &&
+            !isSensitiveFilename(entry.path)
+              ? {
+                  scope,
+                  path: entry.path,
+                  name: entry.name,
+                  size: entry.size,
+                  machine: activeMachine,
+                }
+              : undefined;
+
           return (
             <React.Fragment key={entry.path}>
               <button
                 type="button"
                 onContextMenu={(event) => {
                   if (!liveMode || isDir || isBlockedSymlink || !entry.readable) return;
-                  if (!IMAGE_EXT_RE.test(entry.name)) return;
-                  showImageMenu(event, () =>
-                    daemonApi.fetchMissionFileImageBlob(mission.id, scope, entry.path),
-                  );
+                  const openImage = IMAGE_EXT_RE.test(entry.name)
+                    ? () => daemonApi.fetchMissionFileImageBlob(mission.id, scope, entry.path)
+                    : undefined;
+                  if (!openImage && !treeDownloadTarget) return;
+                  showFileContextMenu(event, { openImage, download: treeDownloadTarget });
                 }}
                 onClick={() => {
                   if (isBlockedSymlink) {
@@ -1816,6 +1877,28 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const isDrawing = liveMode && fileData && EXCALIDRAW_EXT_RE.test(fileData.name);
   const canOpenDrawing = isDrawing && !isSensitiveLocked && fileData.size <= MAX_DOCUMENT_BYTES &&
     (fileData.status === 'ok' || fileData.status === 'too_large');
+  const isFileRemote = isRemoteFileContext(fileData?.machine ?? activeMachine, effectiveRemoteServer);
+  const selectedMaxDownloadBytes = maxDownloadBytesForMachine(fileData?.machine ?? activeMachine);
+  const selectedDownloadTarget: DownloadTarget | null =
+    liveMode && fileData && isFileRemote && !isSensitiveLocked
+      ? {
+          scope,
+          path: fileData.isExternal ? '' : fileData.path,
+          externalPath: fileData.isExternal ? fileData.absPath : undefined,
+          name: fileData.name,
+          size: fileData.size,
+          machine: fileData.machine,
+        }
+      : null;
+  const selectedDownloadKey = selectedDownloadTarget
+    ? `${selectedDownloadTarget.scope}:${selectedDownloadTarget.externalPath ?? selectedDownloadTarget.path}`
+    : null;
+  const canDownloadSelectedFile = Boolean(
+    selectedDownloadTarget && fileData && fileData.size <= selectedMaxDownloadBytes,
+  );
+  const isDownloadingSelectedFile = Boolean(
+    selectedDownloadKey && downloadingKey === selectedDownloadKey,
+  );
   const htmlFileKey = fileData
     ? `${mission.id}:${scope}:${fileData.isExternal ? 'ext' : 'rel'}:${fileData.isExternal ? fileData.absPath : fileData.path}`
     : '';
@@ -1827,16 +1910,78 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         ? (activeRawHtml?.html ?? null)
         : null;
 
-  const flashBrowserNotice = useCallback((msg: string) => {
-    setBrowserNotice(msg);
+  const flashBrowserNotice = useCallback((msg: string, options?: { savedPath?: string }) => {
+    setBrowserNotice({ message: msg, savedPath: options?.savedPath });
     if (browserNoticeTimerRef.current !== null) {
       window.clearTimeout(browserNoticeTimerRef.current);
     }
+    const ttlMs = options?.savedPath ? 8000 : 3200;
     browserNoticeTimerRef.current = window.setTimeout(() => {
       browserNoticeTimerRef.current = null;
       setBrowserNotice(null);
-    }, 3200);
+    }, ttlMs);
   }, []);
+
+  const handleDownloadFile = useCallback(
+    async (target: DownloadTarget) => {
+      if (!liveMode || downloadingKey !== null) return;
+      const maxBytes = maxDownloadBytesForMachine(target.machine ?? activeMachine);
+      if (typeof target.size === 'number' && target.size > maxBytes) {
+        flashBrowserNotice(
+          tr('文件超过下载上限（{0}），请使用 scp 复制到本机', formatByteSize(maxBytes)),
+        );
+        return;
+      }
+      const key = `${target.scope}:${target.externalPath ?? target.path}`;
+      const ctrl = new AbortController();
+      downloadControllerRef.current = ctrl;
+      setDownloadingKey(key);
+      try {
+        const { blob, filename } = await daemonApi.downloadMissionFile(
+          mission.id,
+          target.scope,
+          target.path,
+          {
+            externalPath: target.externalPath,
+            fallbackName: target.name,
+            signal: ctrl.signal,
+          },
+        );
+        if (ctrl.signal.aborted) return;
+        if (isTauriDesktop()) {
+          const buffer = await blob.arrayBuffer();
+          if (ctrl.signal.aborted) return;
+          const savedPath = await invokeSaveDownloadedFile(filename, buffer);
+          if (savedPath) {
+            const savedName = savedPath.split(/[\\/]/).pop() || filename;
+            flashBrowserNotice(tr('已下载到本机下载文件夹：{0}', savedName), { savedPath });
+            return;
+          }
+        }
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        flashBrowserNotice(tr('已开始下载：{0}', filename));
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          flashBrowserNotice(
+            tr('下载失败：{0}', err instanceof Error ? err.message : String(err)),
+          );
+        }
+      } finally {
+        if (downloadControllerRef.current === ctrl) {
+          downloadControllerRef.current = null;
+        }
+        setDownloadingKey((cur) => (cur === key ? null : cur));
+      }
+    },
+    [activeMachine, downloadingKey, flashBrowserNotice, liveMode, mission.id],
+  );
 
   const openDrawing = async () => {
     if (!fileData || !canOpenDrawing || openingDrawing) return;
@@ -1982,39 +2127,54 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-canvas">
-      {imageMenu && (
+      {fileContextMenu && (
         <div
+          ref={fileContextMenuRef}
           role="menu"
-          aria-label={tr('图片操作')}
+          aria-label={tr('文件操作')}
           style={{
-            left: Math.max(8, Math.min(imageMenu.x, window.innerWidth - 168)),
-            top: Math.max(8, Math.min(imageMenu.y, window.innerHeight - 52)),
+            left: Math.max(8, Math.min(fileContextMenu.x, window.innerWidth - 180)),
+            top: Math.max(8, Math.min(fileContextMenu.y, window.innerHeight - 96)),
           }}
-          className="fixed z-50 w-40 rounded-xl border border-strong bg-surface p-1 shadow-xl"
+          className="fixed z-50 w-44 rounded-xl border border-strong bg-surface p-1 shadow-xl space-y-0.5"
         >
-          <button
-            autoFocus
-            type="button"
-            role="menuitem"
-            onMouseDown={(event) => event.preventDefault()}
-            onBlur={() => setImageMenu(null)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.stopPropagation();
-                setImageMenu(null);
-              }
-            }}
-            onClick={() => {
-              setImageMenu(null);
-              void openOriginalImage(imageMenu.load).catch((err) => {
-                flashBrowserNotice(err instanceof Error ? err.message : String(err));
-              });
-            }}
-            className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-primary hover:bg-elevated focus-visible:bg-elevated cursor-pointer"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            {tr('在本机打开')}
-          </button>
+          {fileContextMenu.openImage && (
+            <button
+              autoFocus
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const load = fileContextMenu.openImage;
+                setFileContextMenu(null);
+                if (!load) return;
+                void openOriginalImage(load).catch((err) => {
+                  flashBrowserNotice(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-primary hover:bg-elevated focus-visible:bg-elevated cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {tr('在本机打开')}
+            </button>
+          )}
+          {fileContextMenu.download && (
+            <button
+              autoFocus={!fileContextMenu.openImage}
+              type="button"
+              role="menuitem"
+              disabled={downloadingKey !== null}
+              onClick={() => {
+                const target = fileContextMenu.download;
+                setFileContextMenu(null);
+                if (!target) return;
+                void handleDownloadFile(target);
+              }}
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] text-primary hover:bg-elevated focus-visible:bg-elevated disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloadingKey !== null ? tr('正在下载…') : tr('下载到本机')}
+            </button>
+          )}
         </div>
       )}
       {/* Left Pane: Top-level shared/ vs Node Switcher + Directory / Git Changes */}
@@ -2923,6 +3083,28 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </button>
                 )}
 
+                {selectedDownloadTarget && !canOpenDrawing && (
+                  <button
+                    type="button"
+                    disabled={downloadingKey !== null || !canDownloadSelectedFile}
+                    onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+                    title={
+                      canDownloadSelectedFile
+                        ? tr('将远端文件下载到本机')
+                        : tr(
+                            '文件超过下载上限（{0}），请使用 scp 复制到本机',
+                            formatByteSize(selectedMaxDownloadBytes),
+                          )
+                    }
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span className="hidden sm:inline">
+                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
+                    </span>
+                  </button>
+                )}
+
                 {/* HTML Preview vs Source toggle + Open in System Browser */}
                 {isHtmlFile && !isSensitiveLocked && (
               <>
@@ -2956,7 +3138,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
                 <button
                   type="button"
-                  disabled={openingInBrowser || (fileData ? fileData.size > MAX_DOCUMENT_BYTES && !(isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local') : false)}
+                  disabled={openingInBrowser || (fileData ? fileData.size > MAX_DOCUMENT_BYTES && !(isTauriDesktop() && !effectiveRemoteServer && fileData.machine === 'local') : false)}
                   onClick={() => void handleOpenHtmlInBrowser()}
                   title={tr('在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）')}
                   className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
@@ -3074,17 +3256,57 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           </div>
         </div>
 
-        {/* Subtle browser-open feedback bar */}
+        {/* Subtle browser-open / download feedback bar */}
         {browserNotice && !isGitMode && (
           <div className="shrink-0 flex items-center justify-between gap-2 border-b border-hairline bg-elevated/70 px-3.5 py-1.5 text-[11.5px] text-secondary">
-            <span className="truncate">{browserNotice}</span>
-            <button
-              type="button"
-              onClick={() => setBrowserNotice(null)}
-              className="text-muted hover:text-primary cursor-pointer shrink-0"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <span className="truncate">{browserNotice.message}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {browserNotice.savedPath && isTauriDesktop() && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = browserNotice.savedPath;
+                      if (!target) return;
+                      void invokeLocalOpenPath({ target }).catch((err) => {
+                        flashBrowserNotice(
+                          tr('无法在本机打开：{0}', err instanceof Error ? err.message : String(err)),
+                        );
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {tr('打开文件')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = browserNotice.savedPath;
+                      if (!target) return;
+                      const sepIdx = Math.max(target.lastIndexOf('/'), target.lastIndexOf('\\'));
+                      const parentDir = sepIdx > 0 ? target.slice(0, sepIdx) : target;
+                      void invokeLocalOpenPath({ target: parentDir }).catch((err) => {
+                        flashBrowserNotice(
+                          tr('无法在本机打开：{0}', err instanceof Error ? err.message : String(err)),
+                        );
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    {tr('打开目录')}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setBrowserNotice(null)}
+                className="text-muted hover:text-primary cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -3220,7 +3442,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       {canOpenDrawing
                         ? tr('可使用上方工具栏将图纸保存到本机，用 Excalidraw 打开。')
                         : isDrawing ? tr('图纸超过 16 MiB 的传输上限，请使用 scp 复制到本机。')
-                        : activeRawHtml?.error ? `（${activeRawHtml.error}）` : tr('请自行前往对应机器打开查看。')}
+                        : canDownloadSelectedFile
+                          ? tr('可直接点击「下载到本机」保存到本地查看。')
+                          : activeRawHtml?.error ? `（${activeRawHtml.error}）` : tr('请自行前往对应机器打开查看。')}
                     </p>
                   </div>
                 </div>
@@ -3241,9 +3465,20 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {selectedDownloadTarget && canDownloadSelectedFile && !canOpenDrawing && (
+                    <button
+                      type="button"
+                      disabled={downloadingKey !== null}
+                      onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
+                    </button>
+                  )}
                   {isHtmlFile &&
                     (fileData.size <= MAX_DOCUMENT_BYTES ||
-                      (isTauriDesktop() && !isRemoteServerContext() && fileData.machine === 'local')) && (
+                      (isTauriDesktop() && !effectiveRemoteServer && fileData.machine === 'local')) && (
                       <button
                         type="button"
                         disabled={openingInBrowser}
@@ -3302,24 +3537,50 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="mt-3 rounded-lg border border-hairline bg-elevated/50 px-3 py-2 font-mono-code text-[11px] text-secondary break-all select-all">
                   {fileData.absPath}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopyText('path', fileData.absPath)}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
-                >
-                  {copiedFlag === 'path' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {selectedDownloadTarget && (
+                    <button
+                      type="button"
+                      disabled={downloadingKey !== null || !canDownloadSelectedFile}
+                      onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+                      title={
+                        canDownloadSelectedFile
+                          ? tr('将远端文件下载到本机')
+                          : tr(
+                              '文件超过下载上限（{0}），请使用 scp 复制到本机',
+                              formatByteSize(selectedMaxDownloadBytes),
+                            )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {isDownloadingSelectedFile ? tr('正在下载…') : tr('下载到本机')}
+                    </button>
                   )}
-                  {copiedFlag === 'path' ? tr('已复制路径') : tr('复制路径')}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('path', fileData.absPath)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-subtle cursor-pointer"
+                  >
+                    {copiedFlag === 'path' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedFlag === 'path' ? tr('已复制路径') : tr('复制路径')}
+                  </button>
+                </div>
               </div>
             </div>
           ) : fileData.status === 'image' ? (
             <SandboxedStandaloneImage
               key={`${mission.id}:${scope}:${fileData.absPath}`}
-              onImageMenu={showImageMenu}
+              onImageMenu={(event, load) =>
+                showFileContextMenu(event, {
+                  openImage: load,
+                  download: selectedDownloadTarget ?? undefined,
+                })
+              }
               missionId={mission.id}
               scope={scope}
               file={fileData}

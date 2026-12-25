@@ -8755,6 +8755,73 @@ export class MuhoDaemon {
       app.get(`${prefix}/missions/:id/files/raw-html`, (c) => readDocument(c, 'html'));
       app.get(`${prefix}/missions/:id/files/raw-excalidraw`, (c) => readDocument(c, 'excalidraw'));
 
+      app.get(`${prefix}/missions/:id/files/download`, async (c) => {
+        const id = c.req.param('id');
+        const rawScope = (c.req.query('scope') ?? '').trim();
+        const relPath = c.req.query('path') ?? '';
+        const externalPath = (c.req.query('external_path') ?? '').trim();
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = externalPath
+            ? await this.missionFiles.prepareExternalDownload({
+                machine: resolvedRoot.machine,
+                externalPath,
+              })
+            : await this.missionFiles.prepareDownload({
+                resolvedRoot,
+                relPath,
+              });
+          const asciiFallback = result.name
+            .replace(/[^\x20-\x7e]/g, '_')
+            .replace(/["\\;\r\n]/g, '_')
+            .trim() || 'download';
+          const encodedUtf8Name = encodeURIComponent(result.name).replace(
+            /[!'()*]/g,
+            (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+          );
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8Name}`,
+            'Content-Length': String(result.size),
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Muho-Filename': encodedUtf8Name,
+          };
+          if (result.kind === 'local_file') {
+            return new Response(Bun.file(result.realPath), {
+              status: 200,
+              headers,
+            });
+          }
+          return new Response(Buffer.from(result.bytes), {
+            status: 200,
+            headers,
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
       app.post(`${prefix}/missions/:id/nodes/:nid/paste-image`, async (c) => {
         const id = c.req.param('id');
         const nid = c.req.param('nid');
