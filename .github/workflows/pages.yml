@@ -10,25 +10,31 @@ on:
       - "docs/assets/**"
       - "apps/desktop/icon.svg"
       - "CHANGELOG.md"
+      - "bun.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: publish-docs-branch
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build Docs Site
+  publish:
+    name: Publish Docs Site
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          # A retry of an older run must publish the current site.
+          ref: main
+          persist-credentials: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -39,22 +45,53 @@ jobs:
       - name: Build site
         run: bun run build:site
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v6
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+      - name: Checkout published site
+        uses: actions/checkout@v7
         with:
-          path: apps/site/dist
+          ref: gh-pages
+          path: published-site
 
-  deploy:
-    name: Deploy to GitHub Pages
-    needs: build
-    runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+      - name: Publish static files to gh-pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s apps/site/dist/index.html
+          test -s apps/site/dist/404.html
+          test -d apps/site/dist/assets
+          test -d published-site/.git
+          rsync -rt --delete --exclude='.*' apps/site/dist/ published-site/
+          touch published-site/.nojekyll
+          git -C published-site add --all
+          if ! git -C published-site diff --cached --quiet; then
+            source_commit=$(git rev-parse --short HEAD)
+            git -C published-site config user.name 'github-actions[bot]'
+            git -C published-site config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git -C published-site commit -m "docs(pages): publish site from $source_commit"
+            git -C published-site push origin HEAD:refs/heads/gh-pages
+          fi
+
+      - name: Request and verify the Pages build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # GITHUB_TOKEN pushes do not trigger branch-based Pages builds.
+          pages="repos/$GITHUB_REPOSITORY/pages"
+          expected=$(git -C published-site rev-parse HEAD)
+          gh api "$pages" | jq -e '.build_type == "legacy" and .source.branch == "gh-pages" and .source.path == "/"'
+          # An unchanged site can have a previous successful build of the same commit.
+          previous=$(gh api "$pages/builds?per_page=1" --jq '.[0].url // ""')
+          gh api --method POST "$pages/builds"
+          for attempt in {1..60}; do
+            build=$(gh api "$pages/builds/latest")
+            if [[ $(jq -r .url <<< "$build") != "$previous" && $(jq -r .commit <<< "$build") == "$expected" ]]; then
+              case $(jq -r .status <<< "$build") in
+                built) echo "Published $expected"; exit 0 ;;
+                errored) jq -r .error.message <<< "$build" >&2; exit 1 ;;
+              esac
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for Pages to publish $expected"
+          exit 1
