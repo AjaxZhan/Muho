@@ -4,6 +4,7 @@ import type { HcClient } from '@muho/hc-client';
 import type { MachineService } from '../machines/machine-service.ts';
 import { writeAtomicFile } from '../storage/mission-store.ts';
 import { isNewerSemver } from './runtime-info.ts';
+import { formatUpdateNetworkError, resolveEffectiveSystemProxy } from './update-service.ts';
 
 export const DEFAULT_HERDR_RELEASES_URL = 'https://releases.herdr.dev';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -73,6 +74,7 @@ export class HcUpdateService {
   private readonly machines: MachineService;
   private readonly releasesUrl: string;
   private readonly fetchFn: typeof fetch;
+  private readonly usesCustomFetch: boolean;
   private cached: HcCacheFile | null = null;
   private updateInFlight = false;
 
@@ -86,6 +88,7 @@ export class HcUpdateService {
       DEFAULT_HERDR_RELEASES_URL
     ).replace(/\/+$/, '');
     this.fetchFn = options.fetchFn ?? fetch;
+    this.usesCustomFetch = Boolean(options.fetchFn);
     this.loadCacheFromDisk();
   }
 
@@ -137,10 +140,17 @@ export class HcUpdateService {
     if (!cacheFresh) {
       const manifestUrl = `${this.releasesUrl}/core/latest.json`;
       try {
-        const res = await this.fetchFn(manifestUrl, {
+        const init: RequestInit & { proxy?: string } = {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(10_000),
-        });
+        };
+        if (!this.usesCustomFetch) {
+          const sysProxy = resolveEffectiveSystemProxy(manifestUrl);
+          if (sysProxy.httpProxy) {
+            init.proxy = sysProxy.httpProxy;
+          }
+        }
+        const res = await this.fetchFn(manifestUrl, init);
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} fetching ${manifestUrl}`);
         }
@@ -158,7 +168,7 @@ export class HcUpdateService {
         };
         this.saveCacheToDisk(this.cached);
       } catch (err) {
-        fetchError = err instanceof Error ? err.message : String(err);
+        fetchError = formatUpdateNetworkError(err);
       }
     }
 

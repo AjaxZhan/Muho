@@ -8,11 +8,13 @@ import {
   buildSelfRelayArgs,
   buildSelfRelayEnv,
   detectRuntimeMode,
+  formatUpdateNetworkError,
   getPlatformTarget,
   hasLiveDesktopSupervisor,
   isNewerSemver,
   MuhoDaemon,
   MuhoUpdateService,
+  parseMacOsScutilProxy,
 } from '../src/index.ts';
 
 const tempDirs: string[] = [];
@@ -720,5 +722,181 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     expect(
       existsSync(join(muhoHome, 'updates', 'backups', 'Muho.app.bak.1.0.0', 'Contents', 'MacOS', 'muho-desktop')),
     ).toBe(true);
+  });
+
+  test('parses macOS scutil --proxy output, formats ECONNRESET cleanly, and resumes downloads across mid-stream ECONNRESET', async () => {
+    // 1. macOS system proxy parsing (e.g. Clash/Surge on Finder-launched Muho.app)
+    expect(
+      parseMacOsScutilProxy(`
+        <dictionary> {
+          HTTPEnable : 1
+          HTTPPort : 7897
+          HTTPProxy : 127.0.0.1
+          HTTPSEnable : 1
+          HTTPSPort : 7897
+          HTTPSProxy : 127.0.0.1
+          SOCKSEnable : 1
+          SOCKSPort : 7897
+          SOCKSProxy : 127.0.0.1
+        }
+      `),
+    ).toEqual({
+      httpProxy: 'http://127.0.0.1:7897',
+      socksProxy: 'socks5h://127.0.0.1:7897',
+    });
+
+    expect(
+      parseMacOsScutilProxy(`
+        HTTPEnable : 0
+        HTTPSEnable : 0
+        SOCKSEnable : 1
+        SOCKSProxy : ::1
+        SOCKSPort : 1080
+      `),
+    ).toEqual({
+      socksProxy: 'socks5h://[::1]:1080',
+    });
+
+    // 2. Strips Bun verbose fetch boilerplate and explains ECONNRESET clearly
+    const formatted = formatUpdateNetworkError(
+      new Error(
+        "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+      ),
+    );
+    expect(formatted).not.toContain('verbose: true');
+    expect(formatted).toContain('ECONNRESET');
+
+    // 3. Resumes a mid-stream ECONNRESET via HTTP Range 206 and retries checkForUpdates once
+    const muhoHome = createTempMuhoHome();
+    const appsDir = mkdtempSync(join(tmpdir(), 'muho-apps-resume-'));
+    tempDirs.push(appsDir);
+    const targetApp = join(appsDir, 'Muho.app');
+    const oldMacOsDir = join(targetApp, 'Contents', 'MacOS');
+    mkdirSync(oldMacOsDir, { recursive: true });
+    writeFileSync(join(oldMacOsDir, 'muho-desktop'), '#!/bin/sh\necho old-1.1.5\n');
+    writeFileSync(join(oldMacOsDir, 'muho-daemon'), '#!/bin/sh\necho old-daemon\n');
+
+    const bundleSrc = mkdtempSync(join(tmpdir(), 'muho-new-resume-'));
+    tempDirs.push(bundleSrc);
+    const newMacOsDir = join(bundleSrc, 'Muho.app', 'Contents', 'MacOS');
+    mkdirSync(newMacOsDir, { recursive: true });
+    writeFileSync(join(newMacOsDir, 'muho-desktop'), '#!/bin/sh\necho new-1.1.10\n');
+    writeFileSync(join(newMacOsDir, 'muho-daemon'), '#!/bin/sh\necho new-daemon\n');
+
+    const archivePath = join(bundleSrc, 'muho-desktop.app.tar.gz');
+    const tarCreate = Bun.spawnSync(['tar', '-czf', archivePath, '-C', bundleSrc, 'Muho.app']);
+    expect(tarCreate.exitCode).toBe(0);
+    const archiveBytes = readFileSync(archivePath);
+    const archiveSha = createHash('sha256').update(archiveBytes).digest('hex');
+
+    const arch = process.arch;
+    const desktopAssetName = `muho-desktop-1.1.10-darwin-${arch}.app.tar.gz`;
+    let checkCalls = 0;
+    let dlCalls = 0;
+    const seenRanges: Array<string | null> = [];
+
+    const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/releases/latest')) {
+        checkCalls += 1;
+        if (checkCalls === 1) {
+          throw new Error(
+            "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.1.10',
+            name: 'v1.1.10',
+            body: 'Resume test release',
+            assets: [
+              {
+                name: desktopAssetName,
+                browser_download_url: `https://example.test/dl/${desktopAssetName}`,
+                size: archiveBytes.byteLength,
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url: 'https://example.test/dl/SHA256SUMS.txt',
+                size: 128,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes(desktopAssetName)) {
+        dlCalls += 1;
+        const headersObj = new Headers(init?.headers);
+        const range = headersObj.get('range');
+        seenRanges.push(range);
+        if (dlCalls === 1) {
+          // Simulate mid-stream ECONNRESET after sending first half
+          const splitAt = Math.max(1, Math.floor(archiveBytes.byteLength / 2));
+          const firstHalf = archiveBytes.subarray(0, splitAt);
+          let sent = false;
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(firstHalf);
+              } else {
+                controller.error(
+                  new Error(
+                    "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+                  ),
+                );
+              }
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Length': String(archiveBytes.byteLength) },
+          });
+        }
+        // Second call must send Range: bytes=<splitAt>- and receive 206 remainder
+        const match = /^bytes=(\d+)-$/.exec(range ?? '');
+        const start = match && match[1] ? Number.parseInt(match[1], 10) : 0;
+        const rest = archiveBytes.subarray(start);
+        return new Response(rest, {
+          status: 206,
+          headers: {
+            'Content-Length': String(rest.byteLength),
+            'Content-Range': `bytes ${start}-${archiveBytes.byteLength - 1}/${archiveBytes.byteLength}`,
+          },
+        });
+      }
+      if (u.includes('SHA256SUMS.txt')) {
+        return new Response(`${archiveSha}  ${desktopAssetName}\n`, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const updater = new MuhoUpdateService({
+      muhoHome,
+      runtimeMode: 'desktop_sidecar',
+      currentVersion: '1.1.5',
+      platform: 'darwin',
+      arch,
+      execPath: join(oldMacOsDir, 'muho-daemon'),
+      githubApiBaseUrl: 'https://api.example.test',
+      fetchFn: mockFetch,
+      retryDelayMs: 0,
+    });
+
+    const checked = await updater.checkForUpdates({ force: true });
+    expect(checkCalls).toBe(2);
+    expect(checked.updateAvailable).toBe(true);
+    expect(checked.latestVersion).toBe('1.1.10');
+
+    const applied = await updater.startApplyUpdate({ waitForCompletion: true });
+    expect(dlCalls).toBe(2);
+    expect(seenRanges[0]).toBeNull();
+    expect(seenRanges[1]).toMatch(/^bytes=\d+-$/);
+    expect(applied.phase).toBe('ready_to_restart');
+    expect(applied.installedVersion).toBe('1.1.10');
+    expect(readFileSync(join(targetApp, 'Contents', 'MacOS', 'muho-desktop'), 'utf8')).toContain(
+      'new-1.1.10',
+    );
   });
 });

@@ -2,16 +2,19 @@ import { createHash } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
   copyFileSync,
-  createWriteStream,
+  createReadStream,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
+  writeSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { writeAtomicFile } from '../storage/mission-store.ts';
@@ -24,6 +27,174 @@ import {
 } from './runtime-info.ts';
 
 const CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SYSTEM_PROXY_CACHE_TTL_MS = 5_000;
+
+export interface ResolvedSystemProxy {
+  httpProxy?: string;
+  socksProxy?: string;
+}
+
+function formatProxyHost(host: string): string {
+  const trimmed = host.trim();
+  if (!trimmed || /\s/.test(trimmed)) return '';
+  if (trimmed.includes(':') && !trimmed.startsWith('[')) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
+/**
+ * Parses macOS `scutil --proxy` dictionary output into normalized proxy URLs.
+ * Finder-launched `.app` bundles do not inherit shell `HTTP_PROXY`/`HTTPS_PROXY` env vars,
+ * and Bun's `fetch()` does not read macOS System Proxy settings natively.
+ */
+export function parseMacOsScutilProxy(output: string): ResolvedSystemProxy {
+  const kv = new Map<string, string>();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$/.exec(rawLine);
+    if (match && match[1] && match[2]) {
+      kv.set(match[1], match[2]);
+    }
+  }
+
+  const pickHostPort = (
+    enableKey: string,
+    hostKey: string,
+    portKey: string,
+    scheme: 'http' | 'socks5h',
+  ): string | undefined => {
+    if (kv.get(enableKey) !== '1') return undefined;
+    const host = formatProxyHost(kv.get(hostKey) ?? '');
+    const port = Number.parseInt(kv.get(portKey) ?? '', 10);
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return undefined;
+    return `${scheme}://${host}:${port}`;
+  };
+
+  const httpsProxy = pickHostPort('HTTPSEnable', 'HTTPSProxy', 'HTTPSPort', 'http');
+  const httpProxy = httpsProxy ?? pickHostPort('HTTPEnable', 'HTTPProxy', 'HTTPPort', 'http');
+  const socksProxy = pickHostPort('SOCKSEnable', 'SOCKSProxy', 'SOCKSPort', 'socks5h');
+  return {
+    ...(httpProxy ? { httpProxy } : {}),
+    ...(socksProxy ? { socksProxy } : {}),
+  };
+}
+
+let cachedMacProxy: { checkedAt: number; value: ResolvedSystemProxy } | null = null;
+
+function isLoopbackOrNoProxyHost(targetUrl: string): boolean {
+  let hostname = '';
+  try {
+    hostname = new URL(targetUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname === '[::1]'
+  ) {
+    return true;
+  }
+  const rawNoProxy = (process.env.NO_PROXY ?? process.env.no_proxy ?? '').trim();
+  if (!rawNoProxy) return false;
+  for (const entry of rawNoProxy.split(',')) {
+    const rule = entry.trim().toLowerCase();
+    if (!rule) continue;
+    if (rule === '*') return true;
+    const bare = rule.startsWith('.') ? rule.slice(1) : rule;
+    if (hostname === bare || hostname.endsWith(`.${bare}`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves live OS system proxy settings when explicit proxy environment variables are absent.
+ * Returns `{}` for loopback URLs, `NO_PROXY` hosts, or when `HTTP(S)_PROXY`/`ALL_PROXY` is set.
+ */
+export function resolveEffectiveSystemProxy(targetUrl: string): ResolvedSystemProxy {
+  if (isLoopbackOrNoProxyHost(targetUrl)) return {};
+  const hasExplicitEnvProxy = Boolean(
+    process.env.HTTPS_PROXY?.trim() ||
+      process.env.https_proxy?.trim() ||
+      process.env.HTTP_PROXY?.trim() ||
+      process.env.http_proxy?.trim() ||
+      process.env.ALL_PROXY?.trim() ||
+      process.env.all_proxy?.trim(),
+  );
+  if (hasExplicitEnvProxy) return {};
+  if (process.platform !== 'darwin') return {};
+
+  const now = Date.now();
+  if (cachedMacProxy && now - cachedMacProxy.checkedAt < SYSTEM_PROXY_CACHE_TTL_MS) {
+    return cachedMacProxy.value;
+  }
+  try {
+    const proc = Bun.spawnSync(['/usr/sbin/scutil', '--proxy'], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+    });
+    const value =
+      proc.exitCode === 0
+        ? parseMacOsScutilProxy(Buffer.from(proc.stdout).toString('utf8'))
+        : {};
+    cachedMacProxy = { checkedAt: now, value };
+    return value;
+  } catch {
+    return {};
+  }
+}
+
+export function isRetryableNetworkError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  const upperCode = code.toUpperCase();
+  if (
+    upperCode === 'ECONNRESET' ||
+    upperCode === 'ETIMEDOUT' ||
+    upperCode === 'EPIPE' ||
+    upperCode === 'ECONNABORTED' ||
+    upperCode === 'EAI_AGAIN' ||
+    upperCode === 'ENETUNREACH' ||
+    upperCode === 'UND_ERR_SOCKET'
+  ) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('econnreset') ||
+    msg.includes('socket connection was closed unexpectedly') ||
+    msg.includes('connection reset') ||
+    msg.includes('connection closed') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('epipe') ||
+    msg.includes('tls') ||
+    msg.includes('unexpected eof')
+  );
+}
+
+export function formatUpdateNetworkError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const cleaned = raw
+    .replace(/\s*For more information,\s*pass\s+[`'"]verbose:\s*true[`'"]\s+in the second argument to fetch\(\)\.?/gi, '')
+    .trim();
+  if (/econnreset|socket connection was closed unexpectedly|connection reset/i.test(cleaned)) {
+    return '与 GitHub 的连接被意外重置（ECONNRESET），请检查网络或代理设置后重试';
+  }
+  return cleaned || '网络连接异常，请稍后重试';
+}
+
+async function hashFileSha256(filePath: string): Promise<string> {
+  return new Promise<string>((resolveHash, rejectHash) => {
+    const hasher = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hasher.update(chunk));
+    stream.on('error', (err) => rejectHash(err));
+    stream.on('end', () => resolveHash(hasher.digest('hex').toLowerCase()));
+  });
+}
 
 export type UpdateChannel = 'stable' | 'prerelease';
 
@@ -118,6 +289,7 @@ export interface MuhoUpdateServiceOptions {
   desktopAppPath?: string;
   githubApiBaseUrl?: string;
   fetchFn?: typeof fetch;
+  retryDelayMs?: number;
   onStatusChange?: (status: MuhoUpdateStatus) => void;
 }
 
@@ -182,6 +354,8 @@ export class MuhoUpdateService {
   private readonly desktopAppPath: string | null;
   private readonly githubApiBaseUrl: string;
   private readonly fetchFn: typeof fetch;
+  private readonly usesCustomFetch: boolean;
+  private readonly retryDelayMs: number;
   private readonly onStatusChange?: (status: MuhoUpdateStatus) => void;
 
   private config: MuhoUpdateConfig;
@@ -212,6 +386,8 @@ export class MuhoUpdateService {
       '',
     );
     this.fetchFn = options.fetchFn ?? fetch;
+    this.usesCustomFetch = Boolean(options.fetchFn);
+    this.retryDelayMs = options.retryDelayMs ?? 500;
     this.onStatusChange = options.onStatusChange;
 
     this.config = this.loadConfig();
@@ -446,10 +622,11 @@ export class MuhoUpdateService {
         : `${this.githubApiBaseUrl}/repos/${this.repo}/releases/latest`;
 
     try {
-      const res = await this.fetchFn(endpoint, {
-        headers,
-        signal: AbortSignal.timeout(12_000),
-      });
+      const res = await this.fetchWithProxyAndRetry(
+        endpoint,
+        { headers },
+        { maxAttempts: 3, timeoutMs: 12_000 },
+      );
 
       if (res.status === 304 && this.cache) {
         this.cache.checkedAt = Date.now();
@@ -531,12 +708,107 @@ export class MuhoUpdateService {
         error: null,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUpdateNetworkError(err);
       return this.patchState({
         phase: 'error',
         error: `检查更新失败: ${msg}`,
         message: null,
       });
+    }
+  }
+
+  private buildFetchInit(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+  ): RequestInit & { proxy?: string } {
+    const out: RequestInit & { proxy?: string } = {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    if (!this.usesCustomFetch) {
+      const sysProxy = resolveEffectiveSystemProxy(url);
+      if (sysProxy.httpProxy) {
+        out.proxy = sysProxy.httpProxy;
+      }
+    }
+    return out;
+  }
+
+  private async sleepRetry(attempt: number): Promise<void> {
+    if (this.retryDelayMs <= 0) return;
+    const delay = this.retryDelayMs * attempt;
+    await new Promise<void>((r) => setTimeout(r, delay));
+  }
+
+  private async fetchWithProxyAndRetry(
+    url: string,
+    init: RequestInit,
+    opts?: { maxAttempts?: number; timeoutMs?: number },
+  ): Promise<Response> {
+    const maxAttempts = opts?.maxAttempts ?? 3;
+    const timeoutMs = opts?.timeoutMs ?? 15_000;
+    let lastErr: unknown = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await this.fetchFn(url, this.buildFetchInit(url, init, timeoutMs));
+        if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+          await this.sleepRetry(attempt);
+          continue;
+        }
+        return res;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts && isRetryableNetworkError(err)) {
+          await this.sleepRetry(attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr ?? new Error('网络请求失败');
+  }
+
+  private async downloadWithCurlFallback(
+    url: string,
+    destPartPath: string,
+    headers: Record<string, string>,
+    proxyUrl?: string,
+  ): Promise<void> {
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = [
+      '-fSL',
+      '--connect-timeout',
+      '20',
+      '--retry',
+      '3',
+      '--retry-delay',
+      '1',
+      '--continue-at',
+      '-',
+      '-A',
+      headers['User-Agent'] ?? `muho/${this.currentVersion}`,
+      '-o',
+      destPartPath,
+    ];
+    if (proxyUrl) {
+      args.push('--proxy', proxyUrl);
+    }
+    if (headers.Authorization) {
+      args.push('-H', `Authorization: ${headers.Authorization}`);
+    }
+    args.push(url);
+
+    const proc = Bun.spawn([curlBin, ...args], {
+      stdout: 'ignore',
+      stderr: 'pipe',
+    });
+    const [exitCode, stderrText] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text().catch(() => ''),
+    ]);
+    if (exitCode !== 0) {
+      throw new Error(stderrText.trim() || `curl exit ${exitCode}`);
     }
   }
 
@@ -590,7 +862,7 @@ export class MuhoUpdateService {
     asset: MuhoReleaseAsset,
     archivePath: string,
   ): Promise<string> {
-    // 1. Download archive with streaming progress (5% -> 85%)
+    // 1. Download archive with streaming progress, system proxy support, and HTTP Range resume (5% -> 85%)
     this.patchState({
       phase: 'downloading',
       progressPercent: 5,
@@ -606,66 +878,167 @@ export class MuhoUpdateService {
     const token = process.env.GITHUB_TOKEN?.trim() || process.env.MUHO_GITHUB_TOKEN?.trim();
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const res = await this.fetchFn(asset.url, {
-      headers,
-      signal: AbortSignal.timeout(10 * 60 * 1000),
-    });
-    if (!res.ok || !res.body) {
-      throw new Error(`下载失败: HTTP ${res.status}`);
-    }
-    const headerLen = Number.parseInt(res.headers.get('content-length') ?? '0', 10) || 0;
-    const totalBytes = headerLen > 0 ? headerLen : asset.size || 0;
+    const partPath = `${archivePath}.part`;
+    rmSync(partPath, { force: true });
 
-    const hasher = createHash('sha256');
-    const writer = createWriteStream(archivePath);
-    writer.on('error', () => {});
-    const reader = res.body.getReader();
+    const maxAttempts = 4;
+    let totalBytes = asset.size || 0;
     let downloaded = 0;
     let lastReportedPct = 5;
+    let lastErr: unknown = null;
+    let completed = false;
 
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        hasher.update(value);
-        await new Promise<void>((resolveWrite, rejectWrite) => {
-          writer.write(value, (err) => (err ? rejectWrite(err) : resolveWrite()));
-        });
-        downloaded += value.byteLength;
-        const pct =
-          totalBytes > 0
-            ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
-            : Math.min(85, lastReportedPct + 2);
-        if (pct > lastReportedPct) {
-          lastReportedPct = pct;
-          this.patchState({
-            phase: 'downloading',
-            progressPercent: pct,
-            bytesDownloaded: downloaded,
-            totalBytes,
-            message: `正在下载 ${asset.name} (${pct}%)…`,
-          });
+    const sysProxy = this.usesCustomFetch ? {} : resolveEffectiveSystemProxy(asset.url);
+    const socksOnlyMacProxy = Boolean(!this.usesCustomFetch && !sysProxy.httpProxy && sysProxy.socksProxy);
+
+    if (!socksOnlyMacProxy) {
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const reqHeaders: Record<string, string> = { ...headers };
+        if (downloaded > 0) {
+          reqHeaders.Range = `bytes=${downloaded}-`;
+        }
+
+        let res: Response;
+        try {
+          res = await this.fetchFn(
+            asset.url,
+            this.buildFetchInit(asset.url, { headers: reqHeaders }, 10 * 60 * 1000),
+          );
+        } catch (fetchErr) {
+          lastErr = fetchErr;
+          if (attempt < maxAttempts && isRetryableNetworkError(fetchErr)) {
+            this.patchState({
+              phase: 'downloading',
+              progressPercent: lastReportedPct,
+              bytesDownloaded: downloaded,
+              totalBytes,
+              message: `连接重置，正在第 ${attempt + 1}/${maxAttempts} 次续传 ${asset.name}…`,
+            });
+            await this.sleepRetry(attempt);
+            continue;
+          }
+          break;
+        }
+
+        if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+          lastErr = new Error(`下载失败: HTTP ${res.status}`);
+          await this.sleepRetry(attempt);
+          continue;
+        }
+        if (!res.ok || !res.body) {
+          throw new Error(`下载失败: HTTP ${res.status}`);
+        }
+
+        const resuming = downloaded > 0 && res.status === 206;
+        if (!resuming) {
+          downloaded = 0;
+        }
+        if (resuming) {
+          const contentRange = res.headers.get('content-range') ?? '';
+          const totalMatch = /\/(\d+)$/.exec(contentRange);
+          if (totalMatch && totalMatch[1]) {
+            const parsedTotal = Number.parseInt(totalMatch[1], 10);
+            if (Number.isFinite(parsedTotal) && parsedTotal > 0) totalBytes = parsedTotal;
+          }
+        } else {
+          const headerLen = Number.parseInt(res.headers.get('content-length') ?? '0', 10) || 0;
+          if (headerLen > 0) totalBytes = headerLen;
+        }
+
+        const fd = openSync(partPath, resuming ? 'a' : 'w');
+        const reader = res.body.getReader();
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            writeSync(fd, value);
+            downloaded += value.byteLength;
+            const pct =
+              totalBytes > 0
+                ? Math.min(85, Math.max(5, Math.floor(5 + (downloaded / totalBytes) * 80)))
+                : Math.min(85, lastReportedPct + 2);
+            if (pct > lastReportedPct) {
+              lastReportedPct = pct;
+              this.patchState({
+                phase: 'downloading',
+                progressPercent: pct,
+                bytesDownloaded: downloaded,
+                totalBytes,
+                message: `正在下载 ${asset.name} (${pct}%)…`,
+              });
+            }
+          }
+          completed = true;
+          break;
+        } catch (streamErr) {
+          lastErr = streamErr;
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancel errors
+          }
+          if (existsSync(partPath)) {
+            try {
+              downloaded = statSync(partPath).size;
+            } catch {
+              downloaded = 0;
+            }
+          }
+          if (attempt < maxAttempts && isRetryableNetworkError(streamErr)) {
+            this.patchState({
+              phase: 'downloading',
+              progressPercent: lastReportedPct,
+              bytesDownloaded: downloaded,
+              totalBytes,
+              message: `下载中断，正在断点续传 ${asset.name} (${attempt + 1}/${maxAttempts})…`,
+            });
+            await this.sleepRetry(attempt);
+            continue;
+          }
+          break;
+        } finally {
+          try {
+            closeSync(fd);
+          } catch {
+            // Ignore close errors
+          }
         }
       }
-      await new Promise<void>((resolveEnd, rejectEnd) => {
-        writer.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()));
-      });
-    } catch (streamErr) {
-      try {
-        writer.destroy();
-      } catch {
-        // Ignore cleanup errors
-      }
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore cancel errors
-      }
-      throw streamErr;
     }
 
-    const actualSha256 = hasher.digest('hex').toLowerCase();
+    if (!completed && !this.usesCustomFetch && (socksOnlyMacProxy || isRetryableNetworkError(lastErr))) {
+      try {
+        this.patchState({
+          phase: 'downloading',
+          progressPercent: Math.max(10, lastReportedPct),
+          bytesDownloaded: downloaded,
+          totalBytes,
+          message: `正在通过系统代理续传 ${asset.name}…`,
+        });
+        await this.downloadWithCurlFallback(
+          asset.url,
+          partPath,
+          headers,
+          sysProxy.httpProxy ?? sysProxy.socksProxy,
+        );
+        if (existsSync(partPath)) {
+          downloaded = statSync(partPath).size;
+        }
+        completed = true;
+      } catch (curlErr) {
+        if (!lastErr) lastErr = curlErr;
+      }
+    }
+
+    if (!completed) {
+      rmSync(partPath, { force: true });
+      throw lastErr ?? new Error('下载失败');
+    }
+
+    renameSync(partPath, archivePath);
+    const actualSha256 = await hashFileSha256(archivePath);
 
     // 2. Verify SHA-256 (85% -> 92%)
     this.patchState({
@@ -679,10 +1052,11 @@ export class MuhoUpdateService {
     if (!release.checksumAsset) {
       throw new Error('Release 缺少 SHA256SUMS.txt 校验文件，已拒绝安装未校验的包');
     }
-    const sumRes = await this.fetchFn(release.checksumAsset.url, {
-      headers,
-      signal: AbortSignal.timeout(30_000),
-    });
+    const sumRes = await this.fetchWithProxyAndRetry(
+      release.checksumAsset.url,
+      { headers },
+      { maxAttempts: 3, timeoutMs: 30_000 },
+    );
     if (!sumRes.ok) {
       throw new Error(`无法下载校验文件 SHA256SUMS.txt (HTTP ${sumRes.status})`);
     }
@@ -849,14 +1223,14 @@ export class MuhoUpdateService {
       });
     } catch (err) {
       rmSync(stagingDir, { recursive: true, force: true });
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUpdateNetworkError(err);
       this.patchState({
         phase: 'error',
         progressPercent: 0,
         error: msg,
         message: null,
       });
-      throw err;
+      throw new Error(msg);
     }
   }
 
@@ -958,14 +1332,14 @@ export class MuhoUpdateService {
       });
     } catch (err) {
       rmSync(stagingDir, { recursive: true, force: true });
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatUpdateNetworkError(err);
       this.patchState({
         phase: 'error',
         progressPercent: 0,
         error: msg,
         message: null,
       });
-      throw err;
+      throw new Error(msg);
     }
   }
 
