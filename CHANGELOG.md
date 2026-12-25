@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.9] - 2026-12-25
+
+### Changed
+
+- Updated the GitHub Actions used for checkout, caching, Java setup, website deployment, and release publishing.
+- Grouped routine GitHub Actions updates into a monthly pull request targeting `dev`. The release workflow now verifies that the repository owner initiated the run.
+- Added a 36-second introduction to the English and Chinese READMEs.
+
+### Fixed
+
+- Fixed intermittent Windows CI failures when cleaning up temporary Server data after the Web Workbench asset tests.
+
 ## [1.1.8] - 2026-12-25
 
 ### Added
@@ -132,7 +144,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Kanban, Archiving & Device Management**: 1-Card-1-File Kanban with auto-dispatch & scheduler (ADR-0007), session-centric archiving & native harness resume (ADR-0008), and top-level Machines management with live hardware telemetry and two-stage global Skill sync (ADR-0009).
 - **Web Workbench & Tauri v2 Desktop App**: Interactive React + xterm.js workbench with Kitty Graphics Protocol inline images, Diff review comments, Terminal Glossary capture & batch explainer, native macOS notifications (`UNUserNotificationCenter`), and GitHub Releases self-updater.
 
-[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.8...HEAD
+[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.9...HEAD
+[1.1.9]: https://github.com/AjaxZhan/muho/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/AjaxZhan/muho/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/AjaxZhan/muho/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/AjaxZhan/muho/compare/v1.1.5...v1.1.6

@@ -72,11 +72,11 @@ describe('ADR-0010: Client / Server identity, revocable tokens, pairing, headles
     const home = createTempMuhoHome();
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
 
-    const id1 = loadOrCreateServerIdentity(home, { displayName: 'zhan-mac-mini' });
+    const id1 = loadOrCreateServerIdentity(home, { displayName: 'dev-mac-mini' });
     const id2 = loadOrCreateServerIdentity(home);
     expect(id1.server_id).toStartWith('srv_');
     expect(id1.machine_id).toStartWith('m_');
-    expect(id1.display_name).toBe('zhan-mac-mini');
+    expect(id1.display_name).toBe('dev-mac-mini');
     expect(id2).toEqual(id1);
 
     const uri = encodePairingUri({

@@ -12,6 +12,12 @@ Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 
 
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/muho/) · [背后故事](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
 
+https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
+
+<em>36 秒产品短片 — 跨机器 · 跨 Harness · 共享上下文（建议开启声音观看）</em>
+
+<br />
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-zh-CN-dark.png" />
   <img src="./docs/assets/workbench-zh-CN-light.png" width="100%" alt="Muho 工作台展示跨越 local、gpu1 和 dev-box 三台机器的树形拓扑结构，同时运行 Claude Code、Codex、OpenCode、Kimi Code 与纯终端，并带有跨机虚线通信流与实时动态面板。" />

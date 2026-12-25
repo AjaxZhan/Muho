@@ -12,6 +12,12 @@ with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and
 
 [**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
 
+https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
+
+<em>36s launch film — Cross-machine · Cross-harness · One shared context (unmute for sound)</em>
+
+<br />
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.png" />
   <img src="./docs/assets/workbench-light.png" width="100%" alt="Muho Workbench showing a branching top-down Node Tree across local, gpu1, and dev-box running Claude Code, Codex, OpenCode, Kimi Code, and a pure terminal, with dashed cross-machine communication arrows and a live Activity panel." />

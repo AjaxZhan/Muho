@@ -462,7 +462,7 @@ mod tests {
                 credential_ref: Some("cred_mac-mini".to_string()),
                 server_id: Some("srv_abc".to_string()),
                 machine_id: Some("m_abc".to_string()),
-                display_name: Some("zhan-mac-mini".to_string()),
+                display_name: Some("dev-mac-mini".to_string()),
             }],
         };
         let saved = save_servers_config(&dir, cfg).expect("save");

@@ -87,7 +87,7 @@ async fn handle_mock_req(
                     "identity": {
                         "server_id": "srv_home",
                         "machine_id": "m_home",
-                        "display_name": "zhan-mac-mini"
+                        "display_name": "dev-mac-mini"
                     }
                 }),
             ));
@@ -234,14 +234,14 @@ async fn handle_mock_req(
                 "hc": { "version": "0.1.23", "ok": true },
                 "machines": [],
                 "herdrSpaces": [],
-                "serverIdentity": { "server_id": "srv_home", "machine_id": "m_home", "display_name": "zhan-mac-mini" }
+                "serverIdentity": { "server_id": "srv_home", "machine_id": "m_home", "display_name": "dev-mac-mini" }
             }),
         )),
         (Method::GET, "/api/ui/server/identity") => Ok(json_resp(
             StatusCode::OK,
             json!({
                 "ok": true,
-                "identity": { "server_id": "srv_home", "machine_id": "m_home", "display_name": "zhan-mac-mini" },
+                "identity": { "server_id": "srv_home", "machine_id": "m_home", "display_name": "dev-mac-mini" },
                 "headless": true,
                 "publicUrl": null
             }),
@@ -258,7 +258,7 @@ async fn handle_mock_req(
                     "active_node_count": 1,
                     "total_node_count": 1
                 }],
-                "server_display_name": "zhan-mac-mini"
+                "server_display_name": "dev-mac-mini"
             }),
         )),
         (Method::GET, "/api/ui/machines/local/telemetry") => Ok(json_resp(
@@ -268,7 +268,7 @@ async fn handle_mock_req(
                     "machine": "local",
                     "collected_at": "2026-12-14T12:00:00Z",
                     "online": true,
-                    "system": { "hostname": "zhan-mac-mini", "os_name": "macOS" },
+                    "system": { "hostname": "dev-mac-mini", "os_name": "macOS" },
                     "cpu": { "cores_logical": 10, "usage_percent": 22.5 },
                     "memory": { "total_bytes": 17179869184u64, "used_bytes": 8589934592u64, "usage_percent": 50.0 },
                     "gpus": [],
@@ -287,7 +287,7 @@ async fn handle_mock_req(
                     "capabilities": { "resume": true }
                 }],
                 "machines": [],
-                "muhoHome": "/Users/zhan-mini/.muho"
+                "muhoHome": "/Users/dev/.muho"
             }),
         )),
         (Method::GET, "/api/ui/harnesses/models") => {
@@ -351,7 +351,7 @@ async fn handle_mock_req(
                         "parent": null,
                         "description": "Mobile",
                         "hc": { "machine": "local", "space": "default", "tag": "app", "address": "local/default/t1" },
-                        "workspace": { "path": "/Users/zhan-mini/tools/muho" },
+                        "workspace": { "path": "/Users/dev/tools/muho" },
                         "agent": { "client": "codex", "role": "dev" },
                         "reconcile_state": "synced",
                         "hc_status": "idle",
@@ -365,10 +365,10 @@ async fn handle_mock_req(
             StatusCode::OK,
             json!({
                 "machine": "local",
-                "path": "/Users/zhan-mini/tools",
-                "parent": "/Users/zhan-mini",
-                "home": "/Users/zhan-mini",
-                "dirs": [{ "name": "muho", "path": "/Users/zhan-mini/tools/muho", "accessible": true }]
+                "path": "/Users/dev/tools",
+                "parent": "/Users/dev",
+                "home": "/Users/dev",
+                "dirs": [{ "name": "muho", "path": "/Users/dev/tools/muho", "accessible": true }]
             }),
         )),
         (Method::POST, "/api/ui/missions/Muho-Dev/nodes") => {
@@ -527,7 +527,7 @@ impl server::Handler for MockSshSession {
                 "identity": {
                     "server_id": "srv_home",
                     "machine_id": "m_home",
-                    "display_name": "zhan-mac-mini"
+                    "display_name": "dev-mac-mini"
                 }
             })
             .to_string();
@@ -618,7 +618,7 @@ async fn direct_transport_e2e_wire_aligned_rest_ws_drop_and_revocation() {
         "url": format!("http://{addr}"),
         "code": "0123456789abcdef01234567",
         "server_id": "srv_home",
-        "display_name": "zhan-mac-mini"
+        "display_name": "dev-mac-mini"
     });
     let uri = format!(
         "muho-pair://{}",
@@ -646,12 +646,12 @@ async fn direct_transport_e2e_wire_aligned_rest_ws_drop_and_revocation() {
     assert_eq!(health.version.as_deref(), Some("1.1.3"));
     assert_eq!(
         health.server_identity.as_ref().map(|i| i.display_name.as_str()),
-        Some("zhan-mac-mini")
+        Some("dev-mac-mini")
     );
 
     let ident = client.server_identity().await.expect("server_identity");
     assert_eq!(ident.server_id, "srv_home");
-    assert_eq!(ident.display_name, "zhan-mac-mini");
+    assert_eq!(ident.display_name, "dev-mac-mini");
 
     let machines = client.list_machines(false).await.expect("machines");
     assert_eq!(machines.machines.len(), 1);
@@ -686,7 +686,7 @@ async fn direct_transport_e2e_wire_aligned_rest_ws_drop_and_revocation() {
     assert_eq!(missions[0].nodes[0].display_name(), "App Dev");
 
     let dirs = client
-        .list_dirs("local", Some("/Users/zhan-mini/tools"))
+        .list_dirs("local", Some("/Users/dev/tools"))
         .await
         .expect("dirs");
     assert_eq!(dirs.dirs[0].name, "muho");
@@ -706,7 +706,7 @@ async fn direct_transport_e2e_wire_aligned_rest_ws_drop_and_revocation() {
                     tag: "subway".to_string(),
                 },
                 workspace: CreateNodeWorkspace {
-                    path: "/Users/zhan-mini/tools/muho".to_string(),
+                    path: "/Users/dev/tools/muho".to_string(),
                     isolation: "none".to_string(),
                 },
                 agent: Some(CreateNodeAgent {
@@ -833,14 +833,14 @@ async fn russh_in_process_tunnel_e2e_tofu_pairing_rest_ws_and_revocation() {
     let (priv_pem, pub_line) = generate_ed25519_keypair("pixel9@muho").expect("keygen");
     let allowed_pub = PublicKey::from_openssh(&pub_line).expect("parse pub");
     let (ssh_addr, real_fp) =
-        start_mock_ssh_server("zhan", allowed_pub, http_addr.port(), "tok_ssh_secret").await;
+        start_mock_ssh_server("dev", allowed_pub, http_addr.port(), "tok_ssh_secret").await;
     let diag = DiagLog::default();
 
     // 1. Strict TOFU: unknown host key MUST be rejected with observed SHA-256 fingerprint
     let untrusted = pair_via_ssh(
         "127.0.0.1",
         ssh_addr.port(),
-        "zhan",
+        "dev",
         http_addr.port(),
         SshAuthMethod::PrivateKeyPem {
             pem: priv_pem.clone(),
@@ -866,7 +866,7 @@ async fn russh_in_process_tunnel_e2e_tofu_pairing_rest_ws_and_revocation() {
     let mitm = pair_via_ssh(
         "127.0.0.1",
         ssh_addr.port(),
-        "zhan",
+        "dev",
         http_addr.port(),
         SshAuthMethod::PrivateKeyPem {
             pem: priv_pem.clone(),
@@ -905,7 +905,7 @@ async fn russh_in_process_tunnel_e2e_tofu_pairing_rest_ws_and_revocation() {
     let pair_res = pair_via_ssh(
         "127.0.0.1",
         ssh_addr.port(),
-        "zhan",
+        "dev",
         http_addr.port(),
         SshAuthMethod::PrivateKeyPem {
             pem: priv_pem.clone(),
@@ -919,14 +919,14 @@ async fn russh_in_process_tunnel_e2e_tofu_pairing_rest_ws_and_revocation() {
     .await
     .expect("pair_via_ssh");
     assert_eq!(pair_res.client_token, "tok_ssh_secret");
-    assert_eq!(pair_res.identity.unwrap().display_name, "zhan-mac-mini");
+    assert_eq!(pair_res.identity.unwrap().display_name, "dev-mac-mini");
 
     // 5. Full REST + WS PTY through in-memory russh direct-tcpip (ZERO local ports!)
     let client = MuhoClient::from_config(
         TransportConfig::SshTunnel {
             host: "127.0.0.1".to_string(),
             port: ssh_addr.port(),
-            username: "zhan".to_string(),
+            username: "dev".to_string(),
             remote_port: http_addr.port(),
             auth: SshAuthMethod::PrivateKeyPem {
                 pem: priv_pem,

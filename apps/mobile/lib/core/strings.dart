@@ -134,7 +134,7 @@ enum MuhoStrings {
       ? '如 100.64.0.12 或 mac-mini.tailnet.ts.net'
       : 'e.g. 100.64.0.12 or mac-mini.tailnet.ts.net';
   String get sshUser => _zh ? 'SSH 用户名 *' : 'SSH user *';
-  String get userHint => _zh ? '如 zhan-mini' : 'e.g. zhan-mini';
+  String get userHint => _zh ? '如 alice' : 'e.g. alice';
   String get sshPort => _zh ? 'SSH 端口' : 'SSH port';
   String get muhoPort => _zh ? 'Muho 端口' : 'Muho port';
   String get passwordAuth => _zh ? '密码认证' : 'Password';
