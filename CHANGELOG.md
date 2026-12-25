@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.10] - 2026-12-25
+
+### Added
+
+- **Remote File Detection & Local Download**: Automatically detect remote connections (SSH/Direct remote Servers, remote Web hosts, and remote execution machines) in the Files tab and offer **Download to Local** from the toolbar, large/binary file placeholders, and file-tree/image context menus.
+- **Native Save Dialog & Streaming Progress**: Added HTTP `Range` (`206`) chunked downloads with live progress bar, transfer speed, and cancel button; Desktop opens the OS native Save dialog (`NSSavePanel` on macOS, `SaveFileDialog` on Windows, `zenity`/`kdialog` on Linux) and streams chunks atomically to disk with one-click Open File / Open Folder actions.
+
+### Fixed
+
+- **macOS Auto-Updater System Proxy & `ECONNRESET` Resume**: Detect live macOS System Proxy settings (`scutil --proxy`) when Finder-launched `Muho.app` lacks shell proxy environment variables, automatically retry and resume interrupted GitHub Release downloads via HTTP `Range` (`206`) with a `curl` fallback, and replace raw Bun `fetch()` socket diagnostics with clear error messages.
+- **Muho Bot Reliability**: Bind AGY replies by batch to avoid replaying delayed transcripts, preserve quoted context and pending work across long conversations, and fetch missed Bot replies when the stream reconnects.
+
 ## [1.1.9] - 2026-12-25
 
 ### Changed
