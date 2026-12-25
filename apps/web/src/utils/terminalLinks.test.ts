@@ -146,13 +146,13 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     const buffer = createMockBuffer(
       [
         {
-          text: '    综合对比预览页：~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scr',
+          text: '    综合对比预览页：~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scr',
         },
         {
           text: '    atch/showcase.html  |',
         },
         {
-          text: '    高清渲染图：~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch',
+          text: '    高清渲染图：~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch',
         },
         {
           text: '    /showcase.png',
@@ -161,13 +161,13 @@ describe('terminalLinks detection & multi-line wrapping', () => {
           text: '      open',
         },
         {
-          text: '      /Users/zexunzhan/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/sc',
+          text: '      /Users/developer/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/sc',
         },
         {
           text: '      ratch/showcase.html',
         },
         {
-          text: '    ~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/concept-1-r',
+          text: '    ~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/concept-1-r',
         },
         {
           text: '    elay-monolith.svg',
@@ -184,7 +184,7 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     expect(line1Links).toHaveLength(1);
     const l1 = line1Links[0]!;
     expect(l1.text).toBe(
-      '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.html',
+      '~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/showcase.html',
     );
     // 4 spaces + 8 CJK chars (16 cells) = 20 -> '~' starts at 1-based column 21
     expect(l1.range.start).toEqual({ x: 21, y: 1 });
@@ -203,21 +203,21 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     const line4Links = computeLinksForBufferLine(buffer, 4, cols);
     expect(line4Links).toHaveLength(1);
     expect(line4Links[0]!.text).toBe(
-      '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.png',
+      '~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/showcase.png',
     );
 
     // Line 6 + Line 7: /Users/.../sc + ratch/showcase.html
     const line6Links = computeLinksForBufferLine(buffer, 6, cols);
     expect(line6Links).toHaveLength(1);
     expect(line6Links[0]!.text).toBe(
-      '/Users/zexunzhan/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase.html',
+      '/Users/developer/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/showcase.html',
     );
 
     // Line 8 + Line 9: .../concept-1-r + elay-monolith.svg (does NOT merge line 10 bullet)
     const line8Links = computeLinksForBufferLine(buffer, 8, cols);
     expect(line8Links).toHaveLength(1);
     expect(line8Links[0]!.text).toBe(
-      '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/concept-1-relay-monolith.svg',
+      '~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/concept-1-relay-monolith.svg',
     );
   });
 
@@ -227,8 +227,8 @@ describe('terminalLinks detection & multi-line wrapping', () => {
       [
         { text: 'Visit https://example.com/very/long/documentation/path/with/' },
         { text: 'query?foo=bar&baz=1 now', isWrapped: true },
-        { text: '/Users/zexunzhan/tools/muho/packages/core' },
-        { text: '/Users/zexunzhan/tools/muho/packages/cli' },
+        { text: '/Users/developer/tools/muho/packages/core' },
+        { text: '/Users/developer/tools/muho/packages/cli' },
       ],
       cols,
     );
@@ -243,8 +243,8 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     // Separate absolute directory paths must stay distinct
     const dir1Links = computeLinksForBufferLine(buffer, 3, cols);
     const dir2Links = computeLinksForBufferLine(buffer, 4, cols);
-    expect(dir1Links.map((l) => l.text)).toEqual(['/Users/zexunzhan/tools/muho/packages/core']);
-    expect(dir2Links.map((l) => l.text)).toEqual(['/Users/zexunzhan/tools/muho/packages/cli']);
+    expect(dir1Links.map((l) => l.text)).toEqual(['/Users/developer/tools/muho/packages/core']);
+    expect(dir2Links.map((l) => l.text)).toEqual(['/Users/developer/tools/muho/packages/cli']);
   });
 
   test('validates OSC 8 schemes and platform modifier keys', () => {
@@ -263,7 +263,7 @@ describe('terminalLinks detection & multi-line wrapping', () => {
   test('merges multi-line OSC 8 hyperlinks across indented wrapped rows with exact per-line segments', () => {
     type CellEntry = { chars: string; width: number; urlId: number };
     const showcaseUri =
-      'file:///Users/zexunzhan/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase-topo.html';
+      'file:///Users/developer/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/showcase-topo.html';
     const uriMap = new Map<number, string>([
       [1, showcaseUri],
       [2, showcaseUri],
@@ -319,7 +319,7 @@ describe('terminalLinks detection & multi-line wrapping', () => {
       makeOscRow([
         { text: '  ' },
         {
-          text: '~/.gemini/antigravity-cli/brain/02a4de3c-cea1-4b57-b8df-1132160b55e2/scratch/showcase-to',
+          text: '~/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/scratch/showcase-to',
           urlId: 1,
         },
       ]),

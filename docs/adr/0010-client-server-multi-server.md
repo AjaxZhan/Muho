@@ -61,10 +61,10 @@ Muho v1.0 将桌面客户端（`apps/desktop`）与控制面进程（`muho serve
    {
      "server_id": "srv_01jfa9k2x7...",
      "machine_id": "m_01jfa9k2x7...",
-     "display_name": "zhan-mac-mini"
+     "display_name": "dev-mac-mini"
    }
    ```
-   - **消除 `"local"` 坐标歧义**：`mission.yaml` 与 SQLite 保持 `hc_machine: "local"` 不变以 100% 向后兼容；Server 在 `/api/ui/system/info`、`/api/ui/machines` 与节点 DTO 中额外返回 `server_machine_id` 与 `server_display_name`。远端连接时 UI 自动将 `"local"` 渲染为 **`zhan-mac-mini (Server)`**，且目录选择器（`GET /api/ui/fs/dirs`）标题栏明确标注当前浏览的是 `<display_name> (Server)` 磁盘。
+   - **消除 `"local"` 坐标歧义**：`mission.yaml` 与 SQLite 保持 `hc_machine: "local"` 不变以 100% 向后兼容；Server 在 `/api/ui/system/info`、`/api/ui/machines` 与节点 DTO 中额外返回 `server_machine_id` 与 `server_display_name`。远端连接时 UI 自动将 `"local"` 渲染为 **`dev-mac-mini (Server)`**，且目录选择器（`GET /api/ui/fs/dirs`）标题栏明确标注当前浏览的是 `<display_name> (Server)` 磁盘。
 
 2. **客户端 Server 登记表（`$MUHO_HOME/servers.yaml`，Desktop 与 CLI 共享）**：
    ```yaml

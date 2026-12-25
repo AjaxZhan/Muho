@@ -733,9 +733,9 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
           };
         }
         const dirOutput = [
-          '/data/home/zexunzhan',
+          '/data/home/dev',
           '---HOME---',
-          '/data/home/zexunzhan',
+          '/data/home/dev',
           '---DIRS---',
           '1\tworkspace',
           '1\tmodels',
@@ -814,8 +814,8 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         home: string | null;
         dirs: Array<{ name: string; path: string; accessible: boolean }>;
       };
-      expect(dirsJson.path).toBe('/data/home/zexunzhan');
-      expect(dirsJson.home).toBe('/data/home/zexunzhan');
+      expect(dirsJson.path).toBe('/data/home/dev');
+      expect(dirsJson.home).toBe('/data/home/dev');
       expect(dirsJson.dirs.map((d) => ({ name: d.name, accessible: d.accessible }))).toEqual([
         { name: 'models', accessible: true },
         { name: 'secret', accessible: false },

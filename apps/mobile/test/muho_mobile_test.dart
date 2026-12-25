@@ -19,7 +19,7 @@ import 'package:xterm/xterm.dart';
 class FakeMuhoBackend implements MuhoBackend {
   List<MissionModel> missions = [];
   List<MachineModel> machines = [];
-  String? serverDisplayName = 'zhan-mac-mini';
+  String? serverDisplayName = 'dev-mac-mini';
   bool failNextSend = false;
   bool triggerAuthRevoked = false;
   bool failNextCreateSend = false;
@@ -73,7 +73,7 @@ class FakeMuhoBackend implements MuhoBackend {
     return (
       url: 'https://mac-mini.ts.net:3721',
       serverId: 'srv_home',
-      displayName: 'zhan-mac-mini',
+      displayName: 'dev-mac-mini',
       tlsSha256: null,
     );
   }
@@ -88,7 +88,7 @@ class FakeMuhoBackend implements MuhoBackend {
       tokenId: 'tok_1',
       clientToken: 'secret_tok_1',
       serverId: 'srv_home',
-      displayName: 'zhan-mac-mini',
+      displayName: 'dev-mac-mini',
       url: 'https://mac-mini.ts.net:3721',
     );
   }
@@ -122,7 +122,7 @@ class FakeMuhoBackend implements MuhoBackend {
         tokenId: 'tok_ssh_1',
         clientToken: 'secret_ssh_tok',
         serverId: 'srv_home',
-        displayName: 'zhan-mac-mini',
+        displayName: 'dev-mac-mini',
         hostKeySha256: hostKeySha256,
       ),
     );
@@ -217,7 +217,7 @@ class FakeMuhoBackend implements MuhoBackend {
     return TelemetryModel(
       machine: name,
       online: true,
-      hostname: 'zhan-mac-mini',
+      hostname: 'dev-mac-mini',
       osName: 'macOS',
       cpuCores: 10,
       cpuUsagePercent: 18.4,
@@ -258,10 +258,10 @@ class FakeMuhoBackend implements MuhoBackend {
   }) async {
     return DirListingModel(
       machine: machine,
-      path: path ?? '/Users/zhan-mini/tools',
-      parent: '/Users/zhan-mini',
+      path: path ?? '/Users/dev/tools',
+      parent: '/Users/dev',
       dirs: const [
-        DirEntryModel(name: 'muho', path: '/Users/zhan-mini/tools/muho'),
+        DirEntryModel(name: 'muho', path: '/Users/dev/tools/muho'),
       ],
     );
   }
@@ -663,8 +663,8 @@ void main() {
               displayName: 'App_dev',
               missionId: 'Muho-Dev',
               machine: 'local',
-              workspacePath: '/Users/zhan-mini/tools/muho',
-              effectivePath: '/Users/zhan-mini/tools/muho',
+              workspacePath: '/Users/dev/tools/muho',
+              effectivePath: '/Users/dev/tools/muho',
               agentClient: 'codex',
               hcStatus: 'idle',
               hcLive: true,
@@ -678,9 +678,9 @@ void main() {
       name: '家里 Mac Mini',
       mode: TransportMode.sshTunnel,
       sshHost: '100.64.0.12',
-      sshUsername: 'zhan',
+      sshUsername: 'dev',
       credentialRef: 'srv_home',
-      displayName: 'zhan-mac-mini',
+      displayName: 'dev-mac-mini',
     );
     final store = MemoryProfileStore(
       initialProfiles: [profile],
@@ -699,7 +699,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('App_dev'), findsOneWidget);
-    expect(find.text('zhan-mac-mini (Server)'), findsOneWidget);
+    expect(find.text('dev-mac-mini (Server)'), findsOneWidget);
 
     // 1. Open Create Node Bottom Sheet and create + dispatch initial prompt in one step
     await tester.tap(find.text('创建节点'));
@@ -874,7 +874,7 @@ void main() {
       name: '家里 Mac',
       mode: TransportMode.sshTunnel,
       sshHost: '100.64.0.12',
-      sshUsername: 'zhan',
+      sshUsername: 'dev',
       hostKeySha256: 'OLD_FP_AAAA',
       credentialRef: 'srv_ssh',
     );
