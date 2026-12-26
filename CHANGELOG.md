@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.11] - 2026-12-27
+
+### Added
+
+- Choose Frost Light or Frost Dark for a translucent Workbench with a Mission switcher.
+- Drag sibling Nodes into a new order in the Mission tree. Muho remembers their order across sessions.
+- Open SSH connections from the Workbench and attach multiple local files to Agent terminals.
+- Search usage tips, open onboarding separately, and see contextual hints in the terminal.
+
+### Changed
+
+- Simplified the machine overview, grouped Node and terminal actions, and added per-target notes to port forwarding.
+- Localized native macOS menus and grouped recovery actions by context.
+- Redesigned the mobile workspace and updated the Android launcher icon.
+
+### Fixed
+
+- Kept the Muho icon visible in the collapsed sidebar, fitted device counts inside the rail, and made the active Node easier to identify in Frost Light.
+
 ## [1.1.10] - 2026-12-25
 
 ### Added
@@ -156,7 +175,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Kanban, Archiving & Device Management**: 1-Card-1-File Kanban with auto-dispatch & scheduler (ADR-0007), session-centric archiving & native harness resume (ADR-0008), and top-level Machines management with live hardware telemetry and two-stage global Skill sync (ADR-0009).
 - **Web Workbench & Tauri v2 Desktop App**: Interactive React + xterm.js workbench with Kitty Graphics Protocol inline images, Diff review comments, Terminal Glossary capture & batch explainer, native macOS notifications (`UNUserNotificationCenter`), and GitHub Releases self-updater.
 
-[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.9...HEAD
+[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.11...HEAD
+[1.1.11]: https://github.com/AjaxZhan/muho/compare/v1.1.10...v1.1.11
+[1.1.10]: https://github.com/AjaxZhan/muho/compare/v1.1.9...v1.1.10
 [1.1.9]: https://github.com/AjaxZhan/muho/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/AjaxZhan/muho/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/AjaxZhan/muho/compare/v1.1.6...v1.1.7
