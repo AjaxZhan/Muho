@@ -39,6 +39,7 @@ import { formatCompactRelativeTime, formatLastActiveTitle } from '../utils/relat
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
 import { Activity24hWidget } from './Activity24hWidget';
+import { useNodeReorder } from './useNodeReorder';
 import { MissionNavigation } from './MissionNavigation';
 import { ThemePicker } from './ThemePicker';
 import { LanguagePicker } from './LanguagePicker';
@@ -113,7 +114,7 @@ const AUTO_COLLAPSE_MIN_HIDDEN = 3;
 const AUTO_COLLAPSE_MAX_PINNED_WORKING = 6;
 
 type TreeEntry =
-  | { kind: 'node'; node: MuhoNode; depth: number; normalizedParent: string | null; nodeType: 'agent' | 'pty' }
+  | { kind: 'node'; node: MuhoNode; depth: number; normalizedParent: string | null }
   | {
       kind: 'ellipsis';
       groupKey: string;
@@ -151,33 +152,27 @@ function buildTreeEntries(
   const emitNode = (node: MuhoNode, depth: number) => {
     if (visited.has(node.id)) return;
     visited.add(node.id);
-    const nodeType: 'agent' | 'pty' = node.agent === null ? 'pty' : 'agent';
     result.push({
       kind: 'node',
       node,
       depth,
       normalizedParent: normalizedParentMap.get(node.id) ?? null,
-      nodeType,
     });
     walk(node.id, depth + 1);
   };
 
-  const emitLeafGroup = (
+  const collectFoldedLeaves = (
     parentId: string | null,
     depth: number,
     nodeType: 'agent' | 'pty',
     group: MuhoNode[],
+    toggles: TreeEntry[],
   ) => {
-    if (group.length === 0) return;
-    if (group.length < AUTO_COLLAPSE_LEAF_THRESHOLD) {
-      for (const leaf of group) emitNode(leaf, depth);
-      return;
-    }
+    if (group.length < AUTO_COLLAPSE_LEAF_THRESHOLD) return;
     const groupKey = `${missionId}:${parentId ?? 'root'}:${nodeType}`;
     const isExpanded = expandedGroupKeys.has(groupKey);
     if (isExpanded) {
-      for (const leaf of group) emitNode(leaf, depth);
-      result.push({
+      toggles.push({
         kind: 'ellipsis',
         groupKey,
         depth,
@@ -236,14 +231,7 @@ function buildTreeEntries(
 
     const hidden = group.filter((n) => !visibleSet.has(n.id));
     // Never replace 1-2 nodes with a collapse toggle row; just show them directly
-    if (hidden.length < AUTO_COLLAPSE_MIN_HIDDEN) {
-      for (const leaf of group) emitNode(leaf, depth);
-      return;
-    }
-
-    for (const leaf of group) {
-      if (visibleSet.has(leaf.id)) emitNode(leaf, depth);
-    }
+    if (hidden.length < AUTO_COLLAPSE_MIN_HIDDEN) return;
 
     let working = overflowWorking.length;
     let done = 0;
@@ -255,7 +243,7 @@ function buildTreeEntries(
       else if (h.status === 'blocked') blocked += 1;
       else if (h.status === 'need_human') needHuman += 1;
     }
-    result.push({
+    toggles.push({
       kind: 'ellipsis',
       groupKey,
       depth,
@@ -274,28 +262,16 @@ function buildTreeEntries(
     const kids = (byParent.get(parentId) ?? []).filter((k) => !visited.has(k.id));
     if (kids.length === 0) return;
 
-    const branches: MuhoNode[] = [];
-    const agentLeaves: MuhoNode[] = [];
-    const ptyLeaves: MuhoNode[] = [];
-    for (const k of kids) {
-      const hasKids = (byParent.get(k.id) ?? []).length > 0;
-      if (hasKids) branches.push(k);
-      else if (k.agent === null) ptyLeaves.push(k);
-      else agentLeaves.push(k);
+    // Folding decides visibility only. Keep the saved sibling order across
+    // branches, Agent Nodes and Pure Terminals even in a large group.
+    const toggles: TreeEntry[] = [];
+    if (kids.length >= AUTO_COLLAPSE_LEAF_THRESHOLD) {
+      const leaves = kids.filter(node => !byParent.has(node.id));
+      collectFoldedLeaves(parentId, depth, 'agent', leaves.filter(n => n.agent !== null), toggles);
+      collectFoldedLeaves(parentId, depth, 'pty', leaves.filter(n => n.agent === null), toggles);
     }
-
-    // Preserve natural order when neither leaf group needs collapsing
-    if (
-      agentLeaves.length < AUTO_COLLAPSE_LEAF_THRESHOLD &&
-      ptyLeaves.length < AUTO_COLLAPSE_LEAF_THRESHOLD
-    ) {
-      for (const k of kids) emitNode(k, depth);
-      return;
-    }
-
-    for (const b of branches) emitNode(b, depth);
-    emitLeafGroup(parentId, depth, 'agent', agentLeaves);
-    emitLeafGroup(parentId, depth, 'pty', ptyLeaves);
+    for (const child of kids) emitNode(child, depth);
+    result.push(...toggles);
   };
 
   walk(null, 0);
@@ -392,16 +368,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(() => new Set());
-  const [dragState, setDragState] = useState<{
-    missionId: string;
-    nodeId: string;
-    normalizedParent: string | null;
-    nodeType: 'agent' | 'pty';
-  } | null>(null);
-  const [dropIndicator, setDropIndicator] = useState<{
-    targetNodeId: string;
-    placement: 'before' | 'after' | 'invalid';
-  } | null>(null);
+  const reorder = useNodeReorder(onReorderNodes);
 
   const toggleGroupExpanded = (groupKey: string) => {
     setExpandedGroupKeys((prev) => {
@@ -728,6 +695,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
       <div className="mx-3 my-1.5 h-px bg-[var(--border-hairline)]" />
 
+      <div
+        ref={reorder.preview}
+        hidden
+        aria-hidden="true"
+        className="pointer-events-none fixed top-0 left-0 z-50 max-w-52 truncate rounded-lg border border-strong bg-surface px-3 py-1.5 text-[13px] font-medium text-primary shadow-lg"
+      />
       {/* Missions & Node Tree */}
       <div data-tour="mission-list" className="flex-1 overflow-y-auto px-2.5 py-1.5">
         <div className="flex items-center justify-between px-2.5 pb-1.5">
@@ -1064,7 +1037,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                             );
                           }
 
-                          const { node, depth, normalizedParent, nodeType } = entry;
+                          const { node, depth, normalizedParent } = entry;
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
                           const displayName = nodeDisplayName(node);
@@ -1091,92 +1064,24 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
                           const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
-                          const isDraggingSelf =
-                            dragState?.missionId === mission.id && dragState.nodeId === node.id;
-                          const dropMark =
-                            dropIndicator?.targetNodeId === node.id ? dropIndicator.placement : null;
-                          const canDrag = Boolean(onReorderNodes);
+                          const dropMark = reorder.dropMark(mission.id, node.id);
+                          const canDrag = Boolean(onReorderNodes) && !isOnboardingSample;
                           return (
                             <div
                               key={node.id}
-                              draggable={canDrag}
-                              onDragStart={(e) => {
-                                if (!canDrag) return;
-                                setDragState({
-                                  missionId: mission.id,
-                                  nodeId: node.id,
-                                  normalizedParent,
-                                  nodeType,
-                                });
-                                e.dataTransfer.effectAllowed = 'move';
-                                e.dataTransfer.setData('text/plain', node.id);
-                              }}
-                              onDragEnd={() => {
-                                setDragState(null);
-                                setDropIndicator(null);
-                              }}
-                              onDragOver={(e) => {
-                                if (!dragState || !onReorderNodes) return;
-                                if (dragState.missionId !== mission.id || dragState.nodeId === node.id) {
-                                  return;
-                                }
-                                e.preventDefault();
-                                const allowed =
-                                  dragState.normalizedParent === normalizedParent &&
-                                  dragState.nodeType === nodeType;
-                                if (!allowed) {
-                                  setDropIndicator({ targetNodeId: node.id, placement: 'invalid' });
-                                  return;
-                                }
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                const placement =
-                                  e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                                setDropIndicator({ targetNodeId: node.id, placement });
-                              }}
-                              onDragLeave={() => {
-                                setDropIndicator((cur) =>
-                                  cur?.targetNodeId === node.id ? null : cur,
-                                );
-                              }}
-                              onDrop={(e) => {
-                                if (!dragState || !onReorderNodes) return;
-                                e.preventDefault();
-                                const currentDrop = dropIndicator;
-                                setDropIndicator(null);
-                                if (
-                                  dragState.missionId !== mission.id ||
-                                  dragState.nodeId === node.id
-                                ) {
-                                  setDragState(null);
-                                  return;
-                                }
-                                const allowed =
-                                  dragState.normalizedParent === normalizedParent &&
-                                  dragState.nodeType === nodeType;
-                                if (!allowed) {
-                                  setDragState(null);
-                                  return;
-                                }
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                const before =
-                                  currentDrop?.targetNodeId === node.id
-                                    ? currentDrop.placement === 'before'
-                                    : e.clientY - rect.top < rect.height / 2;
-                                const ids = mission.nodes.map((n) => n.id);
-                                const srcIdx = ids.indexOf(dragState.nodeId);
-                                if (srcIdx >= 0) {
-                                  ids.splice(srcIdx, 1);
-                                  let tgtIdx = ids.indexOf(node.id);
-                                  if (tgtIdx >= 0) {
-                                    if (!before) tgtIdx += 1;
-                                    ids.splice(tgtIdx, 0, dragState.nodeId);
-                                    onReorderNodes(mission.id, ids);
-                                  }
-                                }
-                                setDragState(null);
-                              }}
+                              data-mission-id={mission.id}
+                              data-node-id={node.id}
+                              data-parent-id={normalizedParent ?? undefined}
+                              onPointerDown={canDrag ? event => reorder.start(event, displayName) : undefined}
+                              onPointerMove={reorder.move}
+                              onPointerUp={event => reorder.finish(event, mission)}
+                              onLostPointerCapture={reorder.cancel}
+                              onPointerCancel={reorder.cancel}
                               aria-current={activeNode ? 'page' : undefined}
-                              onClick={() => onSelectNode(node.id, mission.id)}
+                              onClick={event => {
+                                if (event.detail && reorder.suppressClick.current) return;
+                                onSelectNode(node.id, mission.id);
+                              }}
                               style={{ paddingLeft: `${12 + Math.min(depth, 4) * 12}px` }}
                               title={`${mission.id} / ${displayName}${idHint} · ${appHint} · ${hostDisplay} (${node.status})${
                                 nodeLastActiveTitle ? ` · ${nodeLastActiveTitle}` : ''
@@ -1191,7 +1096,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 activeNode
                                   ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                                   : 'text-secondary hover:bg-elevated/60 hover:text-primary'
-                              } ${isDraggingSelf ? 'opacity-40' : ''} ${
+                              } ${
                                 dropMark === 'invalid' ? 'bg-rose-500/10' : ''
                               }`}
                             >
@@ -1203,7 +1108,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               )}
                               <span className="flex flex-1 items-center gap-1.5 min-w-0">
                                 {canDrag && (
-                                  <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-muted/60 opacity-0 group-hover:opacity-100 cursor-grab transition-opacity" />
+                                  <span
+                                    data-node-grip
+                                    title={tr('拖动调整同级节点顺序')}
+                                    className="flex h-6 w-5 shrink-0 -ml-2 -mr-1 touch-none cursor-grab items-center justify-center text-muted opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-100"
+                                  >
+                                    <GripVertical className="size-3.5" />
+                                  </span>
                                 )}
                                 <StatusDot status={node.status} size="sm" />
                                 <NodeAppIcon node={node} />

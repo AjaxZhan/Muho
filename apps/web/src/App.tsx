@@ -141,6 +141,20 @@ function readSavedTheme(): ThemeId {
   return 'porcelain';
 }
 
+// Keep fresh node state and append any nodes created while a save was in flight.
+function orderNodes(nodes: MuhoNode[], ids: string[]): MuhoNode[] {
+  const remaining = new Map(nodes.map(node => [node.id, node]));
+  const ordered: MuhoNode[] = [];
+  for (const id of ids) {
+    const node = remaining.get(id);
+    if (node) {
+      ordered.push(node);
+      remaining.delete(id);
+    }
+  }
+  return ordered.concat(Array.from(remaining.values()));
+}
+
 export const App: React.FC<AppProps> = ({
   initialMissions,
   initialView = 'console',
@@ -285,6 +299,7 @@ export const App: React.FC<AppProps> = ({
   const daemonConnectedRef = useRef<boolean>(daemonConnected);
   daemonConnectedRef.current = daemonConnected;
   const refreshSeqRef = useRef(0);
+  const nodeOrderSaves = useRef(new Map<string, Promise<string[]>>());
 
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
@@ -403,9 +418,11 @@ export const App: React.FC<AppProps> = ({
   // Refresh a single Mission snapshot from the real Central Daemon (sequenced to prevent out-of-order overwrites)
   const refreshActiveMissionFromDaemon = useCallback(async (missionId: string) => {
     const seq = ++refreshSeqRef.current;
+    const savingOrder = nodeOrderSaves.current.has(missionId);
     try {
       const { mission: latest, machines } = await daemonApi.getMission(missionId);
       if (seq < refreshSeqRef.current) return;
+      const preserveOrder = savingOrder || nodeOrderSaves.current.has(missionId);
       if (machines.length > 0) {
         setDaemonHealth((prev) => (prev ? { ...prev, machines } : prev));
       }
@@ -416,9 +433,10 @@ export const App: React.FC<AppProps> = ({
           if (m.id !== missionId) return m;
           // Preserve locally loaded diffs & sessionMirror until explicitly refetched
           const oldNodes = new Map(m.nodes.map((n) => [n.id, n]));
+          const nodes = preserveOrder ? orderNodes(latest.nodes, [...oldNodes.keys()]) : latest.nodes;
           return {
             ...latest,
-            nodes: latest.nodes.map((n) => {
+            nodes: nodes.map((n) => {
               const old = oldNodes.get(n.id);
               return {
                 ...n,
@@ -762,8 +780,10 @@ export const App: React.FC<AppProps> = ({
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
+        const savingOrder = new Set(nodeOrderSaves.current.keys());
         const latest = await daemonApi.listMissions(missionsRef.current);
         if (cancelled) return;
+        for (const id of nodeOrderSaves.current.keys()) savingOrder.add(id);
         setMissions((prev) => {
           const prevById = new Map(prev.map((m) => [m.id, m]));
           return latest.map((fresh) => {
@@ -781,6 +801,9 @@ export const App: React.FC<AppProps> = ({
                 return n;
               });
               return changed ? { ...existing, nodes: nextNodes } : existing;
+            }
+            if (existing && savingOrder.has(fresh.id)) {
+              return { ...fresh, nodes: orderNodes(fresh.nodes, existing.nodes.map(n => n.id)) };
             }
             return fresh;
           });
@@ -4526,46 +4549,42 @@ export const App: React.FC<AppProps> = ({
 
   const handleReorderNodes = useCallback(
     (missionId: string, orderedIds: string[]) => {
-      const target = missions.find((m) => m.id === missionId);
-      const prevOrder = target ? target.nodes.map((n) => n.id) : null;
-      updateMissionById(missionId, (m) => {
-        const byId = new Map(m.nodes.map((n) => [n.id, n]));
-        const nextNodes: MuhoNode[] = [];
-        const seen = new Set<string>();
-        for (const id of orderedIds) {
-          const hit = byId.get(id);
-          if (hit && !seen.has(id)) {
-            seen.add(id);
-            nextNodes.push(hit);
-          }
-        }
-        for (const n of m.nodes) {
-          if (!seen.has(n.id)) nextNodes.push(n);
-        }
-        return { ...m, nodes: nextNodes };
-      });
-      if (daemonConnected) {
-        daemonApi.reorderNodes(missionId, orderedIds).catch((err) => {
-          if (prevOrder) {
-            updateMissionById(missionId, (m) => {
-              const byId = new Map(m.nodes.map((n) => [n.id, n]));
-              const restored = prevOrder
-                .map((id) => byId.get(id))
-                .filter((n): n is MuhoNode => Boolean(n));
-              const seen = new Set(restored.map((n) => n.id));
-              for (const n of m.nodes) {
-                if (!seen.has(n.id)) restored.push(n);
-              }
-              return { ...m, nodes: restored };
+      const mission = missions.find(m => m.id === missionId);
+      if (!mission) return;
+      const applyOrder = (ids: string[]) => {
+        updateMissionById(missionId, current => ({
+          ...current,
+          nodes: orderNodes(current.nodes, ids),
+        }));
+      };
+      applyOrder(orderedIds);
+      if (!daemonConnected) return;
+
+      // Serialize quick consecutive drops for this Mission. Only the last save
+      // may reconcile the UI, using the last confirmed order on failure.
+      const saves = nodeOrderSaves.current;
+      const prior = saves.get(missionId) ?? Promise.resolve(mission.nodes.map(node => node.id));
+      const save = prior.then(async confirmed => {
+        try {
+          const result = await daemonApi.reorderNodes(missionId, orderedIds);
+          return result.ordered_ids;
+        } catch (err) {
+          if (saves.get(missionId) === save) {
+            pushToast({
+              tone: 'warning',
+              title: tr('节点排序保存失败'),
+              description: err instanceof Error ? err.message : String(err),
             });
           }
-          pushToast({
-            tone: 'warning',
-            title: tr('节点排序保存失败'),
-            description: err instanceof Error ? err.message : String(err),
-          });
-        });
-      }
+          return confirmed;
+        }
+      });
+      saves.set(missionId, save);
+      void save.then(confirmed => {
+        if (saves.get(missionId) !== save) return;
+        saves.delete(missionId);
+        applyOrder(confirmed);
+      });
     },
     [missions, daemonConnected, updateMissionById, pushToast],
   );

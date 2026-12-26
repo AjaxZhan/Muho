@@ -1626,6 +1626,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         lastActiveAt: i === 9 ? 9_000_000 : (i + 1) * 1000,
       })),
     ];
+    // A manually positioned terminal must stay between visible Agent siblings.
+    swarmNodes.splice(7, 0, makeMinimalNode('mixed-terminal', 'commander'));
     const swarmMission = makeEmptyMission('m-swarm', swarmNodes);
 
     const railHtml = renderToStaticMarkup(
@@ -1654,6 +1656,10 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(railHtml).toContain('worker-6');
     expect(railHtml).toContain('worker-7');
     expect(railHtml).toContain('worker-10');
+    expect(railHtml).toContain('data-node-grip');
+    expect(railHtml).toContain('data-node-id="mixed-terminal"');
+    expect(railHtml.indexOf('data-node-id="worker-6"')).toBeLessThan(railHtml.indexOf('data-node-id="mixed-terminal"'));
+    expect(railHtml.indexOf('data-node-id="mixed-terminal"')).toBeLessThan(railHtml.indexOf('data-node-id="worker-7"'));
 
     const emptyMission = makeEmptyMission('m-zero', []);
     const cyclicMission = makeEmptyMission('m-cyc', [

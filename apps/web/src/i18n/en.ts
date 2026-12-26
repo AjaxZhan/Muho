@@ -264,6 +264,7 @@ export const english = {
   '重启 Muho Bot 失败': 'Failed to restart Muho Bot',
   '处理待关注事项失败': 'Failed to handle attention item',
   '全部标为已读失败': 'Failed to mark all as read',
+  '拖动调整同级节点顺序': 'Drag to reorder sibling nodes',
   '节点排序保存失败': 'Failed to save node order',
   '已恢复自动调度': 'Auto-scheduling resumed',
   '已暂停自动调度': 'Auto-scheduling paused',
