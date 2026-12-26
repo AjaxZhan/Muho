@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use tauri::menu::{Menu, MenuItemBuilder, SubmenuBuilder};
+#[cfg(any(target_os = "macos", windows))]
+use tauri::menu::WINDOW_SUBMENU_ID;
+use tauri::menu::{AboutMetadata, Menu, MenuItemBuilder, SubmenuBuilder, HELP_SUBMENU_ID};
 use tauri::AppHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -10,6 +12,13 @@ pub(crate) enum Locale {
     Chinese,
     #[serde(rename = "en")]
     English,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerMenu {
+    Startup,
+    Local,
+    Remote,
 }
 
 // Only the foreground window controls the app-wide menu. Background tasks can
@@ -66,34 +75,113 @@ impl Locale {
         self.text("zh-CN", "en")
     }
 
-    pub(crate) fn install_menu(self, app: &AppHandle) -> tauri::Result<()> {
-        let menu = Menu::default(app)?;
-        let restart = MenuItemBuilder::with_id(
-            "muho_restart_active_server",
-            self.text("重启当前 Server", "Restart Current Server"),
-        )
-        .build(app)?;
-        let switch = MenuItemBuilder::with_id(
-            "muho_switch_local",
-            self.text("切回本机 Server (Local)", "Switch to Local Server"),
-        )
-        .accelerator("CmdOrCtrl+Shift+L")
-        .build(app)?;
-        let restart_local = MenuItemBuilder::with_id(
-            "muho_restart_local_server",
-            self.text(
-                "重启本机 Server 并重连",
-                "Restart Local Server and Reconnect",
-            ),
-        )
-        .build(app)?;
-        let server = SubmenuBuilder::new(app, "Server")
-            .item(&restart)
+    fn menu_id(self, server: ServerMenu) -> String {
+        format!("muho-{}-{server:?}", self.tag())
+    }
+
+    pub(crate) fn build_menu(
+        self,
+        app: &AppHandle,
+        target: ServerMenu,
+    ) -> tauri::Result<Menu<tauri::Wry>> {
+        let menu = Menu::with_id(app, self.menu_id(target))?;
+        let package = app.package_info();
+        let about = AboutMetadata {
+            name: Some(package.name.clone()),
+            version: Some(package.version.to_string()),
+            copyright: app.config().bundle.copyright.clone(),
+            authors: app.config().bundle.publisher.clone().map(|p| vec![p]),
+            ..Default::default()
+        };
+        let about_label = self.text("关于 Muho", "About Muho");
+        #[cfg(target_os = "macos")]
+        menu.append(
+            &SubmenuBuilder::new(app, &package.name)
+                .about_with_text(about_label, Some(about))
+                .separator()
+                .services_with_text(self.text("服务", "Services"))
+                .separator()
+                .hide_with_text(self.text("隐藏 Muho", "Hide Muho"))
+                .hide_others_with_text(self.text("隐藏其他", "Hide Others"))
+                .show_all_with_text(self.text("全部显示", "Show All"))
+                .separator()
+                .quit_with_text(self.text("退出 Muho", "Quit Muho"))
+                .build()?,
+        )?;
+        #[cfg(windows)]
+        menu.append(
+            &SubmenuBuilder::new(app, self.text("文件", "File"))
+                .close_window_with_text(self.text("关闭窗口", "Close Window"))
+                .quit_with_text(self.text("退出", "Exit"))
+                .build()?,
+        )?;
+
+        let edit = SubmenuBuilder::new(app, self.text("编辑", "Edit"))
+            .undo_with_text(self.text("撤销", "Undo"))
+            .redo_with_text(self.text("重做", "Redo"))
             .separator()
+            .cut_with_text(self.text("剪切", "Cut"))
+            .copy_with_text(self.text("复制", "Copy"))
+            .paste_with_text(self.text("粘贴", "Paste"))
+            .select_all_with_text(self.text("全选", "Select All"))
+            .build()?;
+        menu.append(&edit)?;
+
+        let reload = MenuItemBuilder::with_id(
+            "muho_reload_window",
+            self.text("重新加载窗口", "Reload Window"),
+        )
+        .accelerator("CmdOrCtrl+R")
+        .build(app)?;
+        let view = SubmenuBuilder::new(app, self.text("显示", "View")).item(&reload);
+        #[cfg(target_os = "macos")]
+        let view = view
+            .separator()
+            .fullscreen_with_text(self.text("切换全屏", "Toggle Full Screen"));
+        menu.append(&view.build()?)?;
+
+        let local_action = match target {
+            ServerMenu::Local => self.text("重新连接本机", "Reconnect to Local Server"),
+            ServerMenu::Startup | ServerMenu::Remote => {
+                self.text("切回本机", "Switch to Local Server")
+            }
+        };
+        let switch = MenuItemBuilder::with_id("muho_switch_local", local_action)
+            .accelerator("CmdOrCtrl+Shift+L")
+            .build(app)?;
+        let mut server = SubmenuBuilder::new(app, self.text("服务端", "Server"));
+        if target == ServerMenu::Remote {
+            server = server
+                .text(
+                    "muho_restart_remote_server",
+                    self.text("重启远端服务", "Restart Remote Server"),
+                )
+                .separator();
+        }
+        let server = server
             .item(&switch)
-            .item(&restart_local)
+            .text(
+                "muho_restart_local_server",
+                self.text("重启本机服务并重连", "Restart Local Server and Reconnect"),
+            )
             .build()?;
         menu.append(&server)?;
+
+        // Keep Tauri's reserved IDs for the native window list and Help search.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let window =
+                SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, self.text("窗口", "Window"))
+                    .minimize_with_text(self.text("最小化", "Minimize"));
+            #[cfg(target_os = "macos")]
+            let window = window
+                .maximize_with_text(self.text("缩放", "Zoom"))
+                .separator()
+                .close_window_with_text(self.text("关闭窗口", "Close Window"));
+            #[cfg(windows)]
+            let window = window.maximize_with_text(self.text("最大化", "Maximize"));
+            menu.append(&window.build()?)?;
+        }
 
         let copy = MenuItemBuilder::with_id(
             "muho_copy_diagnostics",
@@ -101,28 +189,26 @@ impl Locale {
         )
         .accelerator("CmdOrCtrl+Shift+D")
         .build(app)?;
-        let logs = MenuItemBuilder::with_id(
-            "muho_open_logs",
-            self.text(
-                "打开日志目录 (~/.muho/logs)",
-                "Open Logs Folder (~/.muho/logs)",
-            ),
-        )
-        .build(app)?;
-        let reload = MenuItemBuilder::with_id(
-            "muho_reload_window",
-            self.text("重新加载当前界面", "Reload Current Window"),
-        )
-        .accelerator("CmdOrCtrl+R")
-        .build(app)?;
-        let diagnostics = SubmenuBuilder::new(app, self.text("诊断", "Diagnostics"))
+        let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, self.text("帮助", "Help"))
             .item(&copy)
-            .item(&logs)
-            .separator()
-            .item(&reload)
-            .build()?;
-        menu.append(&diagnostics)?;
-        app.set_menu(menu)?;
+            .text(
+                "muho_open_logs",
+                self.text("打开日志文件夹", "Open Logs Folder"),
+            );
+        #[cfg(not(target_os = "macos"))]
+        let help = help.separator().about_with_text(about_label, Some(about));
+        menu.append(&help.build()?)?;
+        Ok(menu)
+    }
+
+    pub(crate) fn install_menu(self, app: &AppHandle, target: ServerMenu) -> tauri::Result<()> {
+        if app
+            .menu()
+            .is_some_and(|menu| menu.id().as_ref() == self.menu_id(target))
+        {
+            return Ok(());
+        }
+        app.set_menu(self.build_menu(app, target)?)?;
         CHINESE.store(self == Self::Chinese, Ordering::Relaxed);
         Ok(())
     }

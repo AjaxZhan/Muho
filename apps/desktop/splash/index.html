@@ -431,7 +431,7 @@
             ),
           );
           actionsEl.appendChild(
-            makeBtn(tr('一键切回本机 (Local)', 'Switch to local Server'), '', () => {
+            makeBtn(tr('切回本机', 'Switch to Local Server'), '', () => {
               showLoading(tr('正在切回本机 Muho Server…', 'Switching to the local Muho Server…'));
               invokeTauri('switch_server', { serverId: 'local' }).catch((err) => {
                 window.__muhoSplashError(String(err));
@@ -439,8 +439,8 @@
             }),
           );
           hintEl.innerHTML = tr(
-            '远端 Muho Server 当前不可达或需要重新配对。可随时点击「一键切回本机 (Local)」或通过顶部菜单栏 <code>Server → 切回本机 Server</code> 离线自治。',
-            'The remote Muho Server is unreachable or requires pairing again. To work offline, click “Switch to local Server” or choose <code>Server → Switch to Local Server</code>.',
+            '远端 Muho Server 当前不可达或需要重新配对。也可以从菜单栏选择 <code>服务端 → 切回本机</code>。',
+            'The remote Muho Server is unreachable or needs pairing again. You can also choose <code>Server → Switch to Local Server</code> from the menu bar.',
           );
         } else if (payload.kind === 'hc_stopped' || (payload.hcInstalled && !payload.hcRunning)) {
           actionsEl.appendChild(

@@ -7,7 +7,7 @@ mod proxy;
 mod servers;
 mod tunnel;
 
-use crate::locale::{tr, tr_format, Locale};
+use crate::locale::{tr, tr_format, Locale, ServerMenu};
 use crate::port_forward::{ForwardUpstream, PortForwardItem, PortForwardManager};
 use crate::proxy::{start_loopback_proxy, LoopbackProxyHandle, ProxyUpstream};
 use crate::servers::{
@@ -1525,6 +1525,18 @@ struct WindowBinding {
     locale: Locale,
 }
 
+impl WindowBinding {
+    fn server_menu(&self) -> ServerMenu {
+        if self.proxy_port == 0 {
+            ServerMenu::Startup
+        } else if self.server_id == "local" {
+            ServerMenu::Local
+        } else {
+            ServerMenu::Remote
+        }
+    }
+}
+
 pub struct DesktopServerHub {
     muho_home: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -2131,9 +2143,10 @@ fn connect_window_to_server_blocking(
                     }
                     let prev_server_id = {
                         let mut guard = hub.windows.lock().unwrap_or_else(|e| e.into_inner());
-                        let prev_sid = guard.get(window_label).map(|b| b.server_id.clone());
-                        let existing_wid = guard
-                            .get(window_label)
+                        let previous = guard.get(window_label);
+                        let prev_sid = previous.map(|b| b.server_id.clone());
+                        let locale = previous.map(|b| b.locale).unwrap_or_else(Locale::current);
+                        let existing_wid = previous
                             .map(|b| b.window_id.clone())
                             .unwrap_or_else(|| format!("win-{window_label}-{}", random_hex(4)));
                         guard.insert(
@@ -2144,7 +2157,7 @@ fn connect_window_to_server_blocking(
                                 server_mode,
                                 window_id: existing_wid,
                                 proxy_port,
-                                locale: Locale::current(),
+                                locale,
                             },
                         );
                         prev_sid
@@ -2160,6 +2173,13 @@ fn connect_window_to_server_blocking(
                         }
                     }
                     if let Some(win) = handle.get_webview_window(window_label) {
+                        // Update native recovery actions even if the next page never loads.
+                        let window = win.clone();
+                        let _ = win.run_on_main_thread(move || {
+                            if window.is_focused().unwrap_or(false) {
+                                sync_window_menu(window.app_handle(), window.label());
+                            }
+                        });
                         let title = if server_id == "local" {
                             "Muho".to_string()
                         } else {
@@ -2239,14 +2259,14 @@ fn connect_window_to_server_async(
     });
 }
 
-fn restart_active_server_for_window(app_handle: tauri::AppHandle, target_label: String) {
+fn restart_remote_server_for_window(app_handle: tauri::AppHandle, target_label: String) {
     let active_server_id = app_handle
         .try_state::<DesktopServerHub>()
         .map(|hub| hub.bridge_info_for_window(&target_label).active_server_id)
         .unwrap_or_else(|| "local".to_string());
 
+    // A delayed menu event must never restart a newly focused local Server.
     if active_server_id == "local" {
-        connect_window_to_server_async(app_handle, target_label, "local".to_string(), true, None);
         return;
     }
 
@@ -2434,6 +2454,17 @@ fn is_bound_proxy(url: &url::Url, proxy_port: u16) -> bool {
         && url.port() == Some(proxy_port)
 }
 
+fn sync_window_menu(app: &tauri::AppHandle, label: &str) {
+    let binding = app.try_state::<DesktopServerHub>().and_then(|hub| {
+        let windows = hub.windows.lock().ok()?;
+        windows.get(label).map(|b| (b.locale, b.server_menu()))
+    });
+    let (locale, target) = binding.unwrap_or_else(|| (Locale::current(), ServerMenu::Startup));
+    if let Err(err) = locale.install_menu(app, target) {
+        diag_log::log_line("menu", &err.to_string());
+    }
+}
+
 #[tauri::command]
 fn set_ui_locale(
     window: tauri::WebviewWindow,
@@ -2441,7 +2472,7 @@ fn set_ui_locale(
     locale: Locale,
 ) -> Result<(), String> {
     let url = window.url().map_err(|err| err.to_string())?;
-    let update_bridge = {
+    let (update_bridge, target) = {
         // The loopback ACL covers multiple Servers. A page can only set the
         // display language of its own bound window, never another proxy.
         let mut windows = hub.windows.lock().map_err(|_| "Window state unavailable")?;
@@ -2455,14 +2486,14 @@ fn set_ui_locale(
         if update_name {
             binding.server_name = local_name.into();
         }
-        update_name
+        (update_name, binding.server_menu())
     };
     if update_bridge {
         inject_bridge_into_window(window.app_handle(), window.label());
     }
-    if locale != Locale::current() && window.is_focused().map_err(|err| err.to_string())? {
+    if window.is_focused().map_err(|err| err.to_string())? {
         locale
-            .install_menu(window.app_handle())
+            .install_menu(window.app_handle(), target)
             .map_err(|err| err.to_string())?;
     }
     Ok(())
@@ -3440,6 +3471,7 @@ pub fn run() {
     let server_hub = DesktopServerHub::new(muho_home);
 
     let app = tauri::Builder::default()
+        .menu(|app| Locale::current().build_menu(app, ServerMenu::Startup))
         .manage(managed)
         .manage(server_hub)
         .manage(std::sync::Arc::new(local_ops::DownloadSessionManager::new()))
@@ -3476,16 +3508,7 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Focused(true) = event {
-                let app = window.app_handle();
-                if let Some(hub) = app.try_state::<DesktopServerHub>() {
-                    let locale = hub.windows.lock().ok()
-                        .and_then(|windows| windows.get(window.label()).map(|b| b.locale));
-                    if let Some(locale) = locale.filter(|locale| *locale != Locale::current()) {
-                        if let Err(err) = locale.install_menu(app) {
-                            diag_log::log_line("menu", &err.to_string());
-                        }
-                    }
-                }
+                sync_window_menu(window.app_handle(), window.label());
             }
             if let tauri::WindowEvent::Destroyed = event {
                 let app = window.app_handle().clone();
@@ -3516,9 +3539,6 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // Native Menu Bar escape hatch & diagnostics (always usable even if WebView is blank)
-            if let Err(err) = Locale::current().install_menu(&handle) {
-                diag_log::log_line("menu", &err.to_string());
-            }
             app.on_menu_event(|app_handle, event| {
                 let target_label = app_handle
                     .webview_windows()
@@ -3527,8 +3547,8 @@ pub fn run() {
                     .map(|(lbl, _)| lbl)
                     .unwrap_or_else(|| "main".to_string());
                 match event.id().as_ref() {
-                    "muho_restart_active_server" => {
-                        restart_active_server_for_window(app_handle.clone(), target_label);
+                    "muho_restart_remote_server" => {
+                        restart_remote_server_for_window(app_handle.clone(), target_label);
                     }
                     "muho_switch_local" => {
                         let muho_home = muho_home_dir();
@@ -3601,7 +3621,7 @@ pub fn run() {
                     }
                     "muho_reload_window" => {
                         if let Some(win) = app_handle.get_webview_window(&target_label) {
-                            let _ = win.eval("window.location.reload()");
+                            let _ = win.reload();
                         }
                     }
                     _ => {}

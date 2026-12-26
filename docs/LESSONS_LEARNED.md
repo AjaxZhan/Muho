@@ -61,7 +61,7 @@
 ### 3.3 永远保证「哪怕页面全白也能拿到日志」
 - **铁律**：
   - Desktop 持续将脱敏事件（**严禁记录 `?__muho_pboot=`、token、cookie**）写入 `~/.muho/logs/desktop.log`（自动轮转上限 512 KiB）；
-  - 原生菜单栏必须始终保留「诊断 -> 复制诊断日志 (`⌘⇧D`) / 打开日志目录 / 重新加载界面」与「Server -> 切回本机 / 重启本机 Server」，不依赖前端渲染状态即可使用。
+  - 原生菜单栏必须始终保留「帮助 → 复制诊断日志（`⌘⇧D`）/ 打开日志文件夹」「显示 → 重新加载窗口（`⌘R`）」与「服务端 → 切回本机（`⌘⇧L`）/ 重启本机服务并重连」。已连接本机时，「切回本机」显示为「重新连接本机」。即使前端白屏也能操作。
 
 ### 3.4 Tauri v2 远端回环代理页调用自定义 IPC 必须声明应用级 ACL（v1.1.2 `Command add_server_ssh not allowed by ACL`）
 - **症状**：Desktop 窗口导航至 `http://127.0.0.1:<proxy_port>` 后，点击「连接远端 Server」报错 `Command add_server_ssh not allowed by ACL`。
