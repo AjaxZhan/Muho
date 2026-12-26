@@ -346,7 +346,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
           {effectiveMissionId ? `${effectiveMissionId} · 24H` : tr('过去 24 小时')}
         </button>
 
-        <span className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
+        <span className={`activity-health inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
           <span className={`h-1.5 w-1.5 rounded-full ${healthMeta.dot}`} />
           <span>{healthMeta.label}</span>
         </span>
@@ -413,7 +413,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
       {/* Bottom Summary Row */}
       {backendMissing ? (
         <div
-          className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#9e6f35] dark:text-[#e0b276]"
+          className="activity-warning mt-2 flex items-center justify-between gap-2 text-[11px] text-[#9e6f35] dark:text-[#e0b276]"
           title={tr('后台 Muho Server 尚未重启加载 /api/ui/activity/24h 接口，请重启 Server（不中断终端）')}
         >
           <span className="truncate">{tr('Server 需重启以加载')}</span>
@@ -428,7 +428,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
           <span
             className={`shrink-0 ${
               totalAlerts > 0
-                ? 'font-medium text-[#b57e3e] dark:text-[#e0b276]'
+                ? 'activity-warning font-medium text-[#b57e3e] dark:text-[#e0b276]'
                 : 'text-muted'
             }`}
           >

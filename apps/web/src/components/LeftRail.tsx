@@ -1224,6 +1224,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     e.stopPropagation();
                                     onRefreshGitSync?.(mission.id);
                                   }}
+                                  data-git-sync
                                   title={gitTitle}
                                   aria-label={gitTitle}
                                   disabled={Boolean(gitSyncRefreshingMissionId)}
