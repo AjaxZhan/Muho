@@ -1127,7 +1127,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(remoteEmptyHtml).toContain('端口转发');
-    expect(remoteEmptyHtml).toContain('当前 Server 暂无活跃转发');
+    expect(remoteEmptyHtml).toContain('备注（可选）');
+    expect(remoteEmptyHtml).toContain('可转发');
+    expect(remoteEmptyHtml).not.toContain('当前 Server 暂无活跃转发');
 
     const remoteActiveHtml = renderToStaticMarkup(
       React.createElement(PortsPopover, {
@@ -1138,6 +1140,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(remoteActiveHtml).toContain(':5173 → localhost:15173');
+    expect(remoteActiveHtml).toContain('为端口 5173 添加备注');
+    expect(remoteActiveHtml).toContain('vite');
+    expect(remoteActiveHtml).toContain('2 个连接');
     expect(remoteActiveHtml).toContain('5173 端口正被本机其他进程占用');
 
     // 5. Phase 2 Layer 3: Local Server with connected remote Execution Machine shows machine selector & forwards
@@ -1165,7 +1170,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(layer3Html).toContain('gpu-box:6006 → localhost:6006');
-    expect(layer3Html).toContain('gpu-box 正在监听的回环端口');
+    expect(layer3Html).toContain('可转发');
+    expect(layer3Html).toContain('为端口 6006 添加备注');
   });
 
   test('SystemSettingsPanel, NodeTerminalPanel, SuperAgentPanel, and LeftRail render local Harness update & stale-node prompts cleanly', () => {
