@@ -156,6 +156,42 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(html).toContain('Empty Mission');
   });
 
+  test('Frost keeps global actions available without Missions and moves tabs with the sidebar', () => {
+    const noop = () => {};
+    const renderRail = (missions: Mission[], collapsed = false) => renderToStaticMarkup(
+      <LeftRail
+        theme="frost"
+        missions={missions}
+        activeMissionId={missions[0]?.id ?? ''}
+        activeView="console"
+        activePane="topology"
+        activeTab="files"
+        collapsed={collapsed}
+        onToggleCollapse={noop}
+        onChangeTheme={noop}
+        onChangeTab={noop}
+        onSelectOverview={noop}
+        onSelectOperator={noop}
+        onSelectMachines={noop}
+        onSelectMission={noop}
+        onSelectNode={noop}
+        onOpenSettings={noop}
+        onOpenWizard={noop}
+        onOpenCommandPalette={noop}
+      />,
+    );
+    const empty = renderRail([]);
+    expect(empty).toContain('创建第一个 Mission');
+    expect(empty).toContain('Frost');
+    expect(empty).not.toContain('切换 Mission');
+    const mission = makeEmptyMission('first');
+    const expanded = renderRail([mission]);
+    expect(expanded).toContain('切换 Mission');
+    expect(expanded).toContain('文件 (3)');
+    expect(expanded).toContain('aria-current="page"');
+    expect(renderRail([mission], true)).not.toContain('文件 (3)');
+  });
+
   test('LeftRail handles cyclic parent references without stack overflow', () => {
     const cyclicMission = makeEmptyMission('cyclic', [
       makeMinimalNode('node-a', 'node-b'),

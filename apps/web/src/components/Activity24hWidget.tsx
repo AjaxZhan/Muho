@@ -286,7 +286,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   return (
     <div
-      className="relative border-t border-hairline px-3.5 py-3 select-none"
+      className="activity-day relative border-t border-hairline px-3.5 py-3 select-none"
       onMouseLeave={() => setHoveredIdx(null)}
     >
       {/* Floating hover tooltip */}

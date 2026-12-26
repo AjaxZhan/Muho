@@ -1,0 +1,484 @@
+:root[data-theme="frost"] {
+  color-scheme: dark;
+  --bg-canvas: #0e1115;
+  --bg-surface: #191d22;
+  --bg-elevated: #272d34;
+  --bg-subtle: #353d45;
+  --bg-rail: #13171c;
+  --bg-activity: #101418;
+  --bg-terminal: #0e1115;
+  --bg-herdr-pane: #0e1115;
+  --border-hairline: rgb(230 242 255 / 9%);
+  --border-strong: rgb(230 242 255 / 18%);
+  --text-primary: #f6f7f9;
+  --text-secondary: #c7cfd6;
+  --text-muted: #9da7b2;
+  --accent: #f4f6f8;
+  --accent-soft: rgb(221 238 250 / 10%);
+  --accent-border: rgb(232 244 255 / 32%);
+  --accent-fg: #13181c;
+  --flow-dot: rgb(200 223 239 / 16%);
+  --edge-default: rgb(199 226 242 / 40%);
+  --edge-lateral: #d0e7f2;
+  --glass-line: rgb(255 255 255 / 13%);
+  --glass-hover: rgb(255 255 255 / 10%);
+  --glass-selected: rgb(255 255 255 / 17%);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 16px 48px rgb(0 0 0 / 35%);
+}
+
+[data-preview="frost"] {
+  background: url('/frost.webp') center 35% / cover;
+}
+[data-preview="frost"] > div:last-child {
+  background: rgb(24 33 39 / 38%) !important;
+  backdrop-filter: blur(7px);
+}
+
+/* Keep the landscape local to navigation, including when the panel floats. */
+.frost-navigation,
+[data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed {
+  position: relative;
+  z-index: 32;
+  display: flex;
+  flex-shrink: 0;
+  background: #263036 url('/frost.webp') 29% center / cover;
+  isolation: isolate;
+}
+
+.frost-navigation::before,
+[data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(to bottom, rgb(26 23 26 / 46%), rgb(10 16 20 / 51%) 39%, rgb(13 15 13 / 54%));
+  -webkit-backdrop-filter: blur(24px) saturate(125%);
+  backdrop-filter: blur(24px) saturate(125%);
+}
+
+[data-theme="frost"] .muho-left-rail-collapsed {
+  width: 58px;
+  padding-block: 14px;
+  border-color: var(--glass-line);
+  background-color: rgb(0 0 0 / 19%);
+  --text-secondary: #ebedec;
+}
+[data-theme="frost"].muho-macos-overlay .muho-left-rail-collapsed {
+  width: 78px;
+  padding-top: 46px;
+}
+[data-theme="frost"].muho-macos-overlay .muho-left-rail-header {
+  padding-left: 14px;
+}
+[data-theme="frost"] .muho-left-rail-collapsed > div {
+  gap: 10px;
+}
+[data-theme="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+[data-theme="frost"] .muho-left-rail-collapsed :is(button:hover, label:hover, [aria-current], [aria-expanded="true"]):not(.muho-popover *) {
+  background: var(--glass-selected);
+  color: white;
+}
+[data-theme="frost"] .muho-left-rail-collapsed svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+.rail-badge {
+  position: absolute;
+  top: 0;
+  right: -1px;
+  min-width: 15px;
+  padding: 0 3px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #ffc298;
+  color: #372115;
+  border-radius: 10px;
+}
+.rail-servers {
+  position: absolute;
+  bottom: -6px;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.frost-navigation .muho-panel {
+  --text-secondary: #eef1f3;
+  --text-muted: #cbd1d4;
+  --border-hairline: var(--glass-line);
+  --bg-elevated: var(--glass-selected);
+  background: transparent;
+  padding: 0 4px;
+}
+.frost-navigation .muho-left-rail-header {
+  height: 58px;
+}
+.frost-navigation .muho-left-rail-header span {
+  font-size: 19px;
+  letter-spacing: -0.03em;
+}
+.frost-navigation [data-rail-search] {
+  height: 36px;
+  background: rgb(11 14 19 / 24%);
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 10px;
+  color: #e1e4e7;
+}
+.frost-navigation [data-rail-search]:hover {
+  background: rgb(11 14 19 / 34%);
+}
+.frost-navigation [data-rail-search] > span:last-child {
+  background: var(--glass-hover);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.mission-navigation {
+  padding: 0 10px 6px;
+}
+.mission-navigation button {
+  cursor: pointer;
+  border-radius: 10px;
+  transition: background-color 150ms ease;
+}
+.mission-navigation button:hover,
+.mission-switch[aria-expanded="true"] {
+  background: var(--glass-hover);
+}
+.mission-switch {
+  margin: 3px 0 9px;
+  padding: 9px 11px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.mission-navigation nav {
+  display: grid;
+  gap: 3px;
+}
+.mission-navigation nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding-inline: 13px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.mission-navigation nav svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+.mission-navigation nav button span {
+  margin-left: auto;
+  min-width: 21px;
+  padding-inline: 5px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 20px;
+  background: var(--glass-hover);
+}
+.mission-navigation nav button[aria-current] {
+  color: #181b1e;
+  background: rgb(250 250 250 / 95%);
+  box-shadow: inset 0 0 0 1px white, 0 2px 7px rgb(0 0 0 / 9%);
+  font-weight: 600;
+}
+.mission-navigation nav button[aria-current] span {
+  background: rgb(0 0 0 / 7%);
+}
+.frost-navigation [data-mission-row] {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 6px 8px 6px 3px;
+  border-radius: 10px;
+}
+.frost-navigation .mission-summary {
+  display: flex;
+  min-height: 18px;
+  margin-left: 54px;
+  flex-wrap: wrap;
+}
+.frost-navigation .mission-summary > span {
+  background-color: rgb(0 0 0 / 20%);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+.frost-navigation [data-mission-row]:has(.mission-actions):is(:hover, :focus-within) .mission-summary {
+  visibility: hidden;
+}
+.frost-navigation .mission-actions {
+  position: absolute;
+  bottom: 5px;
+  left: 54px;
+}
+.frost-navigation [data-mission-row]:focus-within .mission-actions {
+  display: flex;
+}
+.frost-navigation .activity-day {
+  border: 1px solid var(--glass-line);
+  margin: 10px 9px 14px;
+  background: rgb(13 18 17 / 32%);
+  border-radius: 15px;
+}
+
+/* Shared materials for menus, the switcher and command search. */
+[data-theme="frost"] .muho-popover {
+  --bg-elevated: var(--glass-selected);
+  --text-muted: #bdc6cb;
+  --text-secondary: #e4e8eb;
+  background: linear-gradient(150deg, rgb(75 76 79 / 83%), rgb(26 39 46 / 90%));
+  border: 1px solid var(--glass-line);
+  border-radius: 17px;
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(32px) saturate(130%);
+  backdrop-filter: blur(32px) saturate(130%);
+}
+.mission-switch-list {
+  position: absolute;
+  z-index: 5;
+  top: 12px;
+  left: calc(100% + 10px);
+  display: flex;
+  flex-direction: column;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100% - 24px);
+  padding: 8px;
+}
+.mission-switch-list > div:first-child button {
+  padding: 5px;
+  border-radius: 8px;
+  background-color: var(--glass-hover);
+}
+.mission-photo,
+.frost-navigation .mission-thumbnail {
+  background: url('/frost.webp') var(--crop, 5% 1%) / 340% auto;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 11%);
+}
+.mission-photo {
+  height: 36px;
+  width: 36px;
+  border-radius: 9px;
+}
+[data-theme="frost"] [data-scene="0"] { --crop: 0% 93%; }
+[data-theme="frost"] [data-scene="1"] { --crop: 97% 64%; }
+[data-theme="frost"] [data-scene="2"] { --crop: 46% 28%; }
+[data-theme="frost"] [data-scene="3"] { --crop: 18% 52%; }
+[data-theme="frost"] [data-scene="4"] { --crop: 0% 5%; }
+[data-theme="frost"] [data-scene="5"] { --crop: 90% 12%; }
+
+/* Reading surfaces stay opaque. The tree has a dim, static mountain backdrop. */
+[data-theme="frost"] .muho-console-header {
+  height: 56px;
+  background: #15191e;
+}
+[data-theme="frost"] .topology-tabs {
+  height: 40px;
+  background: #15191e;
+}
+[data-theme="frost"] .topology-tabs [data-active-tab] {
+  background: var(--glass-hover);
+  border-radius: 9px;
+}
+[data-theme="frost"] .topology-toolbar {
+  background: #101419;
+  padding-block: 10px;
+}
+[data-theme="frost"] .topology-toolbar button {
+  height: 28px;
+  border-radius: 8px;
+}
+[data-theme="frost"] .topology-toolbar [aria-pressed="true"] {
+  background: var(--glass-hover);
+}
+[data-theme="frost"] .topology-tree {
+  background: linear-gradient(rgb(12 17 23 / 89%), rgb(12 15 19 / 94%)), url('/frost.webp') center / cover;
+}
+[data-theme="frost"] .topology-tree .react-flow__node > div {
+  border-radius: 16px;
+  background: linear-gradient(150deg, #2a3139, #1b2026);
+  box-shadow: 0 8px 21px rgb(0 0 0 / 16%), inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+[data-theme="frost"] [data-tour="activity-feed"] > div {
+  background: #13171c;
+  --bg-rail: #1c2127;
+}
+[data-theme="frost"] .mission-welcome {
+  background: linear-gradient(rgb(10 14 20 / 67%), rgb(10 14 20 / 91%)), url('/frost.webp') center / cover;
+}
+[data-theme="frost"] .mission-card {
+  border-radius: 17px;
+  overflow: hidden;
+}
+[data-theme="frost"] .mission-card::before {
+  content: "";
+  height: 108px;
+  margin: -1.25rem -1.25rem 16px;
+  background: url('/frost.webp') var(--crop, 0% 13%) / 160% auto;
+}
+[data-theme="frost"] .mission-monogram {
+  display: none;
+}
+[data-theme="frost"] .theme-gallery {
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+}
+
+@media (max-height: 740px) {
+  .frost-navigation .activity-day {
+    margin-block: 3px;
+    padding-block: 6px;
+  }
+  .mission-navigation nav button {
+    height: 32px;
+  }
+  .mission-switch {
+    margin-block: 0 4px;
+    padding-block: 5px;
+  }
+}
+@media (max-height: 610px) {
+  .frost-navigation .activity-day {
+    padding: 6px 10px;
+  }
+  .frost-navigation .activity-day > div:not(:first-child) {
+    display: none;
+  }
+  [data-theme="frost"] .muho-left-rail-collapsed > div {
+    gap: 3px;
+  }
+}
+@media (max-height: 480px) {
+  [data-theme="frost"] .muho-left-rail-collapsed {
+    padding-block: 4px;
+  }
+  [data-theme="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
+    height: 30px;
+  }
+  .frost-navigation .muho-left-rail-header {
+    height: 36px;
+  }
+  .mission-navigation nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mission-navigation nav button {
+    padding-inline: 8px;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .mission-navigation nav button span {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  [data-floating-rail] {
+    position: relative;
+  }
+  [data-floating-rail] .frost-navigation {
+    position: absolute;
+    inset: 0 auto 0 0;
+    box-shadow: var(--glass-shadow);
+  }
+  .frost-navigation .muho-panel {
+    max-width: calc(100vw - 78px);
+  }
+}
+@media (max-width: 790px) {
+  .mission-switch-list {
+    left: clamp(12px, calc(100vw - 312px), 64px);
+  }
+}
+@media (max-width: 700px) {
+  [data-theme="frost"] .muho-settings {
+    flex-direction: column;
+  }
+  [data-theme="frost"] .muho-settings > aside {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    width: 100%;
+    height: auto;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  [data-theme="frost"] .muho-settings > aside > div {
+    border: none;
+    padding: 0;
+  }
+  [data-theme="frost"] .muho-settings > aside > div button span {
+    display: none;
+  }
+  [data-theme="frost"] .muho-settings > aside nav {
+    grid-area: 2 / 1 / 3 / -1;
+    display: flex;
+    padding: 4px 0;
+    overflow-x: auto;
+    gap: 8px;
+  }
+  [data-theme="frost"] .muho-settings > aside nav > div {
+    display: flex;
+    flex-shrink: 0;
+    margin: 0;
+    align-items: center;
+  }
+  [data-theme="frost"] .muho-settings > aside nav > div > div {
+    white-space: nowrap;
+    padding-bottom: 0;
+  }
+  [data-theme="frost"] .muho-settings > aside nav button {
+    margin: 0;
+    white-space: nowrap;
+  }
+  [data-theme="frost"] .muho-settings > main > :is(div, header) {
+    padding-inline: 14px;
+  }
+  [data-theme="frost"] .mission-overview [data-tauri-drag-region] {
+    padding-inline: 12px;
+    height: 52px;
+    gap: 6px;
+  }
+  [data-theme="frost"] .overview-bot span {
+    display: none;
+  }
+  [data-theme="frost"] .muho-console-header {
+    flex-direction: column;
+    height: auto;
+    padding-block: 6px;
+    gap: 2px;
+  }
+  [data-theme="frost"] .muho-console-header > div:first-child {
+    width: 100%;
+    flex: none;
+    height: 36px;
+  }
+  [data-theme="frost"] .muho-console-header > div:last-child {
+    max-width: 100%;
+    margin-left: auto;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .frost-navigation::before,
+  [data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
+    background: rgb(13 18 21 / 82%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .frost-navigation,
+  [data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed,
+  [data-theme="frost"] .muho-popover,
+  [data-theme="frost"] .topology-tree,
+  [data-theme="frost"] .mission-welcome {
+    background: #191d22;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

@@ -1,17 +1,9 @@
 import { tr } from '../../i18n';
 import type { MermaidConfig } from 'mermaid';
-import type { ThemeId } from '../../types/muho';
+import { isThemeId, type ThemeId } from '../../types/muho';
 
 export const MAX_MERMAID_SOURCE_BYTES = 64 * 1024;
 const MAX_CACHE_ENTRIES = 64;
-
-const VALID_THEME_IDS: ReadonlySet<ThemeId> = new Set([
-  'porcelain',
-  'paper',
-  'obsidian',
-  'espresso',
-  'nordic',
-]);
 
 const MUHO_FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
@@ -22,10 +14,7 @@ export function isMermaidLanguage(language?: string | null): boolean {
 }
 
 export function normalizeThemeId(raw?: string | null): ThemeId {
-  if (raw && VALID_THEME_IDS.has(raw as ThemeId)) {
-    return raw as ThemeId;
-  }
-  return 'porcelain';
+  return isThemeId(raw) ? raw : 'porcelain';
 }
 
 export function resolveMermaidThemeConfig(theme: ThemeId): MermaidConfig {
@@ -93,6 +82,7 @@ export function resolveMermaidThemeConfig(theme: ThemeId): MermaidConfig {
         },
       };
 
+    case 'frost':
     case 'obsidian':
       return {
         ...base,

@@ -1,4 +1,9 @@
-export type ThemeId = 'obsidian' | 'espresso' | 'nordic' | 'porcelain' | 'paper';
+export const THEME_IDS = ['porcelain', 'paper', 'obsidian', 'espresso', 'nordic', 'frost'] as const;
+export type ThemeId = typeof THEME_IDS[number];
+
+export function isThemeId(value: unknown): value is ThemeId {
+  return THEME_IDS.some(id => id === value);
+}
 
 export type NodeStatus =
   | 'working'

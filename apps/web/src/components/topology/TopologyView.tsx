@@ -72,7 +72,7 @@ export function TopologyToolbar({
   children: ReactNode;
 }) {
   return (
-    <div className="@container flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2">
+    <div className="topology-toolbar @container flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2">
       <div role="group" aria-label={tr('拓扑视图')} className="mr-auto flex items-center gap-0.5">
         {views.map(({ id, label, icon }) => (
           <ToolButton

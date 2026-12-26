@@ -1,3 +1,4 @@
+import { missionStyleIndex } from '../utils/missionStyle';
 import { tr } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
@@ -44,14 +45,6 @@ function missionMonogram(id: string): string {
   return (clean.slice(0, 2) || 'MU').toUpperCase();
 }
 
-function missionToneClass(id: string): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  }
-  return MONOGRAM_TONES[hash % MONOGRAM_TONES.length] ?? MONOGRAM_TONES[0]!;
-}
-
 export const MissionOverview: React.FC<MissionOverviewProps> = ({
   missions,
   onSelectMission,
@@ -78,7 +71,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   // Spacious desktop welcome screen when no missions exist
   if (missions.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center bg-canvas px-8 select-none">
+      <div className="mission-welcome flex h-full flex-col items-center justify-center bg-canvas px-8 select-none">
         <div className="flex w-full max-w-md flex-col items-center text-center">
           <img src="/muho-mark.svg" alt="Muho" className="h-16 w-16 rounded-2xl shadow-sm" draggable={false} />
 
@@ -162,7 +155,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   );
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-canvas">
+    <div className="mission-overview flex h-full flex-col overflow-y-auto bg-canvas">
       {/* 48px header aligned with ConsoleHeader */}
       <div
         data-tauri-drag-region
@@ -192,7 +185,8 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             <button
               type="button"
               onClick={onOpenOperator}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[13px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              aria-label="Muho Bot"
+              className="overview-bot inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[13px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 text-accent" />
               <span>Muho Bot</span>
@@ -314,6 +308,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredMissions.map((mission) => {
+                const scene = missionStyleIndex(mission.id);
                 const machines = Array.from(new Set(mission.nodes.map((n) => n.hc.machine)));
                 const pendingInbox = mission.inboxItems.filter((i) => !i.resolved).length;
                 const totalCards = mission.kanbanCards.length;
@@ -328,15 +323,16 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                 return (
                   <div
                     key={mission.id}
+                    data-scene={scene}
                     onClick={() => onSelectMission(mission.id)}
-                    className="group relative flex flex-col justify-between rounded-xl border border-hairline bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-strong hover:shadow-[0_6px_20px_rgba(0,0,0,0.06)] transition-all cursor-pointer"
+                    className="mission-card group relative flex flex-col justify-between rounded-xl border border-hairline bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-strong hover:shadow-[0_6px_20px_rgba(0,0,0,0.06)] transition-all cursor-pointer"
                   >
                     {/* Tier 1: Monogram + Title/ID + Status Pills + Hover Actions */}
                     <div className="space-y-3.5">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <div
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono-code text-[12px] font-bold tracking-wider ${missionToneClass(mission.id)}`}
+                            className={`mission-monogram flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono-code text-[12px] font-bold tracking-wider ${MONOGRAM_TONES[scene] ?? MONOGRAM_TONES[0]}`}
                           >
                             {missionMonogram(mission.id)}
                           </div>

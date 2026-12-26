@@ -22,61 +22,7 @@ import { computeMissionReconcileIssues } from '../utils/missionYaml';
 
 export type DriftScenario = 'stopped' | 'drifted' | 'machine_offline';
 
-interface ConsoleHeaderProps {
-  mission: Mission;
-  activeTab: ConsoleTab;
-  liveMode?: boolean;
-  onOpenInbox?: () => void;
-  onEditMission?: () => void;
-  superAgentSidebarOpen?: boolean;
-  onToggleSuperAgentSidebar?: () => void;
-  glossaryDrawerOpen?: boolean;
-  glossaryBasketCount?: number;
-  glossaryExplaining?: boolean;
-  onToggleGlossaryDrawer?: () => void;
-  onToggleScheduler?: () => void;
-  togglingScheduler?: boolean;
-  onChangeTab: (tab: ConsoleTab) => void;
-  onSimulateDrift: (scenario: DriftScenario) => void;
-  onOpenReconcileModal: () => void;
-}
-
-export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
-  mission,
-  activeTab,
-  liveMode = false,
-  onOpenInbox,
-  onEditMission,
-  superAgentSidebarOpen = false,
-  onToggleSuperAgentSidebar,
-  glossaryDrawerOpen = false,
-  glossaryBasketCount = 0,
-  glossaryExplaining = false,
-  onToggleGlossaryDrawer,
-  onToggleScheduler,
-  togglingScheduler = false,
-  onChangeTab,
-  onSimulateDrift,
-  onOpenReconcileModal,
-}) => {
-  const [simMenuOpen, setSimMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!simMenuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setSimMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [simMenuOpen]);
-
-  const reconcileIssues = computeMissionReconcileIssues(mission.nodes);
-  const hasOffline = reconcileIssues.some((i) => i.state === 'machine_offline');
-  const openInboxCount = mission.inboxItems.filter((i) => !i.resolved).length;
-
+export function getConsoleTabs(mission: Mission) {
   const tabs: {
     id: ConsoleTab;
     label: string;
@@ -114,10 +60,73 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
     },
   ];
 
+  return tabs;
+}
+
+interface ConsoleHeaderProps {
+  mission: Mission;
+  activeTab: ConsoleTab;
+  tabsInSidebar?: boolean;
+  liveMode?: boolean;
+  onOpenInbox?: () => void;
+  onEditMission?: () => void;
+  superAgentSidebarOpen?: boolean;
+  onToggleSuperAgentSidebar?: () => void;
+  glossaryDrawerOpen?: boolean;
+  glossaryBasketCount?: number;
+  glossaryExplaining?: boolean;
+  onToggleGlossaryDrawer?: () => void;
+  onToggleScheduler?: () => void;
+  togglingScheduler?: boolean;
+  onChangeTab: (tab: ConsoleTab) => void;
+  onSimulateDrift: (scenario: DriftScenario) => void;
+  onOpenReconcileModal: () => void;
+}
+
+export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
+  mission,
+  activeTab,
+  tabsInSidebar = false,
+  liveMode = false,
+  onOpenInbox,
+  onEditMission,
+  superAgentSidebarOpen = false,
+  onToggleSuperAgentSidebar,
+  glossaryDrawerOpen = false,
+  glossaryBasketCount = 0,
+  glossaryExplaining = false,
+  onToggleGlossaryDrawer,
+  onToggleScheduler,
+  togglingScheduler = false,
+  onChangeTab,
+  onSimulateDrift,
+  onOpenReconcileModal,
+}) => {
+  const [simMenuOpen, setSimMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!simMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setSimMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [simMenuOpen]);
+
+  const reconcileIssues = computeMissionReconcileIssues(mission.nodes);
+  const hasOffline = reconcileIssues.some((i) => i.state === 'machine_offline');
+  const openInboxCount = mission.inboxItems.filter((i) => !i.resolved).length;
+
+  const tabs = getConsoleTabs(mission);
+  const current = tabs.find(tab => tab.id === activeTab);
+
   return (
     <header
       data-tauri-drag-region
-      className="@container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
+      className="muho-console-header @container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
     >
       {/* Left: Mission ID + generous 14px navigation tabs */}
       <div className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
@@ -146,39 +155,47 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
 
         <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
 
-        <nav className="flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => onChangeTab(tab.id)}
-                title={`${tab.label} (${tab.shortcut})`}
-                className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
-                  active ? 'text-primary' : 'text-secondary hover:text-primary'
-                }`}
-              >
-                <span
-                  className={`hidden @[680px]/header:inline-flex shrink-0 ${
-                    active ? 'text-primary' : 'text-muted'
+        {tabsInSidebar && current ? (
+          <span className="flex min-w-0 items-center gap-2 text-[13.5px] text-secondary">
+            {current.icon}
+            <span className="truncate">{current.label}</span>
+          </span>
+        ) : (
+          <nav className="flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => onChangeTab(tab.id)}
+                  title={`${tab.label} (${tab.shortcut})`}
+                  className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                    active ? 'text-primary' : 'text-secondary hover:text-primary'
                   }`}
                 >
-                  {tab.icon}
-                </span>
-                <span>{tab.label}</span>
-                {tab.count > 0 && (
-                  <span className="text-[12px] text-muted">{tab.count}</span>
-                )}
-                {active && (
                   <span
-                    style={{ backgroundColor: 'var(--accent)' }}
-                    className="absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
+                    className={`hidden @[680px]/header:inline-flex shrink-0 ${
+                      active ? 'text-primary' : 'text-muted'
+                    }`}
+                  >
+                    {tab.icon}
+                  </span>
+                  <span>{tab.label}</span>
+                  {tab.count > 0 && (
+                    <span className="text-[12px] text-muted">{tab.count}</span>
+                  )}
+                  {active && (
+                    <span
+                      style={{ backgroundColor: 'var(--accent)' }}
+                      className="absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
 
       {/* Right: clean spacious actions */}

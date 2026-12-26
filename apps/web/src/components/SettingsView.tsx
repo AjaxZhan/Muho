@@ -665,13 +665,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="flex h-full w-full bg-canvas text-primary select-none">
+    <div className="muho-settings flex h-full w-full bg-canvas text-primary select-none">
       {/* Left Settings Navigation */}
       <aside className="flex h-full w-[232px] shrink-0 flex-col border-r border-hairline bg-rail">
         <div data-tauri-drag-region className="flex h-12 items-center px-3">
           <button
             type="button"
             onClick={onClose}
+            aria-label={tr('返回应用')}
             className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -720,6 +721,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       key={item.id}
                       type="button"
+                      aria-current={active ? "page" : undefined}
                       onClick={() => setSection(item.id)}
                       className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors cursor-pointer ${
                         active
@@ -1701,13 +1703,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="theme-gallery grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {THEMES.map((item) => {
                     const active = item.id === theme;
                     return (
                       <button
                         key={item.id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => onChangeTheme(item.id)}
                         className={`group flex flex-col rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
                           active
@@ -1717,6 +1720,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       >
                         {/* Mini theme preview */}
                         <div
+                          data-preview={item.id}
                           style={{ backgroundColor: item.swatches[0] }}
                           className="mb-3 h-16 w-full rounded-lg border border-black/10 dark:border-white/10 p-2 flex flex-col justify-between overflow-hidden"
                         >

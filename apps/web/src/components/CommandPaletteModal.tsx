@@ -175,7 +175,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }}
       className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 backdrop-blur-xs pt-[12vh] px-4"
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
+      <div className="muho-popover w-full max-w-lg overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
         <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
           <Search className="h-4 w-4 text-muted shrink-0" />
           <input

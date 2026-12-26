@@ -26,6 +26,7 @@ import {
   SuperAgentRuntimeState,
   TerminalTermCapture,
   ThemeId,
+  isThemeId,
   ToastNotice,
 } from './types/muho';
 import { isDarkTheme } from './components/ThemePicker';
@@ -102,14 +103,6 @@ export interface AppProps {
   initialView?: 'overview' | 'console' | 'operator' | 'machines' | 'settings';
 }
 
-const VALID_THEMES: ReadonlySet<ThemeId> = new Set([
-  'porcelain',
-  'paper',
-  'obsidian',
-  'espresso',
-  'nordic',
-]);
-
 const LEFT_RAIL_WIDTH_STORAGE_KEY = 'muho_left_rail_width_v1';
 const LEFT_RAIL_DEFAULT_WIDTH = 264;
 const LEFT_RAIL_MIN_WIDTH = 220;
@@ -135,8 +128,8 @@ function readSavedRailWidth(): number {
 function readSavedTheme(): ThemeId {
   try {
     if (typeof window !== 'undefined') {
-      const raw = window.localStorage.getItem('muho_theme_v1') as ThemeId | null;
-      if (raw && VALID_THEMES.has(raw)) return raw;
+      const raw = window.localStorage.getItem('muho_theme_v1');
+      if (isThemeId(raw)) return raw;
     }
   } catch {
     // Ignore storage errors
@@ -176,7 +169,20 @@ export const App: React.FC<AppProps> = ({
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
-  const railDraggingRef = useRef(false);
+  const railDragOffset = useRef<number | null>(null);
+  const [compactWindow, setCompactWindow] = useState(false);
+  const [railOverlayOpen, setRailOverlayOpen] = useState(false);
+  useEffect(() => {
+    if (theme !== 'frost') return;
+    const media = window.matchMedia('(max-width: 900px)');
+    const update = () => {
+      setCompactWindow(media.matches);
+      setRailOverlayOpen(false);
+    };
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [theme]);
   const railWidthRef = useRef(railWidth);
   railWidthRef.current = railWidth;
 
@@ -303,6 +309,7 @@ export const App: React.FC<AppProps> = ({
     (missions.find((m) => m.id === activeMissionId) ?? missions[0]) as Mission | undefined;
 
   const closeAllOverlays = useCallback(() => {
+    setRailOverlayOpen(false);
     setShowWizard(false);
     setShowMissionTree(false);
     setShowInbox(false);
@@ -1190,6 +1197,7 @@ export const App: React.FC<AppProps> = ({
         (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
       ) {
         e.preventDefault();
+        setRailOverlayOpen(false);
         setShowCommandPalette((v) => !v);
         return;
       }
@@ -1261,6 +1269,7 @@ export const App: React.FC<AppProps> = ({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (activeView !== 'console') return;
+      if (/^[1-4iImM]$/.test(e.key)) setRailOverlayOpen(false);
 
       if (e.key === '1') setActiveTab('topology');
       else if (e.key === '2') setActiveTab('kanban');
@@ -3749,12 +3758,12 @@ export const App: React.FC<AppProps> = ({
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (railDraggingRef.current) {
+      if (railDragOffset.current !== null) {
         const maxRail = Math.min(
           LEFT_RAIL_MAX_WIDTH,
           Math.max(LEFT_RAIL_MIN_WIDTH, Math.floor(window.innerWidth * 0.42)),
         );
-        const next = Math.min(maxRail, Math.max(LEFT_RAIL_MIN_WIDTH, Math.round(e.clientX)));
+        const next = Math.min(maxRail, Math.max(LEFT_RAIL_MIN_WIDTH, Math.round(e.clientX - railDragOffset.current)));
         setRailWidth(next);
       } else if (operatorDrawerDraggingRef.current) {
         const maxDrawer = Math.min(860, Math.max(360, Math.floor(window.innerWidth * 0.52)));
@@ -3767,8 +3776,8 @@ export const App: React.FC<AppProps> = ({
       }
     };
     const onUp = () => {
-      if (railDraggingRef.current) {
-        railDraggingRef.current = false;
+      if (railDragOffset.current !== null) {
+        railDragOffset.current = null;
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
         try {
@@ -3799,8 +3808,9 @@ export const App: React.FC<AppProps> = ({
     };
   }, []);
 
-  const startRailResize = () => {
-    railDraggingRef.current = true;
+  const startRailResize = (event: React.MouseEvent) => {
+    // Measure the panel independently of the optional global icon rail.
+    railDragOffset.current = event.clientX - railWidth;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   };
@@ -4778,6 +4788,8 @@ export const App: React.FC<AppProps> = ({
             : activeView;
 
   const isTourActive = onboardingPhase === 'tour';
+  const overlayRail = theme === 'frost' && compactWindow && !isTourActive;
+  const hidePanel = overlayRail ? !railOverlayOpen : railCollapsed;
   const currentTourStep = isTourActive
     ? (ONBOARDING_STEPS[Math.max(0, Math.min(onboardingStepIndex, ONBOARDING_STEPS.length - 1))] ??
         ONBOARDING_STEPS[0]!)
@@ -4831,8 +4843,15 @@ export const App: React.FC<AppProps> = ({
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary">
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Clean Single Spacious Sidebar */}
+      <div className="muho-workbench flex flex-1 min-h-0 overflow-hidden" data-floating-rail={overlayRail || undefined}>
+        {overlayRail && railOverlayOpen && (
+          <button
+            type="button"
+            aria-label={tr('收起侧边栏')}
+            className="absolute inset-0 z-30 bg-black/40"
+            onClick={() => setRailOverlayOpen(false)}
+          />
+        )}
         <LeftRail
           missions={displayMissions}
           liveMode={daemonConnected}
@@ -4856,8 +4875,18 @@ export const App: React.FC<AppProps> = ({
               : undefined)
           }
           width={railWidth}
-          collapsed={railCollapsed}
-          onToggleCollapse={() => setRailCollapsed((v) => !v)}
+          collapsed={hidePanel}
+          theme={theme}
+          onChangeTheme={setTheme}
+          onChangeTab={(tab) => {
+            closeAllOverlays();
+            setActiveView('console');
+            setActiveTab(tab);
+          }}
+          onToggleCollapse={() => {
+            if (overlayRail) setRailOverlayOpen(v => !v);
+            else setRailCollapsed(v => !v);
+          }}
           onSelectOverview={() => {
             closeAllOverlays();
             setActiveView('overview');
@@ -4869,7 +4898,10 @@ export const App: React.FC<AppProps> = ({
             setActiveView('machines');
           }}
           onSelectMission={handleSelectMission}
-          onSelectNode={handleJumpToNode}
+          onSelectNode={(nodeId, missionId) => {
+            setRailOverlayOpen(false);
+            handleJumpToNode(nodeId, missionId);
+          }}
           onAddNode={(mid) => {
             handleSelectMission(mid);
             setSpawnParentId(null);
@@ -4892,7 +4924,10 @@ export const App: React.FC<AppProps> = ({
           onOpenOnboarding={handleOpenOnboardingWelcome}
           forceExpandedMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
           onboardingMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
-          onOpenCommandPalette={() => setShowCommandPalette(true)}
+          onOpenCommandPalette={() => {
+            setRailOverlayOpen(false);
+            setShowCommandPalette(true);
+          }}
           desktopBridge={desktopBridge}
           serverDisplayName={daemonHealth?.serverIdentity?.display_name ?? null}
           restartingServer={restartingDaemon}
@@ -4907,7 +4942,7 @@ export const App: React.FC<AppProps> = ({
         />
 
         {/* Drag-to-resize handle for Left Sidebar */}
-        {!railCollapsed && (
+        {!hidePanel && !overlayRail && (
           <div
             onMouseDown={startRailResize}
             onDoubleClick={resetRailWidth}
@@ -4997,6 +5032,7 @@ export const App: React.FC<AppProps> = ({
           ) : (
             <>
               <ConsoleHeader
+                tabsInSidebar={theme === 'frost' && !hidePanel && !overlayRail}
                 mission={displayActiveMission}
                 activeTab={displayActiveTab}
                 liveMode={displayLiveMode}

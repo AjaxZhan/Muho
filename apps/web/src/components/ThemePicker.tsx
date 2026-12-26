@@ -1,5 +1,6 @@
 import { tr } from '../i18n';
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
+import { useRailPopover } from './useRailPopover';
 import { Check, Palette } from 'lucide-react';
 import { ThemeId } from '../types/muho';
 
@@ -12,6 +13,13 @@ export interface ThemeMeta {
 }
 
 export const THEMES: ThemeMeta[] = [
+  {
+    id: 'frost',
+    name: 'Frost',
+    get tag() { return tr('山间磨砂'); },
+    isDark: true,
+    swatches: ['#0e1115', '#56707b', '#f6f7f9'],
+  },
   {
     id: 'porcelain',
     name: 'Porcelain',
@@ -68,25 +76,15 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
   compact = false,
   direction = 'down',
 }) => {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const { open, setOpen, container, trigger } = useRailPopover();
   const current = THEMES.find((t) => t.id === theme) ?? THEMES[0]!;
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
-
   return (
-    <div ref={ref} className="relative">
+    <div ref={container} className="relative">
       <button
+        ref={trigger}
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title={tr('切换主题（当前：{0} · {1}）', current.name, current.tag)}
         className={`inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface hover:bg-elevated transition-colors cursor-pointer ${
@@ -113,12 +111,12 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
 
       {open && (
         <div
-          className={`absolute z-50 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl ${
+          className={`muho-popover absolute z-50 w-56 max-h-[65vh] overflow-y-auto rounded-xl border border-strong bg-surface p-1.5 shadow-xl ${
             direction === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
           } ${align === 'left' ? 'left-0' : 'right-0'}`}
         >
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-            {tr('外观主题 (5)')}
+            {tr('外观主题 ({0})', THEMES.length)}
           </div>
           <div className="space-y-0.5">
             {THEMES.map((item) => {
@@ -127,6 +125,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     onChange(item.id);
                     setOpen(false);

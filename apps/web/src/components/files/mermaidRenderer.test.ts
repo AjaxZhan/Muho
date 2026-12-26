@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { isDarkTheme } from '../ThemePicker';
-import type { ThemeId } from '../../types/muho';
+import { THEME_IDS } from '../../types/muho';
 import {
   extractSvgViewBoxWidth,
   isMermaidLanguage,
@@ -34,9 +34,9 @@ describe('mermaidRenderer', () => {
     expect(normalizeThemeId(undefined)).toBe('porcelain');
   });
 
-  test('resolveMermaidThemeConfig enforces strict security across all 5 Muho themes', () => {
-    const themes: ThemeId[] = ['porcelain', 'paper', 'obsidian', 'espresso', 'nordic'];
-    for (const theme of themes) {
+  test('resolveMermaidThemeConfig enforces strict security across all Muho themes', () => {
+    for (const theme of THEME_IDS) {
+      expect(normalizeThemeId(theme)).toBe(theme);
       const config = resolveMermaidThemeConfig(theme);
       expect(config.startOnLoad).toBe(false);
       expect(config.securityLevel).toBe('strict');

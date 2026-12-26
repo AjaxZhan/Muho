@@ -557,7 +557,7 @@ const TopologyCanvasInner: React.FC<
         </ToolButton>
         <ToolButton icon={RotateCcw} label={tr('重置布局')} onClick={handleResetLayout} />
       </TopologyToolbar>
-      <div className="relative min-h-0 flex-1 bg-rail/60">
+      <div className="topology-tree relative min-h-0 flex-1 bg-rail/60">
         <ReactFlow
           nodes={flowNodes}
           edges={flowEdges}
@@ -780,7 +780,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
       {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Open Node Terminals) */}
       <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
         {/* Herdr-style Top Tab Strip (40px) */}
-        <div className="@container/tab-strip flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
+        <div className="topology-tabs @container/tab-strip flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
           <div
             ref={tabStripRef}
             className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"

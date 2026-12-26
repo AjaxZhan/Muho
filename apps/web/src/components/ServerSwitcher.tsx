@@ -210,7 +210,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
       </button>
 
       {open && (
-        <div className="absolute left-3 right-3 top-[calc(100%-2px)] z-50 rounded-xl border border-hairline bg-surface p-1.5 shadow-xl">
+        <div className="muho-popover absolute left-3 right-3 top-[calc(100%-2px)] z-50 rounded-xl border border-hairline bg-surface p-1.5 shadow-xl">
           <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-muted">
             Muho Servers
           </div>

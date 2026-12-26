@@ -234,6 +234,30 @@ function extractSelectionContext(term: Terminal, contextLines: number): string {
   return merged.join('\n').slice(0, 3500);
 }
 
+const obsidianTerminal: ITheme = {
+  background: '#0c0e13',
+  foreground: '#e5e7eb',
+  cursor: '#818cf8',
+  cursorAccent: '#0c0e13',
+  selectionBackground: 'rgba(99, 102, 241, 0.28)',
+  black: '#1f2430',
+  red: '#f87171',
+  green: '#34d399',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#22d3ee',
+  white: '#cbd5e1',
+  brightBlack: '#6b7280',
+  brightRed: '#fb7185',
+  brightGreen: '#4ade80',
+  brightYellow: '#fcd34d',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#67e8f9',
+  brightWhite: '#f8fafc',
+};
+
 const XTERM_THEMES: Record<ThemeId, ITheme> = {
   porcelain: {
     background: '#ffffff',
@@ -281,28 +305,13 @@ const XTERM_THEMES: Record<ThemeId, ITheme> = {
     brightCyan: '#0d9488',
     brightWhite: '#26221c',
   },
-  obsidian: {
-    background: '#0c0e13',
-    foreground: '#e5e7eb',
-    cursor: '#818cf8',
-    cursorAccent: '#0c0e13',
-    selectionBackground: 'rgba(99, 102, 241, 0.28)',
-    black: '#1f2430',
-    red: '#f87171',
-    green: '#34d399',
-    yellow: '#fbbf24',
-    blue: '#60a5fa',
-    magenta: '#c084fc',
-    cyan: '#22d3ee',
-    white: '#cbd5e1',
-    brightBlack: '#6b7280',
-    brightRed: '#fb7185',
-    brightGreen: '#4ade80',
-    brightYellow: '#fcd34d',
-    brightBlue: '#93c5fd',
-    brightMagenta: '#d8b4fe',
-    brightCyan: '#67e8f9',
-    brightWhite: '#f8fafc',
+  obsidian: obsidianTerminal,
+  frost: {
+    ...obsidianTerminal,
+    background: '#0e1115',
+    cursorAccent: '#0e1115',
+    cursor: '#b5ddf4',
+    selectionBackground: 'rgba(141, 201, 235, 0.25)',
   },
   espresso: {
     background: '#14110f',
