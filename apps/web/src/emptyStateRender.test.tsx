@@ -199,6 +199,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(expanded).toContain('3/3');
     const collapsed = renderRail([mission], true);
     expect(collapsed).toContain('muho-left-rail-collapsed');
+    expect(collapsed).toContain('aria-label="展开侧边栏"');
+    expect(collapsed).toContain('lucide-panel-left-open');
     expect(collapsed).toContain('3/3');
     expect(collapsed).not.toContain('muho-panel');
     expect(collapsed).not.toContain('文件 (3)');

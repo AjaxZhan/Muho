@@ -7,6 +7,7 @@ import {
   Search,
   Plus,
   PanelLeftClose,
+  PanelLeftOpen,
   Lightbulb,
   Sparkles,
   Pencil,
@@ -492,9 +493,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             title={tr('展开侧边栏')}
             aria-label={tr('展开侧边栏')}
             aria-expanded={false}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            className="flex min-h-[66px] w-9 flex-col items-center justify-center gap-3 rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer [@media(max-height:480px)]:min-h-10 [@media(max-height:480px)]:gap-1"
           >
-            <img src="/muho-mark.svg" alt="Muho" className="size-7 rounded-lg" draggable={false} />
+            <img src="/muho-mark.svg" alt="Muho" className="size-7 rounded-lg [@media(max-height:480px)]:size-4" draggable={false} />
+            <PanelLeftOpen aria-hidden="true" className="size-[18px]" />
           </button>
           <button
             type="button"

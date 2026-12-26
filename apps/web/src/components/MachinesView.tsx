@@ -2,27 +2,23 @@ import { tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpCircle,
   Check,
   CheckCircle2,
-  Clock,
-  Cpu,
-  Eye,
+  ChevronRight,
   FileCode2,
   FolderOpen,
   GitBranch,
   Laptop,
-  Pencil,
   PlugZap,
   Plus,
   RefreshCw,
+  RotateCw,
   Save,
   Search,
   Server,
   ShieldCheck,
   Terminal,
   Trash2,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { daemonApi } from '../api/daemonClient';
@@ -36,6 +32,7 @@ import {
   SkillDetailResponse,
   SshHostSuggestion,
 } from '../types/muho';
+import { NodeAppIcon } from './NodeAppIcon';
 import { DeviceDetailView } from './DeviceDetailView';
 
 export type MachinesTabId = 'overview' | 'skills';
@@ -178,6 +175,125 @@ function harnessLinkLabel(h: HarnessSkillLinkState): { label: string; className:
         className: 'text-rose-600 dark:text-rose-400',
       };
   }
+}
+
+function MachineSyncStatus({ machine }: { machine: MachineOverview }) {
+  if (machine.state !== 'connected') {
+    return <span className="text-muted" title={tr('离线（上线或启动节点时自动补齐）')}>—</span>;
+  }
+
+  if (!machine.skills_summary) return <span className="text-muted">—</span>;
+  const { enabled, synced, pending, conflict, error } = machine.skills_summary;
+  if (!enabled) return <span className="text-muted">{tr('未启用')}</span>;
+
+  const ready = `${synced} / ${enabled} ${tr('已就绪')}`;
+  if (synced === enabled) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-secondary" title={ready}>
+        <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+        {tr('已同步')}
+      </span>
+    );
+  }
+
+  if (!error && !conflict && !pending) return <span>{ready}</span>;
+
+  return (
+    <span className="flex flex-wrap gap-x-2 gap-y-0.5" title={ready}>
+      {error > 0 && (
+        <span className="text-rose-600 dark:text-rose-400">{tr('{0} 项异常', error)}</span>
+      )}
+      {conflict > 0 && (
+        <span className="text-amber-700 dark:text-amber-300">{tr('{0} 项保留原目录', conflict)}</span>
+      )}
+      {pending > 0 && (
+        <span className="text-sky-700 dark:text-sky-300">{tr('{0} 项待同步', pending)}</span>
+      )}
+    </span>
+  );
+}
+
+const machineColumns =
+  '@[760px]:grid-cols-[minmax(0,1fr)_100px_96px_140px_112px] @[760px]:gap-x-3 @[760px]:pl-5 @[760px]:pr-[92px]';
+
+function connectionStatus(state: MachineOverview['state']) {
+  switch (state) {
+    case 'connected':
+      return { label: tr('在线'), dot: 'bg-emerald-500' };
+    case 'needs_login':
+      return { label: tr('需登录'), dot: 'bg-amber-500' };
+    case 'connecting':
+      return { label: tr('连接中'), dot: 'bg-amber-500' };
+    default:
+      return { label: tr('离线'), dot: 'bg-zinc-400' };
+  }
+}
+
+const platformNames: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+
+function MachineSummary({ machine }: { machine: MachineOverview }) {
+  const status = connectionStatus(machine.state);
+  const platform = machine.platform && (platformNames[machine.platform] ?? machine.platform);
+  const target = !machine.is_hub && machine.target
+    ? `${machine.via ? 'via ' : ''}${machine.target}`
+    : null;
+  const subtitle = [machine.is_hub && tr('主节点'), machine.temporary && tr('临时沙箱'), platform, target]
+    .filter(Boolean).join(' · ');
+  const harnesses = machine.installed_harnesses ?? [];
+  const DeviceIcon = machine.is_hub ? Laptop : Server;
+
+  return (
+    <>
+      <span className="col-span-full flex min-w-0 basis-full items-center gap-3 pr-[78px] @[760px]:col-auto @[760px]:pr-0">
+        <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${machine.is_hub ? 'bg-accent-soft text-accent' : 'bg-elevated text-secondary'}`}>
+          <DeviceIcon className="size-5" />
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-[14px] font-semibold text-primary" title={machine.name}>
+            {machine.name}
+          </span>
+          {subtitle && (
+            <span className="mt-0.5 block truncate text-[12px] text-muted" title={subtitle}>
+              {subtitle}
+            </span>
+          )}
+        </span>
+      </span>
+      <span
+        className="inline-flex items-center gap-2"
+        title={[
+          machine.hc_version && `hc ${machine.hc_version}`,
+          machine.last_probed_at && tr('上次探测于 {0}', formatRelTime(machine.last_probed_at)),
+        ].filter(Boolean).join(' · ')}
+      >
+        <span className={`size-2 shrink-0 rounded-full ${status.dot}`} />
+        {status.label}
+      </span>
+      <span className="tabular-nums">
+        <span className="@[760px]:sr-only">{tr('活跃节点')} </span>
+        {machine.active_node_count}
+        {machine.total_node_count > machine.active_node_count && (
+          <span className="text-muted"> / {machine.total_node_count}</span>
+        )}
+      </span>
+      <span className="inline-flex flex-wrap items-center gap-2">
+        {harnesses.length > 0 ? (
+          <>
+            <span className="sr-only">Harness {harnesses.join(', ')}</span>
+            {harnesses.map((client) => (
+              <NodeAppIcon key={client} node={{ agent: null, runningApp: client }} className="size-[17px]" />
+            ))}
+          </>
+        ) : (
+          <span className="text-muted" title={machine.state === 'connected' ? tr('仅默认 ~/.agents/skills') : tr('离线未探测')}>—</span>
+        )}
+      </span>
+      <span className="inline-flex items-center gap-1">
+        <span className="@[760px]:sr-only">Skill </span>
+        <MachineSyncStatus machine={machine} />
+      </span>
+    </>
+  );
 }
 
 export const MachinesView: React.FC<MachinesViewProps> = ({
@@ -794,30 +910,31 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       {/* 48px Header aligned with ConsoleHeader */}
       <header
         data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-5 select-none"
+        className="@container flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3 whitespace-nowrap select-none"
       >
         <div className="flex items-center gap-4 min-w-0 h-full">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="hidden items-center gap-2 @[730px]:flex">
             <Server className="h-4 w-4 text-accent shrink-0" />
             <span className="truncate text-[15px] font-semibold text-primary">{tr('设备')}</span>
           </div>
 
-          <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
+          <span className="hidden h-4 w-px bg-[var(--border-hairline)] @[730px]:block" />
 
           <nav className="flex items-center h-full gap-1">
             <button
               type="button"
+              title={tr('设备概览')}
               onClick={() => {
                 setTab('overview');
                 setSelectedMachineName(null);
               }}
-              className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative inline-flex h-full items-center gap-1.5 px-2 @[480px]:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                 tab === 'overview' ? 'text-primary' : 'text-secondary hover:text-primary'
               }`}
             >
               <Laptop className={`h-4 w-4 ${tab === 'overview' ? 'text-primary' : 'text-muted'}`} />
-              <span>{tr('设备概览')}</span>
-              <span className="text-[12px] text-muted">{machines.length}</span>
+              <span className="sr-only @[390px]:not-sr-only">{tr('设备概览')}</span>
+              <span className="hidden text-[12px] text-muted @[480px]:inline">{machines.length}</span>
               {tab === 'overview' && (
                 <span
                   style={{ backgroundColor: 'var(--accent)' }}
@@ -828,17 +945,18 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
             <button
               type="button"
+              title={tr('Skill 同步')}
               onClick={() => {
                 setTab('skills');
                 setSelectedMachineName(null);
               }}
-              className={`relative inline-flex h-full items-center gap-1.5 px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative inline-flex h-full items-center gap-1.5 px-2 @[480px]:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                 tab === 'skills' ? 'text-primary' : 'text-secondary hover:text-primary'
               }`}
             >
               <FileCode2 className={`h-4 w-4 ${tab === 'skills' ? 'text-primary' : 'text-muted'}`} />
-              <span>{tr('Skill 同步')}</span>
-              <span className="text-[12px] text-muted">{skills.length}</span>
+              <span className="sr-only @[390px]:not-sr-only">{tr('Skill 同步')}</span>
+              <span className="hidden text-[12px] text-muted @[480px]:inline">{skills.length}</span>
               {tab === 'skills' && (
                 <span
                   style={{ backgroundColor: 'var(--accent)' }}
@@ -852,36 +970,40 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            title={tr('刷新')}
             disabled={loading}
             onClick={() => void loadData(true)}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{tr('刷新')}</span>
+            <RotateCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span className="sr-only @[650px]:not-sr-only">{tr('刷新')}</span>
           </button>
 
           <button
             type="button"
+            title={tr('同步全部')}
             disabled={syncingAll || onlineMachines.length === 0}
             onClick={() => void handleSyncAll()}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-            <span>{syncingAll ? tr('同步中…') : tr('同步全部')}</span>
+            <span className="sr-only @[650px]:not-sr-only">{syncingAll ? tr('同步中…') : tr('同步全部')}</span>
           </button>
 
           {tab === 'overview' ? (
             <button
               type="button"
+              title={tr('添加设备')}
               onClick={() => setAddMachineOpen(true)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{tr('添加设备')}</span>
+              <span className="sr-only @[480px]:not-sr-only">{tr('添加设备')}</span>
             </button>
           ) : (
             <button
               type="button"
+              title={tr('添加 Skill')}
               onClick={() => {
                 setAddTab('git');
                 setAddModalOpen(true);
@@ -889,7 +1011,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>{tr('添加 Skill')}</span>
+              <span className="sr-only @[480px]:not-sr-only">{tr('添加 Skill')}</span>
             </button>
           )}
         </div>
@@ -922,242 +1044,77 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         <div className="mx-auto max-w-5xl space-y-5">
           {/* TAB 1: DEVICES OVERVIEW */}
           {tab === 'overview' && (
-            <>
-              <div className="flex items-end justify-between gap-4">
-                <div>
-                  <h1 className="text-[19px] font-semibold text-primary">{tr('设备概览')}</h1>
-                  <p className="mt-0.5 text-[13px] text-secondary">
-                    {tr('管理主节点与远端 `hc` 设备，查看实时硬件/进程监控、已安装 Harness 与全局 Skill 同步健康度。')}
-                  </p>
-                </div>
-                <div className="text-[12px] text-muted shrink-0">
-                  {tr('在线')} {onlineMachines.length} {tr('/ 共')} {machines.length} {tr('台设备')}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {machines.map((m) => {
-                  const isOnline = m.state === 'connected';
-                  const sk = m.skills_summary;
-                  const isSyncingThis = syncingMachine === m.name;
-                  return (
-                    <div
-                      key={m.name}
-                      className="rounded-xl border border-hairline bg-surface p-5 transition-colors hover:border-strong"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div className="space-y-2 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                                isOnline
-                                  ? 'bg-emerald-500'
-                                  : m.state === 'connecting' || m.state === 'needs_login'
-                                    ? 'bg-amber-500'
-                                    : 'bg-zinc-400 dark:bg-zinc-600'
-                              }`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedSkillDetail(null);
-                                setSelectedMachineName(m.name);
-                              }}
-                              className="text-[15px] font-semibold text-primary font-mono-code hover:underline cursor-pointer"
-                            >
-                              {m.name}
-                            </button>
-                            {m.is_hub && (
-                              <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
-                                {tr('主节点 · Hub')}
-                              </span>
-                            )}
-                            {m.temporary && (
-                              <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                {tr('临时沙箱')}
-                              </span>
-                            )}
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                isOnline
-                                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                  : m.state === 'needs_login'
-                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  : 'bg-subtle text-muted'
-                              }`}
-                            >
-                              {isOnline
-                                ? tr('在线')
-                                : m.state === 'needs_login'
-                                  ? tr('需登录')
-                                  : m.state === 'connecting'
-                                    ? tr('连接中')
-                                    : tr('离线')}
-                            </span>
-                            {m.platform && (
-                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
-                                {m.platform}
-                              </span>
-                            )}
-                            {m.hc_version && (
-                              <span className="rounded bg-elevated px-1.5 py-0.5 font-mono-code text-[11px] text-muted">
-                                hc {m.hc_version}
-                              </span>
-                            )}
-                            <span className="text-[12px] text-muted">
-                              {tr('活跃节点')} {m.active_node_count}
-                              {m.total_node_count > m.active_node_count
-                                ? tr(' / 共 {0}', m.total_node_count)
-                                : ''}
-                            </span>
-                          </div>
-
-                          {!m.is_hub && m.target && (
-                            <div className="text-[11.5px] font-mono-code text-muted truncate max-w-xl">
-                              {m.via ? `via ${m.target}` : m.target}
-                            </div>
-                          )}
-
-                          {/* Detected Harnesses */}
-                          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                            <span className="text-muted mr-1">{tr('已安装 Harness:')}</span>
-                            {m.installed_harnesses.length > 0 ? (
-                              m.installed_harnesses.map((h) => (
-                                <span
-                                  key={h}
-                                  className="rounded-md bg-elevated px-2 py-0.5 font-mono-code text-[11.5px] text-secondary"
-                                >
-                                  {h}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-muted">
-                                {isOnline ? tr('仅默认 ~/.agents/skills') : tr('离线未探测')}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Skill Sync Health Summary */}
-                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                            <span className="text-muted">{tr('Skill 同步:')}</span>
-                            {isOnline ? (
-                              <>
-                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  {sk.synced} / {sk.enabled} {tr('已就绪')}
-                                </span>
-                                {sk.pending > 0 && (
-                                  <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                    {sk.pending} {tr('待同步')}
-                                  </span>
-                                )}
-                                {sk.conflict > 0 && (
-                                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                                    {sk.conflict} {tr('项保留原目录')}
-                                  </span>
-                                )}
-                                {sk.error > 0 && (
-                                  <span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                                    {sk.error} {tr('异常')}
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-muted">
-                                <WifiOff className="h-3.5 w-3.5" />
-                                {tr('离线（上线或启动节点时自动补齐）')}
-                              </span>
-                            )}
-                            {m.last_probed_at && (
-                              <span className="inline-flex items-center gap-1 text-[11.5px] text-muted">
-                                <Clock className="h-3 w-3" />
-                                {formatRelTime(m.last_probed_at)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedSkillDetail(null);
-                              setSelectedMachineName(m.name);
-                            }}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>{tr('详情')}</span>
-                          </button>
-                          {!m.is_hub && !isOnline && (
-                            <button
-                              type="button"
-                              disabled={connectingMachine === m.name}
-                              onClick={() => void handleConnectMachine(m.name)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
-                            >
-                              <PlugZap className="h-3.5 w-3.5" />
-                              <span>{connectingMachine === m.name ? tr('重连中…') : tr('重连')}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={!isOnline || isSyncingThis || syncingAll}
-                            onClick={() => void handleSyncAll({ machine: m.name })}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-elevated px-3 text-[12.5px] font-medium text-primary hover:bg-subtle transition-colors cursor-pointer disabled:opacity-40"
-                          >
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${isSyncingThis ? 'animate-spin' : ''}`}
-                            />
-                            <span>{isSyncingThis ? tr('同步中…') : tr('立即同步')}</span>
-                          </button>
-                          {!m.is_hub && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openRenameModal(m)}
-                                title={tr('重命名设备')}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              {isOnline && (
-                                <button
-                                  type="button"
-                                  disabled={updatingHcMachine === m.name}
-                                  onClick={() => void handleUpdateMachineHc(m.name)}
-                                  title={tr('同步并重启远端 hc')}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-40"
-                                >
-                                  <ArrowUpCircle
-                                    className={`h-3.5 w-3.5 ${updatingHcMachine === m.name ? 'animate-spin' : ''}`}
-                                  />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openDeleteModal(m)}
-                                title={tr('删除设备（远端终端继续运行）')}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline text-muted hover:bg-rose-500/12 hover:text-rose-600 transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="rounded-xl border border-dashed border-hairline bg-surface/50 px-4 py-3 text-[12px] text-muted flex items-center gap-2">
-                <Cpu className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {tr('点击任意设备名称或「详情」即可查看实时 CPU、内存、GPU 显卡/显存、磁盘与运行进程监控。')}
+            <section className="@container space-y-4">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <h1 className="text-[19px] font-semibold text-primary">{tr('设备概览')}</h1>
+                <span className="text-[13px] tabular-nums text-secondary">
+                  {tr('{0} / {1} 在线', onlineMachines.length, machines.length)}
                 </span>
               </div>
-            </>
+
+              <div className="overflow-hidden rounded-xl border border-hairline bg-surface">
+                <div
+                  aria-hidden="true"
+                  className={`hidden border-b border-hairline bg-elevated/40 py-3 text-[12px] font-medium text-secondary @[760px]:grid ${machineColumns}`}
+                >
+                  <span>{tr('名称')}</span>
+                  <span>{tr('状态')}</span>
+                  <span>{tr('活跃节点')}</span>
+                  <span>Harness</span>
+                  <span>{tr('Skill 同步')}</span>
+                </div>
+                {machines.length === 0 && (
+                  <p className="py-8 text-center text-[13px] text-muted">
+                    {loading ? tr('加载中…') : tr('暂无设备')}
+                  </p>
+                )}
+                <ul className="divide-y divide-hairline">
+                  {machines.map((machine) => {
+                    const online = machine.state === 'connected';
+                    const syncing = syncingMachine === machine.name;
+                    const connecting = connectingMachine === machine.name;
+                    const syncLabel = syncing ? tr('同步中…') : tr('同步 Skill');
+                    const connectLabel = connecting ? tr('重连中…') : tr('重连');
+                    const action = online ? syncLabel : connectLabel;
+                    return (
+                      <li key={machine.name} className="group relative transition-colors hover:bg-elevated/45">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSkillDetail(null);
+                            setSelectedMachineName(machine.name);
+                          }}
+                          className={`grid w-full cursor-pointer grid-cols-2 flex-wrap items-center gap-x-4 gap-y-3 px-4 py-5 text-left text-[12.5px] text-secondary focus-visible:-outline-offset-2 @[460px]:flex @[760px]:grid ${machineColumns}`}
+                        >
+                          <MachineSummary machine={machine} />
+                          <span className="sr-only">{tr('详情')}</span>
+                          <ChevronRight className="absolute right-4 top-10 size-4 -translate-y-1/2 text-muted group-hover:text-primary @[760px]:top-1/2" />
+                        </button>
+                        {(online || !machine.is_hub) && (
+                          <button
+                            type="button"
+                            title={action}
+                            aria-label={`${action} · ${machine.name}`}
+                            disabled={online ? syncing || syncingAll : connecting}
+                            onClick={() => {
+                              if (online) void handleSyncAll({ machine: machine.name });
+                              else void handleConnectMachine(machine.name);
+                            }}
+                            className="absolute right-11 top-10 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-secondary transition-colors hover:bg-subtle hover:text-primary disabled:opacity-40 @[760px]:top-1/2"
+                          >
+                            {online ? (
+                              <RefreshCw className={`size-4 ${syncing ? 'animate-spin' : ''}`} />
+                            ) : (
+                              <PlugZap className={`size-4 text-accent ${connecting ? 'animate-pulse' : ''}`} />
+                            )}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </section>
           )}
 
           {/* TAB 2: GLOBAL SKILL SYNC */}
