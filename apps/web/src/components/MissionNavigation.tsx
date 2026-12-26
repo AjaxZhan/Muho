@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { ArrowRight, Check, ChevronRight, ChevronsUpDown, Plus } from 'lucide-react';
 import { tr } from '../i18n';
 import type { Mission, ConsoleTab } from '../types/muho';
-import { missionStyleIndex } from '../utils/missionStyle';
+import { MissionMonogram } from './MissionMonogram';
 import { useRailPopover } from './useRailPopover';
 import { getConsoleTabs } from './ConsoleHeader';
 
@@ -68,7 +68,7 @@ export function MissionNavigation({
                   onClick={() => selectMission(item.id)}
                   className="flex w-full items-center gap-3 p-2 text-left"
                 >
-                  <span className="mission-photo" data-scene={missionStyleIndex(item.id)} aria-hidden="true" />
+                  <MissionMonogram id={item.id} />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-[14px] font-medium">{item.name?.trim() || item.id}</span>
                     <span className="text-[12px] text-muted">{tr('共 {0} 个节点', item.nodes.length)}</span>

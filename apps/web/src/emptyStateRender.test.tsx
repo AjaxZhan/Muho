@@ -161,6 +161,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const renderRail = (missions: Mission[], collapsed = false) => renderToStaticMarkup(
       <LeftRail
         theme="frost"
+        machineStats={{ online: 3, total: 3 }}
         missions={missions}
         activeMissionId={missions[0]?.id ?? ''}
         activeView="console"
@@ -189,7 +190,14 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(expanded).toContain('切换 Mission');
     expect(expanded).toContain('文件 (3)');
     expect(expanded).toContain('aria-current="page"');
-    expect(renderRail([mission], true)).not.toContain('文件 (3)');
+    expect(expanded).not.toContain('muho-left-rail-collapsed');
+    expect(expanded).toContain('mission-monogram');
+    expect(expanded).toContain('3/3');
+    const collapsed = renderRail([mission], true);
+    expect(collapsed).toContain('muho-left-rail-collapsed');
+    expect(collapsed).toContain('3/3');
+    expect(collapsed).not.toContain('muho-panel');
+    expect(collapsed).not.toContain('文件 (3)');
   });
 
   test('LeftRail handles cyclic parent references without stack overflow', () => {

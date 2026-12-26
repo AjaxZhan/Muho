@@ -1,4 +1,4 @@
-import { missionStyleIndex } from '../utils/missionStyle';
+import { MissionMonogram } from './MissionMonogram';
 import { tr, getLocale } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import {
@@ -461,122 +461,130 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
   const frost = theme === 'frost';
   const mission = missions.find(item => item.id === activeMissionId);
+  const machineCount = machineStats && machineStats.total > 0
+    ? `${machineStats.online}/${machineStats.total}`
+    : null;
+  const machineLabel = frost && machineCount
+    ? `${tr('在线机器')} · ${machineCount}`
+    : tr('设备与全局 Skill 同步');
   const themePicker = theme && onChangeTheme && (
-    <ThemePicker compact theme={theme} onChange={onChangeTheme} direction="up" align="left" />
+    <ThemePicker
+      compact
+      theme={theme}
+      onChange={onChangeTheme}
+      direction="up"
+      align={frost && !collapsed ? 'right' : 'left'}
+    />
   );
-  const iconRail = (
-    <aside
-      data-tauri-drag-region
-      className="muho-left-rail-collapsed flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none"
-    >
-      <div className="flex flex-col items-center gap-2">
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          aria-label={collapsed ? tr('展开侧边栏') : tr('收起侧边栏')}
-          title={collapsed ? tr('展开侧边栏') : tr('收起侧边栏')}
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-        >
-          {frost && !collapsed ? (
-            <img src="/muho-mark.svg" alt="Muho" className="size-8 rounded-lg" draggable={false} />
-          ) : (
-            <PanelLeftOpen className="h-[18px] w-[18px]" />
-          )}
-        </button>
-        <button
-          type="button"
-          data-tour="operator-nav"
-          aria-label="Muho Bot"
-          aria-current={activeView === 'operator' ? 'page' : undefined}
-          onClick={onSelectOperator}
-          title={tr('Muho Bot（全局总管 · ⌘J）')}
-          className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-            activeView === 'operator'
-              ? 'bg-elevated text-accent'
-              : 'text-secondary hover:bg-elevated hover:text-primary'
-          }`}
-        >
-          <Sparkles className="h-[18px] w-[18px]" />
-          {frost && operatorCount > 0 && <span className="rail-badge">{operatorCount}</span>}
-        </button>
-        <button
-          type="button"
-          aria-current={activeView === 'overview' ? 'page' : undefined}
-          onClick={onSelectOverview}
-          title={tr('Mission列表')}
-          className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-            activeView === 'overview'
-              ? 'bg-elevated text-primary'
-              : 'text-secondary hover:bg-elevated hover:text-primary'
-          }`}
-        >
-          <Layers className="h-[18px] w-[18px]" />
-        </button>
-        <button
-          type="button"
-          aria-label={tr('设备与全局 Skill 同步')}
-          aria-current={activeView === 'machines' ? 'page' : undefined}
-          onClick={onSelectMachines}
-          title={tr('设备与全局 Skill 同步')}
-          className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-            activeView === 'machines'
-              ? 'bg-elevated text-primary'
-              : 'text-secondary hover:bg-elevated hover:text-primary'
-          }`}
-        >
-          <Server className="h-[18px] w-[18px]" />
-          {frost && machineStats && machineStats.total > 0 && (
-            <span className="rail-servers">{machineStats.online}/{machineStats.total}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={onOpenWizard}
-          title={tr('新建 Mission (⌘N)')}
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-        >
-          <Plus className="h-[18px] w-[18px]" />
-        </button>
-      </div>
-
-      <div className="flex flex-col items-center gap-2">
-        {themePicker}
-        <LanguagePicker compact />
-        {onOpenOnboarding && (
+  if (collapsed) {
+    return (
+      <aside
+        data-tauri-drag-region
+        className="muho-left-rail-collapsed flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-hairline bg-rail py-3 select-none"
+      >
+        <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={onOpenOnboarding}
-            title={tr('新手引导')}
+            onClick={onToggleCollapse}
+            title={tr('展开侧边栏')}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
-            <Compass className="h-[18px] w-[18px]" />
+            <PanelLeftOpen className="h-[18px] w-[18px]" />
           </button>
-        )}
-        <button
-          type="button"
-          aria-current={activeView === 'settings' ? 'page' : undefined}
-          onClick={onOpenSettings}
-          title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
-          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-            activeView === 'settings'
-              ? 'bg-elevated text-primary'
-              : 'text-secondary hover:bg-elevated hover:text-primary'
-          }`}
-        >
-          <Settings className="h-[18px] w-[18px]" />
-          {hasSystemUpdate && (
-            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
-          )}
-        </button>
-      </div>
-    </aside>
-  );
-  if (collapsed) return iconRail;
+          <button
+            type="button"
+            data-tour="operator-nav"
+            aria-label="Muho Bot"
+            aria-current={activeView === 'operator' ? 'page' : undefined}
+            onClick={onSelectOperator}
+            title={tr('Muho Bot（全局总管 · ⌘J）')}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'operator'
+                ? 'bg-elevated text-accent'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Sparkles className="h-[18px] w-[18px]" />
+            {frost && operatorCount > 0 && <span className="rail-badge">{operatorCount}</span>}
+          </button>
+          <button
+            type="button"
+            aria-current={activeView === 'overview' ? 'page' : undefined}
+            onClick={onSelectOverview}
+            title={tr('Mission列表')}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'overview'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Layers className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            type="button"
+            aria-label={machineLabel}
+            aria-current={activeView === 'machines' ? 'page' : undefined}
+            onClick={onSelectMachines}
+            title={machineLabel}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'machines'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Server className="h-[18px] w-[18px]" />
+            {frost && machineCount && machineCount.length <= 7 && (
+              <span className="rail-servers">{machineCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenWizard}
+            title={tr('新建 Mission (⌘N)')}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <Plus className="h-[18px] w-[18px]" />
+          </button>
+        </div>
 
-  const panel = (
+        <div className="flex flex-col items-center gap-2">
+          {themePicker}
+          <LanguagePicker compact />
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              title={tr('新手引导')}
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              <Compass className="h-[18px] w-[18px]" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-current={activeView === 'settings' ? 'page' : undefined}
+            onClick={onOpenSettings}
+            title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
+            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              activeView === 'settings'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Settings className="h-[18px] w-[18px]" />
+            {hasSystemUpdate && (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
+            )}
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
+  return (
     <aside
       style={{ width }}
-      className="muho-panel flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none"
+      className={`muho-panel flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none ${frost ? 'frost-navigation' : ''}`}
     >
       <div
         data-tauri-drag-region
@@ -587,7 +595,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           onClick={onSelectOverview}
           className="flex items-center gap-2.5 text-left cursor-pointer"
         >
-          {!frost && <img src="/muho-mark.svg" alt="Muho" className="h-7 w-7 rounded-lg" draggable={false} />}
+          <img src="/muho-mark.svg" alt="" className="h-7 w-7 rounded-lg" draggable={false} />
           <span className="text-[15px] font-semibold tracking-tight text-primary">Muho</span>
         </button>
 
@@ -626,46 +634,36 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </button>
       </div>
 
-      {frost ? (
-        mission && onChangeTab && (
-          <MissionNavigation
-            missions={missions}
-            mission={mission}
-            activeTab={activeView === 'console' ? activeTab : undefined}
-            onChangeTab={onChangeTab}
-            onSelectMission={onSelectMission}
-            onSelectOverview={onSelectOverview}
-            onOpenWizard={onOpenWizard}
-          />
-        )
-      ) : (
-        <div className="px-2.5 pb-2 space-y-0.5">
-          <button
-            type="button"
-            data-tour="operator-nav"
-            onClick={onSelectOperator}
-            title={tr('Muho Bot（全局总管）：在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)')}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
-              activeView === 'operator'
-                ? 'bg-elevated text-primary'
-                : 'text-secondary hover:bg-elevated/60 hover:text-primary'
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <Sparkles
-                className={`h-4 w-4 shrink-0 ${activeView === 'operator' ? 'text-accent' : 'text-accent/80'}`}
-              />
-              <span className="truncate">Muho Bot</span>
+      <div className={frost ? 'frost-shortcuts' : 'px-2.5 pb-2 space-y-0.5'}>
+        <button
+          type="button"
+          data-tour="operator-nav"
+          aria-current={activeView === 'operator' ? 'page' : undefined}
+          aria-label="Muho Bot"
+          onClick={onSelectOperator}
+          title={tr('Muho Bot（全局总管）：在所有 Mission 之上运行全局 Agent，支持新建 Mission、派生节点与全量编排 (⌘J)')}
+          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
+            activeView === 'operator'
+              ? 'bg-elevated text-primary'
+              : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Sparkles
+              className={`h-4 w-4 shrink-0 ${activeView === 'operator' ? 'text-accent' : 'text-accent/80'}`}
+            />
+            <span className="truncate">Muho Bot</span>
+          </span>
+          {operatorCount > 0 ? (
+            <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
+              {operatorCount}
             </span>
-            {operatorCount > 0 ? (
-              <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
-                {operatorCount}
-              </span>
-            ) : (
-              <span className="font-mono-code text-[11px] text-muted">⌘J</span>
-            )}
-          </button>
+          ) : (
+            !frost && <span className="font-mono-code text-[11px] text-muted">⌘J</span>
+          )}
+        </button>
 
+        {!frost && (
           <button
             type="button"
             onClick={onSelectOverview}
@@ -678,28 +676,42 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <Layers className="h-4 w-4 shrink-0" />
             <span>{tr('Mission列表')}</span>
           </button>
+        )}
 
-          <button
-            type="button"
-            onClick={onSelectMachines}
-            title={tr('查看跨机设备状态与全局 Skill 同步库')}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
-              activeView === 'machines'
-                ? 'bg-elevated text-primary'
-                : 'text-secondary hover:bg-elevated/60 hover:text-primary'
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <Server className="h-4 w-4 shrink-0" />
-              <span className="truncate">{tr('设备')}</span>
+        <button
+          type="button"
+          aria-current={activeView === 'machines' ? 'page' : undefined}
+          aria-label={machineLabel}
+          onClick={onSelectMachines}
+          title={tr('查看跨机设备状态与全局 Skill 同步库')}
+          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-colors cursor-pointer ${
+            activeView === 'machines'
+              ? 'bg-elevated text-primary'
+              : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Server className="h-4 w-4 shrink-0" />
+            <span className="truncate">{tr('设备')}</span>
+          </span>
+          {machineCount && (
+            <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
+              {machineCount}
             </span>
-            {machineStats && machineStats.total > 0 && (
-              <span className="rounded-full bg-surface border border-hairline px-1.5 py-0.2 font-mono-code text-[11px] text-secondary">
-                {machineStats.online}/{machineStats.total}
-              </span>
-            )}
-          </button>
-        </div>
+          )}
+        </button>
+      </div>
+
+      {frost && mission && onChangeTab && (
+        <MissionNavigation
+          missions={missions}
+          mission={mission}
+          activeTab={activeView === 'console' ? activeTab : undefined}
+          onChangeTab={onChangeTab}
+          onSelectMission={onSelectMission}
+          onSelectOverview={onSelectOverview}
+          onOpenWizard={onOpenWizard}
+        />
       )}
 
       <div className="mx-3 my-1.5 h-px bg-[var(--border-hairline)]" />
@@ -707,7 +719,20 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       {/* Missions & Node Tree */}
       <div data-tour="mission-list" className="flex-1 overflow-y-auto px-2.5 py-1.5">
         <div className="flex items-center justify-between px-2.5 pb-1.5">
-          <span className="text-[12.5px] font-medium text-muted">Missions</span>
+          {frost ? (
+            <button
+              type="button"
+              title={tr('Mission列表')}
+              aria-current={activeView === 'overview' ? 'page' : undefined}
+              onClick={onSelectOverview}
+              className="mission-list-link flex cursor-pointer items-center gap-1 text-[13px] font-medium"
+            >
+              Missions
+              <ChevronRight size={13} />
+            </button>
+          ) : (
+            <span className="text-[12.5px] font-medium text-muted">Missions</span>
+          )}
           <div className="flex items-center gap-0.5">
             {missions.length > 1 && (
               <button
@@ -810,12 +835,15 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           <ChevronRight className="h-3.5 w-3.5" />
                         )}
                       </button>
-                      <span
-                        data-scene={frost ? missionStyleIndex(mission.id) : undefined}
-                        className="mission-thumbnail relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary"
-                      >
-                        {!frost && missionInitials(missionLabel, mission.id)}
-                        {summary.working > 0 && (
+                      <span className="relative flex shrink-0">
+                        {frost ? (
+                          <MissionMonogram id={mission.id} compact />
+                        ) : (
+                          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-subtle text-[11px] font-semibold text-primary">
+                            {missionInitials(missionLabel, mission.id)}
+                          </span>
+                        )}
+                        {!frost && summary.working > 0 && (
                           <span
                             title={tr('运行中 {0}', summary.working)}
                             className="absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rail ring-1 ring-hairline"
@@ -1302,50 +1330,39 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         liveMode={liveMode}
       />
 
-      {!frost && (
-        <div className="flex items-center justify-between border-t border-hairline px-3 py-2.5">
-          <div className="flex items-center gap-1.5">
+      <div className="rail-tools flex items-center justify-between border-t border-hairline px-3 py-2.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
+            className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+              activeView === 'settings'
+                ? 'bg-elevated text-primary'
+                : 'text-secondary hover:bg-elevated hover:text-primary'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+            {hasSystemUpdate && (
+              <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
+            )}
+          </button>
+          {onOpenOnboarding && (
             <button
               type="button"
-              onClick={onOpenSettings}
-              title={hasSystemUpdate ? tr('设置（有可用更新）') : tr('设置')}
-              className={`relative flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                activeView === 'settings'
-                  ? 'bg-elevated text-primary'
-                  : 'text-secondary hover:bg-elevated hover:text-primary'
-              }`}
+              onClick={onOpenOnboarding}
+              title={tr('新手引导')}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
-              <Settings className="h-4 w-4" />
-              {hasSystemUpdate && (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
-              )}
+              <Compass className="h-4 w-4" />
             </button>
-            {onOpenOnboarding && (
-              <button
-                type="button"
-                onClick={onOpenOnboarding}
-                title={tr('新手引导')}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-              >
-                <Compass className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {themePicker}
-            <LanguagePicker compact />
-          </div>
+          )}
         </div>
-      )}
+        <div className="flex items-center gap-1.5">
+          {themePicker}
+          <LanguagePicker compact />
+        </div>
+      </div>
     </aside>
-  );
-
-  if (!frost) return panel;
-
-  return (
-    <div className="frost-navigation">
-      {iconRail}
-      {panel}
-    </div>
   );
 };

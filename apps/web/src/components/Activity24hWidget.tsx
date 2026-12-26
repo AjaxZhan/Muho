@@ -286,6 +286,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   return (
     <div
+      data-empty={(maxScore === 0 && totalAlerts === 0) || undefined}
       className="activity-day relative border-t border-hairline px-3.5 py-3 select-none"
       onMouseLeave={() => setHoveredIdx(null)}
     >
@@ -353,7 +354,7 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
       {/* 24-Bar Activity Chart */}
       <div
-        className="mt-2.5 flex h-[40px] items-end gap-[3px]"
+        className="activity-chart mt-2.5 flex h-[40px] items-end gap-[3px]"
         aria-label={tr('过去 24 小时活跃度')}
       >
         {summary.buckets.map((bucket, idx) => {

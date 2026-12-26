@@ -3809,7 +3809,7 @@ export const App: React.FC<AppProps> = ({
   }, []);
 
   const startRailResize = (event: React.MouseEvent) => {
-    // Measure the panel independently of the optional global icon rail.
+    // Preserve the pointer offset within the resize handle.
     railDragOffset.current = event.clientX - railWidth;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';

@@ -1,4 +1,4 @@
-import { missionStyleIndex } from '../utils/missionStyle';
+import { MissionMonogram } from './MissionMonogram';
 import { tr } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
@@ -29,20 +29,6 @@ interface MissionOverviewProps {
   onOpenWizard: () => void;
   onOpenOnboarding?: () => void;
   onOpenOperator?: () => void;
-}
-
-const MONOGRAM_TONES = [
-  'bg-blue-500/12 text-blue-700 dark:text-blue-300 border-blue-500/20',
-  'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/20',
-  'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
-  'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/20',
-  'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/20',
-  'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/20',
-];
-
-function missionMonogram(id: string): string {
-  const clean = id.replace(/[^a-zA-Z0-9]/g, '');
-  return (clean.slice(0, 2) || 'MU').toUpperCase();
 }
 
 export const MissionOverview: React.FC<MissionOverviewProps> = ({
@@ -308,7 +294,6 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredMissions.map((mission) => {
-                const scene = missionStyleIndex(mission.id);
                 const machines = Array.from(new Set(mission.nodes.map((n) => n.hc.machine)));
                 const pendingInbox = mission.inboxItems.filter((i) => !i.resolved).length;
                 const totalCards = mission.kanbanCards.length;
@@ -323,7 +308,6 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                 return (
                   <div
                     key={mission.id}
-                    data-scene={scene}
                     onClick={() => onSelectMission(mission.id)}
                     className="mission-card group relative flex flex-col justify-between rounded-xl border border-hairline bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-strong hover:shadow-[0_6px_20px_rgba(0,0,0,0.06)] transition-all cursor-pointer"
                   >
@@ -331,11 +315,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                     <div className="space-y-3.5">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={`mission-monogram flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono-code text-[12px] font-bold tracking-wider ${MONOGRAM_TONES[scene] ?? MONOGRAM_TONES[0]}`}
-                          >
-                            {missionMonogram(mission.id)}
-                          </div>
+                          <MissionMonogram id={mission.id} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span className="truncate text-[15px] font-semibold text-primary">

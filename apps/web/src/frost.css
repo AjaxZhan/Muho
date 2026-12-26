@@ -67,16 +67,13 @@
   width: 78px;
   padding-top: 46px;
 }
-[data-theme="frost"].muho-macos-overlay .muho-left-rail-header {
-  padding-left: 14px;
-}
 [data-theme="frost"] .muho-left-rail-collapsed > div {
   gap: 10px;
 }
 [data-theme="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border: 0;
   border-radius: 11px;
   background: transparent;
@@ -103,20 +100,86 @@
   color: #372115;
   border-radius: 10px;
 }
+[data-theme="frost"] .muho-left-rail-collapsed button:has(.rail-servers) {
+  flex-direction: column;
+  gap: 3px;
+  min-height: 46px;
+  width: 44px;
+}
 .rail-servers {
-  position: absolute;
-  bottom: -6px;
-  font-size: 9px;
+  font-size: 10px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.9;
 }
 
-.frost-navigation .muho-panel {
+.frost-navigation {
   --text-secondary: #eef1f3;
   --text-muted: #cbd1d4;
   --border-hairline: var(--glass-line);
   --bg-elevated: var(--glass-selected);
-  background: transparent;
   padding: 0 4px;
+}
+.frost-shortcuts {
+  display: flex;
+  gap: 6px;
+  margin: 0 10px 6px;
+  container-type: inline-size;
+}
+.frost-shortcuts button {
+  justify-content: center;
+  min-width: 0;
+  gap: 4px;
+  height: 34px;
+  padding: 0 4px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  background: rgb(255 255 255 / 7%);
+}
+.frost-shortcuts button:hover,
+.frost-shortcuts button[aria-current] {
+  background: var(--glass-selected);
+}
+.frost-shortcuts button > span:first-child {
+  gap: 4px;
+}
+.frost-shortcuts button > span + span {
+  background: rgb(0 0 0 / 15%);
+  border: none;
+  padding: 1px 5px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 230px) {
+  .frost-shortcuts button {
+    font-size: 12px;
+    padding-inline: 2px;
+    gap: 3px;
+  }
+  .frost-shortcuts button > span:first-child:has(+ span) > svg {
+    display: none;
+  }
+}
+.mission-list-link {
+  color: var(--text-muted);
+}
+.mission-list-link:is(:hover, [aria-current]) {
+  color: var(--text-primary);
+}
+.frost-navigation .rail-tools {
+  flex-shrink: 0;
+  padding: 8px 12px;
+}
+.frost-navigation .rail-tools .muho-popover {
+  right: -29px;
+}
+.frost-navigation .rail-tools button[aria-expanded] {
+  border-color: transparent;
+  background: transparent;
+}
+.frost-navigation .rail-tools button[aria-expanded]:is(:hover, [aria-expanded="true"]) {
+  background: var(--glass-selected);
 }
 .frost-navigation .muho-left-rail-header {
   height: 58px;
@@ -124,6 +187,9 @@
 .frost-navigation .muho-left-rail-header span {
   font-size: 19px;
   letter-spacing: -0.03em;
+}
+.frost-navigation [data-tour="server-switcher"] > button {
+  padding-inline: 6px;
 }
 .frost-navigation [data-rail-search] {
   height: 36px;
@@ -206,7 +272,7 @@
 .frost-navigation .mission-summary {
   display: flex;
   min-height: 18px;
-  margin-left: 54px;
+  margin-left: 49px;
   flex-wrap: wrap;
 }
 .frost-navigation .mission-summary > span {
@@ -220,16 +286,21 @@
 .frost-navigation .mission-actions {
   position: absolute;
   bottom: 5px;
-  left: 54px;
+  left: 52px;
 }
 .frost-navigation [data-mission-row]:focus-within .mission-actions {
   display: flex;
 }
 .frost-navigation .activity-day {
   border: 1px solid var(--glass-line);
-  margin: 10px 9px 14px;
+  margin: 8px 9px 10px;
   background: rgb(13 18 17 / 32%);
   border-radius: 15px;
+}
+
+.frost-navigation .activity-day[data-empty] .activity-chart,
+.frost-navigation .activity-day[data-empty] .activity-chart + div {
+  display: none;
 }
 
 /* Shared materials for menus, the switcher and command search. */
@@ -260,22 +331,9 @@
   border-radius: 8px;
   background-color: var(--glass-hover);
 }
-.mission-photo,
-.frost-navigation .mission-thumbnail {
-  background: url('/frost.webp') var(--crop, 5% 1%) / 340% auto;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 11%);
+.frost-navigation .mission-monogram {
+  box-shadow: inset 0 0 0 32px rgb(8 15 22 / 28%);
 }
-.mission-photo {
-  height: 36px;
-  width: 36px;
-  border-radius: 9px;
-}
-[data-theme="frost"] [data-scene="0"] { --crop: 0% 93%; }
-[data-theme="frost"] [data-scene="1"] { --crop: 97% 64%; }
-[data-theme="frost"] [data-scene="2"] { --crop: 46% 28%; }
-[data-theme="frost"] [data-scene="3"] { --crop: 18% 52%; }
-[data-theme="frost"] [data-scene="4"] { --crop: 0% 5%; }
-[data-theme="frost"] [data-scene="5"] { --crop: 90% 12%; }
 
 /* Reading surfaces stay opaque. The tree has a dim, static mountain backdrop. */
 [data-theme="frost"] .muho-console-header {
@@ -320,15 +378,6 @@
   border-radius: 17px;
   overflow: hidden;
 }
-[data-theme="frost"] .mission-card::before {
-  content: "";
-  height: 108px;
-  margin: -1.25rem -1.25rem 16px;
-  background: url('/frost.webp') var(--crop, 0% 13%) / 160% auto;
-}
-[data-theme="frost"] .mission-monogram {
-  display: none;
-}
 [data-theme="frost"] .theme-gallery {
   grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
 }
@@ -346,13 +395,15 @@
     padding-block: 5px;
   }
 }
-@media (max-height: 610px) {
+@media (max-height: 760px) {
   .frost-navigation .activity-day {
     padding: 6px 10px;
   }
   .frost-navigation .activity-day > div:not(:first-child) {
     display: none;
   }
+}
+@media (max-height: 610px) {
   [data-theme="frost"] .muho-left-rail-collapsed > div {
     gap: 3px;
   }
@@ -367,6 +418,11 @@
   .frost-navigation .muho-left-rail-header {
     height: 36px;
   }
+  .frost-navigation .activity-day {
+    display: none;
+  }
+}
+@media (max-height: 580px) {
   .mission-navigation nav {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -388,8 +444,8 @@
     inset: 0 auto 0 0;
     box-shadow: var(--glass-shadow);
   }
-  .frost-navigation .muho-panel {
-    max-width: calc(100vw - 78px);
+  .frost-navigation {
+    max-width: calc(100vw - 32px);
   }
 }
 @media (max-width: 790px) {
