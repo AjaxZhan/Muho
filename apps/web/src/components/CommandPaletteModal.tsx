@@ -2,6 +2,7 @@ import { tr, getLocale } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
+  Compass,
   Bot,
   Terminal,
   Layers,
@@ -10,6 +11,7 @@ import {
   FileDiff,
 } from 'lucide-react';
 import { Mission, nodeDisplayName } from '../types/muho';
+import { matchesTip, type TipId, workbenchTips } from '../utils/workbenchTips';
 import { StatusDot } from './StatusBadge';
 import { formatCompactRelativeTime } from '../utils/relativeTime';
 
@@ -30,6 +32,8 @@ interface CommandPaletteModalProps {
   onClose: () => void;
   onSelectMission: (missionId: string) => void;
   onJumpToNode: (nodeId: string, missionId: string) => void;
+  onOpenTips?: (id: TipId) => void;
+  attachAction?: { title: string; run: () => void };
   onOpenShared?: () => void;
   onOpenGitChanges?: () => void;
 }
@@ -40,6 +44,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onClose,
   onSelectMission,
   onJumpToNode,
+  onOpenTips,
+  attachAction,
   onOpenShared,
   onOpenGitChanges,
 }) => {
@@ -132,14 +138,31 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
+    const actions: PaletteItem[] = [];
+    if (onOpenTips) {
+      for (const tip of workbenchTips()) {
+        const attach = tip.id === 'attach' ? attachAction : undefined;
+        if (!q && !attach) continue;
+        if (!matchesTip(tip, q) && !attach?.title.toLowerCase().includes(q)) continue;
+        actions.push({
+          id: `tip-${tip.id}`,
+          group: tr('使用技巧'),
+          title: attach ? attach.title : tip.title,
+          keywords: tip.keywords,
+          icon: <tip.icon className="size-4 text-accent" />,
+          run: attach ? attach.run : () => onOpenTips(tip.id),
+        });
+      }
+    }
+    if (!q) return [...items, ...actions];
+    const matches = items.filter(
       (a) =>
         a.title.toLowerCase().includes(q) ||
         a.keywords.toLowerCase().includes(q) ||
         (a.subtitle?.toLowerCase().includes(q) ?? false),
     );
-  }, [items, query]);
+    return [...matches, ...actions];
+  }, [items, query, onOpenTips, attachAction]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -147,6 +170,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.target instanceof HTMLButtonElement) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIndex((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
@@ -182,7 +206,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={tr('搜索 Mission 或 Node…')}
+            placeholder={onOpenTips ? tr('搜索 Mission、节点或操作…') : tr('搜索 Mission 或 Node…')}
             className="flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
           />
           <kbd className="rounded border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-muted">
@@ -246,7 +270,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         <div className="flex items-center justify-between border-t border-hairline bg-elevated/40 px-4 py-1.5 text-[10.5px] text-muted">
           <span>{tr('↑↓ 选择 · ↵ 跳转')}</span>
-          <span className="font-mono-code">{tr('ESC 关闭')}</span>
+          {onOpenTips ? (
+            <button
+              type="button"
+              onClick={() => { onClose(); onOpenTips('attach'); }}
+              className="inline-flex items-center gap-1 rounded-md px-1 py-1 text-[11px] text-secondary hover:text-primary cursor-pointer"
+            >
+              <Compass className="size-3.5" />{tr('查看全部技巧')}
+            </button>
+          ) : <span className="font-mono-code">{tr('ESC 关闭')}</span>}
         </div>
       </div>
     </div>

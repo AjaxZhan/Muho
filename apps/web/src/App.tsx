@@ -17,6 +17,7 @@ import {
   Mission,
   MissionFileJumpTarget,
   MuhoNode,
+  nodeDisplayName,
   QueuedMessage,
   ReconcileState,
   SuperAgentConfig,
@@ -63,6 +64,8 @@ import { SpawnNodeModal } from './components/SpawnNodeModal';
 import { EditNodeModal, NodeUpdatePayload } from './components/EditNodeModal';
 import { SessionMirrorDrawer } from './components/SessionMirrorDrawer';
 import { ReconcileModal } from './components/ReconcileModal';
+import { WorkbenchTips } from './components/WorkbenchTips';
+import { AttachmentPickerContext, type AttachmentPicker, hasSeenHint, rememberHint, type TipId } from './utils/workbenchTips';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import {
   hasCompletedOnboarding,
@@ -245,6 +248,9 @@ export const App: React.FC<AppProps> = ({
   const [showMissionTree, setShowMissionTree] = useState(false);
   const [showInbox, setShowInbox] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
+  const [currentTip, setCurrentTip] = useState<TipId | null>(null);
+  const [attachmentPicker, setAttachmentPicker] = useState<AttachmentPicker | null>(null);
+  const [hasNewTips, setHasNewTips] = useState(() => !hasSeenHint('new-ssh-attachments'));
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [spawnParentId, setSpawnParentId] = useState<string | null | undefined>(undefined);
   const [editTargetNodeId, setEditTargetNodeId] = useState<string | null>(null);
@@ -317,6 +323,7 @@ export const App: React.FC<AppProps> = ({
     setShowInbox(false);
     setShowReconcileModal(false);
     setShowCommandPalette(false);
+    setCurrentTip(null);
     setSpawnParentId(undefined);
     setEditTargetNodeId(null);
     setEditMissionId(null);
@@ -325,6 +332,13 @@ export const App: React.FC<AppProps> = ({
     setRestoreTargetArchive(null);
     setMirrorNodeId(null);
   }, []);
+
+  const openTips = useCallback((id: TipId) => {
+    closeAllOverlays();
+    setCurrentTip(id);
+    rememberHint('new-ssh-attachments');
+    setHasNewTips(false);
+  }, [closeAllOverlays]);
 
   const handleOpenOnboardingWelcome = useCallback(() => {
     closeAllOverlays();
@@ -1192,6 +1206,7 @@ export const App: React.FC<AppProps> = ({
   // Global keyboard shortcuts (Cmd+K, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (currentTip || e.isComposing) return;
       const targetEl = e.target as HTMLElement | null;
       const inXterm = Boolean(targetEl?.classList?.contains('xterm-helper-textarea'));
       if (
@@ -1294,6 +1309,7 @@ export const App: React.FC<AppProps> = ({
     showInbox,
     showReconcileModal,
     showCommandPalette,
+    currentTip,
     spawnParentId,
     mirrorNodeId,
   ]);
@@ -4820,6 +4836,14 @@ export const App: React.FC<AppProps> = ({
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
 
+  const activeAgent = activeMission?.nodes.find(node =>
+    node.agent && node.id === activePane && activeView === 'console' && activeTab === 'topology',
+  );
+  const attachAction = activeAgent && attachmentPicker &&
+    attachmentPicker.missionId === activeMission?.id && attachmentPicker.nodeId === activeAgent.id
+    ? { title: tr('在 {0} 中添加文件', nodeDisplayName(activeAgent)), run: attachmentPicker.choose }
+    : undefined;
+
   if (initialConnecting) {
     const targetName =
       desktopBridge?.isRemoteServer && desktopBridge.activeServerName
@@ -4856,6 +4880,7 @@ export const App: React.FC<AppProps> = ({
         if (event.dataTransfer.types.includes('Files')) event.preventDefault();
       }}
     >
+      <AttachmentPickerContext.Provider value={setAttachmentPicker}>
       <div className="muho-workbench flex flex-1 min-h-0 overflow-hidden" data-floating-rail={overlayRail || undefined}>
         {overlayRail && railOverlayOpen && (
           <button
@@ -4935,6 +4960,8 @@ export const App: React.FC<AppProps> = ({
             setShowWizard(true);
           }}
           onOpenOnboarding={handleOpenOnboardingWelcome}
+          onOpenTips={() => openTips('attach')}
+          hasNewTips={hasNewTips}
           forceExpandedMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
           onboardingMissionId={isTourActive ? ONBOARDING_MISSION_ID : null}
           onOpenCommandPalette={() => {
@@ -5305,6 +5332,8 @@ export const App: React.FC<AppProps> = ({
         )}
       </div>
 
+      </AttachmentPickerContext.Provider>
+
       {/* Orca-style 26px Desktop Status Bar */}
       <StatusBar
         mission={displayActiveMission}
@@ -5419,8 +5448,31 @@ export const App: React.FC<AppProps> = ({
         />
       )}
 
+      {currentTip && (
+        <WorkbenchTips
+          initialTip={currentTip}
+          onClose={() => setCurrentTip(null)}
+          onTour={handleOpenOnboardingWelcome}
+          actions={{
+            attach: attachAction,
+            ssh: isTauriDesktop() ? {
+              title: tr('查看 SSH 入口'),
+              run: () => {
+                handleStartOnboardingTour();
+                setOnboardingStepIndex(ONBOARDING_STEPS.findIndex(step => step.id === 'server'));
+              },
+            } : undefined,
+            download: activeAgent ? { title: tr('打开文件'), run: () => handleJumpToFiles(activeAgent.id) } : undefined,
+            glossary: { title: tr('打开术语设置'), run: () => openSettings('glossary') },
+            shortcuts: { title: tr('搜索工作台'), run: () => setShowCommandPalette(true) },
+          }}
+        />
+      )}
+
       {showCommandPalette && (
         <CommandPaletteModal
+          onOpenTips={openTips}
+          attachAction={attachAction}
           missions={missions}
           activeMissionId={activeMission?.id ?? null}
           onClose={() => setShowCommandPalette(false)}

@@ -1,4 +1,5 @@
 import { tr } from '../../i18n';
+import { rememberHint, useFirstHint } from '../../utils/workbenchTips';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -1932,6 +1933,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const canDownloadSelectedFile = Boolean(
     selectedDownloadTarget && fileData && fileData.size <= selectedMaxDownloadBytes,
   );
+  const isGitMode = viewMode === 'git' && scope.startsWith('node:');
+  const [showDownloadTip, dismissDownloadTip] = useFirstHint(
+    'download',
+    active && !isGitMode && canDownloadSelectedFile && !canOpenDrawing && !downloadingKey && !downloadProgress,
+  );
   const isDownloadingSelectedFile = Boolean(
     selectedDownloadKey && downloadingKey === selectedDownloadKey,
   );
@@ -1981,6 +1987,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         return;
       }
 
+      rememberHint('download');
       const key = `${target.scope}:${target.externalPath ?? target.path}`;
       const expectedTotal = typeof target.size === 'number' && target.size > 0 ? target.size : 0;
       const inDesktop = isTauriDesktop();
@@ -2316,7 +2323,6 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   ]);
 
   const breadcrumbs = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];
-  const isGitMode = viewMode === 'git' && scope.startsWith('node:');
   const activeWorkingCount = gitOverview?.workingFiles.length ?? 0;
   const activeFileGitStatus =
     !selectedFileIsExternal && scope.startsWith('node:') && selectedFilePath
@@ -3467,6 +3473,23 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             )}
           </div>
         </div>
+
+        {showDownloadTip && selectedDownloadTarget && (
+          <div className="relative z-10 h-0 shrink-0">
+            <div className="muho-popover absolute right-3 top-2 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-strong bg-surface px-3 py-1.5 text-xs text-secondary shadow-md">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 hover:text-primary cursor-pointer"
+                onClick={() => void handleDownloadFile(selectedDownloadTarget)}
+              >
+                <Download className="size-3.5" />{tr('在这里将远端文件保存到本机')}
+              </button>
+              <button type="button" aria-label={tr('关闭提示')} onClick={dismissDownloadTip} className="rounded p-1 hover:bg-elevated cursor-pointer">
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Live remote file download progress bar */}
         {downloadProgress && !isGitMode && (

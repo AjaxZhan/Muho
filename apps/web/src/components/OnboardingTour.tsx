@@ -131,7 +131,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     get title() { return tr('Muho Bot：全局总管（⌘J）'); },
     get badge() { return tr('开始使用 9/9'); },
     get description() { return tr('日常使用无需记忆复杂命令——打开「Muho Bot」，直接用自然语言告诉全局总管你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。'); },
-    get tip() { return tr('以后想重温引导，随时可以点击侧边栏左下角的导览图标。'); },
+    get tip() { return tr('从左下角的「使用技巧」可以重温引导，也能搜索常用操作。'); },
     placement: 'right',
     tab: 'topology',
     icon: <Sparkles className="h-4 w-4 text-accent" />,

@@ -93,6 +93,8 @@ interface LeftRailProps {
   hasSystemUpdate?: boolean;
   onOpenWizard: () => void;
   onOpenOnboarding?: () => void;
+  onOpenTips?: () => void;
+  hasNewTips?: boolean;
   forceExpandedMissionId?: string | null;
   onboardingMissionId?: string | null;
   onOpenCommandPalette: () => void;
@@ -377,6 +379,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   hasSystemUpdate = false,
   onOpenWizard,
   onOpenOnboarding,
+  onOpenTips,
+  hasNewTips,
   forceExpandedMissionId = null,
   onboardingMissionId = null,
   onOpenCommandPalette,
@@ -477,6 +481,22 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       align={frost && !collapsed ? 'right' : 'left'}
     />
   );
+  const helpButton = (onOpenTips || onOpenOnboarding) && (
+    <button
+      type="button"
+      onClick={onOpenTips ?? onOpenOnboarding}
+      title={onOpenTips ? tr('技巧与新手引导') : tr('新手引导')}
+      className={`relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer ${
+        collapsed ? 'size-9' : 'h-7 px-1.5'
+      }`}
+    >
+      <Compass className={collapsed ? 'size-[18px]' : 'size-4'} />
+      {!collapsed && onOpenTips && width >= 224 && <span>{tr('使用技巧')}</span>}
+      {hasNewTips && (
+        <span aria-label={tr('新功能')} className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-sky-500" />
+      )}
+    </button>
+  );
   if (collapsed) {
     return (
       <aside
@@ -551,16 +571,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         <div className="flex flex-col items-center gap-2">
           {themePicker}
           <LanguagePicker compact />
-          {onOpenOnboarding && (
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              title={tr('新手引导')}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Compass className="h-[18px] w-[18px]" />
-            </button>
-          )}
+          {helpButton}
           <button
             type="button"
             aria-current={activeView === 'settings' ? 'page' : undefined}
@@ -1348,16 +1359,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
             )}
           </button>
-          {onOpenOnboarding && (
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              title={tr('新手引导')}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Compass className="h-4 w-4" />
-            </button>
-          )}
+          {helpButton}
         </div>
         <div className="flex items-center gap-1.5">
           {themePicker}

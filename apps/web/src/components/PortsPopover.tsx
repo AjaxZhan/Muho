@@ -13,6 +13,8 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { hasSeenHint, rememberHint } from '../utils/workbenchTips';
+import { isMacPlatform } from '../utils/terminalLinks';
 import { daemonApi, ListeningPortInfo } from '../api/daemonClient';
 import {
   buildLocalhostForwardUrl,
@@ -88,6 +90,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
   const [labelDraft, setLabelDraft] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [showForwardTip, setShowForwardTip] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -232,6 +235,10 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     [currentServerForwards],
   );
 
+  useEffect(() => {
+    if (!open) setShowForwardTip(false);
+  }, [open]);
+
   // Progressive disclosure (ADR-0014 D5 & Phase 2): hidden outside Desktop, and hidden on local Server
   // unless remote Execution Machines or background forwards exist.
   if (!hasCapability) return null;
@@ -270,6 +277,12 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     }
   };
 
+  const showLinkShortcut = () => {
+    if (hasSeenHint('ports')) return;
+    rememberHint('ports');
+    setShowForwardTip(true);
+  };
+
   const handleAddForward = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -306,6 +319,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         label: labelDraft.trim() || undefined,
         targetMachine: effectiveMachine,
       });
+      showLinkShortcut();
       setTargetPortDraft('');
       setLocalPortDraft('');
       setLabelDraft('');
@@ -327,6 +341,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         label: portInfo.processName !== 'unknown' ? portInfo.processName : undefined,
         targetMachine: portInfo.machine || effectiveMachine,
       });
+      showLinkShortcut();
       await refreshForwards();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -498,6 +513,14 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                 )}
               </form>
 
+              {showForwardTip && !formError && (
+                <div className="flex items-center gap-2 rounded-lg bg-accent-soft px-2.5 py-2 text-xs text-secondary">
+                  <span>{tr('按住 {0} 点击远端终端的 localhost 链接，也能直接转发并打开。', isMacPlatform() ? '⌘' : 'Ctrl')}</span>
+                  <button type="button" aria-label={tr('关闭提示')} className="ml-auto cursor-pointer rounded p-1 hover:bg-elevated" onClick={() => setShowForwardTip(false)}>
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              )}
               {currentServerForwards.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-hairline bg-rail/50 px-2.5 py-2 text-[11px] text-muted">
                   {tr('当前 Server 暂无活跃转发。输入远端端口或从下方监听列表一键开启。')}

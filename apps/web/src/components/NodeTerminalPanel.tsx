@@ -42,6 +42,7 @@ import {
   TerminalTermCapture,
   ThemeId,
 } from '../types/muho';
+import { AttachmentPickerContext } from '../utils/workbenchTips';
 import { messageQueueHint } from '../utils/messageQueue';
 import { daemonApi } from '../api/daemonClient';
 import { ReconcileStateBadge, shortHost, StatusBadge, StatusDot } from './StatusBadge';
@@ -446,6 +447,13 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   };
 
   const connected = Boolean(liveWsUrl && wsStatus === 'connected');
+  const publishPicker = React.useContext(AttachmentPickerContext);
+  React.useLayoutEffect(() => {
+    if (!publishPicker || !connected || !visible || isTerminal) return;
+    publishPicker({ missionId, nodeId: node.id, choose: () => xtermRef.current?.chooseFiles() });
+    return () => publishPicker(null);
+  }, [connected, visible, isTerminal, missionId, node.id, publishPicker]);
+
   const readyForTask = !isTerminal && connected && !observeOnly && !node.hasPendingRequest &&
     (node.status === 'idle' || node.status === 'done') && node.queuedMessages.length === 0;
   const sending = node.queuedMessages.every((message) => message.status === 'delivering');
@@ -1183,6 +1191,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             node={node}
             theme={theme}
             visible={visible}
+            connected={connected}
             disabled={isDisconnected || isOffline || autoRecovering || restarting}
             readOnly={liveWsUrl ? observeOnly : isTerminal && observeOnly}
             liveWsUrl={liveWsUrl}

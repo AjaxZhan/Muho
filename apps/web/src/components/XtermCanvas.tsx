@@ -4,7 +4,8 @@ import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { AlertCircle, BookMarked, Check, ExternalLink, Network, Sparkles } from 'lucide-react';
+import { AlertCircle, BookMarked, Check, ExternalLink, FileUp, Network, Paperclip, Sparkles, X } from 'lucide-react';
+import { hasSeenHint, rememberHint, useFirstHint } from '../utils/workbenchTips';
 import { daemonApi } from '../api/daemonClient';
 import { DAEMON_RECONNECTED_EVENT } from '../utils/daemonConnection';
 import { resolveTerminalPathToMissionFile } from '../utils/fileSandbox';
@@ -33,6 +34,9 @@ import {
 } from '../utils/kittyGraphics';
 import {
   ActiveHoverLinkInfo,
+  computeLinksForBufferLine,
+  documentLinksInRow,
+  LinkLineSegment,
   createTerminalLinkProvider,
   terminalLinkAtCell,
   formatLinkDisplay,
@@ -152,6 +156,7 @@ interface XtermCanvasProps {
   node: MuhoNode;
   theme: ThemeId;
   visible?: boolean;
+  connected?: boolean;
   disabled?: boolean;
   readOnly?: boolean;
   bannerSubtitle?: string;
@@ -611,6 +616,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   node,
   theme,
   visible = true,
+  connected = false,
   disabled = false,
   readOnly = false,
   bannerSubtitle,
@@ -641,6 +647,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     kind: 'url' | 'path';
     modifierHeld: boolean;
     html: boolean;
+    forward: boolean;
   } | null>(null);
   const [revokedReason, setRevokedReason] = useState<string | null>(null);
   const [reconnectingAttempt, setReconnectingAttempt] = useState<number>(0);
@@ -717,9 +724,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<AbortController | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [overTerminal, setOverTerminal] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
   useLayoutEffect(() => {
     setDraggingFiles(false);
+    setOverTerminal(false);
     setUploadProgress('');
     return () => {
       uploadRef.current?.abort();
@@ -761,7 +770,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       documentLinksRef.current.clear();
     };
   }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, node.status, liveWsUrl, visible]);
-  const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success') => {
+  const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success', duration?: number) => {
     setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
       window.clearTimeout(capturedToastTimerRef.current);
@@ -769,15 +778,53 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     capturedToastTimerRef.current = window.setTimeout(() => {
       capturedToastTimerRef.current = null;
       setCapturedToast(null);
-    }, tone === 'error' ? 2800 : 1800);
+    }, duration ?? (tone === 'error' ? 2800 : 1800));
   };
 
-  const canAttach = Boolean(visible && !disabled && liveWsUrl && missionId && node.agent && node.hc.paneId);
+  const canAttach = Boolean(connected && visible && !disabled && liveWsUrl && missionId && node.agent && node.hc.paneId);
   const attachmentHost = node.hc.machine === 'local'
     ? getCachedDesktopBridge()?.activeServerName || getRuntimeServerDisplayName() || tr('目标机')
     : node.hc.machine;
 
-  const attachFiles = async (files: File[]) => {
+  const remote = node.hc.machine !== 'local' || isRemoteServerContext();
+  const offerDrop = canAttach && remote && !node.hasPendingRequest &&
+    (node.status === 'idle' || node.status === 'done');
+
+  const [showFileHint, hideFileHint] = useFirstHint(
+    'first-remote',
+    offerDrop && !draggingFiles && !uploadProgress && !hasSeenHint('attach'),
+  );
+
+  // Reveal the drop zone before the pointer reaches the terminal. OS drags may
+  // end outside the WebView, so clear a stale highlight when dragover stops.
+  useEffect(() => {
+    if (!canAttach) return;
+    let expiry: number;
+    const reset = () => {
+      window.clearTimeout(expiry);
+      setDraggingFiles(false);
+      setOverTerminal(false);
+    };
+    const reveal = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files') || uploadRef.current) return;
+      setDraggingFiles(true);
+      window.clearTimeout(expiry);
+      expiry = window.setTimeout(reset, 700);
+    };
+    window.addEventListener('dragenter', reveal, true);
+    window.addEventListener('dragover', reveal, true);
+    window.addEventListener('drop', reset, true);
+    window.addEventListener('dragend', reset);
+    return () => {
+      window.removeEventListener('dragenter', reveal, true);
+      window.removeEventListener('dragover', reveal, true);
+      window.removeEventListener('drop', reset, true);
+      window.removeEventListener('dragend', reset);
+      reset();
+    };
+  }, [canAttach]);
+
+  const attachFiles = async (files: File[], source: 'picker' | 'drop') => {
     const ws = wsRef.current;
     const term = termRef.current;
     const { machine, paneId } = node.hc;
@@ -786,6 +833,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       return;
     }
     if (uploadRef.current || !files.length) return;
+    hideFileHint();
     if (files.some(file => file.size > 16 * 1024 * 1024)) {
       flashCapturedToast(tr('每个文件最多 16 MiB'), 'error');
       return;
@@ -809,7 +857,17 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       term.paste(`${paths.join(' ')} `);
       term.focus();
-      flashCapturedToast(tr('已插入 {0} 个文件的路径', paths.length));
+      if (source === 'drop') rememberHint('attach');
+      const offerPaste = remote && files.length === 1 && /^image\/(png|jpeg|gif|webp)$/.test(files[0]?.type ?? '');
+      if (source === 'picker' && offerPaste && !hasSeenHint('screenshot')) {
+        rememberHint('screenshot');
+        flashCapturedToast(tr('图片路径已插入。下次截图后可直接按 {0} 粘贴。', isMacPlatform() ? '⌘V' : 'Ctrl+V'), 'success', 4800);
+      } else if (!hasSeenHint('attach')) {
+        rememberHint('attach');
+        flashCapturedToast(tr('路径已插入。下次也可以直接拖入文件。'), 'success', 4200);
+      } else {
+        flashCapturedToast(tr('已插入 {0} 个文件的路径', paths.length));
+      }
     } catch (err) {
       if (!controller.signal.aborted) {
         flashCapturedToast(tr('添加文件失败：{0}', err instanceof Error ? err.message : String(err)), 'error');
@@ -864,6 +922,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             existingForward = undefined;
           }
           if (existingForward) {
+            rememberHint('ports');
             const rewritten = buildLocalhostForwardUrl(
               existingForward.localPort,
               loopback.protocol,
@@ -1108,7 +1167,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const renderLinkUnderlines = () => {
       if (!linkHighlightLayer) return;
-      if (!activeHoverLink || !linkModifierHeld || activeHoverLink.segments.length === 0) {
+      if (!linkModifierHeld || !el.offsetWidth) {
         clearLinkUnderlines();
         return;
       }
@@ -1119,7 +1178,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       const viewportY = term.buffer.active.viewportY;
       const frag = document.createDocumentFragment();
-      for (const seg of activeHoverLink.segments) {
+      const segments: LinkLineSegment[] = [];
+      const buffer = term.buffer.active;
+      for (let y = viewportY + 1; y <= viewportY + term.rows; y++) {
+        const links = documentLinksInRow(buffer, y, documentLinksRef.current);
+        links.push(...computeLinksForBufferLine(buffer, y, term.cols));
+        // A wrapped link is returned for each covered row.
+        for (const link of links) {
+          for (const part of link.segments) {
+            if (part.y === y) segments.push(part);
+          }
+        }
+      }
+      if (activeHoverLink?.isOsc8) segments.push(...activeHoverLink.segments);
+      for (const seg of segments) {
         const viewRow = seg.y - 1 - viewportY;
         if (viewRow < 0 || viewRow >= term.rows) continue;
         const colStart = Math.max(0, seg.xStart - 1);
@@ -1137,10 +1209,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
 
     const syncHoverDecorations = () => {
-      if (!activeHoverLink) {
-        clearLinkUnderlines();
-        return;
-      }
+      renderLinkUnderlines();
+      if (!activeHoverLink) return;
       const html = Boolean(
         latestRef.current.missionId && latestRef.current.liveMode && terminalHtmlPath(activeHoverLink.target),
       );
@@ -1148,8 +1218,12 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         activeHoverLink.link.decorations.underline = false;
         activeHoverLink.link.decorations.pointerCursor = html || linkModifierHeld;
       }
-      renderLinkUnderlines();
+      const forward = activeHoverLink.kind === 'url' && isTauriDesktop() &&
+        hasDesktopCapability('port_forwarding') &&
+        (isRemoteServerContext() || latestRef.current.machine !== 'local') &&
+        Boolean(parseLoopbackHttpUrl(activeHoverLink.target));
       setHoveredLink({
+        forward,
         display: activeHoverLink.display,
         kind: activeHoverLink.kind,
         modifierHeld: linkModifierHeld,
@@ -1159,7 +1233,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     const clearHoveredLink = () => {
       activeHoverLink = null;
-      clearLinkUnderlines();
+      renderLinkUnderlines();
       setHoveredLink(null);
     };
 
@@ -1448,7 +1522,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       !serverObserveRef.current || term.buffer.active.type !== 'alternate'
     );
 
-    // Native macOS terminal shortcuts (Cmd+K/C/V) + Shift+Enter multiline input for TUI harnesses
+    // Native macOS terminal shortcuts (Cmd+C/V) + Shift+Enter multiline input for TUI harnesses
     // + Herdr-aligned macOS navigation/editing shortcuts (Cmd/Option + Arrow/Backspace/Delete).
     term.attachCustomKeyEventHandler((ev) => {
       // Never intercept keys while an IME composition candidate menu is active
@@ -1548,6 +1622,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         clearHelperTextarea();
       }
 
+      // Let the workbench search shortcut bubble without sending it to the PTY.
+      if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && ev.key.toLowerCase() === 'k') return false;
+
       if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'v') {
         const {
           liveMode: isLive,
@@ -1568,11 +1645,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (key === 'e' && term.hasSelection() && latestRef.current.glossaryEnabled && latestRef.current.onCaptureGlossaryTerm) {
           ev.preventDefault();
           captureCurrentSelection(ev.shiftKey);
-          return false;
-        }
-        if (key === 'k') {
-          ev.preventDefault();
-          term.clear();
           return false;
         }
         if (key === 'c' && !ev.shiftKey) {
@@ -1808,8 +1880,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       const sel = term.hasSelection() ? term.getSelection().trim().replace(/\s+/g, ' ') : '';
       setActiveSelectionText(sel.length > 0 && sel.length <= 240 ? sel : '');
     });
-    const scrollDisposable = term.onScroll(() => {
-      renderLinkUnderlines();
+    const renderDisposable = term.onRender(() => {
+      if (linkModifierHeld) renderLinkUnderlines();
     });
 
     // Hold-modifier + mouse drag auto-capture (Herdr-style effortless term collection)
@@ -1946,6 +2018,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         const injected = injectPastedImagePathToPty(saved.path);
         const fileName = saved.path.split('/').pop() || saved.path;
         if (injected) {
+          rememberHint('screenshot');
           flashCapturedToast(tr('已粘贴截图至 {0}：{1}', hostLabel, fileName));
         } else {
           flashCapturedToast(tr('截图已上传但终端连接已断开：{0}', saved.path), 'error');
@@ -2233,7 +2306,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       el.removeEventListener('paste', onContainerPaste, true);
       el.removeEventListener('copy', onContainerCopy, true);
       terminalLinkProviderDisposable.dispose();
-      scrollDisposable.dispose();
+      renderDisposable.dispose();
       selectionDisposable.dispose();
       linkHighlightLayer?.remove();
       linkHighlightLayer = null;
@@ -2601,11 +2674,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         event.preventDefault();
         const allowed = canAttach && !uploadRef.current;
         event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
-        setDraggingFiles(allowed);
+        setOverTerminal(allowed);
       }}
       onDragLeave={(event) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-          setDraggingFiles(false);
+          setOverTerminal(false);
         }
       }}
       onDropCapture={(event) => {
@@ -2617,7 +2690,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           flashCapturedToast(tr('请拖入文件，暂不支持文件夹'), 'error');
           return;
         }
-        void attachFiles(Array.from(event.dataTransfer.files));
+        void attachFiles(Array.from(event.dataTransfer.files), 'drop');
       }}
       className="relative flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
     >
@@ -2631,13 +2704,46 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = '';
-            void attachFiles(files);
+            void attachFiles(files, 'picker');
           }}
         />
       )}
+      {showFileHint && !hoveredLink &&
+        !activeSelectionText && !pendingForwardPrompt && !capturedToast && (
+        <div
+          onClick={event => event.stopPropagation()}
+          className="muho-popover absolute right-3 top-2 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-xl border border-strong bg-surface px-2 py-1.5 text-xs text-secondary shadow-lg"
+        >
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-elevated cursor-pointer"
+            onClick={() => { hideFileHint(); fileInputRef.current?.click(); }}
+          >
+            <Paperclip className="size-4 shrink-0 text-accent" />
+            <span className="break-all">{tr('拖入本机文件，自动上传到 {0} 并插入路径', attachmentHost)}</span>
+          </button>
+          <button
+            type="button"
+            className="rounded-md p-1 text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+            aria-label={tr('关闭提示')}
+            onClick={() => { rememberHint('attach'); hideFileHint(); }}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
       {draggingFiles && (
-        <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-accent bg-surface/95 text-sm font-medium text-primary">
-          <span>{tr('松开以上传到 {0} 并插入路径', attachmentHost)}</span>
+        <div className={`pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-accent px-4 text-center text-sm font-medium text-primary motion-safe:transition-colors ${
+          overTerminal ? 'bg-surface/95' : 'bg-surface/80 backdrop-blur-xs'
+        }`}>
+          <div className={`grid size-12 place-items-center rounded-2xl motion-safe:transition-transform ${
+            overTerminal ? 'bg-accent scale-110' : 'bg-elevated text-accent'
+          }`}>
+            <FileUp className="size-6" />
+          </div>
+          <span className="mt-1 max-w-full truncate">{overTerminal
+            ? tr('松开以上传到 {0} 并插入路径', attachmentHost)
+            : tr('拖到这里，上传到 {0}', attachmentHost)}</span>
           <span className="text-xs text-secondary">{tr('每个文件最多 16 MiB')}</span>
         </div>
       )}
@@ -2718,7 +2824,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           </button>
         </div>
       )}
-      {hoveredLink && (
+      {hoveredLink && !pendingForwardPrompt && !activeSelectionText && !draggingFiles && (
         <div className="pointer-events-none absolute bottom-2.5 left-3.5 z-20 flex max-w-[min(82%,560px)] items-center gap-1.5 rounded-lg border border-strong bg-surface/95 px-2.5 py-1 text-[11px] shadow-md backdrop-blur-md">
           <ExternalLink
             className={`h-3 w-3 shrink-0 ${
@@ -2732,7 +2838,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 : 'bg-elevated text-secondary'
             }`}
           >
-            {hoveredLink.html ? tr('点击在浏览器打开') : isMacPlatform() ? tr('⌘ 点击打开') : tr('Ctrl 点击打开')}
+            {hoveredLink.html
+              ? tr('点击在浏览器打开')
+              : hoveredLink.forward
+                ? tr('{0} 点击转发到本机', isMacPlatform() ? '⌘' : 'Ctrl')
+                : hoveredLink.kind === 'path' && onOpenPathInFiles
+                  ? tr('{0} 点击预览文件', isMacPlatform() ? '⌘' : 'Ctrl')
+                  : isMacPlatform() ? tr('⌘ 点击打开') : tr('Ctrl 点击打开')}
           </span>
           <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
         </div>
@@ -2769,6 +2881,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                     prompt.protocol,
                     prompt.pathSuffix,
                   );
+                  rememberHint('ports');
                   await invokeLocalOpenUrl(localUrl);
                   setPendingForwardPrompt(null);
                   flashCapturedToast(
@@ -2823,7 +2936,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           ) : (
             <Check className="h-3.5 w-3.5 shrink-0" />
           )}
-          <span className="max-w-[280px] truncate">{capturedToast.label}</span>
+          <span className="max-w-[min(380px,60vw)] break-words">{capturedToast.label}</span>
         </div>
       )}
     </div>

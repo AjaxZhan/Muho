@@ -891,3 +891,32 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   max-width: none !important;
   height: auto;
 }
+
+.muho-tip-demo {
+  background-image: radial-gradient(var(--border-strong) 0.75px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.muho-tip-demo .tip-result { opacity: 0; }
+.muho-tip-demo [data-drop="true"] {
+  --tip-start: translate(-74px, -36px) rotate(-6deg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 10%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .muho-tip-demo .tip-source { animation: muho-tip-move 4s ease-in-out 1; }
+  .muho-tip-demo .tip-result { animation: muho-tip-done 4s ease-in-out 1; }
+  .muho-tip-demo .tip-cursor { animation: muho-tip-press 4s ease-in-out 1; }
+}
+@keyframes muho-tip-move {
+  0%, 15% { transform: var(--tip-start, none); }
+  38%, 44%, 100% { opacity: 1; transform: none; }
+  52%, 91% { opacity: 0; transform: scale(.95); }
+}
+@keyframes muho-tip-done {
+  0%, 48%, 99% { opacity: 0; transform: translateY(4px); }
+  56%, 89% { opacity: 1; transform: none; }
+}
+@keyframes muho-tip-press {
+  0%, 30%, 46% { transform: none; }
+  38% { transform: scale(.78); }
+}

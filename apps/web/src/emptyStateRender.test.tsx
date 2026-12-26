@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { App } from './App';
 import { parsePreference, resolveLocale, setLanguage, tr } from './i18n';
 import { english, singular } from './i18n/en';
+import { WorkbenchTips } from './components/WorkbenchTips';
+import { matchesTip, workbenchTips } from './utils/workbenchTips';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ConstellationView } from './components/topology/ConstellationView';
 import { SwarmView } from './components/topology/SwarmView';
@@ -349,6 +351,33 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(html).toContain('Backlog');
     expect(html).toContain('新建');
+  });
+
+  test('Tips expose the same actions in both languages with or without a connected Agent', () => {
+    const noop = () => {};
+    try {
+      for (const locale of ['zh-CN', 'en'] as const) {
+        setLanguage(locale);
+        const tips = workbenchTips();
+        for (const query of ['scp', '拖拽', 'upload', '附件']) {
+          expect(tips.find(tip => matchesTip(tip, query))?.id).toBe('attach');
+        }
+        for (const tip of tips) {
+          const html = renderToStaticMarkup(<WorkbenchTips initialTip={tip.id} onTour={noop} onClose={noop} />);
+          expect(html).toContain(tip.title);
+          expect(html).toContain(tip.description);
+          expect(html).not.toContain('undefined');
+        }
+        const palette = renderToStaticMarkup(
+          <CommandPaletteModal missions={[]} onClose={noop} onSelectMission={noop}
+            onJumpToNode={noop} onOpenTips={noop} attachAction={{ title: 'Attach to gpu-01', run: noop }} />,
+        );
+        expect(palette).toContain('Attach to gpu-01');
+        expect(palette).toContain(tr('查看全部技巧'));
+      }
+    } finally {
+      setLanguage('zh-CN');
+    }
   });
 
   test('Onboarding welcome animation, spotlight steps, sandbox Mission, and simplified CreateMissionWizard render cleanly in SSR', () => {
