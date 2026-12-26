@@ -200,6 +200,7 @@ export function resolveMermaidThemeConfig(theme: ThemeId): MermaidConfig {
         },
       };
 
+    case 'frost-light':
     case 'porcelain':
     default:
       return {

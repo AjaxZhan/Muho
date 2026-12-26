@@ -27,6 +27,7 @@ import {
 import {
   ConsoleTab,
   ThemeId,
+  isFrostTheme,
   GitSyncStatusMap,
   Mission,
   MuhoNode,
@@ -459,7 +460,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     }
   };
 
-  const frost = theme === 'frost';
+  const frost = isFrostTheme(theme);
   const mission = missions.find(item => item.id === activeMissionId);
   const machineCount = machineStats && machineStats.total > 0
     ? `${machineStats.online}/${machineStats.total}`

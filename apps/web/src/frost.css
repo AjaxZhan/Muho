@@ -5,7 +5,7 @@
   --bg-elevated: #272d34;
   --bg-subtle: #353d45;
   --bg-rail: #13171c;
-  --bg-activity: #101418;
+  --bg-activity: #13171c;
   --bg-terminal: #0e1115;
   --bg-herdr-pane: #0e1115;
   --border-hairline: rgb(230 242 255 / 9%);
@@ -24,53 +24,125 @@
   --glass-hover: rgb(255 255 255 / 10%);
   --glass-selected: rgb(255 255 255 / 17%);
   --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 16px 48px rgb(0 0 0 / 35%);
+  --frost-rail-text: #eef1f3;
+  --frost-rail-muted: #cbd1d4;
+  --frost-log-item: #1c2127;
+  --frost-veil: linear-gradient(to bottom, rgb(26 23 26 / 46%), rgb(10 16 20 / 51%) 39%, rgb(13 15 13 / 54%));
+  --frost-shortcut: rgb(255 255 255 / 7%);
+  --frost-count: rgb(0 0 0 / 15%);
+  --frost-search: rgb(11 14 19 / 24%);
+  --frost-search-hover: rgb(11 14 19 / 34%);
+  --frost-status: rgb(0 0 0 / 20%);
+  --frost-activity: rgb(13 18 17 / 32%);
+  --frost-menu: linear-gradient(150deg, rgb(75 76 79 / 83%), rgb(26 39 46 / 90%));
+  --frost-monogram: rgb(8 15 22 / 28%);
+  --frost-header: #15191e;
+  --frost-toolbar: #101419;
+  --frost-tree: linear-gradient(rgb(12 17 23 / 89%), rgb(12 15 19 / 94%));
+  --frost-node: linear-gradient(150deg, #2a3139, #1b2026);
+  --frost-node-shadow: 0 8px 21px rgb(0 0 0 / 16%), inset 0 1px 0 rgb(255 255 255 / 8%);
+  --frost-welcome: linear-gradient(rgb(10 14 20 / 67%), rgb(10 14 20 / 91%));
 }
 
-[data-preview="frost"] {
+/* The same glass surfaces can sit over light or dark scenery. */
+:root[data-theme="frost-light"] {
+  color-scheme: light;
+  --bg-canvas: #f7f9fb;
+  --bg-surface: #fff;
+  --bg-elevated: #e7edf3;
+  --bg-subtle: #dbe4ec;
+  --bg-rail: #eff3f7;
+  --bg-activity: #f4f7fa;
+  --bg-terminal: #141b24;
+  --bg-herdr-pane: #fff;
+  --border-hairline: rgb(32 52 74 / 11%);
+  --border-strong: rgb(32 52 74 / 20%);
+  --text-primary: #172230;
+  --text-secondary: #405167;
+  --text-muted: #5a6979;
+  --accent: #2463ac;
+  --accent-soft: rgb(36 99 172 / 10%);
+  --accent-border: rgb(36 99 172 / 32%);
+  --accent-fg: #fff;
+  --flow-dot: rgb(27 57 86 / 16%);
+  --edge-default: rgb(40 68 90 / 45%);
+  --edge-lateral: #356590;
+  --glass-line: rgb(44 64 85 / 13%);
+  --glass-hover: rgb(45 74 104 / 8%);
+  --glass-selected: rgb(255 255 255 / 66%);
+  --glass-shadow: inset 0 1px 0 white, 0 12px 42px rgb(40 56 74 / 18%);
+  --frost-rail-text: #253548;
+  --frost-rail-muted: #46576a;
+  --frost-log-item: #fff;
+  --frost-veil: linear-gradient(rgb(255 253 250 / 75%), rgb(230 243 252 / 78%) 42%, rgb(250 252 250 / 78%));
+  --frost-shortcut: rgb(255 255 255 / 45%);
+  --frost-count: rgb(36 51 72 / 9%);
+  --frost-search: rgb(255 255 255 / 58%);
+  --frost-search-hover: rgb(255 255 255 / 82%);
+  --frost-status: rgb(255 255 255 / 55%);
+  --frost-activity: rgb(255 255 255 / 42%);
+  --frost-menu: linear-gradient(145deg, rgb(255 255 255 / 87%), rgb(234 243 251 / 90%));
+  --frost-monogram: rgb(255 255 255 / 28%);
+  --frost-header: #f8fafc;
+  --frost-toolbar: #fff;
+  --frost-tree: linear-gradient(rgb(250 252 255 / 87%), rgb(240 246 251 / 94%));
+  --frost-node: linear-gradient(145deg, #fff, #f9fcff);
+  --frost-node-shadow: 0 5px 16px rgb(36 53 74 / 9%), inset 0 1px 0 white;
+  --frost-welcome: linear-gradient(rgb(250 252 255 / 63%), rgb(247 250 253 / 92%));
+}
+
+[data-preview|="frost"] {
   background: url('/frost.webp') center 35% / cover;
 }
-[data-preview="frost"] > div:last-child {
+[data-preview|="frost"] > div:last-child {
   background: rgb(24 33 39 / 38%) !important;
   backdrop-filter: blur(7px);
 }
 
+[data-preview="frost-light"] {
+  background-image: linear-gradient(rgb(255 255 255 / 46%), rgb(243 249 255 / 58%)), url('/frost.webp');
+}
+[data-preview="frost-light"] > div:last-child {
+  background: rgb(255 255 255 / 66%) !important;
+}
+
 /* Keep the landscape local to navigation, including when the panel floats. */
 .frost-navigation,
-[data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed {
+[data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed {
   position: relative;
   z-index: 32;
   display: flex;
   flex-shrink: 0;
-  background: #263036 url('/frost.webp') 29% center / cover;
+  background: var(--bg-rail) url('/frost.webp') 29% center / cover;
+  background-clip: padding-box;
   isolation: isolate;
 }
 
 .frost-navigation::before,
-[data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
+[data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(to bottom, rgb(26 23 26 / 46%), rgb(10 16 20 / 51%) 39%, rgb(13 15 13 / 54%));
+  background: var(--frost-veil);
   -webkit-backdrop-filter: blur(24px) saturate(125%);
   backdrop-filter: blur(24px) saturate(125%);
 }
 
-[data-theme="frost"] .muho-left-rail-collapsed {
+[data-theme|="frost"] .muho-left-rail-collapsed {
   width: 58px;
   padding-block: 14px;
   border-color: var(--glass-line);
-  background-color: rgb(0 0 0 / 19%);
-  --text-secondary: #ebedec;
+  --text-secondary: var(--frost-rail-text);
 }
-[data-theme="frost"].muho-macos-overlay .muho-left-rail-collapsed {
+[data-theme|="frost"].muho-macos-overlay .muho-left-rail-collapsed {
   width: 78px;
   padding-top: 46px;
 }
-[data-theme="frost"] .muho-left-rail-collapsed > div {
+[data-theme|="frost"] .muho-left-rail-collapsed > div {
   gap: 10px;
 }
-[data-theme="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
+[data-theme|="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
   position: relative;
   width: 40px;
   height: 40px;
@@ -79,11 +151,11 @@
   background: transparent;
   color: var(--text-secondary);
 }
-[data-theme="frost"] .muho-left-rail-collapsed :is(button:hover, label:hover, [aria-current], [aria-expanded="true"]):not(.muho-popover *) {
+[data-theme|="frost"] .muho-left-rail-collapsed :is(button:hover, label:hover, [aria-current], [aria-expanded="true"]):not(.muho-popover *) {
   background: var(--glass-selected);
-  color: white;
+  color: var(--text-primary);
 }
-[data-theme="frost"] .muho-left-rail-collapsed svg {
+[data-theme|="frost"] .muho-left-rail-collapsed svg {
   width: 18px;
   height: 18px;
   stroke-width: 1.75;
@@ -100,7 +172,7 @@
   color: #372115;
   border-radius: 10px;
 }
-[data-theme="frost"] .muho-left-rail-collapsed button:has(.rail-servers) {
+[data-theme|="frost"] .muho-left-rail-collapsed button:has(.rail-servers) {
   flex-direction: column;
   gap: 3px;
   min-height: 46px;
@@ -115,8 +187,8 @@
 }
 
 .frost-navigation {
-  --text-secondary: #eef1f3;
-  --text-muted: #cbd1d4;
+  --text-secondary: var(--frost-rail-text);
+  --text-muted: var(--frost-rail-muted);
   --border-hairline: var(--glass-line);
   --bg-elevated: var(--glass-selected);
   padding: 0 4px;
@@ -135,7 +207,7 @@
   padding: 0 4px;
   border-radius: 10px;
   font-size: 12.5px;
-  background: rgb(255 255 255 / 7%);
+  background: var(--frost-shortcut);
 }
 .frost-shortcuts button:hover,
 .frost-shortcuts button[aria-current] {
@@ -145,7 +217,7 @@
   gap: 4px;
 }
 .frost-shortcuts button > span + span {
-  background: rgb(0 0 0 / 15%);
+  background: var(--frost-count);
   border: none;
   padding: 1px 5px;
   font-family: inherit;
@@ -193,13 +265,13 @@
 }
 .frost-navigation [data-rail-search] {
   height: 36px;
-  background: rgb(11 14 19 / 24%);
-  border: 1px solid rgb(255 255 255 / 9%);
+  background: var(--frost-search);
+  border: 1px solid var(--glass-line);
   border-radius: 10px;
-  color: #e1e4e7;
+  color: var(--text-secondary);
 }
 .frost-navigation [data-rail-search]:hover {
-  background: rgb(11 14 19 / 34%);
+  background: var(--frost-search-hover);
 }
 .frost-navigation [data-rail-search] > span:last-child {
   background: var(--glass-hover);
@@ -276,7 +348,7 @@
   flex-wrap: wrap;
 }
 .frost-navigation .mission-summary > span {
-  background-color: rgb(0 0 0 / 20%);
+  background-color: var(--frost-status);
   border-radius: 6px;
   padding: 0 5px;
 }
@@ -294,7 +366,7 @@
 .frost-navigation .activity-day {
   border: 1px solid var(--glass-line);
   margin: 8px 9px 10px;
-  background: rgb(13 18 17 / 32%);
+  background: var(--frost-activity);
   border-radius: 15px;
 }
 
@@ -304,11 +376,11 @@
 }
 
 /* Shared materials for menus, the switcher and command search. */
-[data-theme="frost"] .muho-popover {
-  --bg-elevated: var(--glass-selected);
-  --text-muted: #bdc6cb;
-  --text-secondary: #e4e8eb;
-  background: linear-gradient(150deg, rgb(75 76 79 / 83%), rgb(26 39 46 / 90%));
+[data-theme|="frost"] .muho-popover {
+  --bg-elevated: var(--glass-hover);
+  --text-muted: var(--frost-rail-muted);
+  --text-secondary: var(--frost-rail-text);
+  background: var(--frost-menu);
   border: 1px solid var(--glass-line);
   border-radius: 17px;
   box-shadow: var(--glass-shadow);
@@ -332,53 +404,53 @@
   background-color: var(--glass-hover);
 }
 .frost-navigation .mission-monogram {
-  box-shadow: inset 0 0 0 32px rgb(8 15 22 / 28%);
+  box-shadow: inset 0 0 0 32px var(--frost-monogram);
 }
 
-/* Reading surfaces stay opaque. The tree has a dim, static mountain backdrop. */
-[data-theme="frost"] .muho-console-header {
+/* Opaque reading surfaces and a static backdrop for the tree. */
+[data-theme|="frost"] .muho-console-header {
   height: 56px;
-  background: #15191e;
+  background: var(--frost-header);
 }
-[data-theme="frost"] .topology-tabs {
+[data-theme|="frost"] .topology-tabs {
   height: 40px;
-  background: #15191e;
+  background: var(--frost-header);
 }
-[data-theme="frost"] .topology-tabs [data-active-tab] {
+[data-theme|="frost"] .topology-tabs [data-active-tab] {
   background: var(--glass-hover);
   border-radius: 9px;
 }
-[data-theme="frost"] .topology-toolbar {
-  background: #101419;
+[data-theme|="frost"] .topology-toolbar {
+  background: var(--frost-toolbar);
   padding-block: 10px;
 }
-[data-theme="frost"] .topology-toolbar button {
+[data-theme|="frost"] .topology-toolbar button {
   height: 28px;
   border-radius: 8px;
 }
-[data-theme="frost"] .topology-toolbar [aria-pressed="true"] {
+[data-theme|="frost"] .topology-toolbar [aria-pressed="true"] {
   background: var(--glass-hover);
 }
-[data-theme="frost"] .topology-tree {
-  background: linear-gradient(rgb(12 17 23 / 89%), rgb(12 15 19 / 94%)), url('/frost.webp') center / cover;
+[data-theme|="frost"] .topology-tree {
+  background: var(--frost-tree), url('/frost.webp') center / cover;
 }
-[data-theme="frost"] .topology-tree .react-flow__node > div {
+[data-theme|="frost"] .topology-tree .react-flow__node > div {
   border-radius: 16px;
-  background: linear-gradient(150deg, #2a3139, #1b2026);
-  box-shadow: 0 8px 21px rgb(0 0 0 / 16%), inset 0 1px 0 rgb(255 255 255 / 8%);
+  background: var(--frost-node);
+  box-shadow: var(--frost-node-shadow);
 }
-[data-theme="frost"] [data-tour="activity-feed"] > div {
-  background: #13171c;
-  --bg-rail: #1c2127;
+[data-theme|="frost"] [data-tour="activity-feed"] > div {
+  background: var(--bg-activity);
+  --bg-rail: var(--frost-log-item);
 }
-[data-theme="frost"] .mission-welcome {
-  background: linear-gradient(rgb(10 14 20 / 67%), rgb(10 14 20 / 91%)), url('/frost.webp') center / cover;
+[data-theme|="frost"] .mission-welcome {
+  background: var(--frost-welcome), url('/frost.webp') center / cover;
 }
-[data-theme="frost"] .mission-card {
+[data-theme|="frost"] .mission-card {
   border-radius: 17px;
   overflow: hidden;
 }
-[data-theme="frost"] .theme-gallery {
+[data-theme|="frost"] .theme-gallery {
   grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
 }
 
@@ -404,15 +476,15 @@
   }
 }
 @media (max-height: 610px) {
-  [data-theme="frost"] .muho-left-rail-collapsed > div {
+  [data-theme|="frost"] .muho-left-rail-collapsed > div {
     gap: 3px;
   }
 }
 @media (max-height: 480px) {
-  [data-theme="frost"] .muho-left-rail-collapsed {
+  [data-theme|="frost"] .muho-left-rail-collapsed {
     padding-block: 4px;
   }
-  [data-theme="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
+  [data-theme|="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
     height: 30px;
   }
   .frost-navigation .muho-left-rail-header {
@@ -454,10 +526,10 @@
   }
 }
 @media (max-width: 700px) {
-  [data-theme="frost"] .muho-settings {
+  [data-theme|="frost"] .muho-settings {
     flex-direction: column;
   }
-  [data-theme="frost"] .muho-settings > aside {
+  [data-theme|="frost"] .muho-settings > aside {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
@@ -466,74 +538,74 @@
     padding: 6px 10px;
     border-bottom: 1px solid var(--border-hairline);
   }
-  [data-theme="frost"] .muho-settings > aside > div {
+  [data-theme|="frost"] .muho-settings > aside > div {
     border: none;
     padding: 0;
   }
-  [data-theme="frost"] .muho-settings > aside > div button span {
+  [data-theme|="frost"] .muho-settings > aside > div button span {
     display: none;
   }
-  [data-theme="frost"] .muho-settings > aside nav {
+  [data-theme|="frost"] .muho-settings > aside nav {
     grid-area: 2 / 1 / 3 / -1;
     display: flex;
     padding: 4px 0;
     overflow-x: auto;
     gap: 8px;
   }
-  [data-theme="frost"] .muho-settings > aside nav > div {
+  [data-theme|="frost"] .muho-settings > aside nav > div {
     display: flex;
     flex-shrink: 0;
     margin: 0;
     align-items: center;
   }
-  [data-theme="frost"] .muho-settings > aside nav > div > div {
+  [data-theme|="frost"] .muho-settings > aside nav > div > div {
     white-space: nowrap;
     padding-bottom: 0;
   }
-  [data-theme="frost"] .muho-settings > aside nav button {
+  [data-theme|="frost"] .muho-settings > aside nav button {
     margin: 0;
     white-space: nowrap;
   }
-  [data-theme="frost"] .muho-settings > main > :is(div, header) {
+  [data-theme|="frost"] .muho-settings > main > :is(div, header) {
     padding-inline: 14px;
   }
-  [data-theme="frost"] .mission-overview [data-tauri-drag-region] {
+  [data-theme|="frost"] .mission-overview [data-tauri-drag-region] {
     padding-inline: 12px;
     height: 52px;
     gap: 6px;
   }
-  [data-theme="frost"] .overview-bot span {
+  [data-theme|="frost"] .overview-bot span {
     display: none;
   }
-  [data-theme="frost"] .muho-console-header {
+  [data-theme|="frost"] .muho-console-header {
     flex-direction: column;
     height: auto;
     padding-block: 6px;
     gap: 2px;
   }
-  [data-theme="frost"] .muho-console-header > div:first-child {
+  [data-theme|="frost"] .muho-console-header > div:first-child {
     width: 100%;
     flex: none;
     height: 36px;
   }
-  [data-theme="frost"] .muho-console-header > div:last-child {
+  [data-theme|="frost"] .muho-console-header > div:last-child {
     max-width: 100%;
     margin-left: auto;
   }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .frost-navigation::before,
-  [data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
-    background: rgb(13 18 21 / 82%);
+  [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
+    background: var(--bg-rail);
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .frost-navigation,
-  [data-theme="frost"] .muho-workbench > .muho-left-rail-collapsed,
-  [data-theme="frost"] .muho-popover,
-  [data-theme="frost"] .topology-tree,
-  [data-theme="frost"] .mission-welcome {
-    background: #191d22;
+  [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed,
+  [data-theme|="frost"] .muho-popover,
+  [data-theme|="frost"] .topology-tree,
+  [data-theme|="frost"] .mission-welcome {
+    background: var(--bg-surface);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

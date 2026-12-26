@@ -156,11 +156,11 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(html).toContain('Empty Mission');
   });
 
-  test('Frost keeps global actions available without Missions and moves tabs with the sidebar', () => {
+  test.each(['frost', 'frost-light'] as const)('%s keeps global actions available without Missions and moves tabs with the sidebar', (theme) => {
     const noop = () => {};
     const renderRail = (missions: Mission[], collapsed = false) => renderToStaticMarkup(
       <LeftRail
-        theme="frost"
+        theme={theme}
         machineStats={{ online: 3, total: 3 }}
         missions={missions}
         activeMissionId={missions[0]?.id ?? ''}

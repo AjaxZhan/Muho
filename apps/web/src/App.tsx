@@ -27,6 +27,7 @@ import {
   TerminalTermCapture,
   ThemeId,
   isThemeId,
+  isFrostTheme,
   ToastNotice,
 } from './types/muho';
 import { isDarkTheme } from './components/ThemePicker';
@@ -167,13 +168,14 @@ export const App: React.FC<AppProps> = ({
   const [filesTabMounted, setFilesTabMounted] = useState(false);
   const filesJumpNonceRef = useRef(0);
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
+  const frost = isFrostTheme(theme);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
   const railDragOffset = useRef<number | null>(null);
   const [compactWindow, setCompactWindow] = useState(false);
   const [railOverlayOpen, setRailOverlayOpen] = useState(false);
   useEffect(() => {
-    if (theme !== 'frost') return;
+    if (!frost) return;
     const media = window.matchMedia('(max-width: 900px)');
     const update = () => {
       setCompactWindow(media.matches);
@@ -182,7 +184,7 @@ export const App: React.FC<AppProps> = ({
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
-  }, [theme]);
+  }, [frost]);
   const railWidthRef = useRef(railWidth);
   railWidthRef.current = railWidth;
 
@@ -4788,7 +4790,7 @@ export const App: React.FC<AppProps> = ({
             : activeView;
 
   const isTourActive = onboardingPhase === 'tour';
-  const overlayRail = theme === 'frost' && compactWindow && !isTourActive;
+  const overlayRail = frost && compactWindow && !isTourActive;
   const hidePanel = overlayRail ? !railOverlayOpen : railCollapsed;
   const currentTourStep = isTourActive
     ? (ONBOARDING_STEPS[Math.max(0, Math.min(onboardingStepIndex, ONBOARDING_STEPS.length - 1))] ??
@@ -5043,7 +5045,7 @@ export const App: React.FC<AppProps> = ({
           ) : (
             <>
               <ConsoleHeader
-                tabsInSidebar={theme === 'frost' && !hidePanel && !overlayRail}
+                tabsInSidebar={frost && !hidePanel && !overlayRail}
                 mission={displayActiveMission}
                 activeTab={displayActiveTab}
                 liveMode={displayLiveMode}

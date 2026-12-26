@@ -1,8 +1,12 @@
-export const THEME_IDS = ['porcelain', 'paper', 'obsidian', 'espresso', 'nordic', 'frost'] as const;
+export const THEME_IDS = ['porcelain', 'paper', 'obsidian', 'espresso', 'nordic', 'frost', 'frost-light'] as const;
 export type ThemeId = typeof THEME_IDS[number];
 
 export function isThemeId(value: unknown): value is ThemeId {
   return THEME_IDS.some(id => id === value);
+}
+
+export function isFrostTheme(theme?: ThemeId): boolean {
+  return theme === 'frost' || theme === 'frost-light';
 }
 
 export type NodeStatus =
