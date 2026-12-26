@@ -353,6 +353,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(welcomeHtml).toContain('欢迎使用 Muho');
     expect(welcomeHtml).toContain('开始交互引导');
+    expect(welcomeHtml).toContain('SSH');
+    expect(ONBOARDING_STEPS[1]?.title).toContain('SSH');
+    expect(ONBOARDING_STEPS.find(step => step.id === 'files')?.tip).toContain('拖到 Agent 终端');
 
     for (let i = 0; i < ONBOARDING_STEPS.length; i++) {
       const stepHtml = renderToStaticMarkup(
@@ -1725,6 +1728,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(agentHtml).toContain('新开会话');
+    expect(agentHtml).toContain('添加文件');
 
     const termHtml = renderToStaticMarkup(
       React.createElement(NodeTerminalPanel, {
@@ -1747,6 +1751,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(termHtml).not.toContain('新开会话');
+    expect(termHtml).not.toContain('添加文件');
   });
 
   test('NodeTerminalPanel explains when to wait, handle a prompt, or open the inbox', () => {

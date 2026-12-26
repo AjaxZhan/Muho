@@ -4842,7 +4842,18 @@ export const App: React.FC<AppProps> = ({
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary">
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary"
+      onDragOver={(event) => {
+        if (!event.defaultPrevented && event.dataTransfer.types.includes('Files')) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'none';
+        }
+      }}
+      onDrop={(event) => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      }}
+    >
       <div className="muho-workbench flex flex-1 min-h-0 overflow-hidden" data-floating-rail={overlayRail || undefined}>
         {overlayRail && railOverlayOpen && (
           <button

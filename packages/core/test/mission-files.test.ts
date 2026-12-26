@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { HcRpcError, MockHcClient } from '@muho/hc-client';
 import {
   MAX_DIR_ENTRIES,
@@ -750,6 +750,98 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       expect(remoteExtJson.status).toBe('ok');
       expect(remoteExtJson.isExternal).toBe(true);
       expect(remoteExtJson.content).toContain('# External Plan');
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test('terminal attachments bind to the node machine and isolate each binary upload', async () => {
+    const env = await createTestEnv();
+    const url = `${env.info.url}/api/ui/missions/files-demo/nodes/dev/attachments`;
+    const headers = {
+      ...env.headers,
+      'Content-Type': 'application/octet-stream',
+      'X-Muho-Filename': encodeURIComponent('测试 $(ls).pdf'),
+      'X-Muho-Machine': 'local',
+    };
+    const body = Uint8Array.of(0, 255, 42);
+    const upload = (extra = {}) => fetch(url, { method: 'POST', headers: { ...headers, ...extra }, body });
+    const dirs = new Set<string>();
+    try {
+      const token = env.daemon.auth.issueNodeToken('files-demo', 'dev');
+      expect((await upload({ Authorization: `Bearer ${token}` })).status).toBe(403);
+      expect((await upload({ 'X-Muho-Machine': 'gpu-box' })).status).toBe(409);
+      expect((await upload({ 'X-Muho-Address': 'stale' })).status).toBe(409);
+      for (const name of ['../a', 'a\\b', 'hello\r.txt', '.', '..']) {
+        expect((await upload({ 'X-Muho-Filename': encodeURIComponent(name) })).status).toBe(400);
+      }
+      for (const res of await Promise.all([upload(), upload()])) {
+        expect(res.status).toBe(201);
+        const saved = (await res.json()) as { machine: string; path: string; bytes: number };
+        expect(saved.machine).toBe('local');
+        expect(saved.bytes).toBe(body.length);
+        expect(saved.path).toMatch(/muho-attach-\w+[/\\]file-测试_ls_\.pdf$/);
+        dirs.add(dirname(saved.path));
+        expect(new Uint8Array(readFileSync(saved.path))).toEqual(body);
+        if (process.platform !== 'win32') {
+          expect(statSync(saved.path).mode & 0o777).toBe(0o600);
+          expect(statSync(dirname(saved.path)).mode & 0o777).toBe(0o700);
+        }
+      }
+      expect(dirs.size).toBe(2);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(16 * 1024 * 1024));
+          controller.enqueue(body);
+          controller.close();
+        },
+      });
+      expect((await fetch(url, { method: 'POST', headers, body: stream })).status).toBe(413);
+    } finally {
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+      await env.cleanup();
+    }
+  });
+
+  test('remote attachments stage through hc and reject unexpected temporary directories', async () => {
+    const env = await createTestEnv();
+    const url = `${env.info.url}/api/ui/missions/files-demo/nodes/gpu/attachments`;
+    const upload = () => fetch(url, {
+      method: 'POST',
+      headers: {
+        ...env.headers,
+        'Content-Type': 'application/octet-stream',
+        'X-Muho-Filename': 'demo.txt',
+        'X-Muho-Machine': 'gpu-box',
+      },
+      body: 'hello',
+    });
+    try {
+      let dir = '/tmp/muho-attach-0123456789';
+      let writes = 0;
+      env.hc.execHandler = async ({ on, argv }) => {
+        expect(on).toBe('gpu-box');
+        const create = argv?.[2]?.includes('mktemp');
+        if (!create) {
+          const staging = argv?.[4] ?? '';
+          expect(staging).toMatch(/^\/tmp\/muho-attach-0123456789\/\.upload-[a-f0-9]+$/);
+          expect((await env.hc.fileRead({ on, path: staging })).text).toBe('hello');
+          expect(argv?.slice(5)).toEqual([`${dir}/file-demo.txt`, '5']);
+          writes++;
+        }
+        return {
+          code: 0, signal: null, timed_out: false, truncated: false, ms: 1, stderr: '',
+          stdout: create ? Buffer.from(dir).toString('base64') : '',
+        };
+      };
+      const response = await upload();
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({
+        ok: true, machine: 'gpu-box', bytes: 5, path: `${dir}/file-demo.txt`,
+      });
+      dir = '/tmp/muho-attach-0123456789/../other';
+      expect((await upload()).status).toBe(500);
+      expect(writes).toBe(1);
     } finally {
       await env.cleanup();
     }

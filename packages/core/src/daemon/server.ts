@@ -57,6 +57,7 @@ import {
 import { InboxDecisionConflict, SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
 import {
+  MAX_ATTACHMENT_BYTES,
   MissionFilesError,
   type MissionFileScope,
   MissionFilesService,
@@ -287,6 +288,40 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 const MAX_FS_IMAGE_BYTES = 16 * 1024 * 1024;
+
+async function readBoundedBody(c: Context, maxWireBytes: number): Promise<Uint8Array> {
+  const stream = c.req.raw.body;
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxWireBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore cancel error
+        }
+        throw new MissionFilesError('payload_too_large', 'Upload exceeds 16 MiB limit');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const ch of chunks) {
+    out.set(ch, offset);
+    offset += ch.byteLength;
+  }
+  return out;
+}
 
 function normalizeDisplayCell(raw: unknown): [number, number] | undefined {
   if (!Array.isArray(raw) || raw.length !== 2) return undefined;
@@ -8865,6 +8900,56 @@ export class MuhoDaemon {
         }
       });
 
+      app.post(`${prefix}/missions/:id/nodes/:nid/attachments`, async (c) => {
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const node = this.store.getNodeRow(id, nid);
+        if (!node) {
+          return c.json({ error: { kind: 'not_found', message: 'Node not found' } }, 404);
+        }
+        if (Number(c.req.header('content-length')) > MAX_ATTACHMENT_BYTES) {
+          return c.json(
+            { error: { kind: 'payload_too_large', message: 'File exceeds 16 MiB limit' } },
+            413,
+          );
+        }
+        let name: string;
+        let machine: string;
+        let address: string;
+        try {
+          name = decodeURIComponent(c.req.header('x-muho-filename') ?? '');
+          machine = decodeURIComponent(c.req.header('x-muho-machine') ?? '');
+          address = decodeURIComponent(c.req.header('x-muho-address') ?? '');
+        } catch {
+          return c.json({ error: { kind: 'invalid_argument', message: 'Invalid upload headers' } }, 400);
+        }
+        const conflict = { error: { kind: 'conflict', message: 'Terminal changed during upload' } };
+        if (machine !== node.hcMachine || address !== (node.hcAddress ?? '')) {
+          return c.json(conflict, 409);
+        }
+        try {
+          const bytes = await readBoundedBody(c, MAX_ATTACHMENT_BYTES);
+          const current = this.store.getNodeRow(id, nid);
+          if (
+            current?.hcMachine !== machine ||
+            current.hcAddress !== node.hcAddress ||
+            current.sessionId !== node.sessionId
+          ) {
+            return c.json(conflict, 409);
+          }
+          const saved = await this.missionFiles.saveNodeAttachment(node.hcMachine, name, bytes);
+          return c.json({ ok: true, ...saved }, 201);
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              { error: { kind: err.kind, message: err.message } },
+              err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json({ error: { kind: 'io', message: 'Failed to save attachment' } }, 500);
+        }
+      });
+
       app.post(`${prefix}/missions/:id/nodes/:nid/paste-image`, async (c) => {
         const id = c.req.param('id');
         const nid = c.req.param('nid');
@@ -8890,44 +8975,9 @@ export class MuhoDaemon {
           }
         }
 
-        // Stream-read with a strict byte ceiling so chunked requests without Content-Length cannot OOM
-        const readBoundedBody = async (): Promise<Uint8Array> => {
-          const stream = c.req.raw.body;
-          if (!stream) return new Uint8Array(0);
-          const reader = stream.getReader();
-          const chunks: Uint8Array[] = [];
-          let total = 0;
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (!value || value.byteLength === 0) continue;
-              total += value.byteLength;
-              if (total > maxWireBytes) {
-                try {
-                  await reader.cancel();
-                } catch {
-                  // ignore cancel error
-                }
-                throw new MissionFilesError('payload_too_large', 'Image exceeds 16 MiB limit');
-              }
-              chunks.push(value);
-            }
-          } finally {
-            reader.releaseLock();
-          }
-          const out = new Uint8Array(total);
-          let offset = 0;
-          for (const ch of chunks) {
-            out.set(ch, offset);
-            offset += ch.byteLength;
-          }
-          return out;
-        };
-
         let bytes: Uint8Array;
         try {
-          const rawBytes = await readBoundedBody();
+          const rawBytes = await readBoundedBody(c, maxWireBytes);
           if (isJsonBody) {
             const body = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as {
               dataBase64?: unknown;

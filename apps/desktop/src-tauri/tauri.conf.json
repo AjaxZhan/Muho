@@ -10,6 +10,7 @@
     "windows": [
       {
         "label": "main",
+        "dragDropEnabled": false,
         "title": "Muho",
         "width": 1400,
         "height": 900,

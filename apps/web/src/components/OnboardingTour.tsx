@@ -11,10 +11,12 @@ import {
   Kanban,
   Layers,
   ScrollText,
+  Server,
   Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
+import { isTauriDesktop } from '../utils/desktopBridge';
 import { ConsoleTab } from '../types/muho';
 
 export const ONBOARDING_STORAGE_KEY = 'muho:onboarding:v1:completed';
@@ -41,7 +43,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'mission',
     target: 'mission-list',
     get title() { return tr('Mission：项目级多 Agent 协作空间'); },
-    get badge() { return tr('核心概念 1/8'); },
+    get badge() { return tr('核心概念 1/9'); },
     get description() { return tr('左侧是 Mission 列表。每个 Mission 代表一个完整的研发或实验项目，把任务目标、跨机器的节点树、共享看板、代码改动和通信记录统一收拢在一起。'); },
     get tip() { return tr('现在展示的是纯前端「新手引导示例」，退出后会自动消失，不占磁盘。'); },
     placement: 'right',
@@ -49,10 +51,21 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     icon: <Layers className="h-4 w-4 text-accent" />,
   },
   {
+    id: 'server',
+    get target() { return isTauriDesktop() ? 'server-switcher' : 'mission-list'; },
+    get title() { return tr('通过 SSH 连接远端 Muho Server'); },
+    get badge() { return tr('远端连接 2/9'); },
+    get description() { return tr('在 Muho 桌面端，点击左上角「本机」旁的「连接 SSH」，即可打开远端 Server 上已有的 Mission 和会话。已连接的 Server 可在同一位置切换。'); },
+    get tip() { return tr('想在当前 Mission 里用另一台机器跑 Agent？在「设备」中添加执行机，再为节点选择它。'); },
+    placement: 'right',
+    tab: 'topology',
+    icon: <Server className="h-4 w-4 text-accent" />,
+  },
+  {
     id: 'nodes',
     target: 'mission-node-tree',
     get title() { return tr('节点树：Agent 节点与纯终端'); },
-    get badge() { return tr('核心概念 2/8'); },
+    get badge() { return tr('核心概念 3/9'); },
     get description() { return tr('展开 Mission 可以看到它的节点树。每个节点对应本机或远端机器上的一个独立终端：既可以是 Claude / Codex 等 Agent 节点，也可以是跑训练脚本、看日志的纯终端节点。'); },
     get tip() { return tr('树形父子关系定义了清晰的分工结构与默认向上汇报路径。'); },
     placement: 'right',
@@ -63,7 +76,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'topology',
     target: 'topology-canvas',
     get title() { return tr('拓扑：可视化跨机节点画布'); },
-    get badge() { return tr('工作台 3/8'); },
+    get badge() { return tr('工作台 4/9'); },
     get description() { return tr('在拓扑画布里可以一眼看清所有节点的父子关系、所在机器与实时状态。点击任意节点卡片就会打开对应终端页签直接对话，也可以点「+」从该节点派生子节点。'); },
     placement: 'bottom-right',
     tab: 'topology',
@@ -73,7 +86,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'activity',
     target: 'activity-feed',
     get title() { return tr('动态：实时全局进展流'); },
-    get badge() { return tr('工作台 4/8'); },
+    get badge() { return tr('工作台 5/9'); },
     get description() { return tr('右侧「动态」面板实时聚合整个 Mission 的节点汇报、状态变更、代码改动与看板推进。不用逐个切换终端窗口，也能随时掌握团队整体进度。'); },
     get tip() { return tr('空间紧张时可随时点击右上角「动态」按钮收起或展开。'); },
     placement: 'left',
@@ -85,7 +98,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'kanban',
     target: 'console-main-content',
     get title() { return tr('看板：人与 Agent 共享的任务板'); },
-    get badge() { return tr('协作视图 5/8'); },
+    get badge() { return tr('协作视图 6/9'); },
     get description() { return tr('每个 Mission 内置一份共享看板（shared/kanban/）。你可以像普通项目一样建卡、排优先级和依赖关系，所有 Agent 节点也能通过 CLI 认领与推进状态，配合自动调度持续运转。'); },
     placement: 'bottom-right',
     tab: 'kanban',
@@ -95,17 +108,18 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'files',
     target: 'console-main-content',
     get title() { return tr('文件与 Git 变更：共享区与实时提交一站查看'); },
-    get badge() { return tr('协作视图 6/8'); },
+    get badge() { return tr('协作视图 7/9'); },
     get description() { return tr('「文件」页签整合了公共 shared/ 共享区、各节点只读目录与实时 Git 变更（未提交、近期 Commits 与分支对比）。HTML、Markdown 与代码改动都可以直接在线预览并发送行级批注。'); },
     placement: 'bottom-right',
     tab: 'files',
+    get tip() { return tr('将本机文件拖到 Agent 终端，Muho 会上传到该节点的执行机，并在光标处插入路径。'); },
     icon: <FileDiff className="h-4 w-4 text-accent" />,
   },
   {
     id: 'audit',
     target: 'console-main-content',
     get title() { return tr('通信：跨节点消息与投递账本'); },
-    get badge() { return tr('协作视图 7/8'); },
+    get badge() { return tr('协作视图 8/9'); },
     get description() { return tr('「通信」页签完整记录了节点之间的委派、汇报、平级协作与状态感知排队过程——当目标 Agent 正在执行工具调用时，消息会自动排队，待空闲后无损投递，不打断思路。'); },
     placement: 'bottom-right',
     tab: 'audit',
@@ -115,7 +129,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     id: 'operator',
     target: 'operator-nav',
     get title() { return tr('Muho Bot：全局总管（⌘J）'); },
-    get badge() { return tr('开始使用 8/8'); },
+    get badge() { return tr('开始使用 9/9'); },
     get description() { return tr('日常使用无需记忆复杂命令——打开「Muho Bot」，直接用自然语言告诉全局总管你想做什么，它就能帮你建 Mission、拆节点树、连远端机器并全程跟进。'); },
     get tip() { return tr('以后想重温引导，随时可以点击侧边栏左下角的导览图标。'); },
     placement: 'right',
@@ -172,7 +186,7 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
       aria-label={tr('欢迎来到 Muho')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4 muho-onboarding-fade-in"
     >
-      <div className="relative w-full max-w-[540px] overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl muho-onboarding-scale-in">
+      <div className="relative w-full max-w-[540px] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-strong bg-surface shadow-2xl muho-onboarding-scale-in">
         {/* Top Close */}
         <button
           type="button"
@@ -319,8 +333,8 @@ export const OnboardingWelcomeModal: React.FC<OnboardingWelcomeModalProps> = ({
               <span>{tr('Mission 与跨机节点树')}</span>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
-              <GitFork className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>{tr('拓扑画布与实时动态流')}</span>
+              <Server className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span>{tr('桌面端可通过 SSH 连接远端 Muho Server')}</span>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated/45 px-3 py-2 text-secondary">
               <Kanban className="h-3.5 w-3.5 shrink-0 text-accent" />

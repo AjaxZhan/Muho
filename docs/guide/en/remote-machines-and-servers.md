@@ -2,6 +2,18 @@
 
 Muho separates **Execution Machines** (hosts running agents), **Muho Servers** (the control plane), and **Muho Clients** (Desktop, Web, CLI). Orchestrate remote GPUs from your laptop, or keep a headless Muho Server running 24/7 on a Mac Mini or Linux workstation.
 
+## Open remote Missions over SSH in Desktop
+
+Start Muho Server on the remote host. Expand the sidebar in Muho Desktop and click **Connect SSH** next to **Local**. Enter a Server ID, an SSH alias or `user@host`, and the remote port (default `3721`). Once connected, you can continue the Missions and sessions on that Server. Click the Server name at the top left to switch connections.
+
+To run an Agent on another host within the current Mission, add that host under **Machines** and select it when creating the Node.
+
+## Attach local files to an Agent
+
+In Desktop or the browser, open an Agent Node and drag one or more files into the center terminal, or click the paperclip in its toolbar. The drop target shows the destination machine. Muho uploads the files to a temporary directory on the Node’s execution machine and inserts absolute paths at the cursor. Add your question and press Enter to send.
+
+Each regular file can be up to 16 MiB. Wait for the paths to appear before switching sessions. If one upload fails, earlier copies stay in temporary storage. Select the files again to insert the full batch.
+
 ## Execution Machines & Global Skills
 
 Execution Machines live in the top-level **Machines** domain and are shared across all Missions on a Server:

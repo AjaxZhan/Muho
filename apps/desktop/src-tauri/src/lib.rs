@@ -2586,6 +2586,8 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
         Locale::current().tag()
     ))
     .title(format!("Muho · {}", profile.name))
+    // Let the WebView deliver HTML file drops to the targeted Agent terminal.
+    .disable_drag_drop_handler()
     .inner_size(1400.0, 900.0)
     .min_inner_size(1024.0, 680.0)
     .center();

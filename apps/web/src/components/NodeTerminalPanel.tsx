@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Send,
   PowerOff,
+  Paperclip,
   RotateCcw,
   FileJson,
   FolderTree,
@@ -670,6 +671,20 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 <FileDiff className="h-3.5 w-3.5" />
                 <span className="hidden @[600px]/term-bar:inline">{tr('改动')}</span>
                 <span className="font-mono-code text-[10px] text-muted">{diffCount}</span>
+              </button>
+            )}
+
+            {liveMode && node.agent && (
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => xtermRef.current?.chooseFiles()}
+                title={tr('选择文件或拖入终端，上传后插入路径（每个文件最多 16 MiB）')}
+                aria-label={tr('添加文件')}
+                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <Paperclip className="h-3.5 w-3.5" />
+                <span className="hidden @[760px]/term-bar:inline">{tr('添加文件')}</span>
               </button>
             )}
 

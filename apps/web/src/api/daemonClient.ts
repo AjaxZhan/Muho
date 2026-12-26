@@ -2163,6 +2163,39 @@ export const daemonApi = {
     return normalizeGitFileDiff(raw, params.mode, params.path);
   },
 
+  async uploadNodeAttachment(
+    missionId: string,
+    nodeId: string,
+    machine: string,
+    address: string,
+    file: File,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const url = `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/attachments`;
+    const saved = await daemonFetch<{ ok: boolean; machine: string; path: string; bytes: number }>(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Muho-Filename': encodeURIComponent(file.name),
+          'X-Muho-Machine': encodeURIComponent(machine),
+          'X-Muho-Address': encodeURIComponent(address),
+        },
+        body: file,
+        signal,
+      },
+    );
+    if (
+      !saved?.ok || saved.machine !== machine || saved.bytes !== file.size ||
+      typeof saved.path !== 'string' || !/^(?:\/|[A-Za-z]:[\\/])/.test(saved.path) ||
+      /\p{Cc}/u.test(saved.path)
+    ) {
+      throw new Error(tr('执行机返回的文件路径或大小无效'));
+    }
+    return saved.path;
+  },
+
   async uploadNodePasteImage(
     missionId: string,
     nodeId: string,

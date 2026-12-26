@@ -179,7 +179,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="relative px-3 pb-2">
+    <div ref={containerRef} className="relative flex gap-1.5 px-3 pb-2" data-tour="server-switcher">
       <button
         type="button"
         onClick={() => {
@@ -187,7 +187,7 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
           setOpen((v) => !v);
         }}
         title={bridge?.isRemoteServer ? tr('当前连接远端 Server：{0}', activeLabel) : tr('切换或连接远端 Muho Server')}
-        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
+        className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
           bridge?.isRemoteServer
             ? 'border-sky-500/35 bg-sky-500/10 text-primary hover:bg-sky-500/15'
             : 'border-hairline bg-surface/60 text-secondary hover:bg-elevated hover:text-primary'
@@ -208,6 +208,23 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
         </span>
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
       </button>
+
+      {!bridge?.isRemoteServer && (
+        <button
+          type="button"
+          title={tr('通过 SSH 连接远端 Muho Server')}
+          onClick={() => {
+            setOpen(false);
+            setFormError(null);
+            setAddMode('ssh');
+            setShowAddModal(true);
+          }}
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-hairline px-2 text-[12px] font-medium text-accent hover:bg-elevated cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          {tr('连接 SSH')}
+        </button>
+      )}
 
       {open && (
         <div className="muho-popover absolute left-3 right-3 top-[calc(100%-2px)] z-50 rounded-xl border border-hairline bg-surface p-1.5 shadow-xl">
@@ -362,6 +379,9 @@ export const ServerSwitcher: React.FC<ServerSwitcherProps> = ({
 
               {addMode === 'ssh' ? (
                 <div className="grid grid-cols-3 gap-2.5">
+                  <p className="col-span-3 text-[12px] text-secondary">
+                    {tr('先在远端启动 Muho Server，再填入本机 SSH 配置中的主机别名或 user@host。')}
+                  </p>
                   <label className="col-span-2 block">
                     <span className="mb-1 block text-[11.5px] text-secondary">{tr('SSH 主机名')}</span>
                     <input

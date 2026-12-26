@@ -1,5 +1,5 @@
 import { tr } from '../i18n';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -143,6 +143,7 @@ export interface XtermCanvasHandle {
   /** Sends raw bytes/keystrokes over the active live PTY WebSocket (takes over first if needed). */
   sendRaw: (data: string) => boolean;
   takeControl: () => void;
+  chooseFiles: () => void;
   focus: (options?: { scrollToBottom?: boolean }) => void;
 }
 
@@ -706,6 +707,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onInterrupt,
   };
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadRef = useRef<AbortController | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState('');
+  useLayoutEffect(() => {
+    setDraggingFiles(false);
+    setUploadProgress('');
+    return () => {
+      uploadRef.current?.abort();
+      uploadRef.current = null;
+    };
+  }, [missionId, node.id, node.agent?.sessionId, node.agent?.client, node.hc.machine, node.hc.paneId, liveWsUrl, visible, disabled]);
+
   const pastingImageRef = useRef(false);
   const [pendingForwardPrompt, setPendingForwardPrompt] = useState<{
     rawUrl: string;
@@ -749,6 +763,56 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       capturedToastTimerRef.current = null;
       setCapturedToast(null);
     }, tone === 'error' ? 2800 : 1800);
+  };
+
+  const canAttach = Boolean(visible && !disabled && liveWsUrl && missionId && node.agent && node.hc.paneId);
+  const attachmentHost = node.hc.machine === 'local'
+    ? getCachedDesktopBridge()?.activeServerName || getRuntimeServerDisplayName() || tr('目标机')
+    : node.hc.machine;
+
+  const attachFiles = async (files: File[]) => {
+    const ws = wsRef.current;
+    const term = termRef.current;
+    const { machine, paneId } = node.hc;
+    if (!canAttach || !missionId || !paneId || !term || ws?.readyState !== WebSocket.OPEN) {
+      flashCapturedToast(tr('请先连接 Agent 终端'), 'error');
+      return;
+    }
+    if (uploadRef.current || !files.length) return;
+    if (files.some(file => file.size > 16 * 1024 * 1024)) {
+      flashCapturedToast(tr('每个文件最多 16 MiB'), 'error');
+      return;
+    }
+
+    const controller = new AbortController();
+    uploadRef.current = controller;
+    const paths: string[] = [];
+    try {
+      for (const file of files) {
+        setUploadProgress(tr('正在上传到 {0}（{1}/{2}）', attachmentHost, paths.length + 1, files.length));
+        const path = await daemonApi.uploadNodeAttachment(
+          missionId, node.id, machine, paneId, file, controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN || termRef.current !== term) {
+          flashCapturedToast(tr('终端连接已变化，请重新添加文件'), 'error');
+          return;
+        }
+        paths.push(/\s/.test(path) ? `"${path}"` : path);
+      }
+      term.paste(`${paths.join(' ')} `);
+      term.focus();
+      flashCapturedToast(tr('已插入 {0} 个文件的路径', paths.length));
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        flashCapturedToast(tr('添加文件失败：{0}', err instanceof Error ? err.message : String(err)), 'error');
+      }
+    } finally {
+      if (uploadRef.current === controller) {
+        uploadRef.current = null;
+        setUploadProgress('');
+      }
+    }
   };
 
   const openTerminalLink = async (info: {
@@ -994,6 +1058,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     ref,
     () => ({
       takeControl,
+      chooseFiles: () => fileInputRef.current?.click(),
       sendRaw: (data: string) => {
         const ws = wsRef.current;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -2372,10 +2437,12 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               observerGridRef.current = { cols: msg.cols, rows: msg.rows };
               syncViewportRef.current?.();
             } else if (msg.type === 'closed') {
+              uploadRef.current?.abort();
               intentionalPtyClosed = true;
               term.writeln(tr('\r\n{0}[hc PTY 流已关闭: {1}]{2}', DIM, msg.reason ?? 'closed', RST));
               latestRef.current.onWsStatusChange?.('closed');
             } else if (msg.type === 'error') {
+              uploadRef.current?.abort();
               intentionalPtyClosed = true;
               term.writeln(tr('\r\n{0}[PTY 错误] {1}{2}', RED, msg.message ?? 'unknown', RST));
               latestRef.current.onWsStatusChange?.('error');
@@ -2393,6 +2460,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
       ws.onclose = (ev) => {
         if (wsRef.current === ws) {
+          uploadRef.current?.abort();
           wsRef.current = null;
         }
         if (disposed || currentWs !== ws) return;
@@ -2521,9 +2589,56 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   return (
     <div
       onClick={() => termRef.current?.focus()}
+      onDragOverCapture={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        const allowed = canAttach && !uploadRef.current;
+        event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+        setDraggingFiles(allowed);
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setDraggingFiles(false);
+        }
+      }}
+      onDropCapture={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setDraggingFiles(false);
+        if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+          flashCapturedToast(tr('请拖入文件，暂不支持文件夹'), 'error');
+          return;
+        }
+        void attachFiles(Array.from(event.dataTransfer.files));
+      }}
       className="relative flex flex-1 min-h-0 flex-col bg-herdr-pane px-4 py-3 cursor-text"
     >
       <div ref={containerRef} className="herdr-xterm-host flex-1 min-h-0 overflow-hidden" />
+      {canAttach && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            void attachFiles(files);
+          }}
+        />
+      )}
+      {draggingFiles && (
+        <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-accent bg-surface/95 text-sm font-medium text-primary">
+          <span>{tr('松开以上传到 {0} 并插入路径', attachmentHost)}</span>
+          <span className="text-xs text-secondary">{tr('每个文件最多 16 MiB')}</span>
+        </div>
+      )}
+      {uploadProgress && (
+        <div role="status" className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-hairline bg-surface px-3 py-2 text-xs text-primary shadow-lg">
+          {uploadProgress}
+        </div>
+      )}
       {revokedReason && (
         <div
           onClick={(e) => e.stopPropagation()}

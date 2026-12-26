@@ -16,6 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { chmod, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type HcClient, HcRpcError } from '@muho/hc-client';
@@ -24,6 +25,7 @@ export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 export const MAX_PREVIEW_HTML_BYTES = MAX_DOCUMENT_BYTES;
+export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_REMOTE_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_DIR_ENTRIES = 1000;
@@ -1464,6 +1466,61 @@ export class MissionFilesService {
       return this.prepareLocalDownloadTarget(realTarget, normExt, basename(expanded));
     }
     return this.readExternalDownloadBytesRemote(options.machine, normExt);
+  }
+
+  async saveNodeAttachment(machine: string, name: string, bytes: Uint8Array) {
+    if (!name || name === '.' || name === '..' || /[/\\\p{Cc}]/u.test(name)) {
+      throw new MissionFilesError('invalid_path', 'Invalid attachment filename');
+    }
+    if (bytes.length > MAX_ATTACHMENT_BYTES) {
+      throw new MissionFilesError('payload_too_large', 'File exceeds 16 MiB limit');
+    }
+
+    // Keep the extension and make the resulting path a single terminal argument.
+    const safeName = name
+      .normalize('NFC')
+      .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_')
+      .replace(/\.+$/, '_');
+    const fileName = `file-${Array.from(safeName).slice(-55).join('')}`;
+    const stagingName = `.upload-${randomBytes(12).toString('hex')}`;
+    if (machine === 'local') {
+      const dir = await mkdtemp(join(resolve(tmpdir()), 'muho-attach-'));
+      const staging = join(dir, stagingName);
+      const path = join(dir, fileName);
+      try {
+        await writeFile(staging, bytes, { flag: 'wx', mode: 0o600 });
+        await chmod(staging, 0o600);
+        await rename(staging, path);
+        return { path, machine, bytes: bytes.length };
+      } catch (err) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+        throw this.mapFsError(err, path);
+      }
+    }
+
+    const created = await this.runRemoteExec(
+      machine,
+      'umask 077; mktemp -d /tmp/muho-attach-XXXXXXXXXX',
+      [],
+    );
+    const dir = created.trim();
+    if (!/^\/tmp\/muho-attach-[a-zA-Z0-9]{10}$/.test(dir)) {
+      throw new MissionFilesError('io', 'Invalid remote attachment directory');
+    }
+    const staging = `${dir}/${stagingName}`;
+    const path = `${dir}/${fileName}`;
+    try {
+      await this.hc.fileWrite({ on: machine, path: staging, data: bytes });
+      await this.runRemoteExec(
+        machine,
+        'test "$(wc -c < "$1")" -eq "$3" && chmod 600 "$1" && mv "$1" "$2"',
+        [staging, path, String(bytes.length)],
+      );
+      return { path, machine, bytes: bytes.length };
+    } catch (err) {
+      await this.runRemoteExec(machine, 'rm -f "$1"; rmdir "$2"', [staging, dir]).catch(() => {});
+      throw err;
+    }
   }
 
   /**
