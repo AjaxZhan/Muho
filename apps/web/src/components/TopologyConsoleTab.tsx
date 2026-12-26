@@ -310,6 +310,7 @@ function TreeFooter({ nodes }: { nodes: MuhoNode[] }) {
 }
 
 export interface TopologyConsoleTabProps {
+  renderHeader?: (paneTabs: React.ReactNode) => React.ReactNode;
   mission: Mission;
   theme: ThemeId;
   liveMode?: boolean;
@@ -585,6 +586,7 @@ const TopologyCanvasInner: React.FC<
 };
 
 export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
+  renderHeader,
   mission,
   theme,
   liveMode = false,
@@ -703,6 +705,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
     };
   }, [tabMenu]);
 
+  const mergedHeader = Boolean(renderHeader);
   const nodeMap = useMemo(
     () => new Map(mission.nodes.map((n) => [n.id, n])),
     [mission.nodes]
@@ -725,7 +728,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
     if (!strip) return;
     const activeEl = strip.querySelector<HTMLElement>('[data-active-tab="true"]');
     activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  }, [activePane, validOpenTabs.length]);
+  }, [activePane, validOpenTabs.length, mergedHeader]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -775,123 +778,136 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
       ? Math.min(rightWidth, Math.max(220, Math.floor(containerWidth * 0.42)))
       : rightWidth;
 
-  return (
-    <div ref={containerRef} className="flex h-full min-h-0 flex-1 overflow-hidden">
-      {/* Main Left Big Pane: Herdr Multi-Tab Workspace (Topology + Open Node Terminals) */}
-      <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
-        {/* Herdr-style Top Tab Strip (40px) */}
-        <div className="topology-tabs @container/tab-strip flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
-          <div
-            ref={tabStripRef}
-            className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
-          >
-            {/* Pinned Topology Tab */}
-            <button
-              data-active-tab={activePane === 'topology' ? 'true' : undefined}
-              onClick={onActivateTopology}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
-                activePane === 'topology'
-                  ? 'bg-surface text-primary border border-hairline shadow-2xs'
+  const paneTabs = (
+    <div className="topology-tabs @container/tab-strip flex w-full h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
+      <div
+        data-tauri-drag-region={mergedHeader || undefined}
+        ref={tabStripRef}
+        className="flex flex-1 items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+      >
+        {/* Pinned Topology Tab */}
+        <button
+          aria-current={activePane === 'topology' ? 'page' : undefined}
+          data-active-tab={activePane === 'topology' ? 'true' : undefined}
+          onClick={onActivateTopology}
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+            activePane === 'topology'
+              ? 'bg-surface text-primary border border-hairline shadow-2xs'
+              : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
+          }`}
+        >
+          <GitFork className={`h-3.5 w-3.5 ${activePane === 'topology' ? 'text-accent' : 'text-muted'}`} />
+          <span>{tr('拓扑')}</span>
+          {!mergedHeader && (
+            <span className="font-mono-code text-[10px] text-muted">
+              {mission.nodes.length}
+            </span>
+          )}
+        </button>
+
+        {validOpenTabs.length > 0 && (
+          <span className="h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0" />
+        )}
+
+        {/* Open Node Terminal Tabs (Herdr style) */}
+        {validOpenTabs.map((nodeId) => {
+          const node = nodeMap.get(nodeId)!;
+          const isActive = activePane === nodeId;
+          return (
+            <div
+              key={nodeId}
+              data-active-tab={isActive ? 'true' : undefined}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
+              }}
+              title={tr('{0}{1} · {2} ({3}) — 右键打开操作菜单', nodeDisplayName(node), node.name && node.name !== node.id ? ` (${node.id})` : '', node.hc.machine, node.status)}
+              className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center whitespace-nowrap rounded-lg pr-1.5 text-[12px] transition-colors cursor-pointer ${
+                isActive
+                  ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
                   : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
               }`}
             >
-              <GitFork className={`h-3.5 w-3.5 ${activePane === 'topology' ? 'text-accent' : 'text-muted'}`} />
-              <span>{tr('拓扑')}</span>
-              <span className="font-mono-code text-[10px] text-muted">
-                {mission.nodes.length}
-              </span>
-            </button>
-
-            {validOpenTabs.length > 0 && (
-              <span className="h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0" />
-            )}
-
-            {/* Open Node Terminal Tabs (Herdr style) */}
-            {validOpenTabs.map((nodeId) => {
-              const node = nodeMap.get(nodeId)!;
-              const isActive = activePane === nodeId;
-              return (
-                <div
-                  key={nodeId}
-                  data-active-tab={isActive ? 'true' : undefined}
-                  onClick={() => onOpenNodeTab(nodeId)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
-                  }}
-                  title={tr('{0}{1} · {2} ({3}) — 右键打开操作菜单', nodeDisplayName(node), node.name && node.name !== node.id ? ` (${node.id})` : '', node.hc.machine, node.status)}
-                  className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg pl-2.5 pr-1.5 text-[12px] transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
-                      : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
-                  }`}
-                >
-                  <StatusDot status={node.status} size="sm" />
-                  <NodeAppIcon node={node} />
-                  <span className="truncate font-mono-code text-[11.5px]">
-                    {nodeDisplayName(node)}
-                  </span>
-                  {node.queuedMessages.length > 0 && (
-                    <span className="rounded-full bg-violet-500/15 px-1 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300 shrink-0">
-                      {node.queuedMessages.length}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseNodeTab(nodeId);
-                    }}
-                    title={tr('关闭标签')}
-                    className={`ml-0.5 flex h-4 w-4 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
-                      isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80'
-                    }`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-
-            {/* "+" Spawn Node button right after tabs */}
-            <button
-              onClick={() => onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null)}
-              title={tr('派生新节点')}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* Right side: Quick shared/ space jump + Toggle right Live Activity Stream panel */}
-          <div className="flex items-center gap-1 shrink-0">
-            {onOpenShared && (
               <button
                 type="button"
-                onClick={() => onOpenShared()}
-                title={tr('快速打开当前 Mission 的公共 shared/ 共享空间')}
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => onOpenNodeTab(nodeId)}
+                className="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg pl-2.5 pr-1.5"
               >
-                <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                <span className="hidden @[380px]/tab-strip:inline font-mono-code">shared/</span>
+                <StatusDot status={node.status} size="sm" />
+                <NodeAppIcon node={node} />
+                <span className="truncate font-mono-code text-[11.5px]">
+                  {nodeDisplayName(node)}
+                </span>
+                {node.queuedMessages.length > 0 && (
+                  <span className="rounded-full bg-violet-500/15 px-1 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300 shrink-0">
+                    {node.queuedMessages.length}
+                  </span>
+                )}
               </button>
-            )}
-            <button
-              aria-expanded={logPanelOpen}
-              onClick={handleToggleLogPanel}
-              title={logPanelOpen ? tr('收起右侧动态流') : tr('展开右侧动态流')}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                logPanelOpen
-                  ? 'bg-surface border border-hairline text-primary shadow-2xs'
-                  : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
-              }`}
-            >
-              <PanelRight className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden @[340px]/tab-strip:inline">{tr('动态')}</span>
-            </button>
-          </div>
-        </div>
+              <button
+                type="button"
+                onClick={() => onCloseNodeTab(nodeId)}
+                aria-label={`${tr('关闭标签')} · ${nodeDisplayName(node)}`}
+                title={tr('关闭标签')}
+                className={`ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
+                  isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100'
+                }`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+
+        {/* "+" Spawn Node button right after tabs */}
+        <button
+          onClick={() => onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null)}
+          title={tr('派生新节点')}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Right side: Quick shared/ space jump + Toggle right Live Activity Stream panel */}
+      <div className="flex items-center gap-1 shrink-0">
+        {onOpenShared && (
+          <button
+            type="button"
+            onClick={() => onOpenShared()}
+            aria-label={tr('共享目录')}
+            title={tr('快速打开当前 Mission 的公共 shared/ 共享空间')}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+            {!mergedHeader && <span className="hidden @[380px]/tab-strip:inline font-mono-code">shared/</span>}
+          </button>
+        )}
+        <button
+          aria-label={tr('动态')}
+          aria-expanded={logPanelOpen}
+          onClick={handleToggleLogPanel}
+          title={logPanelOpen ? tr('收起右侧动态流') : tr('展开右侧动态流')}
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+            logPanelOpen
+              ? 'bg-surface border border-hairline text-primary shadow-2xs'
+              : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
+          }`}
+        >
+          <PanelRight className="h-3.5 w-3.5 shrink-0" />
+          {!mergedHeader && <span className="hidden @[340px]/tab-strip:inline">{tr('动态')}</span>}
+        </button>
+      </div>
+    </div>
+  );
+
+  // Keep the pane subtree in the same React position as the sidebar toggles.
+  const workspace = (
+    <div ref={containerRef} className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
+        {!mergedHeader && paneTabs}
 
         {/* Custom Node Tab Right-Click Context Menu (replaces WebView native Reload menu) */}
         {tabMenu && (() => {
@@ -1118,5 +1134,12 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         </>
       )}
     </div>
+  );
+
+  return (
+    <>
+      {renderHeader?.(paneTabs)}
+      {workspace}
+    </>
   );
 };

@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { ArrowRight, Check, ChevronRight, ChevronsUpDown, Plus } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, Plus, SlidersHorizontal } from 'lucide-react';
 import { tr } from '../i18n';
 import type { Mission, ConsoleTab } from '../types/muho';
 import { MissionMonogram } from './MissionMonogram';
@@ -13,6 +13,7 @@ interface MissionNavigationProps {
   onChangeTab: (tab: ConsoleTab) => void;
   onSelectMission: (missionId: string) => void;
   onSelectOverview: () => void;
+  onEditMission?: (missionId: string) => void;
   onOpenWizard: () => void;
 }
 
@@ -23,10 +24,12 @@ export function MissionNavigation({
   onChangeTab,
   onSelectMission,
   onSelectOverview,
+  onEditMission,
   onOpenWizard,
 }: MissionNavigationProps) {
   const { open, setOpen, container, trigger } = useRailPopover();
   const listId = useId();
+  const missionName = mission.name?.trim() || mission.id;
 
   const selectMission = (id: string) => {
     setOpen(false);
@@ -36,19 +39,44 @@ export function MissionNavigation({
 
   return (
     <div className="mission-navigation">
-      <div ref={container}>
+      <div className="mission-picker" ref={container}>
         <button
           type="button"
           ref={trigger}
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           title={tr('切换 Mission')}
+          aria-label={`${tr('切换 Mission')} · ${missionName}`}
+          onKeyDown={event => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
           onClick={() => setOpen(!open)}
-          className="mission-switch flex w-full items-center justify-between gap-2"
+          className="mission-switch flex min-w-0 flex-1 items-center gap-2"
         >
-          <span className="truncate">{mission.name?.trim() || mission.id}</span>
-          <ChevronsUpDown size={16} className="shrink-0 opacity-70" />
+          <MissionMonogram id={mission.id} compact />
+          <span className="min-w-0 flex-1 truncate text-left">{missionName}</span>
+          <span className="switch-hint">
+            {tr('切换')}
+            <ChevronDown size={14} />
+          </span>
         </button>
+        {onEditMission && (
+          <button
+            type="button"
+            className="mission-settings"
+            title={tr('编辑 Mission / 配置自动调度与恢复')}
+            aria-label={tr('编辑 Mission {0}', missionName)}
+            onClick={() => {
+              setOpen(false);
+              onEditMission(mission.id);
+            }}
+          >
+            <SlidersHorizontal size={15} />
+          </button>
+        )}
         {open && (
           <div id={listId} className="mission-switch-list muho-popover">
             <div className="flex items-center justify-between border-b border-hairline px-3 py-2">
@@ -59,11 +87,21 @@ export function MissionNavigation({
                 <Plus size={16} />
               </button>
             </div>
-            <div className="min-h-0 overflow-y-auto py-1">
+            <div
+              className="min-h-0 overflow-y-auto py-1"
+              onKeyDown={event => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                event.preventDefault();
+                const current = event.target as HTMLElement;
+                const next = event.key === 'ArrowDown' ? current.nextElementSibling : current.previousElementSibling;
+                if (next instanceof HTMLButtonElement) next.focus();
+              }}
+            >
               {missions.map(item => (
                 <button
                   key={item.id}
                   type="button"
+                  autoFocus={item.id === mission.id}
                   aria-current={item.id === mission.id ? 'true' : undefined}
                   onClick={() => selectMission(item.id)}
                   className="flex w-full items-center gap-3 p-2 text-left"
@@ -90,7 +128,7 @@ export function MissionNavigation({
           </div>
         )}
       </div>
-      <nav aria-label={mission.name?.trim() || mission.id}>
+      <nav aria-label={missionName}>
         {getConsoleTabs(mission).map(tab => (
           <button
             key={tab.id}

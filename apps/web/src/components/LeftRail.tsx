@@ -710,6 +710,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           onChangeTab={onChangeTab}
           onSelectMission={onSelectMission}
           onSelectOverview={onSelectOverview}
+          onEditMission={onEditMission}
           onOpenWizard={onOpenWizard}
         />
       )}

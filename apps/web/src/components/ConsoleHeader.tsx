@@ -67,6 +67,7 @@ interface ConsoleHeaderProps {
   mission: Mission;
   activeTab: ConsoleTab;
   tabsInSidebar?: boolean;
+  paneTabs?: React.ReactNode;
   liveMode?: boolean;
   onOpenInbox?: () => void;
   onEditMission?: () => void;
@@ -87,6 +88,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   mission,
   activeTab,
   tabsInSidebar = false,
+  paneTabs,
   liveMode = false,
   onOpenInbox,
   onEditMission,
@@ -128,74 +130,76 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
       data-tauri-drag-region
       className="muho-console-header muho-toolbar @container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
     >
-      {/* Left: Mission ID + generous 14px navigation tabs */}
-      <div className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
-        <div className="flex items-center gap-1 @[820px]/header:gap-1.5 min-w-0 shrink-0">
-          <span
-            title={
-              mission.name?.trim() && mission.name.trim() !== mission.id
-                ? `${mission.name.trim()} (${mission.id})`
-                : mission.id
-            }
-            className="hidden @[520px]/header:inline truncate text-[15px] font-semibold text-primary max-w-[96px] @[780px]/header:max-w-[150px] @[1040px]/header:max-w-[220px]"
-          >
-            {mission.name?.trim() || mission.id}
-          </span>
-          {onEditMission && (
-            <button
-              type="button"
-              onClick={onEditMission}
-              title={tr('编辑 Mission / 配置自动调度与恢复')}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
-
-        {tabsInSidebar && current ? (
-          <span className="flex min-w-0 items-center gap-2 text-[13.5px] text-secondary">
-            {current.icon}
-            <span className="truncate">{current.label}</span>
-          </span>
+      <div data-tauri-drag-region className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
+        {tabsInSidebar ? (
+          paneTabs ?? (
+            <span className="flex min-w-0 items-center gap-2 text-[14px] font-semibold text-primary">
+              {current?.icon}
+              <span className="truncate">{current?.label}</span>
+            </span>
+          )
         ) : (
-          <nav className="toolbar-tabs flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
-            {tabs.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
+          <>
+            <div className="flex items-center gap-1 @[820px]/header:gap-1.5 min-w-0 shrink-0">
+              <span
+                title={
+                  mission.name?.trim() && mission.name.trim() !== mission.id
+                    ? `${mission.name.trim()} (${mission.id})`
+                    : mission.id
+                }
+                className="hidden @[520px]/header:inline truncate text-[15px] font-semibold text-primary max-w-[96px] @[780px]/header:max-w-[150px] @[1040px]/header:max-w-[220px]"
+              >
+                {mission.name?.trim() || mission.id}
+              </span>
+              {onEditMission && (
                 <button
-                  key={tab.id}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => onChangeTab(tab.id)}
-                  aria-label={tab.count ? `${tab.label} · ${tab.count}` : tab.label}
-                  title={`${tab.label} (${tab.shortcut})`}
-                  className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
-                    active ? 'text-primary' : 'text-secondary hover:text-primary'
-                  }`}
+                  type="button"
+                  onClick={onEditMission}
+                  title={tr('编辑 Mission / 配置自动调度与恢复')}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 >
-                  <span
-                    className={`tab-icon hidden @[680px]/header:inline-flex shrink-0 ${
-                      active ? 'text-primary' : 'text-muted'
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <span className="h-4 w-px bg-[var(--border-hairline)] shrink-0" />
+            <nav className="toolbar-tabs flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
+              {tabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => onChangeTab(tab.id)}
+                    aria-label={tab.count ? `${tab.label} · ${tab.count}` : tab.label}
+                    title={`${tab.label} (${tab.shortcut})`}
+                    className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                      active ? 'text-primary' : 'text-secondary hover:text-primary'
                     }`}
                   >
-                    {tab.icon}
-                  </span>
-                  <span className="tab-label">{tab.label}</span>
-                  {tab.count > 0 && (
-                    <span className="text-[12px] text-muted">{tab.count}</span>
-                  )}
-                  {active && (
                     <span
-                      style={{ backgroundColor: 'var(--accent)' }}
-                      className="toolbar-underline absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                      className={`tab-icon hidden @[680px]/header:inline-flex shrink-0 ${
+                        active ? 'text-primary' : 'text-muted'
+                      }`}
+                    >
+                      {tab.icon}
+                    </span>
+                    <span className="tab-label">{tab.label}</span>
+                    {tab.count > 0 && (
+                      <span className="text-[12px] text-muted">{tab.count}</span>
+                    )}
+                    {active && (
+                      <span
+                        style={{ backgroundColor: 'var(--accent)' }}
+                        className="toolbar-underline absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </>
         )}
       </div>
 

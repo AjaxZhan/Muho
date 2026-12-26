@@ -4886,6 +4886,47 @@ export const App: React.FC<AppProps> = ({
     );
   }
 
+  const tabsInSidebar = frost && !hidePanel && !overlayRail;
+  const mergePaneTabs = tabsInSidebar && displayActiveTab === 'topology';
+  const renderConsoleHeader = (paneTabs?: React.ReactNode) =>
+    displayActiveMission && (
+      <ConsoleHeader
+        tabsInSidebar={tabsInSidebar}
+        paneTabs={paneTabs}
+        mission={displayActiveMission}
+        activeTab={displayActiveTab}
+        liveMode={displayLiveMode}
+        onOpenInbox={() => setShowInbox(true)}
+        onEditMission={() => setEditMissionId(displayActiveMission.id)}
+        superAgentSidebarOpen={operatorDrawerOpen}
+        onToggleSuperAgentSidebar={() =>
+          setOperatorDrawerOpen((v) => {
+            const next = !v;
+            if (next) setGlossaryDrawerOpen(false);
+            return next;
+          })
+        }
+        glossaryDrawerOpen={glossaryDrawerOpen}
+        glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
+        glossaryExplaining={glossaryExplaining}
+        onToggleGlossaryDrawer={
+          glossaryDefaults.enabled
+            ? () =>
+                setGlossaryDrawerOpen((v) => {
+                  const next = !v;
+                  if (next) setOperatorDrawerOpen(false);
+                  return next;
+                })
+            : undefined
+        }
+        onToggleScheduler={() => void handleToggleScheduler()}
+        togglingScheduler={togglingScheduler}
+        onChangeTab={setActiveTab}
+        onSimulateDrift={handleSimulateDrift}
+        onOpenReconcileModal={() => setShowReconcileModal(true)}
+      />
+    );
+
   return (
     <div
       className="muho-shell flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary"
@@ -5090,40 +5131,7 @@ export const App: React.FC<AppProps> = ({
             />
           ) : (
             <>
-              <ConsoleHeader
-                tabsInSidebar={frost && !hidePanel && !overlayRail}
-                mission={displayActiveMission}
-                activeTab={displayActiveTab}
-                liveMode={displayLiveMode}
-                onOpenInbox={() => setShowInbox(true)}
-                onEditMission={() => setEditMissionId(displayActiveMission.id)}
-                superAgentSidebarOpen={operatorDrawerOpen}
-                onToggleSuperAgentSidebar={() =>
-                  setOperatorDrawerOpen((v) => {
-                    const next = !v;
-                    if (next) setGlossaryDrawerOpen(false);
-                    return next;
-                  })
-                }
-                glossaryDrawerOpen={glossaryDrawerOpen}
-                glossaryBasketCount={glossaryItems.filter((i) => i.status !== 'done').length}
-                glossaryExplaining={glossaryExplaining}
-                onToggleGlossaryDrawer={
-                  glossaryDefaults.enabled
-                    ? () =>
-                        setGlossaryDrawerOpen((v) => {
-                          const next = !v;
-                          if (next) setOperatorDrawerOpen(false);
-                          return next;
-                        })
-                    : undefined
-                }
-                onToggleScheduler={() => void handleToggleScheduler()}
-                togglingScheduler={togglingScheduler}
-                onChangeTab={setActiveTab}
-                onSimulateDrift={handleSimulateDrift}
-                onOpenReconcileModal={() => setShowReconcileModal(true)}
-              />
+              {!mergePaneTabs && renderConsoleHeader()}
 
             {/* Active Console Tab */}
             <div
@@ -5132,6 +5140,7 @@ export const App: React.FC<AppProps> = ({
             >
               {displayActiveTab === 'topology' && (
                 <TopologyConsoleTab
+                  renderHeader={mergePaneTabs ? renderConsoleHeader : undefined}
                   mission={displayActiveMission}
                   theme={theme}
                   liveMode={displayLiveMode}

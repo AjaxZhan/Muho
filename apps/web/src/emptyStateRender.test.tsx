@@ -173,6 +173,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onToggleCollapse={noop}
         onChangeTheme={noop}
         onChangeTab={noop}
+        onEditMission={noop}
         onOpenTips={noop}
         onOpenOnboarding={noop}
         onSelectOverview={noop}
@@ -192,6 +193,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     const mission = makeEmptyMission('first');
     const expanded = renderRail([mission]);
     expect(expanded).toContain('切换 Mission');
+    expect(expanded).toContain('class="switch-hint"');
+    expect(expanded).toContain('编辑 Mission / 配置自动调度与恢复');
     expect(expanded).toContain('文件 (3)');
     expect(expanded).toContain('aria-current="page"');
     expect(expanded).not.toContain('muho-left-rail-collapsed');
@@ -332,6 +335,25 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(defaultHtml).not.toContain('.muho');
     expect(defaultHtml).not.toContain('总控台');
     expect(defaultHtml).not.toContain('术语');
+
+    const merged = renderToStaticMarkup(
+      <ConsoleHeader
+        mission={mission}
+        activeTab="topology"
+        tabsInSidebar
+        paneTabs={<button>Open terminal</button>}
+        onOpenInbox={noop}
+        onEditMission={noop}
+        onChangeTab={noop}
+        onSimulateDrift={noop}
+        onOpenReconcileModal={noop}
+      />,
+    );
+    expect(merged).toContain('Open terminal');
+    expect(merged).toContain('Inbox');
+    expect(merged).not.toContain(mission.name);
+    expect(merged).not.toContain('工作台');
+    expect(merged).not.toContain('编辑 Mission');
 
     const withGlossaryHtml = renderToStaticMarkup(
       React.createElement(ConsoleHeader, {
@@ -1793,6 +1815,22 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(agentHtml).toContain('新开会话');
     expect(agentHtml).toContain('添加文件');
+
+    const frostHtml = renderToStaticMarkup(
+      <NodeTerminalPanel
+        missionId="m-new-sess" node={agentNode} theme="frost-light" liveMode
+        onSendMessage={noop} onCompleteTurnFlush={noop} onFlushQueuedSteer={noop}
+        onTerminalQuickCommand={noop} onAppendTerminalLine={noop} onOpenSpawnModal={noop}
+        onToggleWindowClose={noop} onRestartNode={noop} onSwitchHarness={noop}
+        onEditNode={noop} onOpenSessionMirror={noop} onJumpToDiff={noop}
+      />,
+    );
+    expect(frostHtml.match(/>Codex</g)).toHaveLength(1);
+    expect(frostHtml).toContain('切换 Harness（当前：Codex）');
+    expect(frostHtml).toContain('节点元数据与工作区信息');
+    expect(frostHtml).toContain('更多节点操作');
+    expect(frostHtml).toContain('新开会话');
+    expect(frostHtml).toContain('添加文件');
 
     const termHtml = renderToStaticMarkup(
       React.createElement(NodeTerminalPanel, {

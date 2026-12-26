@@ -1269,6 +1269,7 @@ export const english = {
   '模拟完成当前回合 → done（自动合并投递队列消息）': 'Simulate turn completion → done (flushes queued messages)',
   '完成回合': 'End turn',
   '查看该节点改动 (Changes)': 'View node changes',
+  '节点文件': 'Node files',
   '在只读文件浏览器中查看该节点目录': 'Browse node directory (read-only)',
   '查看 sessions/*.jsonl 镜像': 'View sessions/*.jsonl mirror',
   '重启终端并新开 {0} 会话（清空当前 Session ID）': 'Restart terminal with a fresh {0} session (clears Session ID)',
@@ -2092,6 +2093,7 @@ export const english = {
   '切换主题（当前：{0} · {1}）': 'Switch theme (current: {0} · {1})',
   '外观主题 ({0})': 'Themes ({0})',
   '柔光磨砂': 'Soft glass',
+  '切换': 'Switch',
   '切换 Mission': 'Switch Mission',
   '查看全部 Mission': 'View all Missions',
 

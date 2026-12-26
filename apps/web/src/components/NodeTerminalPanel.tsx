@@ -41,6 +41,7 @@ import {
   nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
+  isFrostTheme,
 } from '../types/muho';
 import { AttachmentPickerContext } from '../utils/workbenchTips';
 import { messageQueueHint } from '../utils/messageQueue';
@@ -206,6 +207,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const ensureFnRef = useRef(onEnsureNodeAlive);
   ensureFnRef.current = onEnsureNodeAlive;
 
+  const frost = isFrostTheme(theme);
   const isTerminal = node.agent === null;
   const effectiveSessionId =
     node.agent?.sessionId && node.agent.sessionId !== 'pending'
@@ -483,14 +485,116 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setTimeout(() => setCopiedCoord(false), 1200);
   };
 
+  const harnessPicker = node.agent && harness && onSwitchHarness && (
+    <div ref={harnessRef} className="term-harness relative shrink-0">
+      <button
+        type="button"
+        disabled={restarting}
+        onClick={() => {
+          setShowMoreMenu(false);
+          setShowHarnessMenu((v) => !v);
+        }}
+        title={tr('切换 Harness（当前：{0}）', harness.label)}
+        aria-label={tr('切换 Harness（当前：{0}）', harness.label)}
+        aria-expanded={showHarnessMenu}
+        className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+          showHarnessMenu
+            ? 'border-strong bg-elevated text-primary'
+            : 'border-hairline bg-elevated/45 text-secondary hover:bg-elevated hover:text-primary'
+        }`}
+      >
+        <span className={`inline-flex shrink-0 ${harness.color}`}>{harness.icon}</span>
+        <span className={frost ? 'hidden @[360px]/term-bar:inline text-primary' : 'hidden @[520px]/term-bar:inline text-primary'}>
+          {harness.label}
+        </span>
+        <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
+      </button>
+
+      {showHarnessMenu && (
+        <div className={`muho-popover absolute ${frost ? 'left-0' : 'right-0'} top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]`}>
+          <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted">
+            {tr('切换 Harness')}
+          </div>
+          {HARNESS_ORDER.map((client) => {
+            const meta = HARNESS_META[client];
+            const active = node.agent?.client === client;
+            return (
+              <button
+                key={client}
+                type="button"
+                disabled={active || restarting}
+                onClick={() => {
+                  setShowHarnessMenu(false);
+                  if (!active) onSwitchHarness(client);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                  active
+                    ? 'bg-elevated/75 text-primary font-medium cursor-default'
+                    : 'text-primary hover:bg-elevated cursor-pointer disabled:opacity-50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  <span className={`inline-flex shrink-0 ${meta.color}`}>{meta.icon}</span>
+                  <span>{meta.label}</span>
+                </span>
+                {active && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                    <Check className="h-3 w-3" />
+                    <span>{tr('当前')}</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <div className="mt-1 px-2.5 py-1 text-[10.5px] leading-snug text-muted">
+            {liveMode
+              ? isOffline
+                ? tr('机器离线，切换将先保存配置')
+                : tr('切换后清空原会话并重启终端')
+              : tr('切换将重置当前演示会话')}
+          </div>
+          {onEditNode && (
+            <>
+              <div className="my-1 h-px bg-[var(--border-hairline)]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setShowHarnessMenu(false);
+                  onEditNode();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-nowrap">{tr('自定义模型 / Effort…')}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex h-full flex-col min-h-0 bg-canvas p-2">
+    <div className="node-terminal flex h-full flex-col min-h-0 bg-canvas p-2">
       {/* Herdr-style crisp framed session card */}
       <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-hairline bg-herdr-pane shadow-2xs overflow-hidden">
-        {/* Herdr Session Bar: "A Antigravity ~/tools/muho/apps/web" */}
-        <div className="@container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface">
+        {/* Session controls */}
+        <div className="term-bar @container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface">
+          {frost && harnessPicker}
           <div className="flex flex-1 items-center gap-1.5 @[420px]/term-bar:gap-2 min-w-0 overflow-hidden">
-            {harness ? (
+            {frost && harnessPicker ? (
+              node.agent?.config?.model && (
+                <button
+                  type="button"
+                  disabled={!onEditNode}
+                  onClick={onEditNode}
+                  title={onEditNode ? tr('点击切换 Harness / 模型 / Effort') : node.agent.config.model}
+                  className="hidden @[580px]/term-bar:inline truncate rounded-md px-1 py-0.5 font-mono-code text-[11.5px] text-secondary enabled:hover:bg-elevated enabled:cursor-pointer"
+                >
+                  {node.agent.config.model}
+                </button>
+              )
+            ) : harness ? (
               onEditNode ? (
                 <button
                   type="button"
@@ -519,35 +623,48 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </span>
             )}
 
-            <span
-              title={effectiveCwd}
-              className="hidden @[380px]/term-bar:block truncate min-w-0 font-mono-code text-[11.5px] text-secondary"
-            >
-              {node.hc.machine !== 'local' ? `${shortHost(node.hc.machine)}:` : ''}
-              {effectiveCwd}
-            </span>
+            {frost ? (
+              node.hc.machine !== 'local' && (
+                <span title={fullCoord} className="hidden @[480px]/term-bar:inline truncate text-[11.5px] text-muted">
+                  {shortHost(node.hc.machine)}
+                </span>
+              )
+            ) : (
+              <>
+                <span
+                  title={effectiveCwd}
+                  className="hidden @[380px]/term-bar:block truncate min-w-0 font-mono-code text-[11.5px] text-secondary"
+                >
+                  {node.hc.machine !== 'local' ? `${shortHost(node.hc.machine)}:` : ''}
+                  {effectiveCwd}
+                </span>
 
-            <button
-              onClick={copyCoord}
-              title={tr('点击复制 hc 坐标：{0}', fullCoord)}
-              className="hidden @[540px]/term-bar:inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <span className="truncate">
-                {node.hc.tag}/{node.hc.paneId ?? '—'}
-              </span>
-              {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
-            </button>
+                <button
+                  onClick={copyCoord}
+                  title={tr('点击复制 hc 坐标：{0}', fullCoord)}
+                  className="hidden @[540px]/term-bar:inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                >
+                  <span className="truncate">
+                    {node.hc.tag}/{node.hc.paneId ?? '—'}
+                  </span>
+                  {copiedCoord && <Check className="h-3 w-3 text-emerald-500" />}
+                </button>
+              </>
+            )}
 
             {readyForTask ? (
               <button
                 type="button"
                 onClick={focusTerminal}
                 title={tr('在终端输入任务，按 Enter 发送')}
-                className="hidden @[300px]/term-bar:inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                className="term-ready hidden @[300px]/term-bar:inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
                 <StatusDot status={node.status} size="sm" />
-                <span className="hidden @[700px]/term-bar:inline">{node.status === 'idle' ? tr('空闲') : tr('本轮结束')} · </span>
-                {node.status === 'idle' ? tr('输入任务') : tr('继续输入')}
+                <span className={frost ? '' : 'hidden @[700px]/term-bar:inline'}>
+                  {node.status === 'idle' ? tr('空闲') : tr('本轮结束')}
+                  {!frost && ' · '}
+                </span>
+                {!frost && (node.status === 'idle' ? tr('输入任务') : tr('继续输入'))}
               </button>
             ) : (
               <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
@@ -601,8 +718,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             )}
           </div>
 
-          {/* Right inline Herdr pane controls */}
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="term-actions flex items-center gap-1 shrink-0">
             {/* Only show a quiet control pill if connecting or another tab currently owns PTY control */}
             {liveWsUrl && wsStatus === 'connecting' && (
               <span className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-surface px-2 text-[11px] text-muted">
@@ -696,7 +812,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
-            {onJumpToFiles && (
+            {!frost && onJumpToFiles && (
               <button
                 type="button"
                 onClick={onJumpToFiles}
@@ -708,7 +824,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
-            {node.agent && (
+            {!frost && node.agent && (
               <button
                 onClick={onOpenSessionMirror}
                 title={tr('查看 sessions/*.jsonl 镜像')}
@@ -724,6 +840,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 type="button"
                 disabled={restarting}
                 onClick={() => onRestartNode({ fresh: true })}
+                aria-label={tr('新开会话')}
                 title={tr('重启终端并新开 {0} 会话（清空当前 Session ID）', harness?.label ?? node.agent.client)}
                 className="hidden @[460px]/term-bar:inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
               >
@@ -734,96 +851,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
             )}
 
-            {node.agent && harness && onSwitchHarness && (
-              <div ref={harnessRef} className="relative">
-                <button
-                  type="button"
-                  disabled={restarting}
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    setShowHarnessMenu((v) => !v);
-                  }}
-                  title={tr('切换 Harness（当前：{0}）', harness.label)}
-                  aria-label={tr('切换 Harness（当前：{0}）', harness.label)}
-                  aria-expanded={showHarnessMenu}
-                  className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
-                    showHarnessMenu
-                      ? 'border-strong bg-elevated text-primary'
-                      : 'border-hairline bg-elevated/45 text-secondary hover:bg-elevated hover:text-primary'
-                  }`}
-                >
-                  <span className={`inline-flex shrink-0 ${harness.color}`}>{harness.icon}</span>
-                  <span className="hidden @[520px]/term-bar:inline text-primary">
-                    {harness.label}
-                  </span>
-                  <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
-                </button>
-
-                {showHarnessMenu && (
-                  <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
-                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted">
-                      {tr('切换 Harness')}
-                    </div>
-                    {HARNESS_ORDER.map((client) => {
-                      const meta = HARNESS_META[client];
-                      const active = node.agent?.client === client;
-                      return (
-                        <button
-                          key={client}
-                          type="button"
-                          disabled={active || restarting}
-                          onClick={() => {
-                            setShowHarnessMenu(false);
-                            if (!active) onSwitchHarness(client);
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                            active
-                              ? 'bg-elevated/75 text-primary font-medium cursor-default'
-                              : 'text-primary hover:bg-elevated cursor-pointer disabled:opacity-50'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                            <span className={`inline-flex shrink-0 ${meta.color}`}>{meta.icon}</span>
-                            <span>{meta.label}</span>
-                          </span>
-                          {active && (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600 dark:text-emerald-400 shrink-0 whitespace-nowrap">
-                              <Check className="h-3 w-3" />
-                              <span>{tr('当前')}</span>
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    <div className="mt-1 px-2.5 py-1 text-[10.5px] leading-snug text-muted">
-                      {liveMode
-                        ? isOffline
-                          ? tr('机器离线，切换将先保存配置')
-                          : tr('切换后清空原会话并重启终端')
-                        : tr('切换将重置当前演示会话')}
-                    </div>
-                    {onEditNode && (
-                      <>
-                        <div className="my-1 h-px bg-[var(--border-hairline)]" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHarnessMenu(false);
-                            onEditNode();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                          <span className="whitespace-nowrap">{tr('自定义模型 / Effort…')}</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            {!frost && harnessPicker}
 
             <button
+              aria-expanded={showMeta}
               onClick={() => setShowMeta((v) => !v)}
               title={tr('节点元数据与工作区信息')}
               className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
@@ -841,6 +872,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   setShowHarnessMenu(false);
                   setShowMoreMenu((v) => !v);
                 }}
+                aria-expanded={showMoreMenu}
                 title={tr('更多节点操作')}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
@@ -848,7 +880,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
               </button>
 
               {showMoreMenu && (
-                <div className="absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                <div className="muho-popover absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
                   {liveMode && node.agent && !node.deliveryHold && (
                     <button
                       type="button"
@@ -861,7 +893,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       {tr('接管任务并暂停投递')}
                     </button>
                   )}
-                  {node.agent && harness && onSwitchHarness && (
+                  {!frost && node.agent && harness && onSwitchHarness && (
                     <button
                       type="button"
                       disabled={restarting}
@@ -879,6 +911,19 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                       <span className="text-[11px] text-muted truncate max-w-[82px]">
                         {harness.label}
                       </span>
+                    </button>
+                  )}
+                  {frost && onJumpToFiles && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onJumpToFiles();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                    >
+                      <FolderTree className="h-3.5 w-3.5 text-secondary" />
+                      {tr('节点文件')}
                     </button>
                   )}
                   <button
@@ -1061,8 +1106,21 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             </div>
             <div className="grid grid-cols-[92px_1fr] gap-y-1 font-mono-code text-[11px]">
               <span className="text-muted">{tr('hc 坐标')}</span>
-              <span className="text-secondary break-all">{fullCoord}</span>
-              <span className="text-muted">effective cwd</span>
+              <span className="text-secondary break-all">
+                {fullCoord}
+                {frost && (
+                  <button
+                    type="button"
+                    onClick={copyCoord}
+                    title={tr('点击复制 hc 坐标：{0}', fullCoord)}
+                    className="ml-2 inline-flex items-center gap-1 rounded px-1 text-muted hover:text-primary cursor-pointer"
+                  >
+                    {copiedCoord ? <Check size={12} /> : <Copy size={12} />}
+                    {tr('复制')}
+                  </button>
+                )}
+              </span>
+              <span className="text-muted">{tr('工作目录')}</span>
               <span className="text-secondary break-all">
                 {effectiveCwd}
                 {node.workspace.inheritFrom && (

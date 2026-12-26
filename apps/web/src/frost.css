@@ -312,13 +312,55 @@
 .mission-switch[aria-expanded="true"] {
   background: var(--glass-hover);
 }
+.mission-picker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 3px 0 9px;
+}
 .mission-switch {
-  margin: 2px 0 6px;
-  padding: 6px 11px;
-  font-size: 14.5px;
-  line-height: 20px;
+  height: 38px;
+  padding: 0 9px;
+  border: 1px solid var(--glass-line);
+  background: var(--frost-control);
+  box-shadow: inset 0 1px var(--frost-rim), 0 1px 3px rgb(20 40 60 / 5%);
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+}
+.mission-switch:is(:hover, [aria-expanded="true"]) {
+  border-color: var(--accent-border);
+}
+.switch-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.mission-switch[aria-expanded="true"] .switch-hint svg {
+  transform: rotate(180deg);
+}
+.mission-settings {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 32px;
+  color: var(--text-secondary);
+}
+.mission-picker button:focus-visible {
+  outline: 2px solid var(--frost-ink);
+  outline-offset: -1px;
+}
+@media (min-width: 791px) and (min-height: 611px) {
+  .mission-picker {
+    position: relative;
+  }
+  .mission-picker .mission-switch-list {
+    top: 0;
+    left: calc(100% + 24px);
+    max-height: calc(100dvh - 216px);
+  }
 }
 .mission-navigation nav {
   display: grid;
@@ -628,12 +670,95 @@
 [data-theme|="frost"] .topology-tabs {
   height: 38px;
 }
+/* With page navigation in the sidebar the window toolbar owns the open panes. */
+[data-theme|="frost"] .muho-console-header:has(.topology-tabs) {
+  z-index: 25;
+  height: 48px;
+  padding-inline: 12px;
+}
+[data-theme|="frost"] .muho-console-header .topology-tabs {
+  padding-inline: 0;
+  background: transparent;
+  border: 0;
+}
+[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child {
+  padding-right: 8px;
+  border-right: 1px solid var(--glass-line);
+}
+[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child button {
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  border-radius: 9px;
+}
+[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child svg {
+  color: currentColor;
+  width: 15px;
+  height: 15px;
+}
 [data-theme|="frost"] .topology-tabs [data-active-tab],
 [data-theme|="frost"] .topology-tabs button[aria-expanded="true"] {
   background: var(--glass-hover);
   border-color: transparent;
   border-radius: 12px;
   box-shadow: none;
+}
+[data-theme|="frost"] .node-terminal {
+  padding: 0;
+}
+[data-theme|="frost"] .node-terminal > div {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-theme|="frost"] .term-bar {
+  height: 40px;
+  background: var(--frost-toolbar);
+}
+[data-theme|="frost"] .term-harness > button {
+  height: 26px;
+  padding-inline: 9px;
+  gap: 6px;
+  font-size: 12px;
+  border-radius: 13px;
+  background: var(--frost-control);
+  box-shadow: inset 0 1px var(--frost-rim);
+}
+[data-theme|="frost"] .term-harness > button:hover,
+[data-theme|="frost"] .term-harness > button[aria-expanded="true"] {
+  background: var(--glass-hover);
+}
+[data-theme|="frost"] .term-ready {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 10px;
+  font-size: 12px;
+}
+[data-theme|="frost"] .term-ready:hover {
+  background: var(--glass-hover);
+}
+[data-theme|="frost"] .term-actions > button,
+[data-theme|="frost"] .term-actions > div > button {
+  min-width: 26px;
+  height: 26px;
+  padding-inline: 6px;
+  justify-content: center;
+  border-radius: 9px;
+  font-size: 12px;
+}
+[data-theme|="frost"] .term-actions > button > svg,
+[data-theme|="frost"] .term-actions > div > button > svg {
+  width: 15px;
+  height: 15px;
+}
+[data-theme|="frost"] .term-actions button[aria-expanded="true"] {
+  color: var(--frost-ink);
+  background: var(--frost-tint);
+}
+[data-theme|="frost"] .term-bar .muho-popover {
+  max-height: min(380px, calc(100dvh - 190px));
+  max-width: calc(100cqw - 4px);
+  overflow-y: auto;
 }
 [data-theme|="frost"] .topology-toolbar {
   padding-block: 8px;
@@ -814,9 +939,11 @@
   .mission-navigation nav button {
     height: 30px;
   }
+  .mission-picker {
+    margin-block: 0 5px;
+  }
   .mission-switch {
-    margin-block: 0 4px;
-    padding-block: 5px;
+    height: 34px;
   }
 }
 @media (max-height: 760px) {
