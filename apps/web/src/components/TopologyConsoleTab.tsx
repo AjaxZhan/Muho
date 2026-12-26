@@ -878,6 +878,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
               </button>
             )}
             <button
+              aria-expanded={logPanelOpen}
               onClick={handleToggleLogPanel}
               title={logPanelOpen ? tr('收起右侧动态流') : tr('展开右侧动态流')}
               className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${

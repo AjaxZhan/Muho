@@ -16,16 +16,16 @@ export const THEMES: ThemeMeta[] = [
   {
     id: 'frost-light',
     name: 'Frost Light',
-    get tag() { return tr('山间磨砂'); },
+    get tag() { return tr('柔光磨砂'); },
     isDark: false,
     swatches: ['#f7f9fb', '#c2d7de', '#2463ac'],
   },
   {
     id: 'frost',
     name: 'Frost Dark',
-    get tag() { return tr('山间磨砂'); },
+    get tag() { return tr('柔光磨砂'); },
     isDark: true,
-    swatches: ['#0e1115', '#56707b', '#f6f7f9'],
+    swatches: ['#14181f', '#394453', '#b2d6ff'],
   },
   {
     id: 'porcelain',

@@ -142,10 +142,9 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
 
   return (
     <div className="mission-overview flex h-full flex-col overflow-y-auto bg-canvas">
-      {/* 48px header aligned with ConsoleHeader */}
       <div
         data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-6 select-none"
+        className="muho-toolbar flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-surface px-6 select-none"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="text-[15px] font-semibold text-primary">{tr('Mission列表')}</span>
@@ -167,31 +166,33 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
               />
             </div>
           )}
-          {onOpenOperator && (
-            <button
-              type="button"
-              onClick={onOpenOperator}
-              aria-label="Muho Bot"
-              className="overview-bot inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[13px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-              <span>Muho Bot</span>
-            </button>
-          )}
-          {onOpenOnboarding && (
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-            >
-              <Compass className="h-4 w-4" />
-              <span>{tr('新手引导')}</span>
-            </button>
-          )}
+          <div className="toolbar-group contents">
+            {onOpenOperator && (
+              <button
+                type="button"
+                onClick={onOpenOperator}
+                aria-label="Muho Bot"
+                className="overview-bot inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[13px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                <span>Muho Bot</span>
+              </button>
+            )}
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <Compass className="h-4 w-4" />
+                <span>{tr('新手引导')}</span>
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={onOpenWizard}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+            className="toolbar-primary inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             <span>{tr('新建 Mission')}</span>

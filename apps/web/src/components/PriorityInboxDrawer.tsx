@@ -118,11 +118,11 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className="muho-inbox fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
     >
       <div className="flex h-full w-full max-w-[520px] flex-col border-l border-strong bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5 bg-surface">
+        <div className="muho-toolbar flex items-center justify-between border-b border-hairline px-5 py-3.5 bg-surface">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-rail text-primary">
               <Inbox className="h-3.5 w-3.5" />
@@ -132,7 +132,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
                 Priority Inbox
               </h2>
               {pendingItems.length > 0 && (
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-mono-code text-[10.5px] font-semibold">
+                <span className="toolbar-count inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-mono-code text-[10.5px] font-semibold">
                   {pendingItems.length}
                 </span>
               )}
@@ -154,7 +154,7 @@ export const PriorityInboxDrawer: React.FC<PriorityInboxDrawerProps> = ({
           <div
             role="tablist"
             aria-label={tr('Inbox 筛选')}
-            className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]"
+            className="toolbar-tabs inline-flex items-center gap-1 rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]"
           >
             <button
               type="button"

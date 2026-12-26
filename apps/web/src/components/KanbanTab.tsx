@@ -275,10 +275,11 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       {/* Single slim 44px toolbar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-4 py-2">
+      <div className="kanban-toolbar shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-surface/60 px-4 py-2">
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]">
+          <div className="toolbar-tabs inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11.5px]">
             <button
+              aria-pressed={viewMode === 'board'}
               onClick={() => setViewMode('board')}
               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
                 viewMode === 'board'
@@ -290,6 +291,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               {tr('看板')}
             </button>
             <button
+              aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode('table')}
               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
                 viewMode === 'table'
@@ -301,6 +303,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
               {tr('表格')}
             </button>
             <button
+              aria-pressed={viewMode === 'dag'}
               onClick={() => setViewMode('dag')}
               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
                 viewMode === 'dag'
@@ -407,7 +410,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
           <button
             onClick={() => setShowNewCard(true)}
-            className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+            className="toolbar-primary inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             {tr('新建')}

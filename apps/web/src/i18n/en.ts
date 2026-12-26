@@ -2091,7 +2091,7 @@ export const english = {
   'Orca 极光冷灰': 'Orca Slate',
   '切换主题（当前：{0} · {1}）': 'Switch theme (current: {0} · {1})',
   '外观主题 ({0})': 'Themes ({0})',
-  '山间磨砂': 'Alpine glass',
+  '柔光磨砂': 'Soft glass',
   '切换 Mission': 'Switch Mission',
   '查看全部 Mission': 'View all Missions',
 

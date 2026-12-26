@@ -906,11 +906,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
     : null;
 
   return (
-    <div className="flex h-full w-full flex-col bg-canvas text-primary overflow-hidden">
-      {/* 48px Header aligned with ConsoleHeader */}
+    <div className="muho-machines flex h-full w-full flex-col bg-canvas text-primary overflow-hidden">
       <header
         data-tauri-drag-region
-        className="@container flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3 whitespace-nowrap select-none"
+        className="muho-toolbar @container flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3 whitespace-nowrap select-none"
       >
         <div className="flex items-center gap-4 min-w-0 h-full">
           <div className="hidden items-center gap-2 @[730px]:flex">
@@ -920,9 +919,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
           <span className="hidden h-4 w-px bg-[var(--border-hairline)] @[730px]:block" />
 
-          <nav className="flex items-center h-full gap-1">
+          <nav className="toolbar-tabs flex items-center h-full gap-1">
             <button
               type="button"
+              aria-current={tab === 'overview' ? 'page' : undefined}
               title={tr('设备概览')}
               onClick={() => {
                 setTab('overview');
@@ -938,13 +938,14 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               {tab === 'overview' && (
                 <span
                   style={{ backgroundColor: 'var(--accent)' }}
-                  className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                  className="toolbar-underline absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
                 />
               )}
             </button>
 
             <button
               type="button"
+              aria-current={tab === 'skills' ? 'page' : undefined}
               title={tr('Skill 同步')}
               onClick={() => {
                 setTab('skills');
@@ -960,7 +961,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               {tab === 'skills' && (
                 <span
                   style={{ backgroundColor: 'var(--accent)' }}
-                  className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                  className="toolbar-underline absolute inset-x-2.5 bottom-0 h-[2px] rounded-full"
                 />
               )}
             </button>
@@ -968,34 +969,35 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            title={tr('刷新')}
-            disabled={loading}
-            onClick={() => void loadData(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RotateCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span className="sr-only @[650px]:not-sr-only">{tr('刷新')}</span>
-          </button>
+          <div className="toolbar-group contents">
+            <button
+              type="button"
+              title={tr('刷新')}
+              disabled={loading}
+              onClick={() => void loadData(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RotateCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span className="sr-only @[650px]:not-sr-only">{tr('刷新')}</span>
+            </button>
 
-          <button
-            type="button"
-            title={tr('同步全部')}
-            disabled={syncingAll || onlineMachines.length === 0}
-            onClick={() => void handleSyncAll()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-            <span className="sr-only @[650px]:not-sr-only">{syncingAll ? tr('同步中…') : tr('同步全部')}</span>
-          </button>
-
+            <button
+              type="button"
+              title={tr('同步全部')}
+              disabled={syncingAll || onlineMachines.length === 0}
+              onClick={() => void handleSyncAll()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[12.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
+              <span className="sr-only @[650px]:not-sr-only">{syncingAll ? tr('同步中…') : tr('同步全部')}</span>
+            </button>
+          </div>
           {tab === 'overview' ? (
             <button
               type="button"
               title={tr('添加设备')}
               onClick={() => setAddMachineOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+              className="toolbar-primary inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="sr-only @[480px]:not-sr-only">{tr('添加设备')}</span>
@@ -1008,7 +1010,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 setAddTab('git');
                 setAddModalOpen(true);
               }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+              className="toolbar-primary inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="sr-only @[480px]:not-sr-only">{tr('添加 Skill')}</span>
@@ -1052,7 +1054,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 </span>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-hairline bg-surface">
+              <div className="machine-list overflow-hidden rounded-xl border border-hairline bg-surface">
                 <div
                   aria-hidden="true"
                   className={`hidden border-b border-hairline bg-elevated/40 py-3 text-[12px] font-medium text-secondary @[760px]:grid ${machineColumns}`}
@@ -1598,7 +1600,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       {/* RIGHT SLIDE-OVER DETAIL DRAWER: MACHINE */}
       {/* ADD MACHINE MODAL */}
       {addMachineOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+        <div className="muho-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-xl flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div>
@@ -1616,7 +1618,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
+            <div className="toolbar-tabs flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
               {(
                 [
                   { id: 'ssh', label: tr('SSH 主机 / 地址'), icon: <Server className="h-3.5 w-3.5" /> },
@@ -1626,6 +1628,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <button
                   key={t.id}
                   type="button"
+                  aria-pressed={addMachineMode === t.id}
                   onClick={() => {
                     setAddMachineMode(t.id);
                     setAddMachineError(null);
@@ -1809,7 +1812,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   (addMachineMode === 'via' && (!newMachineVia.trim() || !newMachineName.trim()))
                 }
                 onClick={() => void handleAddMachine()}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="toolbar-primary inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${addingMachine ? 'animate-spin' : ''}`} />
                 <span>{addingMachine ? tr('连接中…') : tr('添加并连接')}</span>
@@ -1821,7 +1824,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
       {/* RENAME MACHINE MODAL */}
       {renameTargetMachine && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+        <div className="muho-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <h2 className="text-[15px] font-semibold text-primary">{tr('重命名设备')}</h2>
@@ -1885,7 +1888,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   renameDraft.trim() === renameTargetMachine.name
                 }
                 onClick={() => void handleConfirmRename()}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="toolbar-primary inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <span>{renamingMachine ? tr('重命名中…') : tr('确认重命名')}</span>
               </button>
@@ -1896,7 +1899,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
       {/* DELETE MACHINE MODAL */}
       {deleteTargetMachine && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+        <div className="muho-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-md flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <h2 className="text-[15px] font-semibold text-primary">{tr('移除远端设备')}</h2>
@@ -1969,7 +1972,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
 
       {/* ADD SKILL MODAL (3 TABS: GIT / LOCAL COPY / MANUAL) */}
       {addModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
+        <div className="muho-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]">
           <div className="flex w-full max-w-2xl flex-col rounded-xl border border-strong bg-surface shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
               <div>
@@ -1988,7 +1991,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
             </div>
 
             {/* 3 Tabs */}
-            <div className="flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
+            <div className="toolbar-tabs flex items-center gap-1 border-b border-hairline bg-rail/50 px-5 pt-2">
               {(
                 [
                   { id: 'git', label: tr('Git 仓库'), icon: <GitBranch className="h-3.5 w-3.5" /> },
@@ -1999,6 +2002,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                 <button
                   key={t.id}
                   type="button"
+                  aria-pressed={addTab === t.id}
                   onClick={() => setAddTab(t.id)}
                   className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
                     addTab === t.id
@@ -2305,7 +2309,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                   (addTab === 'manual' && (!manualId.trim() || !manualContent.trim()))
                 }
                 onClick={() => void handleConfirmImport()}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="toolbar-primary inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${importing ? 'animate-spin' : ''}`} />
                 <span>

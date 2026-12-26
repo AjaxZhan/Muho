@@ -463,7 +463,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         title={tr('管理远端端口转发（本机仅监听回环）')}
-        className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-primary transition-colors cursor-pointer ${
+        className={`status-control inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-primary transition-colors cursor-pointer ${
           hasAnyError
             ? 'text-rose-600 dark:text-rose-400'
             : hasAnyActive
@@ -472,14 +472,14 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         }`}
       >
         <Network className="h-3 w-3" />
-        <span>{tr('端口')}</span>
+        <span className="port-label">{tr('端口')}</span>
         {currentServerForwards.length > 0 && (
-          <span className="rounded bg-emerald-500/15 px-1 font-mono-code text-[11px] text-emerald-600 dark:text-emerald-400">
+          <span className="toolbar-count rounded bg-emerald-500/15 px-1 font-mono-code text-[11px] text-emerald-600 dark:text-emerald-400">
             {currentServerForwards.length}
           </span>
         )}
         {otherServerForwards.length > 0 && (
-          <span className="rounded bg-amber-500/15 px-1 font-mono-code text-[10.5px] text-amber-700 dark:text-amber-300">
+          <span className="toolbar-count status-background rounded bg-amber-500/15 px-1 font-mono-code text-[10.5px] text-amber-700 dark:text-amber-300">
             +{otherServerForwards.length} {tr('后台')}
           </span>
         )}
@@ -495,7 +495,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
               setOpen(false);
             }
           }}
-          className="absolute bottom-full left-0 z-50 mb-2 max-h-[calc(100dvh-4rem)] w-[388px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-strong bg-surface text-[12px] shadow-xl select-text max-sm:fixed max-sm:bottom-9 max-sm:left-4"
+          className="muho-popover absolute bottom-full left-0 z-50 mb-2 max-h-[calc(100dvh-4rem)] w-[388px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-strong bg-surface text-[12px] shadow-xl select-text max-sm:fixed max-sm:bottom-9 max-sm:left-4"
         >
           <div className="flex items-center gap-2 px-3 pt-3 pb-2.5">
             <h2 className="flex shrink-0 items-center gap-1.5 font-semibold text-primary" title={tr('仅本机可访问，退出 Muho 后停止转发')}>
@@ -586,7 +586,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                 <button
                   type="submit"
                   disabled={submitting || !targetPortDraft.trim()}
-                  className="h-9 shrink-0 cursor-pointer rounded-lg bg-accent px-3 font-medium hover:opacity-90 disabled:cursor-default disabled:opacity-45"
+                  className="toolbar-primary h-9 shrink-0 cursor-pointer rounded-lg bg-accent px-3 font-medium hover:opacity-90 disabled:cursor-default disabled:opacity-45"
                 >
                   {tr('转发')}
                 </button>

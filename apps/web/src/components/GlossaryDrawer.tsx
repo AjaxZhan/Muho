@@ -258,9 +258,9 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
   const triggerLabel = formatGlossaryModifierLabel(defaults.trigger_modifier);
 
   return (
-    <div className="flex h-full w-full flex-col bg-surface text-primary">
+    <div className="muho-glossary flex h-full w-full flex-col bg-surface text-primary">
       {/* Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-4">
+      <div className="muho-toolbar glossary-header flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline px-4">
         <div className="flex items-center gap-2 min-w-0">
           <BookMarked className="h-4 w-4 text-amber-500 shrink-0" />
           <span className="text-[13px] font-semibold truncate">{tr('术语清单与词库')}</span>
@@ -299,9 +299,10 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
 
       {/* Segmented Tabs */}
       <div className="flex items-center justify-between gap-2 border-b border-hairline bg-elevated/35 px-4 py-2">
-        <div className="inline-flex rounded-lg border border-hairline bg-surface p-0.5 text-[12px]">
+        <div className="toolbar-tabs inline-flex rounded-lg border border-hairline bg-surface p-0.5 text-[12px]">
           <button
             type="button"
+            aria-pressed={activeTab === 'basket'}
             onClick={() => onChangeTab('basket')}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
               activeTab === 'basket'
@@ -311,7 +312,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
           >
             <span>{tr('待解释')}</span>
             <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono-code ${
+              className={`toolbar-count rounded-full px-1.5 py-0.2 text-[10px] font-mono-code ${
                 basketItems.length > 0
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   : 'bg-elevated text-muted'
@@ -322,6 +323,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
           </button>
           <button
             type="button"
+            aria-pressed={activeTab === 'library'}
             onClick={() => onChangeTab('library')}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
               activeTab === 'library'
@@ -570,7 +572,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                 type="button"
                 disabled={explaining || queuedExplainableCount === 0}
                 onClick={() => void onExplainBatch()}
-                className="flex-1 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 text-[12.5px] font-semibold text-zinc-950 shadow-xs hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
+                className="toolbar-primary flex-1 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 text-[12.5px] font-semibold text-zinc-950 shadow-xs hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
               >
                 {explaining ? (
                   <>
@@ -749,7 +751,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
                   <button
                     type="submit"
                     disabled={savingManual || !manualTerm.trim() || !manualSummary.trim()}
-                    className="rounded-lg bg-amber-500 px-3 py-1 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
+                    className="toolbar-primary rounded-lg bg-amber-500 px-3 py-1 text-[11.5px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
                   >
                     {tr('保存词条')}
                   </button>

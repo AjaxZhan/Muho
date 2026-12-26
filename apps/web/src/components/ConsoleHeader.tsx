@@ -126,7 +126,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="muho-console-header @container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
+      className="muho-console-header muho-toolbar @container/header relative z-20 flex h-12 shrink-0 items-center justify-between gap-2 @[820px]/header:gap-4 border-b border-hairline bg-surface px-3 @[820px]/header:px-5 select-none"
     >
       {/* Left: Mission ID + generous 14px navigation tabs */}
       <div className="flex flex-1 items-center gap-2 @[820px]/header:gap-3.5 min-w-0 h-full overflow-hidden">
@@ -161,7 +161,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             <span className="truncate">{current.label}</span>
           </span>
         ) : (
-          <nav className="flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
+          <nav className="toolbar-tabs flex items-center h-full gap-0.5 @[860px]/header:gap-1 min-w-0 overflow-x-auto no-scrollbar">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -169,26 +169,27 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
                   key={tab.id}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => onChangeTab(tab.id)}
+                  aria-label={tab.count ? `${tab.label} · ${tab.count}` : tab.label}
                   title={`${tab.label} (${tab.shortcut})`}
                   className={`relative inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 @[860px]/header:px-3 text-[13.5px] font-medium transition-colors cursor-pointer ${
                     active ? 'text-primary' : 'text-secondary hover:text-primary'
                   }`}
                 >
                   <span
-                    className={`hidden @[680px]/header:inline-flex shrink-0 ${
+                    className={`tab-icon hidden @[680px]/header:inline-flex shrink-0 ${
                       active ? 'text-primary' : 'text-muted'
                     }`}
                   >
                     {tab.icon}
                   </span>
-                  <span>{tab.label}</span>
+                  <span className="tab-label">{tab.label}</span>
                   {tab.count > 0 && (
                     <span className="text-[12px] text-muted">{tab.count}</span>
                   )}
                   {active && (
                     <span
                       style={{ backgroundColor: 'var(--accent)' }}
-                      className="absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
+                      className="toolbar-underline absolute inset-x-1.5 @[860px]/header:inset-x-2.5 bottom-0 h-[2px] rounded-full"
                     />
                   )}
                 </button>
@@ -271,6 +272,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           <div ref={menuRef} className="relative">
             <button
               type="button"
+              aria-expanded={simMenuOpen}
               onClick={() => setSimMenuOpen((v) => !v)}
               title={tr('模拟异常')}
               className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
@@ -281,7 +283,7 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
             </button>
 
             {simMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[13px]">
+              <div className="muho-popover absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[13px]">
                 <button
                   onClick={() => {
                     setSimMenuOpen(false);
@@ -317,67 +319,74 @@ export const ConsoleHeader: React.FC<ConsoleHeaderProps> = ({
           </div>
         )}
 
-        {onOpenInbox && (
-          <button
-            type="button"
-            onClick={onOpenInbox}
-            title="Priority Inbox (I)"
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              openInboxCount > 0
-                ? 'bg-sky-500/14 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
-                : 'text-secondary hover:bg-elevated hover:text-primary'
-            }`}
-          >
-            <Inbox className="h-4 w-4 shrink-0" />
-            <span className="hidden @[740px]/header:inline">Inbox</span>
-            {openInboxCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-sky-500 px-1 text-[11.5px] font-semibold text-white">
-                {openInboxCount}
-              </span>
-            )}
-          </button>
-        )}
+        <div className="toolbar-group contents">
+          {onOpenInbox && (
+            <button
+              type="button"
+              onClick={onOpenInbox}
+              aria-label={`Inbox · ${openInboxCount}`}
+              title="Priority Inbox (I)"
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                openInboxCount > 0
+                  ? 'bg-sky-500/14 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
+                  : 'text-secondary hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              <Inbox className="h-4 w-4 shrink-0" />
+              <span className="hidden @[740px]/header:inline">Inbox</span>
+              {openInboxCount > 0 && (
+                <span className="toolbar-count inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-sky-500 px-1 text-[11.5px] font-semibold text-white">
+                  {openInboxCount}
+                </span>
+              )}
+            </button>
+          )}
 
-        {onToggleSuperAgentSidebar && (
-          <button
-            type="button"
-            onClick={onToggleSuperAgentSidebar}
-            title={tr('展开/收起右侧 Muho Bot 常驻栏 (⌘J)')}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              superAgentSidebarOpen
-                ? 'border border-strong bg-elevated text-primary'
-                : 'text-secondary hover:bg-elevated hover:text-primary'
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-            <span className="hidden @[740px]/header:inline">Muho Bot</span>
-          </button>
-        )}
+          {onToggleSuperAgentSidebar && (
+            <button
+              type="button"
+              aria-label="Muho Bot"
+              aria-expanded={superAgentSidebarOpen}
+              onClick={onToggleSuperAgentSidebar}
+              title={tr('展开/收起右侧 Muho Bot 常驻栏 (⌘J)')}
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                superAgentSidebarOpen
+                  ? 'border border-strong bg-elevated text-primary'
+                  : 'text-secondary hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="hidden @[740px]/header:inline">Muho Bot</span>
+            </button>
+          )}
 
-        {onToggleGlossaryDrawer && (
-          <button
-            type="button"
-            onClick={onToggleGlossaryDrawer}
-            title={tr('打开/收起术语清单与词库抽屉 (⌘⇧L)')}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-              glossaryDrawerOpen
-                ? 'bg-amber-500/15 border border-amber-500/50 text-amber-800 dark:text-amber-200'
-                : glossaryBasketCount > 0
-                  ? 'border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500/15'
-                  : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
-            }`}
-          >
-            <BookMarked
-              className={`h-3.5 w-3.5 shrink-0 ${glossaryExplaining ? 'animate-pulse text-amber-500' : 'text-amber-500'}`}
-            />
-            <span className="hidden @[740px]/header:inline">{tr('术语')}</span>
-            {glossaryBasketCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-zinc-950">
-                {glossaryBasketCount}
-              </span>
-            )}
-          </button>
-        )}
+          {onToggleGlossaryDrawer && (
+            <button
+              type="button"
+              aria-label={glossaryBasketCount ? `${tr('术语')} · ${glossaryBasketCount}` : tr('术语')}
+              aria-expanded={glossaryDrawerOpen}
+              onClick={onToggleGlossaryDrawer}
+              title={tr('打开/收起术语清单与词库抽屉 (⌘⇧L)')}
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 @[880px]/header:px-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                glossaryDrawerOpen
+                  ? 'bg-amber-500/15 border border-amber-500/50 text-amber-800 dark:text-amber-200'
+                  : glossaryBasketCount > 0
+                    ? 'border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-500/15'
+                    : 'border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              <BookMarked
+                className={`h-3.5 w-3.5 shrink-0 ${glossaryExplaining ? 'animate-pulse text-amber-500' : 'text-amber-500'}`}
+              />
+              <span className="hidden @[740px]/header:inline">{tr('术语')}</span>
+              {glossaryBasketCount > 0 && (
+                <span className="toolbar-count inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-zinc-950">
+                  {glossaryBasketCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
       </div>
     </header>
   );

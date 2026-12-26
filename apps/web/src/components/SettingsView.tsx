@@ -768,7 +768,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Top Breadcrumb Header */}
         <header
           data-tauri-drag-region
-          className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6"
+          className="muho-toolbar flex h-12 shrink-0 items-center justify-between border-b border-hairline px-6"
         >
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <span>{tr('设置')}</span>

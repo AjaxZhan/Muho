@@ -383,7 +383,7 @@ export const SuperAgentPanel: React.FC<SuperAgentPanelProps> = ({
       {/* Top Bar (48px aligned calm header) */}
       <div
         data-tauri-drag-region={mode === 'full' ? true : undefined}
-        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 select-none"
+        className="muho-toolbar flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 select-none"
       >
         <div className="flex min-w-0 items-center gap-2">
           <div className="inline-flex shrink-0 items-center gap-2 text-[14px] font-semibold tracking-tight text-primary">

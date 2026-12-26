@@ -1,3 +1,21 @@
+/* One continuous field sits behind the translucent edges of the workbench. */
+:root[data-theme="frost"],
+[data-preview="frost"] {
+  --frost-field:
+    radial-gradient(ellipse 46% 64% at 0% 38%, #35485d, transparent),
+    radial-gradient(ellipse 42% 56% at 12% 100%, #263e43, transparent),
+    radial-gradient(ellipse 55% 68% at 92% 8%, #34384c, transparent),
+    linear-gradient(126deg, #302f3c, #171e27 55%, #222f38);
+}
+:root[data-theme="frost-light"],
+[data-preview="frost-light"] {
+  --frost-field:
+    radial-gradient(ellipse 46% 64% at 0% 38%, #bdd4e9, transparent),
+    radial-gradient(ellipse 42% 56% at 12% 100%, #c7ddd9, transparent),
+    radial-gradient(ellipse 55% 68% at 92% 8%, #d4dbf1, transparent),
+    linear-gradient(126deg, #f2e9e7, #e5ecf2 55%, #d5e3ee);
+}
+
 :root[data-theme="frost"] {
   color-scheme: dark;
   --bg-canvas: #0e1115;
@@ -24,29 +42,30 @@
   --glass-hover: rgb(255 255 255 / 10%);
   --glass-selected: rgb(255 255 255 / 17%);
   --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), 0 16px 48px rgb(0 0 0 / 35%);
-  --frost-position: 29%;
-  --frost-filter: blur(24px) saturate(125%);
+  --frost-bar: rgb(19 24 32 / 58%);
+  --frost-control: rgb(225 238 255 / 7%);
+  --frost-rim: rgb(234 244 255 / 13%);
+  --frost-ink: #b6d9ff;
+  --frost-tint: rgb(126 182 244 / 18%);
+  --frost-pressed: rgb(143 195 255 / 26%);
   --frost-rail-text: #eef1f3;
   --frost-rail-muted: #cbd1d4;
   --frost-log-item: #1c2127;
-  --frost-veil: linear-gradient(to bottom, rgb(26 23 26 / 46%), rgb(10 16 20 / 51%) 39%, rgb(13 15 13 / 54%));
+  --frost-veil: rgb(14 20 29 / 36%);
   --frost-shortcut: rgb(255 255 255 / 7%);
   --frost-count: rgb(0 0 0 / 15%);
   --frost-search: rgb(11 14 19 / 24%);
   --frost-search-hover: rgb(11 14 19 / 34%);
   --frost-status: rgb(0 0 0 / 20%);
   --frost-activity: rgb(13 18 17 / 32%);
-  --frost-menu: linear-gradient(150deg, rgb(75 76 79 / 83%), rgb(26 39 46 / 90%));
+  --frost-menu: linear-gradient(145deg, rgb(41 50 65 / 88%), rgb(23 31 40 / 92%));
   --frost-monogram: rgb(8 15 22 / 28%);
-  --frost-header: #15191e;
-  --frost-toolbar: #101419;
-  --frost-tree: linear-gradient(rgb(12 17 23 / 89%), rgb(12 15 19 / 94%));
+  --frost-toolbar: #161c24;
+  --frost-tree: radial-gradient(ellipse at 42% 35%, #19222c, #10151c);
   --frost-node: linear-gradient(150deg, #2a3139, #1b2026);
   --frost-node-shadow: 0 8px 21px rgb(0 0 0 / 16%), inset 0 1px 0 rgb(255 255 255 / 8%);
-  --frost-welcome: linear-gradient(rgb(10 14 20 / 67%), rgb(10 14 20 / 91%));
 }
 
-/* The same glass surfaces can sit over light or dark scenery. */
 :root[data-theme="frost-light"] {
   color-scheme: light;
   --bg-canvas: #f7f9fb;
@@ -73,15 +92,16 @@
   --glass-hover: rgb(31 57 80 / 7%);
   --glass-selected: rgb(29 64 95 / 12%);
   --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 44%), 0 12px 36px rgb(28 48 67 / 15%);
-  --frost-position: 84%;
-  --frost-filter: blur(20px) saturate(120%) brightness(1.12);
+  --frost-bar: rgb(247 250 253 / 52%);
+  --frost-control: rgb(242 247 253 / 32%);
+  --frost-rim: rgb(255 255 255 / 65%);
+  --frost-ink: #174f8d;
+  --frost-tint: rgb(76 142 215 / 15%);
+  --frost-pressed: rgb(76 142 215 / 24%);
   --frost-rail-text: #213246;
   --frost-rail-muted: #324459;
   --frost-log-item: #fff;
-  --frost-veil: linear-gradient(160deg,
-    rgb(231 237 244 / 42%), rgb(223 240 251 / 60%) 39%,
-    rgb(238 242 242 / 61%) 70%, rgb(226 237 239 / 62%)
-  );
+  --frost-veil: rgb(248 251 255 / 20%);
   --frost-shortcut: transparent;
   --frost-count: var(--glass-hover);
   --frost-search: rgb(32 49 65 / 8%);
@@ -90,41 +110,33 @@
   --frost-activity: transparent;
   --frost-menu: linear-gradient(140deg, rgb(238 245 249 / 77%), rgb(217 231 242 / 79%));
   --frost-monogram: rgb(255 255 255 / 14%);
-  --frost-header: #f8fafc;
-  --frost-toolbar: #fff;
-  --frost-tree: linear-gradient(rgb(250 252 255 / 87%), rgb(240 246 251 / 94%));
+  --frost-toolbar: #f1f5f9;
+  --frost-tree: radial-gradient(ellipse at 40% 35%, #f8fafc, #e7eef6);
   --frost-node: linear-gradient(145deg, #fff, #f9fcff);
   --frost-node-shadow: 0 5px 16px rgb(36 53 74 / 9%), inset 0 1px 0 white;
-  --frost-welcome: linear-gradient(rgb(250 252 255 / 63%), rgb(247 250 253 / 92%));
 }
 
+[data-theme|="frost"] .muho-shell,
 [data-preview|="frost"] {
-  background: url('/frost.webp') center 35% / cover;
+  background-image: var(--frost-field);
 }
 [data-preview|="frost"] > div:last-child {
-  background: rgb(24 33 39 / 38%) !important;
-  backdrop-filter: blur(7px);
-}
-
-[data-preview="frost-light"] {
-  background-image: linear-gradient(rgb(255 255 255 / 46%), rgb(243 249 255 / 58%)), url('/frost.webp');
+  background: rgb(19 27 39 / 36%) !important;
+  border-color: rgb(255 255 255 / 16%);
 }
 [data-preview="frost-light"] > div:last-child {
-  background: rgb(220 234 245 / 34%) !important;
+  background: rgb(245 249 255 / 40%) !important;
 }
 
-/* Keep the landscape local to navigation, including when the panel floats. */
 .frost-navigation,
 [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed {
   position: relative;
   z-index: 32;
-  display: flex;
   flex-shrink: 0;
-  background: var(--bg-rail) url('/frost.webp') var(--frost-position) center / cover;
-  background-clip: padding-box;
-  isolation: isolate;
+  background: transparent;
+  box-shadow: inset -1px 0 var(--frost-rim);
 }
-
+/* Filter a separate layer so fixed dialogs and the drag preview keep viewport coordinates. */
 .frost-navigation::before,
 [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
   content: "";
@@ -132,8 +144,11 @@
   inset: 0;
   z-index: -1;
   background: var(--frost-veil);
-  -webkit-backdrop-filter: var(--frost-filter);
-  backdrop-filter: var(--frost-filter);
+  -webkit-backdrop-filter: blur(28px) saturate(115%);
+  backdrop-filter: blur(28px) saturate(115%);
+}
+[data-floating-rail] .frost-navigation::before {
+  background: var(--frost-menu);
 }
 
 [data-theme|="frost"] .muho-left-rail-collapsed {
@@ -338,8 +353,8 @@
 }
 .mission-navigation nav button[aria-current] {
   color: #181b1e;
-  background: rgb(250 250 250 / 95%);
-  box-shadow: inset 0 0 0 1px white, 0 2px 7px rgb(0 0 0 / 9%);
+  background: rgb(225 236 248 / 86%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 62%), 0 2px 7px rgb(0 0 0 / 9%);
   font-weight: 500;
 }
 .mission-navigation nav button[aria-current] span {
@@ -485,32 +500,291 @@
   box-shadow: inset 0 0 0 32px var(--frost-monogram);
 }
 
-/* Opaque reading surfaces and a static backdrop for the tree. */
-[data-theme|="frost"] .muho-console-header {
-  height: 56px;
-  background: var(--frost-header);
+/* Window toolbars and grouped controls. */
+[data-theme|="frost"] :is(.muho-machines, .mission-overview) {
+  background: color-mix(in srgb, var(--bg-canvas) 80%, transparent);
+}
+[data-theme|="frost"] .muho-toolbar {
+  height: 54px;
+  background: var(--frost-bar);
+  border-color: var(--border-hairline);
+  box-shadow: inset 0 1px var(--frost-rim);
+}
+[data-theme|="frost"] :is(.toolbar-group, .toolbar-tabs) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 17px;
+  border: 1px solid var(--border-hairline);
+  background: var(--frost-control);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
+  backdrop-filter: blur(14px) saturate(120%);
+  box-shadow: inset 0 1px var(--frost-rim), 0 1px 3px rgb(19 36 53 / 4%);
+}
+[data-theme|="frost"] :is(.toolbar-underline, .toolbar-group:empty) {
+  display: none;
+}
+[data-theme|="frost"] :is(.toolbar-group, .toolbar-tabs) > button {
+  height: 100%;
+  box-shadow: none;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  padding-inline: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-theme|="frost"] :is(.toolbar-group, .toolbar-tabs) > button > svg,
+[data-theme|="frost"] .toolbar-primary > svg,
+[data-theme|="frost"] .glossary-header > div > svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.8;
+  color: inherit;
+}
+[data-theme|="frost"] :is(.toolbar-tabs, .toolbar-group) > button:enabled:hover {
+  color: var(--text-primary);
+  background: var(--glass-hover);
+}
+[data-theme|="frost"] :is(.toolbar-tabs, .toolbar-group) > button:is([aria-current], [aria-expanded="true"], [aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--frost-ink);
+  background: var(--frost-tint);
+}
+[data-theme|="frost"] .toolbar-count {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  height: 17px;
+  min-width: 17px;
+  padding-inline: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border-radius: 10px;
+  color: var(--frost-ink);
+  background: var(--frost-tint);
+}
+[data-theme|="frost"] .toolbar-primary {
+  height: 34px;
+  padding-inline: 13px;
+  border: 1px solid color-mix(in srgb, var(--frost-ink) 16%, transparent);
+  border-radius: 17px;
+  color: var(--frost-ink);
+  background: linear-gradient(var(--frost-control), transparent), var(--frost-tint);
+  box-shadow: inset 0 1px var(--frost-rim), 0 1px 3px rgb(19 36 53 / 5%);
+  font-weight: 600;
+  transition: background-color 150ms ease;
+}
+[data-theme|="frost"] .toolbar-primary:enabled:hover {
+  opacity: 1;
+  background-color: var(--frost-pressed);
+}
+[data-theme|="frost"] :is(.toolbar-tabs, .toolbar-group) > button:focus-visible,
+[data-theme|="frost"] :is(.toolbar-primary, .status-control):focus-visible {
+  outline: 2px solid var(--frost-ink);
+  outline-offset: -2px;
+}
+[data-theme|="frost"] :is(.muho-modal, .muho-inbox) {
+  background: rgb(10 18 32 / 30%);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+}
+[data-theme|="frost"] .muho-modal > div {
+  max-height: calc(100dvh - 32px);
+  border-radius: 20px;
+  border-color: var(--glass-line);
+  box-shadow: var(--glass-shadow);
+  background: var(--frost-menu);
+}
+[data-theme|="frost"] .muho-modal .toolbar-tabs {
+  margin: 12px 16px 0;
+  align-self: flex-start;
+  max-width: calc(100% - 32px);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-theme|="frost"] .muho-modal .toolbar-tabs > button {
+  padding-block: 0;
+}
+[data-theme|="frost"] .muho-inbox > div {
+  background: var(--frost-menu);
+}
+[data-theme|="frost"] .muho-glossary {
+  background: var(--bg-canvas);
+}
+[data-theme|="frost"] .machine-list {
+  background: color-mix(in srgb, var(--bg-surface) 68%, transparent);
+  border-radius: 16px;
+  box-shadow: inset 0 1px var(--frost-rim);
+}
+[data-theme|="frost"] :is(.topology-tabs, .topology-toolbar, .kanban-toolbar, .topology-footer) {
+  background: var(--frost-toolbar);
 }
 [data-theme|="frost"] .topology-tabs {
-  height: 40px;
-  background: var(--frost-header);
+  height: 38px;
 }
-[data-theme|="frost"] .topology-tabs [data-active-tab] {
+[data-theme|="frost"] .topology-tabs [data-active-tab],
+[data-theme|="frost"] .topology-tabs button[aria-expanded="true"] {
   background: var(--glass-hover);
-  border-radius: 9px;
+  border-color: transparent;
+  border-radius: 12px;
+  box-shadow: none;
 }
 [data-theme|="frost"] .topology-toolbar {
-  background: var(--frost-toolbar);
-  padding-block: 10px;
+  padding-block: 8px;
 }
-[data-theme|="frost"] .topology-toolbar button {
-  height: 28px;
-  border-radius: 8px;
+[data-theme|="frost"] :is(.topology-toolbar, .kanban-toolbar, .muho-inbox, .muho-glossary) :is(.toolbar-tabs, .toolbar-primary) {
+  height: 29px;
+  padding-block: 2px;
 }
-[data-theme|="frost"] .topology-toolbar [aria-pressed="true"] {
+[data-theme|="frost"] :is(.topology-toolbar, .kanban-toolbar, .muho-inbox, .muho-glossary) .toolbar-tabs > button {
+  padding: 0 8px;
+  font-size: 12px;
+}
+[data-theme|="frost"] .topology-toolbar > div:not([role]) button {
+  border-radius: 12px;
+}
+
+/* The status bar shares the same tint as the title bar and stays below dialogs. */
+[data-theme|="frost"] .muho-status {
+  height: 34px;
+  padding-inline: 10px;
+  gap: 6px;
+  background: var(--frost-bar);
+  box-shadow: inset 0 1px var(--frost-rim);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-theme|="frost"] .muho-status > div {
+  gap: 4px;
+  color: inherit;
+}
+[data-theme|="frost"] .muho-status .status-control {
+  height: 24px;
+  padding: 0 8px;
+  gap: 6px;
+  border-radius: 12px;
+  vertical-align: middle;
+  font-family: inherit;
+  transition: background-color 150ms ease;
+}
+[data-theme|="frost"] .status-control:is(:hover, [aria-expanded="true"]) {
   background: var(--glass-hover);
 }
+[data-theme|="frost"] .status-control > svg,
+[data-theme|="frost"] .status-summary > svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.8;
+}
+[data-theme|="frost"] .status-connection > span:first-child {
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 3px var(--glass-hover);
+}
+[data-theme|="frost"] .status-version {
+  font-size: 11px;
+  font-family: inherit;
+}
+[data-theme|="frost"] .status-inbox {
+  color: var(--text-secondary);
+}
+[data-theme|="frost"] .muho-status .toolbar-count {
+  font-family: inherit;
+}
+[data-theme|="frost"] .muho-status .status-background {
+  color: var(--text-secondary);
+  background: var(--glass-hover);
+  font-weight: 500;
+}
+[data-theme|="frost"] .muho-status .muho-popover {
+  white-space: normal;
+}
+[data-theme|="frost"] .status-popover {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 52px);
+  overflow-y: auto;
+}
+@media (min-width: 640px) {
+  [data-theme|="frost"] .status-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: 10px;
+    border-inline: 1px solid var(--glass-line);
+    font-family: inherit;
+  }
+  [data-theme|="frost"] .status-summary > svg {
+    display: block;
+    color: var(--text-muted);
+  }
+  [data-theme|="frost"] .status-summary > span[aria-hidden] {
+    display: none;
+  }
+  [data-theme|="frost"] .status-summary > svg:last-of-type {
+    margin-left: 6px;
+  }
+}
+@media (max-width: 840px) {
+  [data-theme|="frost"] .status-version {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  [data-theme|="frost"] .muho-status {
+    padding-inline: 4px;
+  }
+  [data-theme|="frost"] .muho-status .status-control {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+}
+@container (max-width: 780px) {
+  [data-theme|="frost"] :is(.toolbar-tabs, .toolbar-group) > button {
+    padding-inline: 7px;
+  }
+  [data-theme|="frost"] .muho-toolbar .toolbar-primary {
+    padding-inline: 9px;
+  }
+}
+
+@media (max-width: 380px) {
+  [data-theme|="frost"] .port-label:has(+ span) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container header (max-width: 960px) {
+  [data-theme|="frost"] .muho-console-header:has(.toolbar-tabs) .toolbar-group > button > span:not(.toolbar-count) {
+    display: none;
+  }
+}
+@container header (max-width: 780px) {
+  [data-theme|="frost"] .toolbar-tabs .tab-icon {
+    display: none;
+  }
+}
+@container header (max-width: 380px) {
+  [data-theme|="frost"] .toolbar-tabs .tab-icon {
+    display: inline-flex;
+  }
+  [data-theme|="frost"] .toolbar-tabs .tab-label {
+    display: none;
+  }
+}
+
 [data-theme|="frost"] .topology-tree {
-  background: var(--frost-tree), url('/frost.webp') center / cover;
+  background: var(--frost-tree);
 }
 [data-theme|="frost"] .topology-tree .react-flow__node > div {
   border-radius: 16px;
@@ -522,7 +796,7 @@
   --bg-rail: var(--frost-log-item);
 }
 [data-theme|="frost"] .mission-welcome {
-  background: var(--frost-welcome), url('/frost.webp') center / cover;
+  background: var(--frost-veil);
 }
 [data-theme|="frost"] .mission-card {
   border-radius: 17px;
@@ -680,8 +954,10 @@
   }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .frost-navigation::before,
-  [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed::before {
+  [data-floating-rail] .frost-navigation::before,
+  [data-theme|="frost"] .muho-inbox > div,
+  [data-theme|="frost"] .muho-modal > div,
+  [data-theme|="frost"] .muho-popover {
     background: var(--bg-rail);
   }
 }
@@ -690,7 +966,11 @@
     background: var(--bg-elevated);
     box-shadow: inset 0 0 0 1px var(--accent);
   }
-  .frost-navigation,
+  [data-theme|="frost"] .muho-shell,
+  [data-theme|="frost"] .muho-modal > div,
+  [data-theme|="frost"] .muho-inbox > div,
+  [data-theme|="frost"] .frost-navigation::before,
+  [data-theme|="frost"] .muho-left-rail-collapsed::before,
   [data-theme|="frost"] .muho-workbench > .muho-left-rail-collapsed,
   [data-theme|="frost"] .muho-popover,
   [data-theme|="frost"] .topology-tree,

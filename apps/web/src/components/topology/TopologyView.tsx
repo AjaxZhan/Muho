@@ -73,7 +73,7 @@ export function TopologyToolbar({
 }) {
   return (
     <div className="topology-toolbar @container flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2">
-      <div role="group" aria-label={tr('拓扑视图')} className="mr-auto flex items-center gap-0.5">
+      <div role="group" aria-label={tr('拓扑视图')} className="toolbar-tabs mr-auto flex items-center gap-0.5">
         {views.map(({ id, label, icon }) => (
           <ToolButton
             key={id}
@@ -98,7 +98,7 @@ export function TopologyToolbar({
         title={tr('添加根节点')}
         aria-label={tr('添加节点')}
         onClick={() => onOpenSpawnModal(null)}
-        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-accent px-2 text-[12px] font-medium hover:opacity-85"
+        className="toolbar-primary inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-accent px-2 text-[12px] font-medium hover:opacity-85"
       >
         <Plus size={14} />
         <span className="hidden @[540px]:inline">{tr('添加节点')}</span>
@@ -175,7 +175,7 @@ export function NodeState({ status, count }: { status: NodeStatus; count?: numbe
 export function TopologyFooter({ nodes, children }: { nodes: MuhoNode[]; children?: ReactNode }) {
   const counts = statusCounts(nodes);
   return (
-    <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface px-4 py-1">
+    <div className="topology-footer flex min-h-10 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface px-4 py-1">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         {orderedStatuses.map(
           (status) =>

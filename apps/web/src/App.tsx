@@ -4888,7 +4888,7 @@ export const App: React.FC<AppProps> = ({
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary"
+      className="muho-shell flex h-screen w-screen flex-col overflow-hidden bg-canvas text-primary"
       onDragOver={(event) => {
         if (!event.defaultPrevented && event.dataTransfer.types.includes('Files')) {
           event.preventDefault();
@@ -5353,7 +5353,6 @@ export const App: React.FC<AppProps> = ({
 
       </AttachmentPickerContext.Provider>
 
-      {/* Orca-style 26px Desktop Status Bar */}
       <StatusBar
         mission={displayActiveMission}
         liveMode={daemonConnected}

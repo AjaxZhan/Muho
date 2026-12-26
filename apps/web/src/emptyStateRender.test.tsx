@@ -340,6 +340,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         liveMode: true,
         onOpenInbox: noop,
         onToggleGlossaryDrawer: noop,
+        glossaryDrawerOpen: true,
+        glossaryBasketCount: 12,
         onChangeTab: noop,
         onSimulateDrift: noop,
         onOpenReconcileModal: noop,
@@ -347,6 +349,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     );
     expect(withGlossaryHtml).toContain('Inbox');
     expect(withGlossaryHtml).toContain('术语');
+    expect(withGlossaryHtml).toContain('aria-label="术语 · 12"');
+    expect(withGlossaryHtml).toContain('aria-expanded="true"');
   });
 
   test('KanbanTab renders cleanly with 0 cards and 0 nodes', () => {

@@ -9,6 +9,8 @@ import {
   KeyRound,
   Server,
   Inbox,
+  GitFork,
+  Kanban,
   FileCode2,
 } from 'lucide-react';
 import { Mission } from '../types/muho';
@@ -76,14 +78,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   };
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-4 text-[12.5px] text-secondary select-none">
+    <footer className="muho-status flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-rail px-4 text-[12.5px] text-secondary select-none">
       {/* Left: Daemon connection & Reconcile status */}
       <div className="flex items-center gap-3">
         <div ref={connRef} className="relative">
           <button
             type="button"
+            aria-expanded={connMenuOpen}
             onClick={() => setConnMenuOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 hover:text-primary transition-colors cursor-pointer"
+            className="status-control status-connection inline-flex items-center gap-1.5 hover:text-primary transition-colors cursor-pointer"
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
@@ -108,19 +111,19 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       : 'Demo'}
             </span>
             {isConnected && !restartingDaemon && daemonHealth?.daemon?.version && (
-              <span className="font-mono-code text-[12px] text-muted">
+              <span className="status-version font-mono-code text-[12px] text-muted">
                 v{daemonHealth.daemon.version}
               </span>
             )}
             {isConnected && !restartingDaemon && daemonHealth?.hc?.version && (
-              <span className="font-mono-code text-[12px] text-muted">
+              <span className="status-version font-mono-code text-[12px] text-muted">
                 · hc {daemonHealth.hc.version}
               </span>
             )}
           </button>
 
           {connMenuOpen && (
-            <div className="absolute left-0 bottom-full mb-2 z-50 w-80 rounded-xl border border-strong bg-surface p-3 shadow-xl text-[12px] space-y-3 select-text">
+            <div className="muho-popover status-popover absolute left-0 bottom-full mb-2 z-50 w-80 rounded-xl border border-strong bg-surface p-3 shadow-xl text-[12px] space-y-3 select-text">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 font-semibold text-primary">
                   <Server className="h-3.5 w-3.5 text-secondary" />
@@ -236,7 +239,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                       setConnMenuOpen(false);
                       onReconnectDaemon();
                     }}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+                    className="toolbar-primary flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>{tr('立即尝试重连')}</span>
@@ -273,7 +276,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                     </div>
                     <button
                       type="submit"
-                      className="rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer shrink-0"
+                      className="toolbar-primary rounded-lg bg-accent px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 cursor-pointer shrink-0"
                     >
                       {tr('连接')}
                     </button>
@@ -290,7 +293,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <button
             type="button"
             onClick={onOpenReconcileModal}
-            className={`inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer ${
+            className={`status-control inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer ${
               reconcileIssues.length > 0
                 ? hasOffline
                   ? 'text-rose-600 dark:text-rose-400'
@@ -320,20 +323,26 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <button
               type="button"
               onClick={onOpenInbox}
-              className={`inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer ${
+              title={tr('打开 Inbox')}
+              aria-label={`Inbox · ${openInboxCount}`}
+              className={`status-control status-inbox inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer ${
                 openInboxCount > 0 ? 'text-amber-700 dark:text-amber-300 font-medium' : ''
               }`}
             >
               <Inbox className="h-3 w-3" />
-              <span>{openInboxCount}</span>
+              <span className={openInboxCount > 0 ? 'toolbar-count' : undefined}>{openInboxCount}</span>
             </button>
-            <span className="hidden sm:inline font-mono-code text-[12px]">
-              {tr('{0} 节点', mission.nodes.length)} · {tr('看板')} {doneCards}/{mission.kanbanCards.length}
+            <span className="status-summary hidden sm:inline font-mono-code text-[12px]">
+              <GitFork className="hidden" />
+              <span>{tr('{0} 节点', mission.nodes.length)}</span>
+              <span aria-hidden="true"> · </span>
+              <Kanban className="hidden" />
+              <span>{tr('看板')} {doneCards}/{mission.kanbanCards.length}</span>
             </span>
             <button
               type="button"
               onClick={onOpenMissionTree}
-              className="hidden sm:inline-flex items-center gap-1 font-mono-code text-[12px] hover:text-primary transition-colors cursor-pointer"
+              className="status-control hidden sm:inline-flex items-center gap-1 font-mono-code text-[12px] hover:text-primary transition-colors cursor-pointer"
             >
               <FileCode2 className="h-3.5 w-3.5" />
               <span>.muho</span>
