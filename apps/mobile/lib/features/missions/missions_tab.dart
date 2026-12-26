@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/models.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
 import 'mission_detail_screen.dart';
 
-class MissionsTab extends StatelessWidget {
+enum _MissionFilter { all, working, attention }
+
+class MissionsTab extends StatefulWidget {
   final MuhoAppController controller;
   final VoidCallback onGoServers;
 
@@ -16,127 +19,24 @@ class MissionsTab extends StatelessWidget {
     required this.onGoServers,
   });
 
-  Future<void> _showCreateMissionDialog(BuildContext context) async {
-    final idCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    final bgCtrl = TextEditingController();
-    final formKey = GlobalKey<FormState>();
+  @override
+  State<MissionsTab> createState() => _MissionsTabState();
+}
 
-    final created = await showDialog<MissionModel>(
+class _MissionsTabState extends State<MissionsTab> {
+  _MissionFilter _filter = _MissionFilter.all;
+
+  MuhoAppController get controller => widget.controller;
+
+  Future<void> _showCreateMissionSheet(BuildContext context) async {
+    final created = await showModalBottomSheet<MissionModel>(
       context: context,
-      builder: (ctx) {
-        var submitting = false;
-        String? error;
-        return StatefulBuilder(
-          builder: (ctx, setState) {
-            return AlertDialog(
-              backgroundColor: MuhoColors.surface,
-              title: Text(ctx.strings.newMission),
-              content: Form(
-                key: formKey,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextFormField(
-                        controller: idCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'Mission ID',
-                          hintText: ctx.strings.missionIdHint,
-                        ),
-                        validator: (v) {
-                          final s = (v ?? '').trim();
-                          if (s.isEmpty) return ctx.strings.missionIdRequired;
-                          if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(s)) {
-                            return ctx.strings.idCharacters;
-                          }
-                          return null;
-                        },
-                      ),
-                      const SizedBox(height: 10),
-                      TextFormField(
-                        controller: nameCtrl,
-                        decoration: InputDecoration(
-                          labelText: ctx.strings.name,
-                          hintText: ctx.strings.nameHint,
-                        ),
-                        validator: (v) => (v ?? '').trim().isEmpty
-                            ? ctx.strings.nameRequired
-                            : null,
-                      ),
-                      const SizedBox(height: 10),
-                      TextFormField(
-                        controller: bgCtrl,
-                        maxLines: 2,
-                        decoration: InputDecoration(
-                          labelText: ctx.strings.background,
-                        ),
-                      ),
-                      if (error != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          error!,
-                          style: const TextStyle(
-                            color: MuhoColors.statusError,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
-                  child: Text(ctx.strings.cancel),
-                ),
-                FilledButton(
-                  onPressed: submitting
-                      ? null
-                      : () async {
-                          if (!formKey.currentState!.validate()) return;
-                          setState(() {
-                            submitting = true;
-                            error = null;
-                          });
-                          try {
-                            final m = await controller.backend.createMission(
-                              id: idCtrl.text.trim(),
-                              name: nameCtrl.text.trim(),
-                              background: bgCtrl.text.trim(),
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(m);
-                          } catch (e) {
-                            controller.checkAuthRevoked(e);
-                            if (ctx.mounted) {
-                              setState(() {
-                                submitting = false;
-                                error = e.toString();
-                              });
-                            }
-                          }
-                        },
-                  child: submitting
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(ctx.strings.create),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (_) => _CreateMissionSheet(controller: controller),
     );
 
-    idCtrl.dispose();
-    nameCtrl.dispose();
-    bgCtrl.dispose();
-
-    if (created != null) {
+    if (created != null && mounted) {
       await controller.refreshMissions();
       if (context.mounted) {
         await Navigator.of(context).push(
@@ -153,111 +53,97 @@ class MissionsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.strings;
     if (controller.profiles.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_outlined,
-                  size: 48, color: MuhoColors.textSecondary),
-              const SizedBox(height: 12),
-              Text(
-                context.strings.noServer,
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                context.strings.connectInfo,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                    fontSize: 13, color: MuhoColors.textSecondary),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: onGoServers,
-                icon: const Icon(Icons.add),
-                label: Text(context.strings.addMuhoServer),
-              ),
-            ],
-          ),
-        ),
-      );
+      return ConnectServerPage(
+          title: strings.myMissions, onAdd: widget.onGoServers);
     }
 
+    final missions = controller.missions;
+    final visible = switch (_filter) {
+      _MissionFilter.all => missions,
+      _MissionFilter.working =>
+        missions.where((m) => m.workingCount > 0).toList(),
+      _MissionFilter.attention =>
+        missions.where((m) => m.attentionCount > 0).toList(),
+    };
+    final connected =
+        controller.connectionState == ConnectionBannerState.connected;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton:
-          controller.connectionState == ConnectionBannerState.connected
-              ? FloatingActionButton.extended(
-                  heroTag: 'new_mission_fab',
-                  onPressed: () => _showCreateMissionDialog(context),
-                  icon: const Icon(Icons.add),
-                  label: Text(context.strings.newMission),
-                )
-              : null,
+      floatingActionButton: connected
+          ? FloatingActionButton(
+              heroTag: 'new_mission_fab',
+              tooltip: strings.newMission,
+              onPressed: () => _showCreateMissionSheet(context),
+              child: const Icon(Icons.add, size: 27),
+            )
+          : null,
       body: RefreshIndicator(
         onRefresh: () => controller.refreshMissions(),
-        child: controller.missions.isEmpty
-            ? ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                  SizedBox(
-                    height: MediaQuery.of(context).size.height * 0.55,
-                    child: Center(
-                      child: controller.loadingMissions
-                          ? const CircularProgressIndicator()
-                          : Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.workspaces_outline,
-                                    size: 44, color: MuhoColors.textSecondary),
-                                const SizedBox(height: 10),
-                                Text(
-                                  context.strings.noMissions,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  context.strings.newMissionHint,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    color: MuhoColors.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                    ),
-                  ),
-                ],
-              )
-            : ListView.separated(
-                padding: const EdgeInsets.fromLTRB(14, 14, 14, 88),
-                itemCount: controller.missions.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
-                itemBuilder: (context, idx) {
-                  final m = controller.missions[idx];
-                  return _MissionCard(
-                    mission: m,
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => MissionDetailScreen(
-                            controller: controller,
-                            missionId: m.id,
-                          ),
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      PageHeading(strings.myMissions, count: visible.length),
+                      if (missions.isNotEmpty)
+                        MuhoSegments(
+                          value: _filter,
+                          options: {
+                            _MissionFilter.all: strings.all,
+                            _MissionFilter.working:
+                                strings.nodeStatus('working'),
+                            _MissionFilter.attention: strings.attentionFilter,
+                          },
+                          onChanged: (value) => setState(() => _filter = value),
                         ),
-                      );
-                    },
-                  );
-                },
+                    ]),
               ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 88),
+              sliver: visible.isEmpty
+                  ? SliverToBoxAdapter(
+                      child: missions.isEmpty && controller.loadingMissions
+                          ? const Center(child: CircularProgressIndicator())
+                          : EmptyPanel(
+                              icon: Icons.layers_outlined,
+                              title: missions.isEmpty
+                                  ? strings.noMissions
+                                  : _filter == _MissionFilter.working
+                                      ? strings.noWorking
+                                      : strings.noAttention,
+                              detail: missions.isEmpty && connected
+                                  ? strings.newMissionHint
+                                  : null,
+                            ),
+                    )
+                  : SliverList.separated(
+                      itemCount: visible.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (context, idx) {
+                        final mission = visible[idx];
+                        return _MissionCard(
+                          mission: mission,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => MissionDetailScreen(
+                                controller: controller,
+                                missionId: mission.id,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -271,91 +157,187 @@ class _MissionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.strings;
+    final working = mission.workingCount;
+    final attention = mission.attentionCount;
     return Card(
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      mission.name.isNotEmpty ? mission.name : mission.id,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right,
-                      size: 20, color: MuhoColors.textSecondary),
-                ],
-              ),
-              if (mission.background.trim().isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  mission.background.trim(),
+          padding: const EdgeInsets.fromLTRB(18, 16, 16, 15),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              const Icon(Icons.folder_open_rounded, size: 23),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(
+                mission.name.isNotEmpty ? mission.name : mission.id,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              )),
+              const Icon(Icons.chevron_right_rounded,
+                  size: 22, color: MuhoColors.textSecondary),
+            ]),
+            if (mission.background.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(mission.background.trim(),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 12.5,
-                    color: MuhoColors.textSecondary,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  _Badge(
-                    label: context.strings.nodeCount(mission.nodes.length),
-                    color: MuhoColors.textSecondary,
-                  ),
-                  if (mission.workingCount > 0)
-                    _Badge(
-                      label: context.strings.working(mission.workingCount),
-                      color: MuhoColors.statusWorking,
-                    ),
-                  if (mission.attentionCount > 0)
-                    _Badge(
-                      label: context.strings.attention(mission.attentionCount),
-                      color: MuhoColors.statusBlocked,
-                    ),
-                ],
-              ),
+                      fontSize: 14,
+                      height: 1.45,
+                      color: MuhoColors.textSecondary)),
             ],
-          ),
+            const Divider(height: 24),
+            Wrap(
+                spacing: 16,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(strings.nodeCount(mission.nodes.length),
+                      style: const TextStyle(
+                          fontSize: 13, color: MuhoColors.textSecondary)),
+                  if (working > 0)
+                    StatusLabel(
+                        strings.working(working), MuhoColors.statusWorking),
+                  if (attention > 0)
+                    StatusLabel(
+                        strings.attention(attention), MuhoColors.statusBlocked),
+                ]),
+          ]),
         ),
       ),
     );
   }
 }
 
-class _Badge extends StatelessWidget {
-  final String label;
-  final Color color;
+class _CreateMissionSheet extends StatefulWidget {
+  const _CreateMissionSheet({required this.controller});
+  final MuhoAppController controller;
 
-  const _Badge({required this.label, required this.color});
+  @override
+  State<_CreateMissionSheet> createState() => _CreateMissionSheetState();
+}
+
+class _CreateMissionSheetState extends State<_CreateMissionSheet> {
+  final _form = GlobalKey<FormState>();
+  final _id = TextEditingController();
+  final _name = TextEditingController();
+  final _background = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _id.dispose();
+    _name.dispose();
+    _background.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting || !_form.currentState!.validate()) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final controller = widget.controller;
+    try {
+      final mission = await controller.backend.createMission(
+        id: _id.text.trim(),
+        name: _name.text.trim(),
+        background: _background.text.trim(),
+      );
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(mission);
+      }
+    } catch (error) {
+      controller.checkAuthRevoked(error);
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = error.toString();
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          color: color,
+    final strings = context.strings;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            16, 14, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(children: [
+                Expanded(
+                    child: Text(strings.newMission,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ))),
+                IconButton(
+                  onPressed:
+                      _submitting ? null : () => Navigator.of(context).pop(),
+                  tooltip: strings.close,
+                  icon: const Icon(Icons.close),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _id,
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                    labelText: 'Mission ID', hintText: strings.missionIdHint),
+                validator: (value) {
+                  final id = (value ?? '').trim();
+                  if (id.isEmpty) return strings.missionIdRequired;
+                  if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) {
+                    return strings.idCharacters;
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _name,
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                    labelText: strings.name, hintText: strings.nameHint),
+                validator: (value) =>
+                    (value ?? '').trim().isEmpty ? strings.nameRequired : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _background,
+                maxLines: 2,
+                decoration: InputDecoration(labelText: strings.background),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!,
+                    style: const TextStyle(
+                        color: MuhoColors.statusError, fontSize: 13)),
+              ],
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _submitting ? null : _submit,
+                child: _submitting
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : Text(strings.create),
+              ),
+            ],
+          ),
         ),
       ),
     );

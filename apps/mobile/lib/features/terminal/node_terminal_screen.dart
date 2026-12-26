@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
 import '../../core/strings.dart';
@@ -534,7 +535,12 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(
-                        '${context.strings.nodeStatus(status)} · ${context.strings.nodeKind(node)}',
+                        [
+                          context.strings.nodeStatus(status),
+                          if (node.queuedMessages > 0)
+                            context.strings.queued(node.queuedMessages),
+                          context.strings.nodeKind(node),
+                        ].join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -642,9 +648,8 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                       _viewportWidth = constraints.maxWidth;
                       _viewportHeight = constraints.maxHeight;
                     }
-                    final observeWidth = (_remoteCols * 7.8)
-                        .clamp(760.0, 2200.0)
-                        .toDouble();
+                    final observeWidth =
+                        (_remoteCols * 7.8).clamp(760.0, 2200.0).toDouble();
                     return Container(
                       color: const Color(0xFF0A0D12),
                       child: _observe
@@ -677,7 +682,6 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                   },
                 ),
               ),
-              const Divider(height: 1),
               // Dual-mode bottom panel: Send Task (default) vs Direct Keyboard
               Container(
                 color: MuhoColors.surface,
@@ -687,49 +691,26 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-                        child: Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            ChoiceChip(
-                              label: Text(
-                                node.isPureTerminal
-                                    ? context.strings.sendCommand
-                                    : context.strings.sendTask,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              selected: !_directKeyMode,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) =>
-                                  setState(() => _directKeyMode = false),
-                            ),
-                            ChoiceChip(
-                              label: Text(
-                                context.strings.directInput,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              selected: _directKeyMode,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) async {
-                                ScaffoldMessenger.of(context).clearSnackBars();
-                                if (_observe) {
-                                  final ok = await _toggleObserveTakeover();
-                                  if (!ok || !mounted) return;
-                                }
-                                setState(() => _directKeyMode = true);
-                                _termFocusNode.requestFocus();
-                              },
-                            ),
-                            if (node.queuedMessages > 0)
-                              Text(
-                                context.strings.queued(node.queuedMessages),
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  color: MuhoColors.statusBlocked,
-                                ),
-                              ),
-                          ],
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                        child: MuhoSegments(
+                          value: _directKeyMode,
+                          options: {
+                            false: node.isPureTerminal
+                                ? context.strings.sendCommand
+                                : context.strings.sendTask,
+                            true: context.strings.directInput,
+                          },
+                          onChanged: (direct) async {
+                            if (direct) {
+                              ScaffoldMessenger.of(context).clearSnackBars();
+                              if (_observe) {
+                                final ok = await _toggleObserveTakeover();
+                                if (!ok || !mounted) return;
+                              }
+                              _termFocusNode.requestFocus();
+                            }
+                            setState(() => _directKeyMode = direct);
+                          },
                         ),
                       ),
                       if (!_directKeyMode)
@@ -781,24 +762,22 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
               if (!node.isPureTerminal)
-                IconButton.outlined(
+                IconButton(
                   tooltip: context.strings.steer,
                   onPressed:
                       _sendingTask ? null : () => _sendTask(urgent: true),
-                  icon: const Icon(Icons.bolt,
-                      size: 18, color: MuhoColors.statusBlocked),
-                ),
-              const SizedBox(width: 4),
-              FilledButton(
-                onPressed:
-                    _sendingTask ? null : () => _sendTask(urgent: false),
-                style: FilledButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                ),
-                child: _sendingTask
+                  icon: const Icon(Icons.bolt_outlined, size: 22),
+                )
+              else
+                const SizedBox(width: 8),
+              IconButton.filled(
+                tooltip: node.isPureTerminal
+                    ? context.strings.sendCommand
+                    : context.strings.sendTask,
+                onPressed: _sendingTask ? null : () => _sendTask(urgent: false),
+                style: IconButton.styleFrom(minimumSize: const Size.square(46)),
+                icon: _sendingTask
                     ? const SizedBox(
                         width: 16,
                         height: 16,
@@ -860,9 +839,8 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               minimumSize: const Size(38, 32),
-              backgroundColor: item.$3
-                  ? MuhoColors.accent.withValues(alpha: 0.22)
-                  : MuhoColors.surfaceElevated,
+              backgroundColor:
+                  item.$3 ? MuhoColors.accent : MuhoColors.surfaceElevated,
               side: BorderSide(
                 color: item.$3 ? MuhoColors.accent : MuhoColors.border,
               ),
@@ -872,7 +850,7 @@ class _NodeTerminalScreenState extends State<NodeTerminalScreen> {
               style: TextStyle(
                 fontSize: 12,
                 fontFamily: 'monospace',
-                color: item.$3 ? MuhoColors.accent : MuhoColors.textPrimary,
+                color: item.$3 ? Colors.white : MuhoColors.textPrimary,
               ),
             ),
           );

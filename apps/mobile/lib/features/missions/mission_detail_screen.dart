@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
 import '../../core/strings.dart';
@@ -154,10 +155,7 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
     final outcome = await showModalBottomSheet<CreateNodeSheetOutcome>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: MuhoColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
+      useSafeArea: true,
       builder: (_) => CreateNodeSheet(
         controller: widget.controller,
         mission: mission,
@@ -180,15 +178,15 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
                 .startFailed(created.reconcileState, created.sendError != null)
             : context.strings.firstTaskFailed(created.sendError!);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(warnMsg), duration: const Duration(seconds: 4)),
+          SnackBar(
+              content: Text(warnMsg), duration: const Duration(seconds: 4)),
         );
       }
       await widget.controller.refreshMission(widget.missionId);
       if (!mounted) return;
       final refreshed = _currentMission();
-      final newNode = refreshed?.nodes
-          .where((n) => n.id == created.nodeId)
-          .firstOrNull;
+      final newNode =
+          refreshed?.nodes.where((n) => n.id == created.nodeId).firstOrNull;
       if (newNode != null) {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -215,7 +213,8 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(mission?.name ?? widget.missionId),
+            title: Text(mission?.name ?? widget.missionId,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
             actions: [
               IconButton(
                 tooltip: context.strings.reconcile,
@@ -242,48 +241,27 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
             onRefresh: () => widget.controller.refreshMission(widget.missionId),
             child: flattened.isEmpty
                 ? ListView(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 92),
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
-                      SizedBox(
-                        height: MediaQuery.of(context).size.height * 0.55,
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.account_tree_outlined,
-                                  size: 44, color: MuhoColors.textSecondary),
-                              const SizedBox(height: 10),
-                              Text(
-                                context.strings.noNodes,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                context.strings.createNodeHint,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  color: MuhoColors.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      EmptyPanel(
+                        icon: Icons.account_tree_outlined,
+                        title: context.strings.noNodes,
+                        detail: context.strings.createNodeHint,
                       ),
                     ],
                   )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 92),
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 92),
                     itemCount: flattened.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, idx) {
                       final entry = flattened[idx];
                       return _NodeTreeTile(
                         node: entry.node,
                         depth: entry.depth,
+                        lastInGroup: idx == flattened.length - 1 ||
+                            flattened[idx + 1].depth == 0,
                         serverDisplayName: widget.controller.serverDisplayName,
                         onTap: () {
                           Navigator.of(context).push(
@@ -309,12 +287,14 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
 class _NodeTreeTile extends StatelessWidget {
   final NodeModel node;
   final int depth;
+  final bool lastInGroup;
   final String? serverDisplayName;
   final VoidCallback onTap;
 
   const _NodeTreeTile({
     required this.node,
     required this.depth,
+    required this.lastInGroup,
     required this.serverDisplayName,
     required this.onTap,
   });
@@ -329,121 +309,80 @@ class _NodeTreeTile extends StatelessWidget {
         ? '$serverDisplayName (Server)'
         : node.machine;
 
+    const round = Radius.circular(20);
+    final root = depth == 0;
     return Padding(
-      padding: EdgeInsets.only(left: depth * 14.0),
-      child: Card(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: node.needsAttention
-                ? statusColor.withValues(alpha: 0.7)
-                : MuhoColors.border,
-          ),
+      padding: EdgeInsets.only(top: root ? 12 : 0),
+      child: Material(
+        color: MuhoColors.surface,
+        borderRadius: BorderRadius.vertical(
+          top: root ? round : Radius.zero,
+          bottom: lastInGroup ? round : Radius.zero,
         ),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: statusColor,
-                    shape: BoxShape.circle,
-                  ),
-                ),
+          child: Column(children: [
+            if (!root) const Divider(height: 1, indent: 44, endIndent: 16),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                  16 + depth.clamp(0, 4) * 12.0, 15, 14, 15),
+              child:
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(
+                    root
+                        ? Icons.terminal_rounded
+                        : Icons.subdirectory_arrow_right_rounded,
+                    size: 21,
+                    color: root
+                        ? MuhoColors.textPrimary
+                        : MuhoColors.textSecondary),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: Text(
-                              node.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: statusColor.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              context.strings.nodeStatus(status),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: statusColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          Text(
-                            context.strings.nodeKind(node),
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: MuhoColors.accent,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          Text(
-                            machineLabel,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: MuhoColors.textSecondary,
-                            ),
-                          ),
-                          if (node.queuedMessages > 0)
-                            Text(
-                              context.strings.queued(node.queuedMessages),
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: MuhoColors.statusBlocked,
-                              ),
-                            ),
-                        ],
-                      ),
-                      if (node.effectivePath.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          node.effectivePath,
-                          maxLines: 1,
+                      Text(node.displayName,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                            color: MuhoColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                const Icon(Icons.terminal,
-                    size: 18, color: MuhoColors.textSecondary),
-              ],
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 5),
+                      Wrap(
+                          spacing: 10,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            StatusLabel(context.strings.nodeStatus(status),
+                                statusColor),
+                            Text(context.strings.nodeKind(node),
+                                style: const TextStyle(
+                                    fontSize: 13,
+                                    color: MuhoColors.textSecondary)),
+                            if (node.queuedMessages > 0)
+                              Text(context.strings.queued(node.queuedMessages),
+                                  style: const TextStyle(
+                                      fontSize: 13,
+                                      color: MuhoColors.statusBlocked)),
+                          ]),
+                      const SizedBox(height: 5),
+                      Text(machineLabel,
+                          style: const TextStyle(
+                              fontSize: 13, color: MuhoColors.textSecondary)),
+                      if (node.effectivePath.isNotEmpty)
+                        Text(node.effectivePath,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: MuhoColors.textSecondary)),
+                    ])),
+                const Icon(Icons.chevron_right_rounded,
+                    size: 20, color: MuhoColors.textSecondary),
+              ]),
             ),
-          ),
+          ]),
         ),
       ),
     );

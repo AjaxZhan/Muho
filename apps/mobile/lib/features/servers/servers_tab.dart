@@ -4,28 +4,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/dialogs.dart';
 import '../../core/models.dart';
 import '../../core/storage.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
 
+Future<void> showAddServerSheet(
+    BuildContext context, MuhoAppController controller) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _AddServerSheet(controller: controller),
+  );
+}
+
 class ServersTab extends StatelessWidget {
   final MuhoAppController controller;
 
   const ServersTab({super.key, required this.controller});
-
-  Future<void> _openAddServerSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: MuhoColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (_) => _AddServerSheet(controller: controller),
-    );
-  }
 
   Future<void> _showDiagLogs(BuildContext context) async {
     final logs = await controller.backend.exportDiagLogs();
@@ -176,70 +175,58 @@ class ServersTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.strings;
+    final profiles = controller.profiles;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'add_server_fab',
-        onPressed: () => _openAddServerSheet(context),
-        icon: const Icon(Icons.add),
-        label: Text(context.strings.addServer),
-      ),
+      floatingActionButton: profiles.isEmpty
+          ? null
+          : FloatingActionButton(
+              heroTag: 'add_server_fab',
+              tooltip: strings.addServer,
+              onPressed: () => showAddServerSheet(context, controller),
+              child: const Icon(Icons.add, size: 27),
+            ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 14, 14, 92),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 92),
         children: [
-          if (controller.profiles.isEmpty)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    const Icon(Icons.dns_outlined,
-                        size: 40, color: MuhoColors.accent),
-                    const SizedBox(height: 10),
-                    Text(
-                      context.strings.firstServer,
-                      style: const TextStyle(
-                          fontSize: 15.5, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      context.strings.connectionOptions,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          fontSize: 12.5, color: MuhoColors.textSecondary),
-                    ),
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: () => _openAddServerSheet(context),
-                      icon: const Icon(Icons.add),
-                      label: Text(context.strings.addMuhoServer),
-                    ),
-                  ],
-                ),
+          PageHeading(strings.myServers,
+              count: profiles.isEmpty ? null : profiles.length),
+          if (profiles.isEmpty)
+            EmptyPanel(
+              icon: Icons.dns_outlined,
+              title: strings.firstServer,
+              detail: strings.connectionOptions,
+              action: FilledButton.icon(
+                onPressed: () => showAddServerSheet(context, controller),
+                icon: const Icon(Icons.add),
+                label: Text(strings.addServer),
               ),
             )
           else
-            for (final p in controller.profiles) ...[
+            for (final p in profiles) ...[
               Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: p.id == controller.activeProfileId
-                        ? MuhoColors.accent
-                        : MuhoColors.border,
-                  ),
-                ),
                 child: ListTile(
-                  leading: Icon(
-                    p.mode == TransportMode.sshTunnel
-                        ? Icons.vpn_key_outlined
-                        : Icons.lan_outlined,
-                    color: p.id == controller.activeProfileId
+                  contentPadding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+                  leading: CircleAvatar(
+                    backgroundColor: p.id == controller.activeProfileId
                         ? MuhoColors.accent
-                        : MuhoColors.textSecondary,
+                        : MuhoColors.surfaceElevated,
+                    foregroundColor: p.id == controller.activeProfileId
+                        ? Colors.white
+                        : MuhoColors.textPrimary,
+                    child: Icon(
+                        p.id == controller.activeProfileId
+                            ? Icons.check_rounded
+                            : p.mode == TransportMode.sshTunnel
+                                ? Icons.vpn_key_outlined
+                                : Icons.lan_outlined,
+                        size: 20),
                   ),
                   title: Text(
                     p.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
@@ -277,35 +264,35 @@ class ServersTab extends StatelessWidget {
               ),
               const SizedBox(height: 10),
             ],
-          const SizedBox(height: 8),
+          SizedBox(height: profiles.isEmpty ? 20 : 10),
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.key_outlined,
-                  color: MuhoColors.textSecondary),
-              title: Text(context.strings.publicKey),
-              subtitle: Text(
-                context.strings.publicKeyInfo,
-                style: const TextStyle(
-                    fontSize: 12, color: MuhoColors.textSecondary),
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.key_outlined,
+                    color: MuhoColors.textSecondary),
+                title: Text(context.strings.publicKey),
+                subtitle: Text(
+                  context.strings.publicKeyInfo,
+                  style: const TextStyle(
+                      fontSize: 12, color: MuhoColors.textSecondary),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showDefaultSshKeyDialog(context),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _showDefaultSshKeyDialog(context),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.bug_report_outlined,
-                  color: MuhoColors.textSecondary),
-              title: Text(context.strings.diagnostics),
-              subtitle: Text(
-                context.strings.diagnosticsInfo,
-                style: const TextStyle(
-                    fontSize: 12, color: MuhoColors.textSecondary),
+              const Divider(height: 1, indent: 56, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.bug_report_outlined,
+                    color: MuhoColors.textSecondary),
+                title: Text(context.strings.diagnostics),
+                subtitle: Text(
+                  context.strings.diagnosticsInfo,
+                  style: const TextStyle(
+                      fontSize: 12, color: MuhoColors.textSecondary),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showDiagLogs(context),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _showDiagLogs(context),
-            ),
+            ]),
           ),
         ],
       ),
@@ -562,22 +549,14 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                 ],
               ),
               const SizedBox(height: 8),
-              SegmentedButton<TransportMode>(
-                segments: [
-                  ButtonSegment(
-                    value: TransportMode.sshTunnel,
-                    label: Text(context.strings.sshTunnel),
-                    icon: const Icon(Icons.vpn_key_outlined, size: 16),
-                  ),
-                  ButtonSegment(
-                    value: TransportMode.direct,
-                    label: Text(context.strings.directPair),
-                    icon: const Icon(Icons.lan_outlined, size: 16),
-                  ),
-                ],
-                selected: {_mode},
-                onSelectionChanged: (s) => setState(() {
-                  _mode = s.first;
+              MuhoSegments(
+                options: {
+                  TransportMode.sshTunnel: context.strings.sshTunnel,
+                  TransportMode.direct: context.strings.directPair,
+                },
+                value: _mode,
+                onChanged: (mode) => setState(() {
+                  _mode = mode;
                   _error = null;
                 }),
               ),
@@ -599,19 +578,16 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                   ),
                 ),
                 const SizedBox(height: 10),
+                TextField(
+                  controller: _userCtrl,
+                  decoration: InputDecoration(
+                    labelText: context.strings.sshUser,
+                    hintText: context.strings.userHint,
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: _userCtrl,
-                        decoration: InputDecoration(
-                          labelText: context.strings.sshUser,
-                          hintText: context.strings.userHint,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
                         controller: _sshPortCtrl,
@@ -632,18 +608,13 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                SegmentedButton<SshAuthKind>(
-                  segments: [
-                    ButtonSegment(
-                        value: SshAuthKind.key,
-                        label: Text(context.strings.publicKey)),
-                    ButtonSegment(
-                        value: SshAuthKind.password,
-                        label: Text(context.strings.passwordAuth)),
-                  ],
-                  selected: {_sshAuth},
-                  onSelectionChanged: (s) =>
-                      setState(() => _sshAuth = s.first),
+                MuhoSegments(
+                  options: {
+                    SshAuthKind.key: context.strings.keyAuth,
+                    SshAuthKind.password: context.strings.passwordAuth,
+                  },
+                  value: _sshAuth,
+                  onChanged: (auth) => setState(() => _sshAuth = auth),
                 ),
                 const SizedBox(height: 10),
                 if (_sshAuth == SshAuthKind.key)

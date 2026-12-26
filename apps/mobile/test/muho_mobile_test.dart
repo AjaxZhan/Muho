@@ -820,6 +820,64 @@ void main() {
     expect(ctrl.storageCorruptionError, isNull);
   });
 
+  testWidgets(
+      'Mission filters follow refreshed node states and reset per server',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final profiles = [
+      for (final id in ['first', 'second'])
+        ServerProfileModel(
+          id: id,
+          name: 'Long server name for a narrow screen — $id',
+          mode: TransportMode.direct,
+          url: 'https://$id.example.org',
+          credentialRef: id,
+        ),
+    ];
+    final store = MemoryProfileStore(
+      initialProfiles: profiles,
+      initialActiveServerId: 'first',
+      initialSecrets: {for (final p in profiles) SecretKeys.token(p.id): 'tok'},
+    );
+    const running = MissionModel(id: 'one', name: 'Build', nodes: [
+      NodeModel(
+          id: 'run', displayName: 'Run', missionId: 'one', hcStatus: 'working'),
+    ]);
+    const blocked = MissionModel(id: 'two', name: 'Review', nodes: [
+      NodeModel(
+          id: 'wait',
+          displayName: 'Wait',
+          missionId: 'two',
+          hcStatus: 'blocked'),
+    ]);
+    final backend = FakeMuhoBackend()..missions = [running, blocked];
+    final ctrl = MuhoAppController(backend: backend, store: store);
+    await ctrl.init();
+    await tester.pumpWidget(_chineseApp(
+      home: HomeShell(controller: ctrl, enableConnectivityListener: false),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('运行中'));
+    await tester.pumpAndSettle();
+    expect(find.text('Build'), findsOneWidget);
+    expect(find.text('Review'), findsNothing);
+    await tester.tap(find.text('需关注'));
+    await tester.pumpAndSettle();
+    expect(find.text('Review'), findsOneWidget);
+    expect(find.text('Build'), findsNothing);
+
+    backend.missions = [running];
+    await ctrl.refreshMissions();
+    await tester.pumpAndSettle();
+    expect(find.text('暂无需要关注的任务'), findsOneWidget);
+    await ctrl.selectServer('second');
+    await tester.pumpAndSettle();
+    expect(find.text('Build'), findsOneWidget);
+  });
+
   testWidgets('0-Mission connected & 0-Node empty states + unknown status enum',
       (tester) async {
     expect(parseConnectionState('future_state'), ConnectionBannerState.disconnected);
@@ -847,6 +905,18 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('当前 Server 暂无 Mission'), findsOneWidget);
+
+    // A focused field must survive the closing animation and reopen empty.
+    await tester.tap(find.byTooltip('新建 Mission'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, 'Draft');
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('新建 Mission'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft'), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
 
     // 0-Node Mission detail empty state
     backend.missions = const [MissionModel(id: 'M0', name: '空任务', nodes: [])];

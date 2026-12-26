@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/models.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
@@ -247,22 +248,14 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                SegmentedButton<bool>(
-                  segments: [
-                    ButtonSegment(
-                      value: false,
-                      label: Text(context.strings.agentNode),
-                      icon: const Icon(Icons.smart_toy_outlined, size: 16),
-                    ),
-                    ButtonSegment(
-                      value: true,
-                      label: Text(context.strings.pureTerminal),
-                      icon: const Icon(Icons.terminal, size: 16),
-                    ),
-                  ],
-                  selected: {_isPureTerminal},
-                  onSelectionChanged: (s) =>
-                      setState(() => _isPureTerminal = s.first),
+                MuhoSegments(
+                  options: {
+                    false: context.strings.agentNode,
+                    true: context.strings.pureTerminal,
+                  },
+                  value: _isPureTerminal,
+                  onChanged: (terminal) =>
+                      setState(() => _isPureTerminal = terminal),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -314,7 +307,11 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
                       itemBuilder: (_, idx) {
                         final p = knownPaths[idx];
-                        final short = p.split('/').where((s) => s.isNotEmpty).lastOrNull ?? p;
+                        final short = p
+                                .split('/')
+                                .where((s) => s.isNotEmpty)
+                                .lastOrNull ??
+                            p;
                         return ActionChip(
                           label: Text(
                             short,
@@ -375,6 +372,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                 if (_showAdvanced) ...[
                   const SizedBox(height: 6),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     key: ValueKey('machine_$effectiveMachine'),
                     initialValue: effectiveMachine,
                     decoration:
@@ -397,12 +395,14 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   const SizedBox(height: 10),
                   if (!_isPureTerminal) ...[
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       key: ValueKey('harness_$effectiveClient'),
                       initialValue: effectiveClient,
                       decoration:
                           InputDecoration(labelText: context.strings.harness),
                       items: harnesses
-                          .map((h) => DropdownMenuItem(value: h, child: Text(h)))
+                          .map(
+                              (h) => DropdownMenuItem(value: h, child: Text(h)))
                           .toList(),
                       onChanged: (v) {
                         if (v != null && v != _selectedClient) {
@@ -417,6 +417,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     if (modelsForClient.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String?>(
+                        isExpanded: true,
                         key: ValueKey(
                             'model_${effectiveClient}_$effectiveModel'),
                         initialValue: effectiveModel,
@@ -439,6 +440,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                     ],
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String?>(
+                      isExpanded: true,
                       key: ValueKey(
                           'effort_${effectiveClient}_$effectiveEffort'),
                       initialValue: effectiveEffort,
@@ -481,6 +483,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String?>(
+                    isExpanded: true,
                     initialValue: _selectedParent,
                     decoration:
                         InputDecoration(labelText: context.strings.parent),

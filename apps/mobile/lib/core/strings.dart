@@ -47,6 +47,14 @@ enum MuhoStrings {
   String get disconnected => _zh ? '未连接 Muho Server' : 'No server connected';
   String get refreshOrReconnect => _zh ? '刷新 / 重连' : 'Refresh or reconnect';
   String get resetSettings => _zh ? '重置损坏配置' : 'Reset settings';
+  String get myMissions => _zh ? '我的任务' : 'My Missions';
+  String get myMachines => _zh ? '执行机' : 'Execution machines';
+  String get myServers => _zh ? '我的服务端' : 'My servers';
+  String get all => _zh ? '全部' : 'All';
+  String get attentionFilter => _zh ? '需关注' : 'Attention';
+  String get noWorking => _zh ? '暂无运行中的任务' : 'No Missions running';
+  String get noAttention => _zh ? '暂无需要关注的任务' : 'No Missions need attention';
+  String get keyAuth => _zh ? '公钥认证' : 'Public key';
   String get missions => _zh ? '任务' : 'Missions';
   String get machines => _zh ? '设备' : 'Machines';
   String get servers => _zh ? '服务端' : 'Servers';
@@ -99,15 +107,15 @@ enum MuhoStrings {
   String get firstServer =>
       _zh ? '连接你的第一台 Muho Server' : 'Connect your first Muho Server';
   String get connectionOptions => _zh
-      ? '支持纯 Rust 进程内 SSH 隧道（连家里 22 端口直达 127.0.0.1:3721，零端口暴露）或 Direct 配对串（muho-pair://）。'
-      : 'Use an SSH tunnel from port 22 to 127.0.0.1:3721 to keep the server port private, or pair directly with a muho-pair:// link.';
+      ? '使用 SSH 隧道连接，或粘贴 muho-pair:// 配对链接。'
+      : 'Use an SSH tunnel or paste a muho-pair:// pairing link.';
   String get connectOrSwitch => _zh ? '连接 / 切换' : 'Connect or switch';
   String get publicKeyInfo => _zh
       ? '查看或复制用于 SSH 隧道免密登录的手机公钥'
       : 'View or copy this device’s public key for passwordless SSH.';
   String get diagnostics => _zh ? '连接诊断日志' : 'Connection logs';
   String get diagnosticsInfo => _zh
-      ? '已自动脱敏所有 Token 与私钥，便于排查地铁切网问题'
+      ? '查看已隐藏令牌与私钥的连接记录'
       : 'Review network changes with tokens and private keys redacted.';
   String get hostRequired =>
       _zh ? '请填写 SSH 主机地址与用户名' : 'Enter the SSH host and username.';
@@ -153,8 +161,6 @@ enum MuhoStrings {
   String get pairDirect => _zh ? '验证配对并连接' : 'Verify and connect';
 
   // Machines
-  String get addServerFirst =>
-      _zh ? '先添加 Muho Server' : 'Add a Muho Server first';
   String get noMachines =>
       _zh ? '暂无执行机数据，下拉刷新' : 'No machine data. Pull down to refresh.';
   String get telemetry => _zh ? '硬件遥测' : 'Telemetry';
@@ -178,13 +184,13 @@ enum MuhoStrings {
   String get noServer =>
       _zh ? '还没有配置 Muho Server' : 'No Muho Server configured';
   String get connectInfo => _zh
-      ? '通过 SSH 隧道或 Direct 配对串连接家里电脑或服务器上的 Muho Server，即可在地铁上随时创建节点与派发任务。'
-      : 'Connect to Muho Server via SSH or a direct pairing link to create nodes and send tasks on the go.';
+      ? '连接电脑上的 Muho Server，查看设备、派发任务并操作终端。'
+      : 'Connect to your Muho Server to check machines, send tasks and open terminals.';
   String get noMissions =>
       _zh ? '当前 Server 暂无 Mission' : 'No Missions on this server';
   String get newMissionHint => _zh
-      ? '点击右下角新建 Mission，或下拉刷新'
-      : 'Tap New Mission or pull down to refresh.';
+      ? '创建 Mission 来组织节点和任务，或下拉刷新。'
+      : 'Tap + to create a Mission or pull down to refresh.';
   String get reconciled => _zh ? '已完成 Reconcile 对齐' : 'Reconciliation complete';
   String get reconcile => _zh ? 'Reconcile 对齐' : 'Reconcile';
   String get createNode => _zh ? '创建节点' : 'Create node';
@@ -327,9 +333,8 @@ enum MuhoStrings {
       _zh ? '操作失败: $error' : 'Operation failed: $error';
   String confirmDelete(String name) =>
       _zh ? '删除节点 $name？' : 'Delete node $name?';
-  String taskHint(String name) => _zh
-      ? '给 $name 发任务（支持中文/语音，断网保草稿）…'
-      : 'Send a task to $name. Drafts are saved offline…';
+  String taskHint(String name) =>
+      _zh ? '给 $name 发任务…' : 'Send a task to $name…';
 
   String renderFailed(String error) => _zh
       ? '界面渲染异常，请返回重试\n$error'

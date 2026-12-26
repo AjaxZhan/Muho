@@ -1,0 +1,27 @@
+<!-- Full-bleed layers from apps/desktop/icon.svg, extended beyond the launcher mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M66,0 H81.1 L49.4,108 H28 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="62" android:startY="18" android:endX="48" android:endY="90"
+                android:startColor="#FF6A3D" android:endColor="#D93A12" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0 H65.5 L62.1,18 C57.8,41.2 52.6,64.7 37.9,90 L27,108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="42" android:startY="45" android:endX="60" android:endY="51"
+                android:startColor="#1A1814" android:centerColor="#38332C" android:endColor="#1F1C18" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0 H50 L48,18 C45.5,41.5 41.8,65.3 31.2,90 L23,108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="30" android:startY="49" android:endX="46" android:endY="53"
+                android:startColor="#171512" android:centerColor="#322D27" android:endColor="#1B1916" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#1D1B17" android:pathData="M0,0 H34.3 L33.4,18 C32.2,42 30.1,65.8 24.8,90 L21,108 H0 Z" />
+    <path android:pathData="M62.1,18 C57.8,41.2 52.6,64.7 37.9,90" android:strokeWidth="0.35" android:strokeColor="#80FFE0CF" />
+    <path android:fillColor="#FFFDF8" android:pathData="M63.2,52 a4.7,4.7 0,1 0,9.4,0 a4.7,4.7 0,1 0,-9.4,0" />
+</vector>

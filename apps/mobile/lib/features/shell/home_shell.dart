@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/dialogs.dart';
 import '../../core/models.dart';
 import '../../core/strings.dart';
@@ -41,7 +42,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowPendingTofu());
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _maybeShowPendingTofu());
     if (widget.enableConnectivityListener) {
       _connSub = Connectivity().onConnectivityChanged.listen((results) {
         final active =
@@ -168,17 +170,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: MuhoColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+      useSafeArea: true,
       builder: (ctx) {
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: ListView(
+              shrinkWrap: true,
               children: [
                 Padding(
                   padding:
@@ -248,46 +246,55 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
         return Scaffold(
           appBar: AppBar(
-            titleSpacing: 12,
+            toolbarHeight: 70,
+            titleSpacing: 14,
             title: InkWell(
               onTap: _showServerSwitcher,
-              borderRadius: BorderRadius.circular(8),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              borderRadius: BorderRadius.circular(14),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const MuhoMark(size: 46),
+                const SizedBox(width: 7),
+                Flexible(
+                    child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
+                    const Text('Muho',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.6,
+                        )),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: statusColor,
+                            shape: BoxShape.circle,
+                          )),
+                      const SizedBox(width: 5),
+                      Flexible(
+                          child: Text(
                         active != null
                             ? '${active.name} (${active.mode == TransportMode.sshTunnel ? "SSH" : context.strings.direct})'
                             : context.strings.disconnected,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: MuhoColors.textSecondary,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const Icon(Icons.keyboard_arrow_down, size: 18),
+                      )),
+                      const Icon(Icons.expand_more, size: 16),
+                    ]),
                   ],
-                ),
-              ),
+                )),
+              ]),
             ),
             actions: [
               PopupMenuButton<AppLanguage>(
-                icon: const Icon(Icons.translate),
+                icon: const Icon(Icons.translate, size: 21),
                 tooltip: context.strings.language,
                 enabled: !_savingLanguage,
                 initialValue: ctrl.language.value,
@@ -312,7 +319,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.refresh),
+                      : const Icon(Icons.refresh, size: 22),
                   onPressed: ctrl.reconnecting
                       ? null
                       : () {
@@ -324,6 +331,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                           }
                         },
                 ),
+              const SizedBox(width: 8),
             ],
           ),
           body: Column(
@@ -352,12 +360,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   index: _tabIndex,
                   children: [
                     MissionsTab(
+                      key: ValueKey(ctrl.activeProfileId),
                       controller: ctrl,
-                      onGoServers: _openServersTab,
+                      onGoServers: () => showAddServerSheet(context, ctrl),
                     ),
                     MachinesTab(
                       controller: ctrl,
-                      onGoServers: _openServersTab,
+                      onGoServers: () => showAddServerSheet(context, ctrl),
                     ),
                     ServersTab(controller: ctrl),
                   ],
@@ -365,26 +374,32 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               ),
             ],
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (i) => setState(() => _tabIndex = i),
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.workspaces_outline),
-                selectedIcon: const Icon(Icons.workspaces),
-                label: context.strings.missions,
+          bottomNavigationBar: SafeArea(
+            top: false,
+            minimum: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Card(
+              child: NavigationBar(
+                selectedIndex: _tabIndex,
+                onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.dashboard_outlined),
+                    selectedIcon: const Icon(Icons.dashboard),
+                    label: context.strings.missions,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.computer_outlined),
+                    selectedIcon: const Icon(Icons.laptop_mac),
+                    label: context.strings.machines,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.cloud_outlined),
+                    selectedIcon: const Icon(Icons.cloud),
+                    label: context.strings.servers,
+                  ),
+                ],
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.dns_outlined),
-                selectedIcon: const Icon(Icons.dns),
-                label: context.strings.machines,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.cloud_outlined),
-                selectedIcon: const Icon(Icons.cloud),
-                label: context.strings.servers,
-              ),
-            ],
+            ),
           ),
         );
       },

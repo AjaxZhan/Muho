@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
+import '../../core/components.dart';
 import '../../core/models.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
@@ -24,14 +25,12 @@ class MachinesTab extends StatefulWidget {
 class _MachinesTabState extends State<MachinesTab> {
   final Set<String> _reconnectingMachines = {};
 
-  Future<void> _showTelemetry(BuildContext context, MachineModel machine) async {
+  Future<void> _showTelemetry(
+      BuildContext context, MachineModel machine) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: MuhoColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
+      useSafeArea: true,
       builder: (_) => _MachineTelemetrySheet(
         controller: widget.controller,
         machine: machine,
@@ -67,180 +66,127 @@ class _MachinesTabState extends State<MachinesTab> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final strings = context.strings;
+    final machines = controller.machines;
     if (controller.profiles.isEmpty) {
-      return Center(
-        child: FilledButton.icon(
-          onPressed: widget.onGoServers,
-          icon: const Icon(Icons.add),
-          label: Text(context.strings.addServerFirst),
-        ),
-      );
+      return ConnectServerPage(
+          title: strings.myMachines, onAdd: widget.onGoServers);
     }
-
     return RefreshIndicator(
       onRefresh: () => controller.refreshMachines(forceProbe: true),
-      child: controller.machines.isEmpty
-          ? ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                SizedBox(
-                  height: MediaQuery.of(context).size.height * 0.55,
-                  child: Center(
-                    child: controller.loadingMachines
-                        ? const CircularProgressIndicator()
-                        : Text(
-                            context.strings.noMachines,
-                            style: const TextStyle(
-                                color: MuhoColors.textSecondary),
-                          ),
-                  ),
-                ),
-              ],
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(14),
-              itemCount: controller.machines.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, idx) {
-                final m = controller.machines[idx];
-                final color = MuhoColors.forMachineState(m.state);
-                final label = m.labelForServer(controller.serverDisplayName);
-
-                return Card(
-                  child: InkWell(
-                    onTap: () => _showTelemetry(context, m),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  color: color,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  style: const TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  context.strings.machineState(m.state),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 4,
-                            children: [
-                              if (m.platform != null)
-                                Text(
-                                  m.platform!,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: MuhoColors.textSecondary,
-                                  ),
-                                ),
-                              if (m.hcVersion != null)
-                                Text(
-                                  'hc ${m.hcVersion}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: MuhoColors.textSecondary,
-                                  ),
-                                ),
-                              Text(
-                                context.strings.activeNodes(
-                                    m.activeNodeCount, m.totalNodeCount),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: MuhoColors.accent,
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (m.installedHarnesses.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              context.strings.harnesses(m.installedHarnesses),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: MuhoColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                          if (m.why != null && m.why!.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              m.why!,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: MuhoColors.statusBlocked,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          Wrap(
-                            alignment: WrapAlignment.end,
-                            children: [
-                              TextButton.icon(
-                                onPressed: () => _showTelemetry(context, m),
-                                icon: const Icon(Icons.speed, size: 16),
-                                label: Text(context.strings.telemetry),
-                              ),
-                              if (!m.isHub && m.state != 'connected')
-                                FilledButton.tonalIcon(
-                                  onPressed: _reconnectingMachines.contains(m.name)
-                                      ? null
-                                      : () => _reconnect(context, m),
-                                  icon: _reconnectingMachines.contains(m.name)
-                                      ? const SizedBox(
-                                          width: 14,
-                                          height: 14,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2),
-                                        )
-                                      : const Icon(Icons.refresh, size: 16),
-                                  label: Text(
-                                    _reconnectingMachines.contains(m.name)
-                                        ? context.strings.reconnecting
-                                        : context.strings.reconnect,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            sliver: SliverToBoxAdapter(
+              child: PageHeading(strings.myMachines, count: machines.length),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+            sliver: machines.isEmpty
+                ? SliverToBoxAdapter(
+                    child: controller.loadingMachines
+                        ? const Center(child: CircularProgressIndicator())
+                        : EmptyPanel(
+                            icon: Icons.computer_outlined,
+                            title: strings.noMachines),
+                  )
+                : SliverList.separated(
+                    itemCount: machines.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 12),
+                    itemBuilder: (context, index) =>
+                        _machineCard(context, machines[index]),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _machineCard(BuildContext context, MachineModel machine) {
+    final strings = context.strings;
+    final retrying = _reconnectingMachines.contains(machine.name);
+    final details = [
+      if (machine.platform != null) machine.platform!,
+      if (machine.hcVersion != null) 'hc ${machine.hcVersion}',
+    ];
+    return Card(
+      child: InkWell(
+        onTap: () => _showTelemetry(context, machine),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 16, 4),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(machine.isHub ? Icons.dns_outlined : Icons.computer_rounded,
+                  size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(
+                machine.labelForServer(widget.controller.serverDisplayName),
+                style:
+                    const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              )),
+            ]),
+            const SizedBox(height: 10),
+            Wrap(
+                spacing: 12,
+                runSpacing: 5,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  StatusLabel(strings.machineState(machine.state),
+                      MuhoColors.forMachineState(machine.state)),
+                  if (details.isNotEmpty)
+                    Text(details.join(' · '),
+                        style: const TextStyle(
+                            fontSize: 13, color: MuhoColors.textSecondary)),
+                ]),
+            if (machine.installedHarnesses.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(strings.harnesses(machine.installedHarnesses),
+                  style: const TextStyle(
+                      fontSize: 13, color: MuhoColors.textSecondary)),
+            ],
+            if (machine.why?.isNotEmpty == true) ...[
+              const SizedBox(height: 6),
+              Text(machine.why!,
+                  style: const TextStyle(
+                      fontSize: 13, color: MuhoColors.statusBlocked)),
+            ],
+            const SizedBox(height: 14),
+            const Divider(height: 1),
+            Wrap(
+                spacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                      strings.activeNodes(
+                          machine.activeNodeCount, machine.totalNodeCount),
+                      style: const TextStyle(
+                          fontSize: 13, color: MuhoColors.textSecondary)),
+                  TextButton.icon(
+                    onPressed: () => _showTelemetry(context, machine),
+                    icon: const Icon(Icons.speed, size: 17),
+                    label: Text(strings.telemetry),
+                  ),
+                  if (!machine.isHub && machine.state != 'connected')
+                    TextButton.icon(
+                      onPressed:
+                          retrying ? null : () => _reconnect(context, machine),
+                      icon: retrying
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.refresh, size: 17),
+                      label: Text(
+                          retrying ? strings.reconnecting : strings.reconnect),
+                    ),
+                ]),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -275,8 +221,8 @@ class _MachineTelemetrySheetState extends State<_MachineTelemetrySheet> {
       _error = null;
     });
     try {
-      final t =
-          await widget.controller.backend.fetchMachineTelemetry(widget.machine.name);
+      final t = await widget.controller.backend
+          .fetchMachineTelemetry(widget.machine.name);
       if (!mounted) return;
       setState(() {
         _telemetry = t;
@@ -297,8 +243,8 @@ class _MachineTelemetrySheetState extends State<_MachineTelemetrySheet> {
     final label =
         widget.machine.labelForServer(widget.controller.serverDisplayName);
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
