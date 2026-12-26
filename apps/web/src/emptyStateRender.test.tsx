@@ -173,6 +173,8 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onToggleCollapse={noop}
         onChangeTheme={noop}
         onChangeTab={noop}
+        onOpenTips={noop}
+        onOpenOnboarding={noop}
         onSelectOverview={noop}
         onSelectOperator={noop}
         onSelectMachines={noop}
@@ -200,6 +202,13 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(collapsed).toContain('3/3');
     expect(collapsed).not.toContain('muho-panel');
     expect(collapsed).not.toContain('文件 (3)');
+    for (const rail of [expanded, collapsed]) {
+      expect(rail).toContain('src="/muho-mark.svg"');
+      expect(rail).toContain('aria-label="使用技巧"');
+      expect(rail).toContain('aria-label="新手引导"');
+      expect(rail).not.toContain('>使用技巧<');
+      expect(rail).not.toContain('>新手引导<');
+    }
   });
 
   test('LeftRail handles cyclic parent references without stack overflow', () => {

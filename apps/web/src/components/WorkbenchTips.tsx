@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Compass, MousePointer2, RotateCcw, Search, Terminal, X } from 'lucide-react';
+import { ArrowRight, Check, Lightbulb, MousePointer2, RotateCcw, Search, Terminal, X } from 'lucide-react';
 import { tr } from '../i18n';
 import { isMacPlatform } from '../utils/terminalLinks';
 import { matchesTip, type TipId, type WorkbenchTip, workbenchTips } from '../utils/workbenchTips';
@@ -101,7 +101,7 @@ export function WorkbenchTips({ initialTip, onClose, onTour, actions }: Workbenc
     >
       <div>
         <header className="flex items-center gap-2 border-b border-hairline px-4 py-3">
-          <Compass className="size-4 text-accent" />
+          <Lightbulb className="size-4 text-accent" />
           <h2 className="text-sm font-semibold">{tr('使用技巧')}</h2>
           <button type="button" onClick={() => { close(); onTour(); }} className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-secondary hover:bg-elevated cursor-pointer">
             {tr('新手引导')}<ArrowRight className="size-3.5" />

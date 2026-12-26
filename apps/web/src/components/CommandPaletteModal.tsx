@@ -2,7 +2,7 @@ import { tr, getLocale } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
-  Compass,
+  Lightbulb,
   Bot,
   Terminal,
   Layers,
@@ -276,7 +276,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               onClick={() => { onClose(); onOpenTips('attach'); }}
               className="inline-flex items-center gap-1 rounded-md px-1 py-1 text-[11px] text-secondary hover:text-primary cursor-pointer"
             >
-              <Compass className="size-3.5" />{tr('查看全部技巧')}
+              <Lightbulb className="size-3.5" />{tr('查看全部技巧')}
             </button>
           ) : <span className="font-mono-code">{tr('ESC 关闭')}</span>}
         </div>

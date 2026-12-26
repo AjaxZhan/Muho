@@ -485,13 +485,15 @@
     gap: 3px;
   }
 }
-@media (max-height: 480px) {
+@media (max-height: 540px) {
   [data-theme|="frost"] .muho-left-rail-collapsed {
     padding-block: 4px;
   }
   [data-theme|="frost"] .muho-left-rail-collapsed :is(button, label):not(.muho-popover *) {
     height: 30px;
   }
+}
+@media (max-height: 480px) {
   .frost-navigation .muho-left-rail-header {
     height: 36px;
   }

@@ -7,7 +7,7 @@ import {
   Search,
   Plus,
   PanelLeftClose,
-  PanelLeftOpen,
+  Lightbulb,
   Sparkles,
   Pencil,
   Trash2,
@@ -448,21 +448,36 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       align={frost && !collapsed ? 'right' : 'left'}
     />
   );
-  const helpButton = (onOpenTips || onOpenOnboarding) && (
-    <button
-      type="button"
-      onClick={onOpenTips ?? onOpenOnboarding}
-      title={onOpenTips ? tr('技巧与新手引导') : tr('新手引导')}
-      className={`relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer ${
-        collapsed ? 'size-9' : 'h-7 px-1.5'
-      }`}
-    >
-      <Compass className={collapsed ? 'size-[18px]' : 'size-4'} />
-      {!collapsed && onOpenTips && width >= 224 && <span>{tr('使用技巧')}</span>}
-      {hasNewTips && (
-        <span aria-label={tr('新功能')} className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-sky-500" />
+  const helpButtonClass = `relative inline-flex shrink-0 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer ${collapsed ? 'size-9' : 'size-7'}`;
+  const helpIconClass = collapsed ? 'size-[18px]' : 'size-4';
+  const helpButtons = (
+    <>
+      {onOpenTips && (
+        <button
+          type="button"
+          onClick={onOpenTips}
+          title={tr('使用技巧')}
+          aria-label={tr('使用技巧')}
+          className={helpButtonClass}
+        >
+          <Lightbulb className={helpIconClass} />
+          {hasNewTips && (
+            <span aria-label={tr('新功能')} className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-sky-500" />
+          )}
+        </button>
       )}
-    </button>
+      {onOpenOnboarding && (
+        <button
+          type="button"
+          onClick={onOpenOnboarding}
+          title={tr('新手引导')}
+          aria-label={tr('新手引导')}
+          className={helpButtonClass}
+        >
+          <Compass className={helpIconClass} />
+        </button>
+      )}
+    </>
   );
   if (collapsed) {
     return (
@@ -475,9 +490,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             type="button"
             onClick={onToggleCollapse}
             title={tr('展开侧边栏')}
+            aria-label={tr('展开侧边栏')}
+            aria-expanded={false}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
           >
-            <PanelLeftOpen className="h-[18px] w-[18px]" />
+            <img src="/muho-mark.svg" alt="Muho" className="size-7 rounded-lg" draggable={false} />
           </button>
           <button
             type="button"
@@ -536,9 +553,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          {themePicker}
+          {helpButtons}
           <LanguagePicker compact />
-          {helpButton}
+          {themePicker}
           <button
             type="button"
             aria-current={activeView === 'settings' ? 'page' : undefined}
@@ -582,6 +599,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           type="button"
           onClick={onToggleCollapse}
           title={tr('收起侧边栏')}
+          aria-label={tr('收起侧边栏')}
+          aria-expanded={true}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
         >
           <PanelLeftClose className="h-4 w-4" />
@@ -1270,7 +1289,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-rail)]" />
             )}
           </button>
-          {helpButton}
+          {helpButtons}
         </div>
         <div className="flex items-center gap-1.5">
           {themePicker}
