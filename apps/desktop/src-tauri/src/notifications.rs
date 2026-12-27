@@ -372,19 +372,50 @@ mod macos {
 #[cfg(windows)]
 static WINDOWS_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
+#[cfg(any(windows, test))]
+fn windows_toast_xml(sound: Option<&str>) -> String {
+    // Sound names are shared with macOS. Never interpolate server data into XML.
+    let audio = match sound.map(str::trim) {
+        Some("") => r#"<audio silent="true"/>"#,
+        Some("Ping") => r#"<audio src="ms-winsoundevent:Notification.IM"/>"#,
+        Some("Pop") => r#"<audio src="ms-winsoundevent:Notification.Mail"/>"#,
+        Some("Hero") => r#"<audio src="ms-winsoundevent:Notification.Reminder"/>"#,
+        Some("Submarine") => r#"<audio src="ms-winsoundevent:Notification.SMS"/>"#,
+        _ => r#"<audio src="ms-winsoundevent:Notification.Default"/>"#,
+    };
+    format!(r#"<toast><visual><binding template="ToastGeneric"/></visual>{audio}</toast>"#)
+}
+
 #[cfg(windows)]
 fn send_windows_toast(payload: DesktopNotificationPayload) -> windows::core::Result<()> {
     use windows::core::{HSTRING, IInspectable};
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+    // The WebSocket watcher runs on Tokio workers. A UI thread may already be STA.
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+    let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => Some(Apartment),
+        Err(error) if error.code() == RPC_E_CHANGED_MODE => None,
+        Err(error) => return Err(error),
+    };
 
     let document = XmlDocument::new()?;
-    document.LoadXml(&HSTRING::from(
-        r#"<toast><visual><binding template="ToastGeneric"/></visual></toast>"#,
-    ))?;
+    document.LoadXml(&HSTRING::from(windows_toast_xml(payload.sound.as_deref())))?;
     let binding = document.SelectSingleNode(&HSTRING::from("/toast/visual/binding"))?;
-    for text in [Some(payload.title), payload.subtitle, Some(payload.body)].into_iter().flatten() {
+    for text in [Some(payload.title), payload.subtitle, Some(payload.body)]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.is_empty())
+    {
         let element = document.CreateElement(&HSTRING::from("text"))?;
         element.SetInnerText(&HSTRING::from(text))?;
         binding.AppendChild(&element)?;
@@ -452,7 +483,18 @@ pub fn deliver_native_notification(payload: DesktopNotificationPayload) -> Resul
 
     #[cfg(windows)]
     {
-        send_windows_toast(payload).map_err(|e| e.to_string())
+        use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
+
+        let audible = payload.sound.as_deref().is_some_and(|s| !s.trim().is_empty());
+        send_windows_toast(payload).map_err(|error| {
+            crate::diag_log::log_line("notifications", &format!("Windows Toast failed ({:?})", error.code()));
+            // Fall back only on a failed WinRT call. A successful Show owns its audio.
+            if audible && unsafe { MessageBeep(MB_ICONINFORMATION) }.is_err() {
+                crate::diag_log::log_line("notifications", "Windows sound fallback failed");
+            }
+            error.to_string()
+        })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -479,8 +521,8 @@ fn localize_server_notification(payload: &mut DesktopNotificationPayload, locale
     };
     payload.title = title.to_string();
     if kind == "test" {
-        if payload.subtitle.as_deref() == Some("macOS 系统通知已就绪") {
-            payload.subtitle = Some("macOS notifications are ready".into());
+        if matches!(payload.subtitle.as_deref(), Some("macOS 系统通知已就绪" | "系统通知已就绪")) {
+            payload.subtitle = Some("System notifications are ready".into());
         }
         if payload.body
             == "当任意 Mission 节点完成任务、受阻或需要人工介入时，你将在这里收到实时提醒。"
@@ -671,6 +713,28 @@ pub fn spawn_server_notification_watcher(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_toast_uses_only_system_sounds_and_honors_mute() {
+        for (sound, event) in [
+            (None, "Default"),
+            (Some("Glass"), "Default"),
+            (Some("Ping"), "IM"),
+            (Some("Pop"), "Mail"),
+            (Some("Hero"), "Reminder"),
+            (Some("Submarine"), "SMS"),
+            (Some("bad\"/><script/>"), "Default"),
+        ] {
+            let xml = windows_toast_xml(sound);
+            assert!(xml.ends_with(&format!(
+                r#"</visual><audio src="ms-winsoundevent:Notification.{event}"/></toast>"#
+            )));
+            assert!(!xml.contains("script"));
+        }
+        for sound in ["", "  "] {
+            assert!(windows_toast_xml(Some(sound)).ends_with(r#"<audio silent="true"/></toast>"#));
+        }
+    }
 
     #[test]
     fn translates_only_builtin_notifications_and_preserves_server_text() {

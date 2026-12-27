@@ -12,7 +12,7 @@ export type NotificationEventType =
 
 export interface NotificationConfig {
   enabled: boolean;
-  /** macOS Notification Center sound name (e.g. 'Glass', 'Ping', 'Pop', 'Hero', 'Submarine') or '' for silent. */
+  /** Shared sound preset, mapped to a system sound on Windows. Empty means silent. */
   sound: string;
   events: {
     nodeCompleted: boolean;
@@ -51,7 +51,7 @@ export interface NotificationHistoryEntry {
 export interface NotificationStatusResponse {
   supported: boolean;
   platform: string;
-  provider: 'desktop_native' | 'macos_osascript' | 'unsupported';
+  provider: 'desktop_native' | 'macos_osascript' | 'windows_sound' | 'unsupported';
   config: NotificationConfig;
   recent: NotificationHistoryEntry[];
 }
@@ -206,6 +206,25 @@ function isTestRuntime(): boolean {
 
 async function sendNoopNotification(): Promise<void> {}
 
+async function playWindowsSound(): Promise<void> {
+  const { dlopen } = await import('bun:ffi');
+  const user32 = dlopen('user32.dll', {
+    MessageBeep: { args: ['u32'], returns: 'i32' },
+  });
+  try {
+    // MB_ICONINFORMATION uses the user's Windows sound scheme.
+    if (!user32.symbols.MessageBeep(0x40)) throw new Error('MessageBeep failed');
+  } finally {
+    user32.close();
+  }
+}
+
+function localSender(platform: NodeJS.Platform): NotificationSenderFn | null {
+  if (platform !== 'darwin' && platform !== 'win32') return null;
+  if (isTestRuntime()) return sendNoopNotification;
+  return platform === 'win32' ? playWindowsSound : sendMacOsNotification;
+}
+
 export class SystemNotificationService {
   private readonly configPath: string;
   private readonly platform: NodeJS.Platform;
@@ -222,15 +241,7 @@ export class SystemNotificationService {
     this.platform = options.platform ?? process.platform;
     this.cooldownMs = options.cooldownMs ?? 5_000;
     this.desktopDispatcher = options.desktopDispatcher;
-    this.sender =
-      options.sender ??
-      (options.disableOsFallback
-        ? null
-        : this.platform === 'darwin'
-          ? isTestRuntime()
-            ? sendNoopNotification
-            : sendMacOsNotification
-          : null);
+    this.sender = options.sender ?? (options.disableOsFallback ? null : localSender(this.platform));
     this.config = this.loadConfig();
   }
 
@@ -238,11 +249,13 @@ export class SystemNotificationService {
     return Boolean(this.desktopDispatcher?.hasClients()) || this.sender !== null;
   }
 
-  get provider(): 'desktop_native' | 'macos_osascript' | 'unsupported' {
+  get provider(): NotificationStatusResponse['provider'] {
     if (this.desktopDispatcher?.hasClients()) {
       return 'desktop_native';
     }
-    return this.platform === 'darwin' && this.sender !== null ? 'macos_osascript' : 'unsupported';
+    if (!this.sender) return 'unsupported';
+    if (this.platform === 'win32') return 'windows_sound';
+    return this.platform === 'darwin' ? 'macos_osascript' : 'unsupported';
   }
 
   private loadConfig(): NotificationConfig {
@@ -381,6 +394,9 @@ export class SystemNotificationService {
     if (!this.supported) {
       return { delivered: false, skippedReason: 'unsupported_platform' };
     }
+    if (this.provider === 'windows_sound' && !this.config.sound.trim()) {
+      return { delivered: false, skippedReason: 'muted' };
+    }
 
     const now = Date.now();
     const dedupeKey =
@@ -425,6 +441,9 @@ export class SystemNotificationService {
         if (!this.sender) {
           return { delivered: false, skippedReason: 'unsupported_platform' };
         }
+        if (this.platform === 'win32' && !sound.trim()) {
+          return { delivered: false, skippedReason: 'muted' };
+        }
         await this.sender({ title, subtitle, body, sound });
       }
       this.recordHistory({
@@ -466,7 +485,7 @@ export class SystemNotificationService {
     return this.notify({
       type: 'test',
       title: 'Muho · 测试通知',
-      subtitle: 'macOS 系统通知已就绪',
+      subtitle: '系统通知已就绪',
       body: '当任意 Mission 节点完成任务、受阻或需要人工介入时，你将在这里收到实时提醒。',
       bypassCooldown: true,
     });

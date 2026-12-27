@@ -51,6 +51,7 @@ import { THEMES } from './ThemePicker';
 import { ModelEffortFields } from './ModelEffortPicker';
 import { Select } from './Select';
 import { SystemSettingsPanel } from './SystemSettingsPanel';
+import { isTauriDesktop } from '../utils/desktopBridge';
 
 export type SettingsSectionId =
   | 'operator'
@@ -133,7 +134,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'notifications',
     group: '通用',
     get label() { return tr('系统通知'); },
-    keywords: 'notification alert macos sound done complete blocked inbox 通知 提醒 声音 完成',
+    keywords: 'notification alert macos windows sound done complete blocked inbox 通知 提醒 声音 完成',
     icon: <Bell className="h-4 w-4" />,
   },
   {
@@ -290,8 +291,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [systemInfo, setSystemInfo] = useState<SystemInfoResult | null>(null);
   const [loadingSystemInfo, setLoadingSystemInfo] = useState(false);
 
-  // macOS System Notification state
+  // Desktop notifications are played by the client, which may be on a different OS.
   const [notifStatus, setNotifStatus] = useState<NotificationStatusResult | null>(null);
+  const windowsSoundOnly = notifStatus?.provider === 'windows_sound';
+  const windowsDesktop = notifStatus?.provider === 'desktop_native' && isTauriDesktop() &&
+    typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+  const sound = notifStatus?.config?.sound?.trim() ?? '';
+  const windowsDefault = windowsSoundOnly ||
+    (windowsDesktop && !['Ping', 'Pop', 'Hero', 'Submarine'].includes(sound));
+  const selectedSound = sound && windowsDefault ? 'Glass' : sound;
   const [loadingNotif, setLoadingNotif] = useState(false);
   const [testingNotif, setTestingNotif] = useState(false);
 
@@ -453,7 +461,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await daemonApi.sendTestNotification();
       setNotifStatus(res.status);
       if (res.delivered) {
-        onNotify?.(tr('已发送 macOS 系统测试通知'), tr('请查看屏幕右上角系统通知中心'), 'success');
+        if (res.status.provider === 'windows_sound') {
+          onNotify?.(tr('已播放测试提示音'), tr('声音由 Server 所在的 Windows 设备播放。'), 'success');
+        } else {
+          onNotify?.(tr('已发送系统测试通知'), tr('请查看系统通知中心'), 'success');
+        }
+      } else if (res.skippedReason === 'muted') {
+        onNotify?.(tr('提示音已静音'), tr('请选择提示音后再测试。'), 'warning');
       } else {
         onNotify?.(
           tr('未能发送系统通知'),
@@ -1774,7 +1788,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h1 className="text-[20px] font-semibold text-primary">{tr('系统通知')}</h1>
                     <p className="mt-1 text-[13px] text-secondary">
-                      {tr('节点完成、受阻或异常时推送系统通知。')}
+                      {windowsSoundOnly
+                        ? tr('声音由 Server 所在的 Windows 设备播放。')
+                        : tr('节点完成、受阻或异常时推送系统通知。')}
                     </p>
                   </div>
                   <button
@@ -1804,7 +1820,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               ? tr('桌面原生')
                               : notifStatus.provider === 'macos_osascript'
                                 ? tr('macOS 通知')
-                                : tr('{0} 暂不支持', notifStatus.platform)}
+                                : windowsSoundOnly
+                                  ? tr('Windows 提示音')
+                                  : tr('{0} 暂不支持', notifStatus.platform)}
                           </span>
                         </div>
                         <ToggleSwitch
@@ -1824,18 +1842,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <div className="flex items-center justify-between gap-3 border-t border-hairline pt-3">
                           <span className="text-[13px] font-medium text-primary">{tr('提示音')}</span>
                           <select
-                            value={notifStatus.config.sound}
+                            aria-label={tr('提示音')}
+                            value={selectedSound}
                             onChange={(e) => void handlePatchNotif({ sound: e.target.value })}
                             className="h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-[12.5px] text-primary"
                           >
-                            <option value="Glass">{tr('Glass（默认）')}</option>
-                            <option value="Ping">Ping</option>
-                            <option value="Pop">Pop</option>
-                            <option value="Hero">Hero</option>
-                            <option value="Submarine">Submarine</option>
-                            <option value="Basso">Basso</option>
-                            <option value="Funk">Funk</option>
-                            <option value="Purr">Purr</option>
+                            <option value="Glass">
+                              {windowsSoundOnly || windowsDesktop ? tr('系统默认') : tr('Glass（默认）')}
+                            </option>
+                            {windowsDesktop ? (
+                              <>
+                                <option value="Ping">{tr('即时消息')}</option>
+                                <option value="Pop">{tr('邮件')}</option>
+                                <option value="Hero">{tr('提醒')}</option>
+                                <option value="Submarine">{tr('短信')}</option>
+                              </>
+                            ) : !windowsSoundOnly && ['Ping', 'Pop', 'Hero', 'Submarine', 'Basso', 'Funk', 'Purr'].map(
+                              (name) => <option key={name} value={name}>{name}</option>,
+                            )}
                             <option value="">{tr('静音')}</option>
                           </select>
                         </div>

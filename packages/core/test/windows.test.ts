@@ -10,6 +10,7 @@ import { normalizeExternalFilePath, normalizeRelativeSubpath } from '../src/file
 import { evaluatePreToolUseCommand, mergeGatedCodexHooks } from '../src/harnesses/codex-assets.ts';
 import { parseWindowsListeningOutput } from '../src/ports/port-tunnel.ts';
 import { isPlainInteractiveShellArgv } from '../src/reconciler.ts';
+import { SystemNotificationService } from '../src/system/notification-service.ts';
 import { getPlatformTarget, MuhoUpdateService } from '../src/system/update-service.ts';
 import { machineShell, windowsCliShim, windowsHookCommand } from '../src/system/windows.ts';
 
@@ -50,6 +51,39 @@ test('Codex recovery rejects transcript echoes, edits, uncertain receipts and ch
   await confirmWindowsCodexSend(hc, original, text, receipt, () => true);
   expect(reads).toBe(2);
   expect(keys).toEqual([]);
+});
+
+test('Windows native desktop owns sound, standalone respects mute and headless skips local audio', async () => {
+  const muhoHome = mkdtempSync(join(tmpdir(), 'muho-notifications-'));
+  try {
+    let connected = false;
+    const desktop: string[] = [];
+    const local: string[] = [];
+    const service = new SystemNotificationService({
+      muhoHome, platform: 'win32',
+      sender: async ({ sound }) => { local.push(sound); },
+      desktopDispatcher: {
+        hasClients: () => connected,
+        dispatch: ({ sound }) => { desktop.push(sound); return true; },
+      },
+    });
+    expect(service.provider).toBe('windows_sound');
+    expect((await service.sendTestNotification()).delivered).toBe(true);
+    service.updateConfig({ sound: '' });
+    expect((await service.sendTestNotification()).skippedReason).toBe('muted');
+    connected = true;
+    expect(service.provider).toBe('desktop_native');
+    await service.sendTestNotification();
+    service.updateConfig({ sound: 'Ping' });
+    await service.sendTestNotification();
+    expect(desktop).toEqual(['', 'Ping']);
+    expect(local).toEqual(['Glass']);
+    const headless = new SystemNotificationService({ muhoHome, platform: 'win32', disableOsFallback: true });
+    expect((await headless.sendTestNotification()).skippedReason).toBe('unsupported_platform');
+    expect(new SystemNotificationService({ muhoHome, platform: 'win32' }).provider).toBe('windows_sound');
+  } finally {
+    rmSync(muhoHome, { recursive: true, force: true });
+  }
 });
 
 test('Windows paths keep drive letters outside relative file scopes', () => {

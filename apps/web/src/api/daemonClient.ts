@@ -368,7 +368,7 @@ export interface NotificationHistoryEntry {
 export interface NotificationStatusResult {
   supported: boolean;
   platform: string;
-  provider: 'desktop_native' | 'macos_osascript' | 'unsupported';
+  provider: 'desktop_native' | 'macos_osascript' | 'windows_sound' | 'unsupported';
   config: NotificationConfig;
   recent: NotificationHistoryEntry[];
 }
