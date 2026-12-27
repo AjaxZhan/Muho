@@ -36,12 +36,14 @@ import {
   ActiveHoverLinkInfo,
   computeLinksForBufferLine,
   documentLinksInRow,
+  documentTitleAtCell,
   LinkLineSegment,
   createTerminalLinkProvider,
   terminalLinkAtCell,
   formatLinkDisplay,
   installMultiLineOscLinkProvider,
   isAllowedOsc8Uri,
+  isCodexFileLink,
   isLinkOpenModifier,
   isMacPlatform,
 } from '../utils/terminalLinks';
@@ -55,6 +57,14 @@ import {
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+
+async function fetchCodexLinks(missionId: string, nodeId: string, tail: number, signal: AbortSignal) {
+  const [turns, { codexDocumentLinks }] = await Promise.all([
+    daemonApi.fetchNodeSession(missionId, nodeId, tail, signal),
+    import('../utils/codexDocumentLinks'),
+  ]);
+  return codexDocumentLinks(turns);
+}
 
 function decodeBase64ToUtf8(b64: string): string | null {
   try {
@@ -661,6 +671,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   const kittyStateRef = useRef<{ depth: number; flags: number }>({ depth: 0, flags: 0 });
   const inputBufferRef = useRef<string>('');
   const documentLinksRef = useRef(new Map<string, string>());
+  const linkLookupRef = useRef<AbortController | null>(null);
+  const isCodex = node.agent?.client === 'codex' || node.runningApp === 'codex';
   const renderStateRef = useRef<{
     nodeId: string;
     lineCount: number;
@@ -677,6 +689,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
   // Latest callbacks & flags for onData listener
   const latestRef = useRef({
+    isCodex,
     theme,
     disabled,
     readOnly,
@@ -699,6 +712,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onInterrupt,
   });
   latestRef.current = {
+    isCodex,
     theme,
     disabled,
     readOnly,
@@ -755,22 +769,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   // Keep the previous title map available during a same-session refresh.
   useEffect(() => {
     documentLinksRef.current.clear();
-  }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, liveWsUrl]);
+    return () => linkLookupRef.current?.abort();
+  }, [missionId, node.id, isCodex, node.agent?.sessionId, liveWsUrl, visible]);
 
   // Codex can emit only the styled title. Refresh at turn boundaries.
   useEffect(() => {
-    if (!missionId || !liveWsUrl || !visible || node.agent?.client !== 'codex') return;
+    if (!missionId || !liveWsUrl || !visible || !isCodex) return;
     const ctrl = new AbortController();
-    void Promise.all([
-      daemonApi.fetchNodeSession(missionId, node.id, 40, ctrl.signal),
-      import('../utils/codexDocumentLinks'),
-    ]).then(([turns, { codexDocumentLinks }]) => {
-      if (!ctrl.signal.aborted) documentLinksRef.current = codexDocumentLinks(turns);
+    void fetchCodexLinks(missionId, node.id, 40, ctrl.signal).then((links) => {
+      if (!ctrl.signal.aborted) documentLinksRef.current = links;
     }).catch(() => {
-      // A missing session mirror leaves Codex's native mouse handling in place.
+      // A click can retry a missing or late session mirror.
     });
     return () => ctrl.abort();
-  }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, node.status, liveWsUrl, visible]);
+  }, [missionId, node.id, isCodex, node.agent?.sessionId, node.status, liveWsUrl, visible]);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success', duration?: number) => {
     setCapturedToast({ label, tone });
     if (capturedToastTimerRef.current !== null) {
@@ -1205,13 +1217,10 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     type TerminalLink = Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget' | 'isDocument'>;
     const directOpenTarget = (link: TerminalLink) => {
-      const { missionId, liveMode, agentClient, onOpenPathInFiles } = latestRef.current;
+      const { missionId, liveMode, isCodex, onOpenPathInFiles } = latestRef.current;
       if (!missionId || !liveMode) return null;
       if (terminalHtmlPath(link.target)) return 'html';
-      // Intercept actual Codex document links, leaving plain text in the prompt
-      // and other TUI controls available for cursor placement and selection.
-      if (agentClient !== 'codex' || !onOpenPathInFiles) return null;
-      if (link.isDocument || /^file:\/\//i.test(link.target)) return 'files';
+      if (isCodex && onOpenPathInFiles && isCodexFileLink(link)) return 'files';
       return null;
     };
 
@@ -1900,6 +1909,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       down: MouseEvent;
       deferred: boolean;
       link?: TerminalLink;
+      unresolvedTitle?: string;
     } | null = null;
 
     // xterm measures cells before the observer viewport's CSS transform.
@@ -1939,6 +1949,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (wasClickNotDrag(ev)) return;
         press.deferred = false;
         press.link = undefined;
+        press.unresolvedTitle = undefined;
         // Capture runs before xterm's document listener, so even a single move
         // selects text. xterm handles wide cells, soft wraps and edge scrolling.
         replayMouseDown(press.down, true);
@@ -1955,6 +1966,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     };
     const onMouseDownCapture = (ev: MouseEvent) => {
       if (ev.button !== 0) return;
+      linkLookupRef.current?.abort();
       lastMouseDownPos = { x: ev.clientX, y: ev.clientY };
       linkModifierHeld = isLinkOpenModifier(ev, isMac);
       const plainClick = !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey;
@@ -1962,18 +1974,27 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         latestRef.current.missionId;
       const rect = xtermScreenEl?.getBoundingClientRect();
       let clicked: TerminalLink | undefined = activeHoverLink ?? undefined;
+      let unresolvedTitle: string | undefined;
       if (checkLink && rect?.width && rect.height) {
         const x = Math.floor((ev.clientX - rect.left) * term.cols / rect.width) + 1;
         const y = Math.floor((ev.clientY - rect.top) * term.rows / rect.height) + 1 +
           term.buffer.active.viewportY;
         clicked = terminalLinkAtCell(term, x, y, documentLinksRef.current);
+        const { isCodex, onOpenPathInFiles } = latestRef.current;
+        if (isCodex && onOpenPathInFiles && clicked?.kind !== 'url' &&
+            !/^file:/i.test(clicked?.target ?? '')) {
+          const title = documentTitleAtCell(term.buffer.active, x, y);
+          const visiblePath = clicked?.target === title && title && /[\\/]/.test(title);
+          if (title && !visiblePath && !documentLinksRef.current.has(title)) unresolvedTitle = title;
+        }
       }
       const tracking = term.modes.mouseTrackingMode !== 'none';
       const interceptLink = (linkModifierHeld && tracking) ||
         (checkLink && clicked && directOpenTarget(clicked));
       const link = interceptLink ? clicked : undefined;
-      if (!link && !plainClick && !isGlossaryGesture(ev)) return;
-      press = { down: ev, deferred: tracking || !!link || viewportScale !== 1, link };
+      if (!link && !unresolvedTitle && !plainClick && !isGlossaryGesture(ev)) return;
+      const deferred = tracking || !!link || !!unresolvedTitle || viewportScale !== 1;
+      press = { down: ev, deferred, link, unresolvedTitle };
       if (press.deferred) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1981,16 +2002,43 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         window.addEventListener('mousemove', onSelectionMove, true);
       }
     };
+    // A click can arrive before the turn is mirrored or after its links have
+    // fallen out of the 40-turn cache. Resolve the captured title on release,
+    // before the TUI receives either half of the click.
+    const openCodexTitle = async (title: string, literal?: TerminalLink) => {
+      const { missionId, nodeId } = latestRef.current;
+      if (!missionId) return;
+      const ctrl = new AbortController();
+      linkLookupRef.current = ctrl;
+      try {
+        const links = await fetchCodexLinks(missionId, nodeId, 200, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        documentLinksRef.current = links;
+        const target = links.get(title);
+        if (target) {
+          void openTerminalLink({ kind: 'path', target });
+          return;
+        }
+      } catch {
+        if (ctrl.signal.aborted) return;
+      }
+      if (literal?.target === title) {
+        void openTerminalLink(literal);
+      } else {
+        flashCapturedToast(tr('未找到对应的文件链接，请稍后重试'), 'error');
+      }
+    };
     const onWindowMouseUp = (ev: MouseEvent) => {
       if (ev.button !== 0 || !press) return;
       window.removeEventListener('mousemove', onSelectionMove, true);
-      const { down, deferred, link } = press;
+      const { down, deferred, link, unresolvedTitle } = press;
       press = null;
       if (wasClickNotDrag(ev)) {
-        if (link) {
+        if (link || unresolvedTitle) {
           ev.preventDefault();
           ev.stopPropagation();
-          void openTerminalLink(link);
+          if (unresolvedTitle) void openCodexTitle(unresolvedTitle, link);
+          else if (link) void openTerminalLink(link);
         } else if (deferred) {
           // xterm will pair this press with the real mouseup at document level.
           replayMouseDown(down, false);

@@ -82,7 +82,7 @@ const ALLOWED_URI_PROTOCOLS = new Set([
 ]);
 
 const KNOWN_FILE_EXT_RE =
-  /\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch|dockerfile|makefile)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/i;
+  /\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|docx?|xlsx?|pptx?|csv|tsv|sql|txt|log|env|lock|diff|patch|dockerfile|makefile)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/i;
 
 const ROOT_DIR_PREFIX_RE =
   /^\/(?:Users|home|tmp|var|etc|opt|usr|Applications|Volumes|private|System|Library|root|mnt|srv|bin|sbin|dev|proc)\b/;
@@ -101,13 +101,13 @@ const FILE_PATH_RE = new RegExp(
     // Explicit relative path: ./foo or ../bar
     String.raw`(?:\.\.?\/[^\s"'<>` + '`' + String.raw`()[\]{}│╭╮╰╯┌┐└┘├┤─═，。；：！？（）【】「」《》]+)`,
     // Unix absolute path: at least two segments (/a/b) or root file (/foo.ext or /.env)
-    String.raw`(?:\/(?:[A-Za-z0-9._@+\-~]+\/[A-Za-z0-9._@+\-~/%:=#]*|\.[A-Za-z0-9._-]+|[A-Za-z0-9._@+\-]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?))`,
+    String.raw`(?:\/(?:[\p{L}\p{M}\p{N}._@+\-~]+\/[\p{L}\p{M}\p{N}._@+\-~/%:=#]*|\.[\p{L}\p{M}\p{N}._-]+|[A-Za-z0-9._@+\-]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?))`,
     // Workspace-relative path with directory + file extension or :line suffix: src/app.ts:42
-    String.raw`(?:[A-Za-z0-9._@\-]+(?:\/[A-Za-z0-9._@\-]+)+(?:\.[A-Za-z0-9]{1,8})?(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
+    String.raw`(?:[\p{L}\p{M}\p{N}._@\-]+(?:\/[\p{L}\p{M}\p{N}._@\-]+)+(?:\.[A-Za-z0-9]{1,8})?(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
     // Bare filename with known file extension: showcase.html, README.md, app.ts:12
-    String.raw`(?:[A-Za-z0-9._@\-]+\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|csv|tsv|sql|txt|log|env|lock|diff|patch)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
+    String.raw`(?:[\p{L}\p{M}\p{N}._@\-]+\.(?:html?|tsx?|jsx?|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|py|rs|go|java|kt|swift|c|cc|cpp|h|hpp|sh|zsh|bash|fish|ya?ml|toml|ini|conf|cfg|xml|svg|png|jpe?g|webp|gif|bmp|ico|pdf|docx?|xlsx?|pptx?|csv|tsv|sql|txt|log|env|lock|diff|patch)(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?)`,
   ].join('|'),
-  'g',
+  'gu',
 );
 
 const TRAILING_PUNCT_RE = /[.,;!?'"`。，；：！？）】」》]+$/;
@@ -270,7 +270,7 @@ export function detectLinksInText(text: string): DetectedTextLink[] {
     if (value === '/' || value === '~/' || value === './' || value === '../') continue;
 
     const nextChar = end < text.length ? text[end] : '';
-    if (nextChar && /[A-Za-z0-9_]/.test(nextChar)) continue;
+    if (nextChar && /[\p{L}\p{M}\p{N}_]/u.test(nextChar)) continue;
 
     results.push({ kind: 'path', text: value, start, end });
     occupied.push([start, end]);
@@ -375,7 +375,7 @@ export function canHardWrapJoin(
   const isPathTail =
     !isUrlTail &&
     (/^(?:~\/|\/|\.\.?\/)/.test(prevTail) ||
-      (prevTail.includes('/') && /^[A-Za-z0-9._@+\-~/%:=#]+$/.test(prevTail)));
+      (prevTail.includes('/') && /^[\p{L}\p{M}\p{N}._@+\-~/%:=#]+$/u.test(prevTail)));
   if (!isUrlTail && !isPathTail) return false;
 
   const nextTrimmed = next.text.slice(next.leadingSpaces);
@@ -390,7 +390,7 @@ export function canHardWrapJoin(
 
   const cleanedNextFirst = trimLinkBoundaries(nextFirst).value;
   if (!cleanedNextFirst) return false;
-  if (!/^[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+$/.test(cleanedNextFirst)) return false;
+  if (!/^[\p{L}\p{M}\p{N}._~:/?#[\]@!$&'()*+,;=%-]+$/u.test(cleanedNextFirst)) return false;
 
   const nearRightEdge = prev.trimmedEndCol >= Math.max(24, cols - 18);
 
@@ -783,17 +783,12 @@ export interface ActiveHoverLinkInfo {
   link?: ILink;
 }
 
-/** Match only complete underlined spans, using terminal cell columns (including wide glyphs). */
-export function documentLinksInRow(
-  buffer: MinimalBuffer,
-  row: number,
-  targets: ReadonlyMap<string, string>,
-): ResolvedBufferLink[] {
-  if (!targets.size) return [];
+/** xterm reports wide glyphs in two cells. Retain both columns for hit testing. */
+function underlinedSpans(buffer: MinimalBuffer, row: number) {
+  const spans: Array<{ title: string; start: number; end: number }> = [];
   const line = buffer.getLine(row - 1);
-  if (!line) return [];
+  if (!line) return spans;
   const cell = buffer.getNullCell();
-  const links: ResolvedBufferLink[] = [];
   let start = -1;
   let text = '';
   for (let col = 0; col <= line.length; col++) {
@@ -806,18 +801,44 @@ export function documentLinksInRow(
       }
     }
     if (start === -1) continue;
-    const target = targets.get(text.trim().replace(/\s+/g, ' '));
+    spans.push({ title: text.trim().replace(/\s+/g, ' '), start: start + 1, end: col });
+    start = -1;
+    text = '';
+  }
+  return spans;
+}
+
+export function documentTitleAtCell(buffer: MinimalBuffer, x: number, y: number) {
+  return underlinedSpans(buffer, y).find(span => x >= span.start && x <= span.end)?.title;
+}
+
+// Some PTY snapshots retain the visible path but drop OSC 8 and styling.
+// Require a directory component for unstyled text to avoid stealing clicks
+// from the Codex composer when the user is editing a bare filename.
+export function isCodexFileLink(link: Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'isDocument'>): boolean {
+  if (/^file:\/\//i.test(link.target)) return true;
+  if (link.kind !== 'path') return false;
+  return Boolean(link.isDocument || (/[\\/]/.test(link.target) && KNOWN_FILE_EXT_RE.test(link.target)));
+}
+
+export function documentLinksInRow(
+  buffer: MinimalBuffer,
+  row: number,
+  targets: ReadonlyMap<string, string>,
+): ResolvedBufferLink[] {
+  if (!targets.size) return [];
+  const links: ResolvedBufferLink[] = [];
+  for (const { title, start, end } of underlinedSpans(buffer, row)) {
+    const target = targets.get(title);
     if (target) {
       links.push({
         kind: 'path',
         isDocument: true,
         text: target,
-        range: { start: { x: start + 1, y: row }, end: { x: col, y: row } },
-        segments: [{ xStart: start + 1, xEnd: col, y: row }],
+        range: { start: { x: start, y: row }, end: { x: end, y: row } },
+        segments: [{ xStart: start, xEnd: end, y: row }],
       });
     }
-    start = -1;
-    text = '';
   }
   return links;
 }

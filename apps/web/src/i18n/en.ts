@@ -2144,6 +2144,7 @@ export const english = {
   '已复制链接到本机剪贴板：{0}': 'Copied link to local clipboard: {0}',
   '无法在本机直接打开链接：{0}': 'Could not open link locally: {0}',
   '无法定位 HTML 文件': 'Could not locate HTML file',
+  '未找到对应的文件链接，请稍后重试': 'Could not resolve this file link. Try again shortly.',
   '打开 HTML 失败': 'Failed to open HTML',
   '已在文件查看器中打开：{0}': 'Opened in file viewer: {0}',
   '远端 Server': 'Remote Server',

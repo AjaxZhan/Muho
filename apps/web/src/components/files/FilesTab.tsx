@@ -3299,6 +3299,22 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </button>
                 )}
 
+                {liveMode && isTauriDesktop() && !isFileRemote && fileData &&
+                  /\.(?:docx?|xlsx?|pptx?)$/i.test(fileData.name) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void invokeLocalOpenPath({ target: fileData.absPath }).catch((err) => {
+                        flashBrowserNotice(tr('无法在本机打开：{0}', err instanceof Error ? err.message : String(err)));
+                      });
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {tr('在本机打开')}
+                  </button>
+                )}
+
                 {canOpenDrawing && (
                   <button
                     type="button"

@@ -8,6 +8,8 @@ import {
   computeOsc8LinksForBufferLine,
   detectLinksInText,
   documentLinksInRow,
+  documentTitleAtCell,
+  isCodexFileLink,
   isAllowedOsc8Uri,
   isLinkOpenModifier,
   type MinimalBuffer,
@@ -170,6 +172,40 @@ describe('terminalLinks detection & multi-line wrapping', () => {
     ]);
     expect(computeLinksForBufferLine(buffer, 1, 96)[0]?.isDocument).toBe(true);
     expect(computeLinksForBufferLine(buffer, 2, 96)[0]?.isDocument).toBe(false);
+  });
+
+  test('recognizes Chinese Office paths even when the PTY lost link styling', () => {
+    const name = '答辩-个人陈述稿.docx';
+    const path = `/Users/dev/agent-workspace/方班答辩/output/${name}`;
+    const relative = `方班答辩/output/${name}`;
+    for (const target of [path, relative, '报告/汇报.PPTX', '附件/数据.xlsx']) {
+      expect(detectLinksInText(`文件：${target}。`).map(link => link.text)).toEqual([target]);
+      expect(isCodexFileLink({ kind: 'path', target })).toBe(true);
+    }
+    expect(detectLinksInText(name)[0]?.text).toBe(name);
+    expect(isCodexFileLink({ kind: 'path', target: name })).toBe(false);
+    expect(isCodexFileLink({ kind: 'path', target: name, isDocument: true })).toBe(true);
+    expect(isCodexFileLink({ kind: 'url', target: 'https://host/file.docx' })).toBe(false);
+    const buffer = createMockBuffer([
+      { text: '/Users/dev/agent-workspace/方班答辩/output/答辩-' },
+      { text: '   个人陈述稿.docx' },
+    ], 48);
+    expect(computeLinksForBufferLine(buffer, 2, 48)[0]?.text).toBe(path);
+  });
+
+  test('recovers an underlined Codex title before the session mirror has arrived', () => {
+    const title = '下载 Word 版';
+    const buffer = createMockBuffer([{ text: title, underlined: true }, { text: title }]);
+    expect(documentLinksInRow(buffer, 1, new Map())).toEqual([]);
+    expect(documentTitleAtCell(buffer, 1, 1)).toBe(title);
+    expect(documentTitleAtCell(buffer, 2, 1)).toBe(title);
+    expect(documentTitleAtCell(buffer, 1, 2)).toBeUndefined();
+    const path = '/work/答辩/output/个人陈述稿.docx';
+    const refreshed = codexDocumentLinks([{
+      type: 'assistant', lineOffset: 1, timestamp: '', rawJson: '',
+      summary: `[${title}](${path})`,
+    }]);
+    expect(refreshed.get(documentTitleAtCell(buffer, 2, 1)!)).toBe(path);
   });
 
   test('detects URLs, file:// links, ~ paths, absolute paths, and relative paths cleanly', () => {
