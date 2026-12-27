@@ -70,6 +70,17 @@ describe('ADR-0012 fileSandbox & highlightEngine utilities', () => {
       },
     };
 
+    expect(resolveTerminalPathToMissionFile({
+      rawTarget: 'file://gpu/Users/dev/tools/muho/docs/plan%20C.md#L23',
+      missionId: 'Muho-Dev',
+      node,
+    })).toEqual({ kind: 'sandbox', scope: 'node:developer', relPath: 'docs/plan C.md', line: 23 });
+    expect(resolveTerminalPathToMissionFile({
+      rawTarget: '~/.muho/missions/Muho-Dev/shared/',
+      missionId: 'Muho-Dev',
+      node,
+    })).toMatchObject({ kind: 'sandbox', scope: 'shared', relPath: '' });
+
     // Relative path with line number
     expect(
       resolveTerminalPathToMissionFile({

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { IBufferCell, IBufferLine } from '@xterm/xterm';
-import { codexHtmlLinks } from './codexHtmlLinks';
+import { codexDocumentLinks } from './codexDocumentLinks';
+import { resolveTerminalPathToMissionFile } from './fileSandbox';
 import { terminalHtmlPath } from './openHtml';
 import {
   computeLinksForBufferLine,
@@ -114,17 +115,61 @@ describe('terminalLinks detection & multi-line wrapping', () => {
       rawJson: '',
       summary: '[打开完整 **HTML** 架构图](/tmp/design%201.html) [报告](a.html) [报告](b.html)',
     };
-    const targets = codexHtmlLinks([
+    const targets = codexDocumentLinks([
       message, message,
       { ...message, summary: '![图片](image.html) `[示例](example.html)` [网站](https://test/a.html)' },
       { ...message, type: 'user', summary: '[用户输入](prompt.html)' },
     ]);
-    expect([...targets]).toEqual([[title, '/tmp/design%201.html']]);
+    expect([...targets]).toEqual([[title, '/tmp/design 1.html']]);
     const buffer = createMockBuffer([{ text: title }, { text: title, underlined: true }]);
     expect(documentLinksInRow(buffer, 1, targets)).toEqual([]);
     expect(documentLinksInRow(buffer, 2, targets)[0]?.range).toEqual({
       start: { x: 1, y: 2 }, end: { x: 20, y: 2 },
     });
+  });
+
+  test('routes Codex review directory and table titles to the correct Files scope', () => {
+    const root = '/Users/dev/.muho/missions/spaceg-dev/shared/plan-c';
+    const targets = codexDocumentLinks([{
+      type: 'assistant', lineOffset: 1, timestamp: '', rawJson: '',
+      summary: [
+        `📁 [打开方案 C 审阅目录](${root}/)`,
+        '',
+        '| 文件 | 内容 |',
+        '| --- | --- |',
+        `| [架构总览图](${root}/a%20b.png) | 图片 |`,
+        `| [Excalidraw 源文件](file://host${root}/01.excalidraw) | 源文件 |`,
+        '| [审阅稿](docs/review.md#L23) | 设计说明 |',
+        '[无扩展名](Makefile) [重复](a.md) [重复](b.png)',
+        '[网页](https://example.org/a.md) [站内](#intro) [脚本](javascript:alert) [越界](../config)',
+      ].join('\n'),
+    }]);
+    expect([...targets.keys()]).toEqual([
+      '打开方案 C 审阅目录', '架构总览图', 'Excalidraw 源文件', '审阅稿', '无扩展名',
+    ]);
+    const resolve = (text: string) => {
+      const buffer = createMockBuffer([{ text, underlined: true }]);
+      const [link] = documentLinksInRow(buffer, 1, targets);
+      expect(link?.isDocument).toBe(true);
+      return resolveTerminalPathToMissionFile({
+        rawTarget: link!.text,
+        missionId: 'spaceg-dev',
+        node: { id: 'worker', workspace: { path: '/src', description: '' } },
+      });
+    };
+    expect(resolve('打开方案 C 审阅目录')).toMatchObject({ scope: 'shared', relPath: 'plan-c' });
+    expect(resolve('架构总览图')).toMatchObject({ scope: 'shared', relPath: 'plan-c/a b.png' });
+    expect(resolve('Excalidraw 源文件')).toMatchObject({ scope: 'shared', relPath: 'plan-c/01.excalidraw' });
+    expect(resolve('审阅稿')).toMatchObject({ scope: 'node:worker', relPath: 'docs/review.md', line: 23 });
+  });
+
+  test('distinguishes an underlined literal path from unstyled prompt text', () => {
+    const buffer = createMockBuffer([
+      { text: 'docs/plan.md', underlined: true },
+      { text: 'docs/plan.md' },
+    ]);
+    expect(computeLinksForBufferLine(buffer, 1, 96)[0]?.isDocument).toBe(true);
+    expect(computeLinksForBufferLine(buffer, 2, 96)[0]?.isDocument).toBe(false);
   });
 
   test('detects URLs, file:// links, ~ paths, absolute paths, and relative paths cleanly', () => {

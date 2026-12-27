@@ -41,6 +41,8 @@ export interface DetectedTextLink {
 
 export interface ResolvedBufferLink {
   kind: 'url' | 'path';
+  /** The TUI underlined a document title or a literal path. */
+  isDocument?: boolean;
   text: string;
   fallbackTarget?: string;
   range: IBufferRange;
@@ -597,6 +599,8 @@ export function computeLinksForBufferLine(
 
     resolved.push({
       kind: item.kind,
+      isDocument: item.kind === 'path' &&
+        Boolean(buffer.getLine(startPos.y - 1)?.getCell(startPos.xStart - 1)?.isUnderline()),
       text: item.text,
       fallbackTarget,
       range: {
@@ -769,6 +773,7 @@ export function computeOsc8LinksForBufferLine(
 }
 
 export interface ActiveHoverLinkInfo {
+  isDocument?: boolean;
   kind: 'url' | 'path';
   target: string;
   fallbackTarget?: string;
@@ -805,6 +810,7 @@ export function documentLinksInRow(
     if (target) {
       links.push({
         kind: 'path',
+        isDocument: true,
         text: target,
         range: { start: { x: start + 1, y: row }, end: { x: col, y: row } },
         segments: [{ xStart: start + 1, xEnd: col, y: row }],
@@ -867,6 +873,7 @@ export function createTerminalLinkProvider(
               display: formatLinkDisplay(m.text),
               segments: m.segments,
               isOsc8: false,
+              isDocument: m.isDocument,
               link,
             });
           },
@@ -918,7 +925,7 @@ export function terminalLinkAtCell(
   x: number,
   y: number,
   targets: ReadonlyMap<string, string>,
-): Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'> | undefined {
+): Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget' | 'isDocument'> | undefined {
   const buffer = term.buffer.active;
   const cell = buffer.getLine(y - 1)?.getCell(x - 1) as MinimalOsc8Cell | undefined;
   if (!cell) return;
@@ -933,7 +940,14 @@ export function terminalLinkAtCell(
     link.segments.some(seg => seg.y === y && x >= seg.xStart && x <= seg.xEnd);
   const match = documentLinksInRow(buffer, y, targets).find(hit) ??
     computeLinksForBufferLine(buffer, y, term.cols).find(hit);
-  if (match) return { kind: match.kind, target: match.text, fallbackTarget: match.fallbackTarget };
+  if (match) {
+    return {
+      kind: match.kind,
+      target: match.text,
+      fallbackTarget: match.fallbackTarget,
+      isDocument: match.isDocument,
+    };
+  }
 }
 
 /**

@@ -646,7 +646,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     display: string;
     kind: 'url' | 'path';
     modifierHeld: boolean;
-    html: boolean;
+    direct: 'html' | 'files' | null;
     forward: boolean;
   } | null>(null);
   const [revokedReason, setRevokedReason] = useState<string | null>(null);
@@ -752,23 +752,24 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     setPendingForwardPrompt(null);
   }, [missionId, node.id, node.hc.machine]);
 
-  // Codex's internal document links may carry only styled text in the PTY.
-  // Refresh at turn boundaries, never on mouse movement or terminal output.
+  // Keep the previous title map available during a same-session refresh.
+  useEffect(() => {
+    documentLinksRef.current.clear();
+  }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, liveWsUrl]);
+
+  // Codex can emit only the styled title. Refresh at turn boundaries.
   useEffect(() => {
     if (!missionId || !liveWsUrl || !visible || node.agent?.client !== 'codex') return;
     const ctrl = new AbortController();
     void Promise.all([
       daemonApi.fetchNodeSession(missionId, node.id, 40, ctrl.signal),
-      import('../utils/codexHtmlLinks'),
-    ]).then(([turns, { codexHtmlLinks }]) => {
-      if (!ctrl.signal.aborted) documentLinksRef.current = codexHtmlLinks(turns);
+      import('../utils/codexDocumentLinks'),
+    ]).then(([turns, { codexDocumentLinks }]) => {
+      if (!ctrl.signal.aborted) documentLinksRef.current = codexDocumentLinks(turns);
     }).catch(() => {
       // A missing session mirror leaves Codex's native mouse handling in place.
     });
-    return () => {
-      ctrl.abort();
-      documentLinksRef.current.clear();
-    };
+    return () => ctrl.abort();
   }, [missionId, node.id, node.agent?.client, node.agent?.sessionId, node.status, liveWsUrl, visible]);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success', duration?: number) => {
     setCapturedToast({ label, tone });
@@ -1005,7 +1006,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     }
 
     // ADR-0012: Prefer opening sandbox-contained file paths directly in the built-in read-only Files viewer
-    if (info.kind === 'path' && !isHttpUrl && latestRef.current.onOpenPathInFiles) {
+    const fileLink = info.kind === 'path' || /^file:\/\//i.test(info.target);
+    if (fileLink && !isHttpUrl && latestRef.current.onOpenPathInFiles) {
       const openedInViewer = latestRef.current.onOpenPathInFiles(
         info.target,
         info.fallbackTarget,
@@ -1201,15 +1203,25 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       linkHighlightLayer.appendChild(frag);
     };
 
+    type TerminalLink = Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget' | 'isDocument'>;
+    const directOpenTarget = (link: TerminalLink) => {
+      const { missionId, liveMode, agentClient, onOpenPathInFiles } = latestRef.current;
+      if (!missionId || !liveMode) return null;
+      if (terminalHtmlPath(link.target)) return 'html';
+      // Intercept actual Codex document links, leaving plain text in the prompt
+      // and other TUI controls available for cursor placement and selection.
+      if (agentClient !== 'codex' || !onOpenPathInFiles) return null;
+      if (link.isDocument || /^file:\/\//i.test(link.target)) return 'files';
+      return null;
+    };
+
     const syncHoverDecorations = () => {
       renderLinkUnderlines();
       if (!activeHoverLink) return;
-      const html = Boolean(
-        latestRef.current.missionId && latestRef.current.liveMode && terminalHtmlPath(activeHoverLink.target),
-      );
+      const direct = directOpenTarget(activeHoverLink);
       if (activeHoverLink.link?.decorations) {
         activeHoverLink.link.decorations.underline = false;
-        activeHoverLink.link.decorations.pointerCursor = html || linkModifierHeld;
+        activeHoverLink.link.decorations.pointerCursor = Boolean(direct) || linkModifierHeld;
       }
       const forward = activeHoverLink.kind === 'url' && isTauriDesktop() &&
         hasDesktopCapability('port_forwarding') &&
@@ -1220,7 +1232,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         display: activeHoverLink.display,
         kind: activeHoverLink.kind,
         modifierHeld: linkModifierHeld,
-        html,
+        direct,
       });
     };
 
@@ -1884,7 +1896,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (linkModifierHeld) renderLinkUnderlines();
     });
 
-    type TerminalLink = Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'>;
     let press: {
       down: MouseEvent;
       deferred: boolean;
@@ -1947,11 +1958,11 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       lastMouseDownPos = { x: ev.clientX, y: ev.clientY };
       linkModifierHeld = isLinkOpenModifier(ev, isMac);
       const plainClick = !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey;
-      const checkHtml = (plainClick || linkModifierHeld) && latestRef.current.liveMode &&
+      const checkLink = (plainClick || linkModifierHeld) && latestRef.current.liveMode &&
         latestRef.current.missionId;
       const rect = xtermScreenEl?.getBoundingClientRect();
       let clicked: TerminalLink | undefined = activeHoverLink ?? undefined;
-      if (checkHtml && rect?.width && rect.height) {
+      if (checkLink && rect?.width && rect.height) {
         const x = Math.floor((ev.clientX - rect.left) * term.cols / rect.width) + 1;
         const y = Math.floor((ev.clientY - rect.top) * term.rows / rect.height) + 1 +
           term.buffer.active.viewportY;
@@ -1959,7 +1970,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       const tracking = term.modes.mouseTrackingMode !== 'none';
       const interceptLink = (linkModifierHeld && tracking) ||
-        (checkHtml && clicked && terminalHtmlPath(clicked.target));
+        (checkLink && clicked && directOpenTarget(clicked));
       const link = interceptLink ? clicked : undefined;
       if (!link && !plainClick && !isGlossaryGesture(ev)) return;
       press = { down: ev, deferred: tracking || !!link || viewportScale !== 1, link };
@@ -2877,13 +2888,15 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 : 'bg-elevated text-secondary'
             }`}
           >
-            {hoveredLink.html
+            {hoveredLink.direct === 'html'
               ? tr('点击在浏览器打开')
-              : hoveredLink.forward
-                ? tr('{0} 点击转发到本机', isMacPlatform() ? '⌘' : 'Ctrl')
-                : hoveredLink.kind === 'path' && onOpenPathInFiles
-                  ? tr('{0} 点击预览文件', isMacPlatform() ? '⌘' : 'Ctrl')
-                  : isMacPlatform() ? tr('⌘ 点击打开') : tr('Ctrl 点击打开')}
+              : hoveredLink.direct === 'files'
+                ? tr('点击在文件面板打开')
+                : hoveredLink.forward
+                  ? tr('{0} 点击转发到本机', isMacPlatform() ? '⌘' : 'Ctrl')
+                  : hoveredLink.kind === 'path' && onOpenPathInFiles
+                    ? tr('{0} 点击预览文件', isMacPlatform() ? '⌘' : 'Ctrl')
+                    : isMacPlatform() ? tr('⌘ 点击打开') : tr('Ctrl 点击打开')}
           </span>
           <span className="truncate font-mono-code text-primary">{hoveredLink.display}</span>
         </div>

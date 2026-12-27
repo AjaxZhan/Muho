@@ -175,11 +175,12 @@ export function resolveTerminalPathToMissionFile(options: {
   if (!cleaned) return null;
   if (/^https?:\/\//i.test(cleaned)) return null;
   if (/^file:\/\//i.test(cleaned)) {
-    cleaned = cleaned.replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/)/i, '');
     try {
-      cleaned = decodeURIComponent(cleaned);
+      const uri = new URL(cleaned);
+      const path = decodeURIComponent(uri.pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+      cleaned = uri.hash && splitPathAndLine(path + uri.hash).line ? path + uri.hash : path;
     } catch {
-      // keep raw
+      return null;
     }
   }
 
@@ -233,6 +234,9 @@ export function resolveTerminalPathToMissionFile(options: {
   if (rawPath.startsWith('~/')) {
     const sharedHomeMarker = `/missions/${missionId}/shared/`;
     const homeRest = rawPath.slice(1); // keeps leading `/` for uniform marker match
+    if (homeRest.endsWith(sharedHomeMarker.slice(0, -1)) || homeRest.endsWith(sharedHomeMarker)) {
+      return { kind: 'sandbox', scope: 'shared', relPath: '', line };
+    }
     const sharedIdx = homeRest.indexOf(sharedHomeMarker);
     if (sharedIdx !== -1) {
       const rel = homeRest.slice(sharedIdx + sharedHomeMarker.length).replace(/^\/+/, '');

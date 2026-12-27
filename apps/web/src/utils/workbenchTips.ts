@@ -33,7 +33,7 @@ export function workbenchTips() {
       id: 'links', icon: FileText, recent: true,
       title: tr('从终端打开文件'),
       keywords: '文件路径 预览 点击 打开链接 file path preview link',
-      description: tr('在终端按住 {0} 查看可点击的链接。按住该键点击文件路径即可预览，HTML 文件可直接点击在浏览器中打开。', mod),
+      description: tr('单击 Codex 的文件或目录链接，在文件面板中打开。按住 {0} 点击普通路径即可预览。单击 HTML 文件可在浏览器中打开。', mod),
       sample: 'src/main.ts', result: tr('文件预览'),
     },
     {

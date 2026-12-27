@@ -572,6 +572,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [showHidden, setShowHidden] = useState(false);
   const [treeFilter, setTreeFilter] = useState('');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const directoryToReveal = useRef<string | null>(null);
   const [treeWidth, setTreeWidth] = useState(268);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['']));
   const [dirCache, setDirCache] = useState<Record<string, DirCacheRecord>>({});
@@ -788,6 +789,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   }, []);
 
   const cancelAllInFlight = useCallback(() => {
+    directoryToReveal.current = null;
     if (jumpDirTimerRef.current !== null) {
       window.clearTimeout(jumpDirTimerRef.current);
       jumpDirTimerRef.current = null;
@@ -989,6 +991,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       const reqSeq = ++fileReqSeqRef.current;
 
       const isExt = Boolean(options?.externalPath);
+      directoryToReveal.current = null;
       const displayTarget = options?.externalPath ?? relPath;
       const fileCacheKey = `${mission.id}::${targetScope}::${isExt ? 'ext' : 'rel'}::${displayTarget}`;
       const cached = liveMode ? getCachedFileEntry(fileCacheKey) : null;
@@ -1077,6 +1080,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         // P2-3: If terminal Cmd+Click targeted a sandbox directory, expand it in the tree cleanly
         if (kind === 'is_a_directory' && !isExt) {
           fileCacheRef.current.delete(fileCacheKey);
+          directoryToReveal.current = relPath;
+          setTreeCollapsed(false);
+          setTreeFilter('');
           const ancestors = getAncestorDirPaths(relPath);
           const dirsToOpen = [...ancestors, relPath];
           setExpandedDirs((prev) => {
@@ -1406,7 +1412,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       targetScope === 'shared' ? 'browse' : jumpTarget.mode ?? 'browse';
 
     const scopeChanged = targetScope !== scope;
-    if (scopeChanged) {
+    const rootLink = targetMode === 'browse' && jumpTarget.path === '' && !jumpTarget.externalPath;
+    if (scopeChanged || rootLink) {
       cancelAllInFlight();
       setScope(targetScope);
       if (targetScope.startsWith('node:')) {
@@ -1416,6 +1423,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setSelectedFileIsExternal(false);
       setFileData(null);
       setFileError(null);
+      setFileLoading(false);
       setGitOverview(null);
       setGitOverviewError(null);
       resetGitSelection();
@@ -1476,7 +1484,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           void fetchDirectory(targetScope, a, effectiveHidden, false);
         }
       }, 15);
-    } else if (scopeChanged) {
+    } else if (scopeChanged || rootLink) {
+      setTreeCollapsed(false);
+      setTreeFilter('');
       setExpandedDirs(new Set(['']));
       void fetchDirectory(targetScope, '', showHidden, false);
     }
@@ -1755,6 +1765,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           return (
             <React.Fragment key={entry.path}>
               <button
+                ref={isDir && directoryToReveal.current === entry.path ? (button) => {
+                  if (!button) return;
+                  button.scrollIntoView({ block: 'nearest' });
+                  directoryToReveal.current = null;
+                } : undefined}
                 type="button"
                 onContextMenu={(event) => {
                   if (!liveMode || isDir || isBlockedSymlink || !entry.readable) return;
