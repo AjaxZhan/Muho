@@ -31,7 +31,7 @@ html.muho-macos-overlay .muho-left-rail-collapsed {
   padding-top: 44px;
 }
 
-/* 1. Porcelain — Orca / Linear Clean Daylight Monochrome (Default) */
+/* 1. Porcelain — Orca / Linear Clean Daylight Monochrome */
 :root,
 [data-theme="porcelain"] {
   --bg-canvas: #ffffff;

@@ -18,7 +18,7 @@ export const THEMES: ThemeMeta[] = [
     name: 'Frost Light',
     get tag() { return tr('柔光磨砂'); },
     isDark: false,
-    swatches: ['#f7f9fb', '#c2d7de', '#2463ac'],
+    swatches: ['#f8f8fa', '#dfdfe4', '#2463ac'],
   },
   {
     id: 'frost',

@@ -10,10 +10,11 @@
 :root[data-theme="frost-light"],
 [data-preview="frost-light"] {
   --frost-field:
-    radial-gradient(ellipse 46% 64% at 0% 38%, #bdd4e9, transparent),
-    radial-gradient(ellipse 42% 56% at 12% 100%, #c7ddd9, transparent),
-    radial-gradient(ellipse 55% 68% at 92% 8%, #d4dbf1, transparent),
-    linear-gradient(126deg, #f2e9e7, #e5ecf2 55%, #d5e3ee);
+    radial-gradient(ellipse 38% 47% at 5% 0%, #eee5dd, transparent),
+    radial-gradient(ellipse 33% 54% at 0% 51%, #d5d4e4, transparent),
+    radial-gradient(ellipse 42% 48% at 14% 100%, #cedfd9, transparent),
+    radial-gradient(ellipse 55% 72% at 90% 4%, #dcdde8, transparent),
+    linear-gradient(126deg, #e6e5e8, #eeeff1 55%, #e9e4df);
 }
 
 :root[data-theme="frost"] {
@@ -68,52 +69,52 @@
 
 :root[data-theme="frost-light"] {
   color-scheme: light;
-  --bg-canvas: #f7f9fb;
+  --bg-canvas: #f8f8fa;
   --bg-surface: #fff;
-  --bg-elevated: #e7edf3;
-  --bg-subtle: #dbe4ec;
-  --bg-rail: #eff3f7;
-  --bg-activity: #f4f7fa;
+  --bg-elevated: #eaeaee;
+  --bg-subtle: #dfdfe4;
+  --bg-rail: #f0f0f2;
+  --bg-activity: #f5f5f7;
   --bg-terminal: #141b24;
   --bg-herdr-pane: #fff;
-  --border-hairline: rgb(32 52 74 / 11%);
-  --border-strong: rgb(32 52 74 / 20%);
-  --text-primary: #172230;
-  --text-secondary: #405167;
-  --text-muted: #5a6979;
+  --border-hairline: rgb(28 28 32 / 10%);
+  --border-strong: rgb(28 28 32 / 19%);
+  --text-primary: #1d1d20;
+  --text-secondary: #49494f;
+  --text-muted: #65656d;
   --accent: #2463ac;
   --accent-soft: rgb(36 99 172 / 10%);
   --accent-border: rgb(36 99 172 / 32%);
   --accent-fg: #fff;
-  --flow-dot: rgb(27 57 86 / 16%);
-  --edge-default: rgb(40 68 90 / 45%);
+  --flow-dot: rgb(44 44 54 / 14%);
+  --edge-default: rgb(67 70 82 / 44%);
   --edge-lateral: #356590;
-  --glass-line: rgb(31 49 67 / 12%);
-  --glass-hover: rgb(31 57 80 / 7%);
-  --glass-selected: rgb(29 64 95 / 12%);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 44%), 0 12px 36px rgb(28 48 67 / 15%);
-  --frost-bar: rgb(247 250 253 / 52%);
-  --frost-control: rgb(242 247 253 / 32%);
-  --frost-rim: rgb(255 255 255 / 65%);
+  --glass-line: rgb(35 34 42 / 11%);
+  --glass-hover: rgb(35 34 42 / 5%);
+  --glass-selected: rgb(35 34 42 / 10%);
+  --glass-shadow: inset 0 1px rgb(255 255 255 / 55%), 0 2px 6px rgb(25 24 32 / 6%), 0 14px 38px rgb(25 24 32 / 14%);
+  --frost-bar: rgb(250 250 251 / 50%);
+  --frost-control: rgb(255 255 255 / 24%);
+  --frost-rim: rgb(255 255 255 / 45%);
   --frost-ink: #174f8d;
-  --frost-tint: rgb(76 142 215 / 15%);
-  --frost-pressed: rgb(76 142 215 / 24%);
-  --frost-rail-text: #213246;
-  --frost-rail-muted: #324459;
+  --frost-tint: rgb(52 117 194 / 11%);
+  --frost-pressed: rgb(52 117 194 / 19%);
+  --frost-rail-text: #303034;
+  --frost-rail-muted: #56565e;
   --frost-log-item: #fff;
-  --frost-veil: rgb(248 251 255 / 20%);
+  --frost-veil: rgb(254 253 255 / 28%);
   --frost-shortcut: transparent;
   --frost-count: var(--glass-hover);
-  --frost-search: rgb(32 49 65 / 8%);
-  --frost-search-hover: rgb(32 49 65 / 12%);
+  --frost-search: rgb(35 34 42 / 6%);
+  --frost-search-hover: rgb(35 34 42 / 9%);
   --frost-status: transparent;
   --frost-activity: transparent;
-  --frost-menu: linear-gradient(140deg, rgb(238 245 249 / 77%), rgb(217 231 242 / 79%));
+  --frost-menu: linear-gradient(140deg, rgb(253 252 251 / 83%), rgb(236 236 240 / 81%));
   --frost-monogram: rgb(255 255 255 / 14%);
-  --frost-toolbar: #f1f5f9;
-  --frost-tree: radial-gradient(ellipse at 40% 35%, #f8fafc, #e7eef6);
-  --frost-node: linear-gradient(145deg, #fff, #f9fcff);
-  --frost-node-shadow: 0 5px 16px rgb(36 53 74 / 9%), inset 0 1px 0 white;
+  --frost-toolbar: #f4f4f6;
+  --frost-tree: radial-gradient(ellipse at 40% 35%, #fcfcfd, #efeff2);
+  --frost-node: linear-gradient(145deg, #fff, #fbfbfc);
+  --frost-node-shadow: 0 4px 14px rgb(35 34 42 / 8%), inset 0 1px 0 white;
 }
 
 [data-theme|="frost"] .muho-shell,
@@ -125,7 +126,7 @@
   border-color: rgb(255 255 255 / 16%);
 }
 [data-preview="frost-light"] > div:last-child {
-  background: rgb(245 249 255 / 40%) !important;
+  background: rgb(255 255 255 / 30%) !important;
 }
 
 .frost-navigation,
@@ -308,8 +309,7 @@
   border-radius: 10px;
   transition: background-color 150ms ease;
 }
-.mission-navigation button:hover,
-.mission-switch[aria-expanded="true"] {
+.mission-navigation button:hover {
   background: var(--glass-hover);
 }
 .mission-picker {
@@ -321,13 +321,17 @@
 .mission-switch {
   height: 38px;
   padding: 0 9px;
-  border: 1px solid var(--glass-line);
-  background: var(--frost-control);
-  box-shadow: inset 0 1px var(--frost-rim), 0 1px 3px rgb(20 40 60 / 5%);
+  border: 1px solid transparent;
   font-size: 14px;
   font-weight: 600;
 }
-.mission-switch:is(:hover, [aria-expanded="true"]) {
+[data-theme="frost"] .mission-switch {
+  border-color: var(--glass-line);
+  background-color: var(--frost-control);
+  box-shadow: inset 0 1px var(--frost-rim), 0 1px 3px rgb(20 40 60 / 5%);
+}
+[data-theme="frost"] .mission-switch:is(:hover, [aria-expanded="true"]) {
+  background: var(--glass-hover);
   border-color: var(--accent-border);
 }
 .switch-hint {
@@ -447,7 +451,8 @@
 /* In light glass, preserve one continuous backdrop across the navigation tree. */
 [data-theme="frost-light"] .frost-navigation [data-rail-search] {
   border-color: transparent;
-  box-shadow: inset 0 1px 1px rgb(25 45 68 / 5%);
+  box-shadow: inset 0 1px 1px rgb(35 34 42 / 4%);
+  color: var(--text-muted);
 }
 [data-theme="frost-light"] .frost-navigation [data-tour="server-switcher"] > button {
   --color-sky-400: #155584;
@@ -458,10 +463,19 @@
 [data-theme="frost-light"] .frost-navigation [data-tour="server-switcher"] > button:hover {
   background: var(--glass-hover);
 }
+[data-theme="frost-light"] .mission-switch:is(:active, [aria-expanded="true"]) {
+  background: var(--glass-selected);
+}
+[data-theme="frost-light"] :is(.switch-hint, .mission-settings) {
+  color: var(--text-muted);
+}
 [data-theme="frost-light"] .mission-navigation nav button[aria-current] {
-  color: #142a40;
-  background: linear-gradient(110deg, rgb(241 248 255 / 42%), rgb(228 241 251 / 28%));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), 0 1px 3px rgb(37 61 82 / 7%);
+  color: var(--text-primary);
+  background: var(--glass-selected);
+  box-shadow: none;
+}
+[data-theme="frost-light"] .mission-navigation nav button[aria-current] svg {
+  color: var(--accent);
 }
 [data-theme="frost-light"] .frost-navigation [data-mission-row][aria-current] {
   background: transparent;
@@ -471,7 +485,7 @@
   background: var(--glass-hover);
 }
 [data-theme="frost-light"] .frost-navigation [data-node-id][aria-current] {
-  background: rgb(24 90 152 / 13%);
+  background: var(--glass-selected);
   box-shadow: none;
 }
 [data-theme="frost-light"] .frost-navigation [data-node-id][aria-current]::before {

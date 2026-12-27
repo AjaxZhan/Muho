@@ -138,7 +138,7 @@ function readSavedTheme(): ThemeId {
   } catch {
     // Ignore storage errors
   }
-  return 'porcelain';
+  return 'frost-light';
 }
 
 // Keep fresh node state and append any nodes created while a save was in flight.

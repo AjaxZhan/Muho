@@ -734,7 +734,22 @@ async fn handle_proxy_request(
                 let lang = locale.tag();
                 let connecting = locale.text("正在连接", "Connecting to");
                 let boot_html = format!(
-                    r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Muho</title><style>:root{{color-scheme:light dark;--bg:#ffffff;--fg:#18181b;--muted:#71717a;--ring:rgba(24,24,27,.14)}}@media(prefers-color-scheme:dark){{:root{{--bg:#0d0e11;--fg:#f4f4f6;--muted:#a1a1aa;--ring:rgba(255,255,255,.14)}}}}html,body{{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}}.wrap{{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}}.mark{{width:52px;height:52px;border-radius:14px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.12)}}.mark svg{{width:100%;height:100%;display:block}}.title{{font-size:20px;font-weight:700;letter-spacing:.08em}}.status{{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}}.spinner{{width:14px;height:14px;border:2px solid var(--ring);border-top-color:var(--fg);border-radius:999px;animation:spin .75s linear infinite}}@keyframes spin{{to{{transform:rotate(360deg)}}}}</style><script>(function(){{try{{var t=localStorage.getItem('muho_theme_v1');var dark=t==='obsidian'||t==='espresso'||t==='nordic';var light=t==='porcelain'||t==='paper';if(dark){{document.documentElement.style.setProperty('--bg',t==='espresso'?'#141110':t==='nordic'?'#11161f':'#0d0e11');document.documentElement.style.setProperty('--fg','#f4f4f6');document.documentElement.style.setProperty('--muted','#a1a1aa');document.documentElement.style.setProperty('--ring','rgba(255,255,255,.14)');}}else if(light){{document.documentElement.style.setProperty('--bg',t==='paper'?'#fbf9f5':'#ffffff');document.documentElement.style.setProperty('--fg','#18181b');document.documentElement.style.setProperty('--muted','#71717a');document.documentElement.style.setProperty('--ring','rgba(24,24,27,.14)');}}}}catch(_){{}}}})();</script></head><body><div class="wrap"><div class="mark">{MUHO_MARK_SVG}</div><div class="title">MUHO</div><div class="status"><span class="spinner"></span><span>{connecting} {escaped_label}…</span></div></div><script>window.location.replace({next_loc_json});</script></body></html>"#
+                    r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Muho</title><style>
+:root {{ color-scheme:light; --bg:#f8f8fa; --fg:#1d1d20; --muted:#65656d; --ring:rgba(28,28,32,.14) }}
+[data-theme="porcelain"] {{ --bg:#fff; --fg:#18181b; --muted:#71717a }}
+[data-theme="paper"] {{ --bg:#fbf9f5; --fg:#221f1a; --muted:#8d8476 }}
+:is([data-theme="frost"], [data-theme="obsidian"], [data-theme="espresso"], [data-theme="nordic"]) {{
+  color-scheme:dark; --bg:#0d0e11; --fg:#f4f4f6; --muted:#a1a1aa; --ring:rgba(255,255,255,.14)
+}}
+[data-theme="frost"] {{ --bg:#0e1115; --fg:#f6f7f9; --muted:#abb2bd }}
+[data-theme="espresso"] {{ --bg:#141110 }}
+[data-theme="nordic"] {{ --bg:#11161f }}
+html,body{{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;user-select:none}}.wrap{{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}}.mark{{width:52px;height:52px;border-radius:14px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.12)}}.mark svg{{width:100%;height:100%;display:block}}.title{{font-size:20px;font-weight:700;letter-spacing:.08em}}.status{{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}}.spinner{{width:14px;height:14px;border:2px solid var(--ring);border-top-color:var(--fg);border-radius:999px;animation:spin .75s linear infinite}}@keyframes spin{{to{{transform:rotate(360deg)}}}}
+</style><script>
+try {{
+  document.documentElement.dataset.theme = localStorage.getItem('muho_theme_v1') || 'frost-light';
+}} catch (_) {{}}
+</script></head><body><div class="wrap"><div class="mark">{MUHO_MARK_SVG}</div><div class="title">MUHO</div><div class="status"><span class="spinner"></span><span>{connecting} {escaped_label}…</span></div></div><script>window.location.replace({next_loc_json});</script></body></html>"#
                 );
                 return Ok(Response::builder()
                     .status(StatusCode::OK)

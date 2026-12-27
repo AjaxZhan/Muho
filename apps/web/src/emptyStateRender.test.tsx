@@ -144,6 +144,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       React.createElement(App, { initialMissions: [], initialView: 'console' }),
     );
     expect(emptyConsoleHtml).toContain('MUHO');
+    expect(emptyConsoleHtml).toContain('Frost Light');
     expect(emptyConsoleHtml).toContain('新建 Mission');
   });
 

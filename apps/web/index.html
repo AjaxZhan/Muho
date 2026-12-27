@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="porcelain">
+<html lang="zh-CN" data-theme="frost-light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,18 +7,10 @@
     <title>Muho — 跨机多智能体任务控制面</title>
     <style>
       :root {
-        --muho-boot-bg: #ffffff;
-        --muho-boot-fg: #18181b;
-        --muho-boot-muted: #71717a;
-        --muho-boot-ring: rgba(24, 24, 27, 0.14);
-      }
-      @media (prefers-color-scheme: dark) {
-        :root:not([data-muho-theme-locked="1"]) {
-          --muho-boot-bg: #0d0e11;
-          --muho-boot-fg: #f4f4f6;
-          --muho-boot-muted: #a1a1aa;
-          --muho-boot-ring: rgba(255, 255, 255, 0.14);
-        }
+        --muho-boot-bg: #f8f8fa;
+        --muho-boot-fg: #1d1d20;
+        --muho-boot-muted: #65656d;
+        --muho-boot-ring: rgba(28, 28, 32, 0.14);
       }
       html, body {
         margin: 0;
@@ -74,7 +66,6 @@
           var t = localStorage.getItem('muho_theme_v1');
           var root = document.documentElement;
           var themes = {
-            'frost-light': { bg: '#f7f9fb', fg: '#172230', muted: '#5a6979', ring: 'rgba(30,56,84,0.16)', dark: false },
             frost: { bg: '#0e1115', fg: '#f6f7f9', muted: '#abb2bd', ring: 'rgba(255,255,255,0.16)', dark: true },
             porcelain: { bg: '#ffffff', fg: '#18181b', muted: '#71717a', ring: 'rgba(24,24,27,0.14)', dark: false },
             paper: { bg: '#fbf9f5', fg: '#221f1a', muted: '#8d8476', ring: 'rgba(45,38,28,0.16)', dark: false },
@@ -82,10 +73,10 @@
             espresso: { bg: '#141110', fg: '#eee8e2', muted: '#a89d94', ring: 'rgba(255,245,235,0.14)', dark: true },
             nordic: { bg: '#11161f', fg: '#eef2f8', muted: '#9aa8bd', ring: 'rgba(255,255,255,0.14)', dark: true }
           };
-          var cfg = (t && themes[t]) || themes.porcelain;
-          var chosen = (t && themes[t]) ? t : 'porcelain';
-          root.setAttribute('data-theme', chosen);
-          root.setAttribute('data-muho-theme-locked', '1');
+          // Frost Light is already applied, even if storage is unavailable.
+          if (!Object.prototype.hasOwnProperty.call(themes, t)) return;
+          var cfg = themes[t];
+          root.setAttribute('data-theme', t);
           if (cfg.dark) root.classList.add('dark'); else root.classList.remove('dark');
           root.style.setProperty('--muho-boot-bg', cfg.bg);
           root.style.setProperty('--muho-boot-fg', cfg.fg);
