@@ -44,6 +44,8 @@ ADR-0015 的显式任务接管与投递共用每个目标的串行锁。接管�
 3. **回执核验、合并与未送达撤回（ADR-0011）**：检查 `SendResult.started`，若为 `false` 标 `unconfirmed` 并读最后 20 行屏幕排查弹窗；多条排队消息合并为单个 `<muho_inbox>` 块；尚未写入目标 PTY（`status ∈ {pending, queued}`）的消息支持由用户在 SuperAgent 投递追踪卡一键撤回（`cancelled`），且目标节点阻塞自愈时系统自动撤回排队的过时 `system:watchdog` 通知；除 `events.subscribe` 触发外设 15s 清扫兜底。
 4. **防乒乓熔断与静默默认**：默认 `expects_reply=false`（`reply="none"`）；单边 `(from, to)` 5 分钟上限 6 条、无人类介入连续互发上限 4 轮，超限拦截并引导 `muho ask-human`。
 
+Windows 本机 Codex 的普通投递及 Router 批次若收到 `started: false`，在同一回合、同一进程、同一会话仍处于原 `idle` 或 `done` 状态时，间隔 200 ms 两次核对最后一个输入框与本次完整文本。若投递仍有效，补一次右方向键和 Enter，使 Codex 结束粘贴并提交。仅在观察到 `working` 或回合递增时确认送达。Steer、审批弹窗、草稿变化、折叠占位和读屏失败等情况保留待核实状态。
+
 ## 4. 消息线协议（`<muho_msg>` / `<muho_inbox>`）与防坑规范
 
 虽然跨窗口消息底层经 `hc` `terminal.send` 以文本形式投递，但 Muho 定义统一的轻量 XML 信封（借鉴 `hc` 原生 `<hc from="..." reach="...">` 风格），让接收方准确区分发送方权威边界与是否需要回复：
@@ -78,7 +80,7 @@ R2 消融已核验通过（见 shared/r2_results.md），可开始写 Section 4.
 ### 4.3 三条工程防坑约束
 1. **不传 `hc` `caller`**：Daemon 调用 `hc` `terminal.send` 时**省略 `caller`**，避免 `hc` 自动在 `<muho_msg>` 外再嵌套一层 `<hc from="...">...</hc>`。
 2. **正文闭合标签转义**：序列化前若正文包含 `</muho_msg>` 或 `</muho_inbox>` 字面量，自动转义为 `&lt;/muho_msg&gt;` / `&lt;/muho_inbox&gt;`，防止正文提前闭合信封导致提示词注入。
-3. **长消息自动溢写**：正文超过 `2 KB` 时自动落盘至 `shared/.messages/<id>.md`，信封正文仅粘贴前 500 字符摘要并附文件路径，防止向 PTY 粘贴超长文本导致终端卡顿或撑爆上下文。
+3. **长消息自动溢写**：普通正文超过 2 KiB 时写入 `shared/.messages/<id>.md`，队列保存前 500 字符摘要和文件路径。带版本检查的消息在队列中保存全文。Windows 本机 Codex 投递时，溢写内容用 `muho shared read .messages/<id>.md` 引用，其余超过 512 字节的正文用 `muho context --delivery <id>` 引用。单条单行正文使用单行信封，保留发送者、关系、意图和回复指引。
 
 ## 5. 星状拓扑收敛、两档事件分发、活体待办（Live Attention）与安全首条投递（ADR-0011）
 - **星状统筹为主（Hub-and-Spoke First）与废除 `idle_unreported` 催报**：

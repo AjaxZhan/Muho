@@ -34,14 +34,14 @@ import {
   TurnDiffService,
 } from '../src/index.ts';
 
-function createTestEnv() {
+function createTestEnv(platform: NodeJS.Platform = 'darwin') {
   const tempDir = mkdtempSync(join(tmpdir(), 'muho-m2-'));
   const dbHandle = openMuhoDatabase(join(tempDir, 'muho.db'));
   const store = new MissionStore({ muhoHome: tempDir, db: dbHandle.db });
   const shared = new SharedSpaceService(store);
   const kanban = new KanbanService(store);
   const hc = new MockHcClient();
-  const delivery = new DeliveryEngine({ store, sharedSpace: shared, hc });
+  const delivery = new DeliveryEngine({ store, sharedSpace: shared, hc, platform });
   const subs = new SubscriptionAndInboxService({ store, delivery, hc });
   const mirror = new SessionMirrorService({ store, hc });
 
@@ -312,6 +312,108 @@ describe('@muho/core M2 engine', () => {
       await env.delivery.setDeliveryHold('icse27', 'writer', nextHold);
       await env.delivery.flushTarget('icse27', 'writer');
       expect(env.hc.sentMessages).toHaveLength(1);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Windows Codex sends one compact envelope and finishes a stranded paste only once', async () => {
+    const env = createTestEnv('win32');
+    try {
+      env.store.createMission(env.sampleMission);
+      const term = await env.hc.terminalRun({ cwd: '/papers/icse27' });
+      term.status = { state: 'done', app: 'codex' };
+      env.store.patchNodeRuntime('icse27', 'writer', { address: term.address });
+      const keys: string[][] = [];
+      env.hc.terminalSend = async (params) => {
+        env.hc.sentMessages.push(params);
+        const wrapped = params.text.slice(0, 70) + '\n  ' + params.text.slice(70);
+        env.hc.setScreen(term.address, `› ${wrapped}\n\n  gpt-5.4 high · 78% left`);
+        return { started: false, status: 'done', turn: term.turn };
+      };
+      Object.assign(env.hc, {
+        terminalKeys: async (address: string, names: string[]) => {
+          keys.push(names);
+          env.hc.setTerminalStatus(address, { state: 'working', app: 'codex' });
+        },
+      });
+      const content = '复查 PPTX 第 24 页。\r\n'.repeat(120) + '保留页尾 🖼';
+      const receipt = env.delivery.enqueueMessage({
+        missionId: 'icse27', fromNode: 'exp_manager', toNode: 'writer', content, expectsReply: true,
+      });
+      await env.delivery.flushTarget('icse27', 'writer');
+      expect(env.hc.sentMessages).toHaveLength(1);
+      const { text } = env.hc.sentMessages[0];
+      expect(text).toContain(`<muho_msg id="${receipt.message_id}"`);
+      expect(text).toContain('reply="muho send exp_manager');
+      expect(text).toContain(`muho shared read ${receipt.spilled_path}`);
+      expect(text).not.toMatch(/[\r\n]|复查/);
+      expect(env.shared.read('icse27', receipt.spilled_path!).text).toBe(content);
+      expect(keys).toEqual([['right', 'enter']]);
+      expect(env.delivery.listMessages('icse27')[0].status).toBe('delivered');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('a lost Windows submit receipt never replays the original text', async () => {
+    const env = createTestEnv('win32');
+    try {
+      env.store.createMission(env.sampleMission);
+      const term = await env.hc.terminalRun({ cwd: '/papers/icse27' });
+      term.status = { state: 'idle', app: 'codex' };
+      env.store.patchNodeRuntime('icse27', 'writer', { address: term.address });
+      let attempts = 0;
+      env.hc.terminalSend = async (params) => {
+        env.hc.sentMessages.push(params);
+        env.hc.setScreen(term.address, `› ${params.text}`);
+        return { started: false, status: 'idle', turn: term.turn };
+      };
+      Object.assign(env.hc, {
+        terminalKeys: async () => {
+          attempts++;
+          throw new Error('lost reply');
+        },
+      });
+      env.delivery.enqueueMessage({
+        missionId: 'icse27', fromNode: 'user:web', toNode: 'writer', content: '检查图表',
+      });
+      await env.delivery.flushTarget('icse27', 'writer');
+      await env.delivery.sweepAllPending();
+      expect(env.hc.sentMessages).toHaveLength(1);
+      expect(attempts).toBe(1);
+      expect(env.delivery.listMessages('icse27')[0].status).toBe('unconfirmed');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Windows preserves protected scheduler messages and the original remote delivery path', async () => {
+    const env = createTestEnv('win32');
+    try {
+      env.store.createMission(env.sampleMission);
+      env.delivery.setBeforeDeliverGuard(() => true);
+      const content = '授权条件\n'.repeat(400);
+      for (const toNode of ['writer', 'exp_r2']) {
+        const term = await env.hc.terminalRun({ cwd: '/papers/icse27' });
+        term.status = { state: 'idle', app: 'codex' };
+        env.store.patchNodeRuntime('icse27', toNode, { address: term.address });
+        const receipt = env.delivery.enqueueMessage({
+          missionId: 'icse27', fromNode: 'user:web', toNode, content,
+          check: toNode === 'writer' ? { kind: 'dispatch', cardId: 'KB-1', claimId: 'c' } : undefined,
+        });
+        await env.delivery.flushTarget('icse27', toNode);
+        if (toNode === 'writer') {
+          expect(receipt.spilled_path).toBeUndefined();
+          expect(env.hc.sentMessages[0].text).toContain(`muho context --delivery ${receipt.message_id}`);
+          expect(env.hc.sentMessages[0].text).not.toContain('授权条件');
+          expect(env.delivery.readDelivery('icse27', toNode, receipt.message_id)?.body).toBe(content);
+          expect(env.delivery.readDelivery('icse27', 'exp_manager', receipt.message_id)).toBeNull();
+          expect(env.delivery.readDelivery('other', toNode, receipt.message_id)).toBeNull();
+        } else {
+          expect(env.hc.sentMessages[1].text).toContain('saved to shared/.messages/');
+        }
+      }
     } finally {
       env.cleanup();
     }

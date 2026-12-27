@@ -331,6 +331,7 @@ export interface HcClient {
   terminalRun(params: HcRunParams): Promise<HcTerminal>;
   terminalLabel(terminal: string, labels: Record<string, string>): Promise<void>;
   terminalSend(params: HcSendParams): Promise<HcSendResult>;
+  terminalKeys?(terminal: string, keys: string[]): Promise<void>;
   terminalRead(terminal: string, lines?: number): Promise<string>;
   terminalKill(terminal: string): Promise<void>;
   terminalRm(terminal: string): Promise<{ removed: string }>;

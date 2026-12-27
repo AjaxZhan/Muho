@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import { MissionFileSchema } from '@muho/shared';
 import { eq } from 'drizzle-orm';
+import { runCli } from '../../cli/src/runner.ts';
 import { kanbanCards, superagentEntries } from '../src/db/schema.ts';
 import { MuhoDaemon } from '../src/index.ts';
 import { buildThinClientScript } from '../src/tunnel/thin-client.ts';
@@ -476,6 +477,37 @@ test('only a delivered and still authorized running claim may resume', async () 
   worker.status = { state: 'idle' };
   await daemon.delivery.flushTarget(missionId, 'worker');
   expect(hc.sentMessages.filter((m) => m.text.includes('[Auto-Resume'))).toHaveLength(1);
+});
+
+test('only the recipient can read an active delegation and stale reads have no side effects', async () => {
+  const { info, nodeToken, post, worker, create, source, state } = await fixture(false);
+  await create();
+  worker.status = { state: 'working' };
+  const claim = daemon.scheduler.claimDirect(source());
+  const content = '复查第 24 页\n'.repeat(300) + '保留原始 📝';
+  const { message_id: delivery } = daemon.scheduler.deliverClaim(missionId, id, claim.id, content);
+  const read = (node: string) => post(node, 'agent/context', { delivery });
+  expect((await read('worker')).status).toBe(404);
+  worker.status = { state: 'idle' };
+  await daemon.delivery.flushTarget(missionId, 'worker');
+  expect((await read('author')).status).toBe(404);
+  const env = { MUHO_NODE_TOKEN: nodeToken('worker'), MUHO_HUB_URL: info.url };
+  let out = '';
+  const code = await runCli(['context', '--delivery', delivery], {
+    env, cwd: home, isTty: false, readStdin: async () => '',
+    stdout: (s) => { out += s; }, stderr: (s) => { throw new Error(s); },
+  });
+  expect(code).toBe(0);
+  expect(JSON.parse(out).delivery).toMatchObject({ id: delivery, body: content });
+  const thin = Bun.spawn(['sh', '-s', '--', 'context', '--delivery', delivery], {
+    stdin: new Blob([buildThinClientScript()]), env, stdout: 'pipe',
+  });
+  expect((await new Response(thin.stdout).json()).delivery.body).toBe(content);
+  expect(await thin.exited).toBe(0);
+  daemon.store.patchNodeRuntime(missionId, 'worker', { sessionId: 'replacement' });
+  const before = state();
+  expect((await read('worker')).status).toBe(404);
+  expect(state()).toEqual(before);
 });
 
 test('unknown PTY outcome is recorded for verification without another send', async () => {

@@ -17,6 +17,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 2. **`CREDIT` 自动补给环**：`terminal.attach` 与 `events.subscribe` 返回 `channel: uint32` 并受 `CREDIT` 窗口控制。客户端为每个 channel 维护 `256 KiB` 窗口，消费达 50% 立即回发 `CREDIT`；浏览器 WebSocket 消费慢时暂停补给实施背压，防止 OOM 或流卡死。
 3. **重连监督与 `seq` 去重**：`hc connect` 断连后指数退避重启并重新 `events.subscribe`（活跃 PTY 以 `resumed: true` 重连）；收到 `missed` 通知时用随附 snapshot 替换内存表并丢弃 `seq <= snapshot.seq` 的旧事件。
 4. **实机线协议对齐**：`file.write` 底层 `data` 必须为 base64（TypeScript 客户端层默认接受 UTF-8 字符串或 `Uint8Array` 并透明编码）；`terminal.run` 初始尺寸序列化为 `size: { cols, rows }` 且 `on === "local"` 时省略 `on`；`terminal.send` 省略 `caller` 且其返回的 `SendResult.status` 为状态词字符串（`HcNodeStatus | null`）；所有结构化错误通过 `HcRpcError.kind`（映射 `error.data.kind`）暴露。
+5. **Windows 上的 Codex 补交**：在投递引擎确认原草稿后，通过同一条连接调用一次 `terminal.keys({ terminal, keys: ["right", "enter"] })`。按键回执仅表示写入，启动结果另由 `terminal.get` 核验。
 
 ## 2. 受管节点启动契约与标签体系
 - **核心启动参数**：`no_notify: true`（关闭裸父通知）、`outlive_parent: true`（父重启不杀子）、`keep: true`（OSC 7577 断线原地恢复）、`on: machine`（`local` 时省略）。

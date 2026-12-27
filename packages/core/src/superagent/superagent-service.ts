@@ -17,6 +17,7 @@ import {
 } from '@muho/shared';
 import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { DeliveryEngine, SendMessageInput } from '../comm/delivery.ts';
+import { confirmWindowsCodexSend } from '../comm/windows-codex.ts';
 import * as schema from '../db/schema.ts';
 import { confirmAgyArtifactPrompt, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
@@ -1189,6 +1190,14 @@ export class SuperAgentService {
         ...(state === 'idle' ? { if: 'idle' as const } : {}),
         ...(artifactReady ? { force: true } : {}),
       });
+      if (process.platform === 'win32' && row.client === 'codex' && result.started === false) {
+        result = await confirmWindowsCodexSend(this.hc, term, text, result, () => {
+          if (stale() || this.paused) return false;
+          const current = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
+          return current?.hcAddress === term.address && current.sessionId === row.sessionId &&
+            current.client === 'codex' && this.activeBatch()[0]?.batchId === batchId;
+        });
+      }
     } catch (error) {
       if (stale()) return;
       const kind = (error as { kind?: string })?.kind;

@@ -83,6 +83,12 @@ describe('@muho/cli context resolution', () => {
     expect(nodeHelp.code).toBe(0);
     expect(nodeHelp.out).toContain('Managed Node CLI (mission=spaceg-dev, node=dispatcher)');
     expect(nodeHelp.out).toContain('muho context');
+    expect(nodeHelp.out).toContain('context --delivery');
+    const deliveryHelp = await captureCli(['context', '--help'], { MUHO_NODE_TOKEN: 'tok' });
+    expect(deliveryHelp.out).toContain('--delivery <message_id>');
+    expect((await captureCli(['context', '--help'])).out).not.toContain('--delivery');
+    expect((await captureCli(['context', '--delivery', 'M-42'])).code).toBe(4);
+    expect((await captureCli(['context', '--delivery'], { MUHO_NODE_TOKEN: 'tok' })).code).toBe(2);
     expect(nodeHelp.out).toContain('muho terminal read');
     expect(nodeHelp.out).toContain('muho node archive');
     expect(nodeHelp.out).not.toContain('Group A (Operator Mode)');

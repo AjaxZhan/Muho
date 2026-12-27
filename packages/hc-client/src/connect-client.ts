@@ -1071,6 +1071,10 @@ export class HcConnectClient implements HcClient {
     return this.rpc<HcSendResult>('terminal.send', wire, timeoutMs);
   }
 
+  async terminalKeys(terminal: string, keys: string[]): Promise<void> {
+    await this.rpc('terminal.keys', { terminal, keys });
+  }
+
   async terminalRead(terminal: string, lines?: number): Promise<string> {
     const wire: Record<string, unknown> = { terminal };
     if (lines !== undefined) wire.lines = lines;

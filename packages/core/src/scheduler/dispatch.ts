@@ -1,6 +1,6 @@
 import { type KanbanCard, SuperAgentMentionSchema } from '@muho/shared';
 import { eq } from 'drizzle-orm';
-import type { DeliveryCheck, DeliveryEngine, SendMessageReceipt } from '../comm/delivery.ts';
+import type { DeliveryEngine, DeliveryValidation, SendMessageReceipt } from '../comm/delivery.ts';
 import { superagentEntries } from '../db/schema.ts';
 import type { KanbanService } from '../shared/kanban.ts';
 import {
@@ -272,13 +272,7 @@ export class DispatchService {
       );
   }
 
-  validate(msg: {
-    missionId: string;
-    id: string;
-    fromNode: string;
-    toNode: string;
-    check?: DeliveryCheck;
-  }) {
+  validate(msg: DeliveryValidation) {
     const { missionId, fromNode, toNode, check } = msg;
     try {
       if (!check) {
@@ -335,6 +329,7 @@ export class DispatchService {
         return false;
       requirements.current(missionId, card, claim.revision);
       if (claim.initializing) {
+        if (msg.readOnly) return false;
         const target = managedAgent(this.store, missionId, toNode);
         if (claim.session !== sessionKey({ ...target, sessionId: null })) return false;
         claim.session = sessionKey(target);
@@ -351,7 +346,7 @@ export class DispatchService {
       }
       return true;
     } catch (error) {
-      if (check?.kind === 'dispatch') {
+      if (!msg.readOnly && check?.kind === 'dispatch') {
         this.cancel(
           missionId,
           check.cardId,

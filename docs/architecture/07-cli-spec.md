@@ -154,6 +154,7 @@ MUHO_TASK
 ```text
 # 1. 上下文对齐
 muho context [-m <id>]
+muho context --delivery <message_id> [--json]  # 仅接收节点，按信封引用读取本条消息
 muho models ls
 
 # 术语词库（同 Mission 受管节点可只读检索；Operator 另支持 add / explain）
@@ -212,6 +213,8 @@ muho terminal exec <node_id> <shell_command | -> [-m <id>]
 muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <path>]
 muho terminal rm <node_id> [-m <id>] [--keep-terminal]
 ```
+
+Node 模式下，`muho context --delivery M-…` 通过 `POST /api/agent/context` 读取本节点的消息正文。仅限 `delivering / delivered / unconfirmed`，有版本检查的消息需通过只读复核。普通 `muho context` 仍返回 Mission 上下文。
 
 ---
 

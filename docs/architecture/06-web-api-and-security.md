@@ -64,6 +64,8 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 
 「文件」页支持右键图片或文件树中的图片文件，选择「在本机打开」。预览区复用已加载的原图，文件树按所在节点或 `shared` 从 `raw-image` 读取。Desktop 通过 `open_temp_image` 接收原始字节，校验 16 MiB 上限及 PNG、JPEG、GIF、WebP 文件签名，在本机应用缓存内创建临时副本并交给系统看图应用。每次打开时清理超过 24 小时的副本，最多保留 30 张。Web 端在新标签页中显示原图。
 
+`POST /api/agent/context` 可携带 `{"delivery":"M-…"}` 单独获取 `delivery: {id, from, relation, kind, reply, body}` 和 `_state`。仅向令牌所属 Mission 的目标节点返回已进入投递的消息。无效格式返回 400，其他节点、排队、撤回或版本复核失败统一返回 404。
+
 ### OpenViking 连接
 
 - `GET /api/ui/superagent/openviking` 返回 `enabled, endpoint, missions, revision, hasKey, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。

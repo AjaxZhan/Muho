@@ -15,6 +15,7 @@ import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
 import { type MissionStore, sha256Hex } from '../storage/mission-store.ts';
+import { confirmWindowsCodexSend } from './windows-codex.ts';
 
 export class RateLimitedError extends Error {
   readonly kind = 'rate_limited' as const;
@@ -72,6 +73,7 @@ export interface SendMessageReceipt {
 }
 
 export interface DeliveryEngineOptions {
+  platform?: NodeJS.Platform;
   isRouterPaused?: () => boolean;
   store: MissionStore;
   sharedSpace: SharedSpaceService;
@@ -107,6 +109,15 @@ interface StoredMessagePayload {
   relation: MessageRelation;
   body: string;
   reply: string;
+}
+
+export interface DeliveryValidation {
+  check?: DeliveryCheck;
+  id: string;
+  missionId: string;
+  fromNode: string;
+  toNode: string;
+  readOnly?: boolean;
 }
 
 function isHuman(actor: string): boolean {
@@ -152,9 +163,10 @@ export function inferMessageKind(relation: MessageRelation, urgent?: boolean): M
  *   per-target lock, WITHOUT `if: 'idle'`).
  * - Queues when target is `working` / `blocked` and coalesces into `<muho_inbox>` on next ready state.
  * - Enforces anti-ping-pong circuit breakers (6 msgs/5m per edge & 4 alternating turns).
- * - Spills messages > 2 KiB to `shared/.messages/<id>.md`.
+ * - Spills long ordinary messages to `shared/.messages/<id>.md`.
  */
 export class DeliveryEngine {
+  private readonly platform: NodeJS.Platform;
   private readonly isRouterPaused?: () => boolean;
   private readonly store: MissionStore;
   private readonly sharedSpace: SharedSpaceService;
@@ -168,13 +180,7 @@ export class DeliveryEngine {
   private readonly onEnsureAgentAlive?: DeliveryEngineOptions['onEnsureAgentAlive'];
   private readonly nonOscStartupGraceMs: number;
   private readonly bootRetryMs: number;
-  private beforeDeliverGuard?: (msg: {
-    check?: DeliveryCheck;
-    id: string;
-    missionId: string;
-    fromNode: string;
-    toNode: string;
-  }) => boolean | 'defer';
+  private beforeDeliverGuard?: (msg: DeliveryValidation) => boolean | 'defer';
 
   private readonly targetLocks = new Map<string, Promise<void>>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -183,6 +189,7 @@ export class DeliveryEngine {
   private lastCreatedAt = 0;
 
   constructor(options: DeliveryEngineOptions) {
+    this.platform = options.platform ?? process.platform;
     this.isRouterPaused = options.isRouterPaused;
     this.store = options.store;
     this.sharedSpace = options.sharedSpace;
@@ -204,15 +211,7 @@ export class DeliveryEngine {
    * `cancelled` so stale system wakeups can never fire after cards or scheduler
    * state changed.
    */
-  setBeforeDeliverGuard(
-    guard: (msg: {
-      check?: DeliveryCheck;
-      id: string;
-      missionId: string;
-      fromNode: string;
-      toNode: string;
-    }) => boolean | 'defer',
-  ): void {
+  setBeforeDeliverGuard(guard: (msg: DeliveryValidation) => boolean | 'defer'): void {
     this.beforeDeliverGuard = guard;
   }
 
@@ -649,6 +648,10 @@ export class DeliveryEngine {
     return result;
   }
 
+  private isWindowsCodex(node: { hcMachine: string; client: string | null }): boolean {
+    return this.platform === 'win32' && node.hcMachine === 'local' && node.client === 'codex';
+  }
+
   /**
    * Audits and enqueues a message immediately (non-blocking), kicking off an async flush
    * worker for the target node.
@@ -980,8 +983,22 @@ export class DeliveryEngine {
       }
 
       const hasSteer = batchToDeliver.some((r) => r.deliveryMode === 'steer');
+      const windowsCodex = this.isWindowsCodex(nodeRow);
+      const cli = nodeRow.ownership === 'adopted' ? `muho --as ${missionId}/${toNode}` : 'muho';
+      const previews: string[] = [];
       const envelopes: MuhoMessageEnvelope[] = batchToDeliver.map((row) => {
         const parsed = this.parseStoredPayload(row.content);
+        let body = parsed.body;
+        previews.push(body);
+        // Compact only on the wire, including messages queued before the upgrade.
+        if (windowsCodex) {
+          const path = `.messages/${row.id}.md`;
+          const spilled = !parsed.check && body.endsWith(` saved to shared/${path}]`);
+          if (spilled || Buffer.byteLength(body) > 512) {
+            const read = spilled ? `shared read ${path}` : `context --delivery ${row.id}`;
+            body = `Read the full message with \`${cli} ${read}\` before acting.`;
+          }
+        }
         return {
           id: row.id,
           mission: missionId,
@@ -989,11 +1006,15 @@ export class DeliveryEngine {
           relation: parsed.relation,
           kind: parsed.kind,
           reply: parsed.reply,
-          body: parsed.body,
+          body,
         };
       });
 
-      const formattedText = formatDeliveryPayload(missionId, envelopes);
+      const formatted = formatDeliveryPayload(missionId, envelopes);
+      const formattedText =
+        windowsCodex && envelopes.length === 1 && !/[\r\n]/.test(envelopes[0].body)
+          ? formatted.replaceAll('\n', ' ')
+          : formatted;
       const batchIds = batchToDeliver.map((r) => r.id);
 
       // Once the send starts, a user must not receive a successful withdrawal receipt.
@@ -1024,12 +1045,33 @@ export class DeliveryEngine {
       };
       markQueuedBatch('delivering');
       try {
-        const sendResult: HcSendResult = await this.hc.terminalSend({
+        let sendResult: HcSendResult = await this.hc.terminalSend({
           terminal: liveTerm.address,
           text: formattedText,
           ...(artifactReady || (hasSteer && sendState === 'blocked') ? { force: true } : {}),
           ...(!hasSteer && sendState === 'idle' ? { if: 'idle' as const } : {}),
         });
+        if (windowsCodex && !hasSteer && sendResult.started === false) {
+          sendResult = await confirmWindowsCodexSend(this.hc, liveTerm, formattedText, sendResult, () => {
+            if (this.stopped) return false;
+            const current = this.store.getNodeRow(missionId, toNode);
+            if (
+              current?.hcAddress !== liveTerm.address || current.deliveryHold ||
+              current.sessionId !== nodeRow.sessionId || !this.isWindowsCodex(current)
+            ) return false;
+            const sending = new Set(
+              readPending().filter((r) => r.status === 'delivering').map((r) => r.id),
+            );
+            return batchToDeliver.every((row) => {
+              if (!sending.has(row.id)) return false;
+              const { check } = this.parseStoredPayload(row.content);
+              if (!this.beforeDeliverGuard) return !check;
+              return this.beforeDeliverGuard({
+                check, id: row.id, missionId, fromNode: row.fromNode, toNode, readOnly: true,
+              }) === true;
+            });
+          });
+        }
         if (this.stopped) return { delivered: 0, status: 'deferred' };
         const now = Date.now();
         const finalStatus =
@@ -1064,10 +1106,7 @@ export class DeliveryEngine {
         }
 
         const fromNodes = Array.from(new Set(batchToDeliver.map((r) => r.fromNode)));
-        const batchPreview =
-          envelopes.length === 1
-            ? makeAuditPreview(envelopes[0].body)
-            : makeAuditPreview(envelopes.map((e) => e.body).join(' · '));
+        const batchPreview = makeAuditPreview(previews.join(' · '));
 
         this.store.appendEvent({
           missionId,
@@ -1173,6 +1212,28 @@ export class DeliveryEngine {
           reply: parsed.reply,
         };
       });
+  }
+
+  readDelivery(missionId: string, toNode: string, id: string) {
+    const messages = schema.messages;
+    const row = this.store.db
+      .select()
+      .from(messages)
+      .where(and(
+        eq(messages.id, id),
+        eq(messages.missionId, missionId),
+        eq(messages.toNode, toNode),
+        inArray(messages.status, ['delivering', 'delivered', 'unconfirmed']),
+      ))
+      .get();
+    if (!row) return null;
+    const { check, body, kind, relation, reply } = this.parseStoredPayload(row.content);
+    const fromNode = row.fromNode;
+    if (check) {
+      const valid = this.beforeDeliverGuard?.({ check, id, missionId, fromNode, toNode, readOnly: true });
+      if (valid !== true) return null;
+    }
+    return { id, from: fromNode, relation, kind, reply, body };
   }
 
   getMessageBody(messageId: string): string | undefined {

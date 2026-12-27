@@ -148,6 +148,7 @@ const VALUE_FLAGS = new Set([
   'focus-node',
   'reply-to',
   'origin-entry-id',
+  'delivery',
   'idempotency-key',
   'search',
   'around',
@@ -426,6 +427,7 @@ function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?:
 
 Start here:
   muho context                              Inspect mission background, knowledge paths, live nodes, models, and self identity
+  muho context --delivery <message_id>      Read the message addressed to this node
 
 Collaboration & Execution Commands:
   muho models ls                            List global model profiles (client, model, effort, description)
@@ -504,6 +506,7 @@ function formatSubcommandHelp(
 ): string | null {
   if (cmd === 'context') {
     return `Usage: muho context [-m <mission_id>] [--json]
+${isNodeMode ? '       muho context --delivery <message_id> [--json]  Read your referenced delivery.\n' : ''}
 
 Returns mission metadata (background, knowledge[] paths, scheduler/recovery config),
 live node tree (including effective_workspace_path and hc_status), model catalog, and your node identity.
@@ -3472,6 +3475,25 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
     // ======================== GROUP B (Operator & Node) ========================
     if (cmd === 'context') {
+      if ('delivery' in parsed.flags) {
+        if (ctx.mode !== 'node') {
+          emitError(io, 'forbidden', 'Only the receiving node can read a delivery');
+          return CLI_EXIT_CODES.FORBIDDEN;
+        }
+        const delivery = strFlag(parsed.flags, 'delivery');
+        if (!delivery || !/^M-[a-z0-9-]+$/.test(delivery)) {
+          emitError(io, 'invalid_args', 'Expected --delivery <message_id>');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const { data } = await apiRequest(ctx, 'POST', '/api/agent/context', { delivery });
+        const body = (data.delivery as { body?: string } | undefined)?.body;
+        if (typeof body !== 'string') {
+          emitError(io, 'not_found', 'Delivery unavailable');
+          return CLI_EXIT_CODES.NOT_FOUND;
+        }
+        emitOutput(io, jsonMode, data, () => body);
+        return CLI_EXIT_CODES.OK;
+      }
       if (ctx.mode === 'node') {
         const { data } = await apiRequest(ctx, 'POST', '/api/agent/context', {});
         emitOutput(io, jsonMode, data, (d) => {

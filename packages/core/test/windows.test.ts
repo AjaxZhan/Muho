@@ -3,13 +3,54 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
 import { renderServiceTemplate } from '../../cli/src/servers-store.ts';
+import { confirmWindowsCodexSend } from '../src/comm/windows-codex.ts';
 import { normalizeExternalFilePath, normalizeRelativeSubpath } from '../src/files/mission-files.ts';
 import { evaluatePreToolUseCommand, mergeGatedCodexHooks } from '../src/harnesses/codex-assets.ts';
 import { parseWindowsListeningOutput } from '../src/ports/port-tunnel.ts';
 import { isPlainInteractiveShellArgv } from '../src/reconciler.ts';
 import { getPlatformTarget, MuhoUpdateService } from '../src/system/update-service.ts';
 import { machineShell, windowsCliShim, windowsHookCommand } from '../src/system/windows.ts';
+
+test('Codex recovery rejects transcript echoes, edits, uncertain receipts and changed targets', async () => {
+  const text = '[muho_batch id=SAB-42]\n检查文件';
+  const receipt = { started: false, status: 'idle', turn: 1 } as const;
+  const keys: string[][] = [];
+  const hc = Object.assign(new MockHcClient(), {
+    terminalKeys: async (_address: string, names: string[]) => { keys.push(names); },
+  });
+  const term = await hc.terminalRun({ cwd: 'C:\\test' });
+  term.turn = 1;
+  term.status = { app: 'codex', state: 'idle' };
+  const original = structuredClone(term);
+  const draft = `» ${text}\n? for shortcuts`;
+  for (const screen of [
+    '', `› ${text}\n› `, `› ${text} changed`, `› ${text}\nApprove? [y/n]`,
+    '› [Pasted Content 2000 chars]', '› [muho_batch id=SAB-42]', '› other',
+  ]) {
+    hc.setScreen(term.address, screen);
+    expect(await confirmWindowsCodexSend(hc, original, text, receipt, () => true)).toBe(receipt);
+  }
+  hc.setScreen(term.address, draft);
+  for (const started of [null, true]) {
+    await confirmWindowsCodexSend(hc, original, text, { ...receipt, started }, () => true);
+  }
+  await confirmWindowsCodexSend(hc, original, text, receipt, () => false);
+  for (const state of ['working', 'blocked', 'done'] as const) {
+    term.status = { app: 'codex', state };
+    await confirmWindowsCodexSend(hc, original, text, receipt, () => true);
+  }
+  term.status = original.status;
+  term.turn++;
+  await confirmWindowsCodexSend(hc, original, text, receipt, () => true);
+  term.turn--;
+  let reads = 0;
+  hc.terminalRead = async () => ++reads === 1 ? draft : '› user typing';
+  await confirmWindowsCodexSend(hc, original, text, receipt, () => true);
+  expect(reads).toBe(2);
+  expect(keys).toEqual([]);
+});
 
 test('Windows paths keep drive letters outside relative file scopes', () => {
   const path = 'D:\\My Projects\\测试.md';

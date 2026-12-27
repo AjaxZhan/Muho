@@ -9864,6 +9864,17 @@ export class MuhoDaemon {
 
     app.post('/api/agent/context', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      const body = await c.req.json().catch(() => null);
+      if (body?.delivery !== undefined) {
+        if (typeof body.delivery !== 'string' || !/^M-[a-z0-9-]+$/.test(body.delivery)) {
+          return c.json({ error: { kind: 'invalid_params', message: 'Invalid delivery ID' } }, 400);
+        }
+        const delivery = this.delivery.readDelivery(missionId, nodeId, body.delivery);
+        if (!delivery) {
+          return c.json({ error: { kind: 'not_found', message: 'Delivery unavailable' } }, 404);
+        }
+        return c.json({ delivery, _state: this.buildNodeStateFooter(missionId, nodeId) });
+      }
       const liveTerms = await this.listMissionTerminals(missionId).catch(() => []);
       const snap = this.buildMissionSnapshot(missionId, liveTerms);
       if (!snap) {

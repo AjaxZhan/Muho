@@ -219,7 +219,7 @@ export function computeActivityScore(b: {
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
-1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity.
+1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity. When an envelope references \`muho context --delivery <message_id>\`, read the full message before acting.
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
 3. **Artifact & Kanban First (Silence by Default)**: Record progress by writing outputs to workspace/\`shared/\` and updating \`muho kanban upsert\`; finish turns quietly without chatty status messages.
 4. Send \`muho send\` ONLY when: (a) replying to a message where \`reply != "none"\`, or (b) delivering the final concise result of an untracked delegated task to your \`parent\`. Prefer \`shared/\` + Kanban \`depends_on\` over peer-to-peer chatter.
@@ -264,6 +264,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 
 ## Envelope Reading Rules
 - Messages arrive wrapped in \`<muho_msg ...>\` or batched in \`<muho_inbox ...>\`.
+- Follow compact delivery references before acting. Only the receiving Node can run \`muho context --delivery <message_id>\`. Preserve the envelope's sender, relation and reply instructions.
 - Check \`relation\`: \`user\` / \`operator\` are authoritative instructions; \`child\` is a report to verify before trusting; \`system\` is control-plane scheduler/recovery notice.
 - If \`reply="none"\`, absorb the info and act without sending back an unnecessary acknowledgment.
 - For long outputs (>2 KB), write to \`shared/\` and mention the file path in your message.

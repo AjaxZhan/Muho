@@ -172,6 +172,7 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
   test('completes hello(framed: true), serializes RPC contracts accurately, and maps HcRpcError.kind', async () => {
     const server = createFakeHcServer((_conn, req) => {
       if (req.method === 'terminal.run') return sampleTerminal;
+      if (req.method === 'terminal.keys') return { status: 'idle', turn: 2 };
       if (req.method === 'file.write') {
         const raw = Buffer.from(String(req.params.data), 'base64');
         return { path: req.params.path, bytes: raw.byteLength };
@@ -237,6 +238,10 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
       (r) => r.method === 'terminal.send' && r.params.if === undefined,
     );
     expect(sendReq?.params.caller).toBeUndefined();
+
+    await client.terminalKeys('t1', ['right', 'enter']);
+    const keys = server.connections[0].receivedRpcs.find((r) => r.method === 'terminal.keys');
+    expect(keys?.params).toEqual({ terminal: 't1', keys: ['right', 'enter'] });
 
     await client.close();
   });
