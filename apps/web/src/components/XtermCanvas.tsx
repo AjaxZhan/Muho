@@ -1150,13 +1150,6 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     let linkModifierHeld = false;
     let activeHoverLink: ActiveHoverLinkInfo | null = null;
     let lastMouseDownPos: { x: number; y: number } | null = null;
-    let pendingInterceptedLink: {
-      kind: 'url' | 'path';
-      target: string;
-      fallbackTarget?: string;
-      x: number;
-      y: number;
-    } | null = null;
     let linkHighlightLayer: HTMLDivElement | null = null;
 
     const clearLinkUnderlines = () => {
@@ -1522,6 +1515,20 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       !serverObserveRef.current || term.buffer.active.type !== 'alternate'
     );
 
+    const copySelection = () => {
+      const selected = term.getSelection();
+      if (!selected) return;
+      void copyTextToClipboard(selected, {
+        allowDaemonFallback: latestRef.current.liveMode,
+      }).then((ok) => {
+        if (ok) {
+          flashCapturedToast(tr('已复制到剪贴板'));
+        } else {
+          flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
+        }
+      });
+    };
+
     // Native macOS terminal shortcuts (Cmd+C/V) + Shift+Enter multiline input for TUI harnesses
     // + Herdr-aligned macOS navigation/editing shortcuts (Cmd/Option + Arrow/Backspace/Delete).
     term.attachCustomKeyEventHandler((ev) => {
@@ -1650,16 +1657,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (key === 'c' && !ev.shiftKey) {
           if (term.hasSelection()) {
             ev.preventDefault();
-            const selected = term.getSelection();
-            void copyTextToClipboard(selected, {
-              allowDaemonFallback: latestRef.current.liveMode,
-            }).then((ok) => {
-              if (ok) {
-                flashCapturedToast(tr('已复制到剪贴板'));
-              } else {
-                flashCapturedToast(tr('复制失败：无法写入本机剪贴板'), 'error');
-              }
-            });
+            copySelection();
             return false;
           }
           // No xterm selection: if the running TUI (e.g. Codex) owns mouse selection or Kitty keyboard protocol,
@@ -1676,6 +1674,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       return true;
     });
 
+    let viewportScale = 1;
     const syncFitAndResize = () => {
       const grid = observerGridRef.current;
       if (latestRef.current.liveMode && serverObserveRef.current) {
@@ -1688,15 +1687,16 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         if (!el.clientWidth || !el.clientHeight) return;
         const local = fit.proposeDimensions();
         if (!local) return;
-        const scale = Math.min(1, local.cols / grid.cols, local.rows / grid.rows);
+        viewportScale = Math.min(1, local.cols / grid.cols, local.rows / grid.rows);
         const style = term.element.style;
         style.transformOrigin = 'top left';
-        style.transform = scale < 1 ? `scale(${scale})` : '';
-        style.width = scale < 1 ? `${100 / scale}%` : '';
-        style.height = scale < 1 ? `${100 / scale}%` : '';
+        style.transform = viewportScale < 1 ? `scale(${viewportScale})` : '';
+        style.width = viewportScale < 1 ? `${100 / viewportScale}%` : '';
+        style.height = viewportScale < 1 ? `${100 / viewportScale}%` : '';
         return;
       }
       if (term.element && term.element.style.transform) {
+        viewportScale = 1;
         term.element.style.transform = '';
         term.element.style.width = '';
         term.element.style.height = '';
@@ -1884,12 +1884,63 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       if (linkModifierHeld) renderLinkUnderlines();
     });
 
-    // Hold-modifier + mouse drag auto-capture (Herdr-style effortless term collection)
-    const dragState = {
-      active: false,
-      startX: 0,
-      startY: 0,
-      modifierHeld: false,
+    type TerminalLink = Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'>;
+    let press: {
+      down: MouseEvent;
+      deferred: boolean;
+      link?: TerminalLink;
+    } | null = null;
+
+    // xterm measures cells before the observer viewport's CSS transform.
+    const selectionCoords = (ev: MouseEvent) => {
+      const { clientX, clientY } = ev;
+      if (viewportScale === 1 || !xtermScreenEl) return { clientX, clientY };
+      const { left, top } = xtermScreenEl.getBoundingClientRect();
+      return {
+        clientX: left + (clientX - left) / viewportScale,
+        clientY: top + (clientY - top) / viewportScale,
+      };
+    };
+    const isGlossaryGesture = (ev: MouseEvent) => {
+      const { glossaryEnabled, glossaryTrigger, onCaptureGlossaryTerm } = latestRef.current;
+      return glossaryEnabled && onCaptureGlossaryTerm && matchesGlossaryModifier(ev, glossaryTrigger);
+    };
+
+    // A mouse-reporting TUI takes the press before xterm can select. Delay that
+    // press until we know whether to report a click or start a local selection.
+    const replayMouseDown = (down: MouseEvent, selecting: boolean) => {
+      // xterm forces local selection with Option on macOS and Shift elsewhere.
+      const force = selecting && term.modes.mouseTrackingMode !== 'none';
+      term.element?.dispatchEvent(new MouseEvent('mousedown', {
+        ...selectionCoords(down),
+        buttons: down.buttons,
+        detail: down.detail,
+        altKey: selecting ? force && isMac : down.altKey,
+        shiftKey: selecting ? force && !isMac : down.shiftKey,
+        ctrlKey: down.ctrlKey,
+        metaKey: down.metaKey,
+        cancelable: true,
+      }));
+    };
+    const onSelectionMove = (ev: MouseEvent) => {
+      if (!press || !(ev.buttons & 1) || ev.target === document) return;
+      if (press.deferred) {
+        if (wasClickNotDrag(ev)) return;
+        press.deferred = false;
+        press.link = undefined;
+        // Capture runs before xterm's document listener, so even a single move
+        // selects text. xterm handles wide cells, soft wraps and edge scrolling.
+        replayMouseDown(press.down, true);
+      }
+      if (viewportScale === 1) {
+        window.removeEventListener('mousemove', onSelectionMove, true);
+        return;
+      }
+      ev.stopPropagation();
+      document.dispatchEvent(new MouseEvent('mousemove', {
+        ...selectionCoords(ev),
+        buttons: ev.buttons,
+      }));
     };
     const onMouseDownCapture = (ev: MouseEvent) => {
       if (ev.button !== 0) return;
@@ -1899,63 +1950,48 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       const checkHtml = (plainClick || linkModifierHeld) && latestRef.current.liveMode &&
         latestRef.current.missionId;
       const rect = xtermScreenEl?.getBoundingClientRect();
-      let clicked: Pick<ActiveHoverLinkInfo, 'kind' | 'target' | 'fallbackTarget'> | undefined =
-        activeHoverLink ?? undefined;
+      let clicked: TerminalLink | undefined = activeHoverLink ?? undefined;
       if (checkHtml && rect?.width && rect.height) {
         const x = Math.floor((ev.clientX - rect.left) * term.cols / rect.width) + 1;
         const y = Math.floor((ev.clientY - rect.top) * term.rows / rect.height) + 1 +
           term.buffer.active.viewportY;
         clicked = terminalLinkAtCell(term, x, y, documentLinksRef.current);
       }
-      const intercept = linkModifierHeld && term.modes.mouseTrackingMode !== 'none';
-      if (clicked && (intercept || (checkHtml && terminalHtmlPath(clicked.target)))) {
-        pendingInterceptedLink = {
-          kind: clicked.kind,
-          target: clicked.target,
-          fallbackTarget: clicked.fallbackTarget,
-          x: ev.clientX,
-          y: ev.clientY,
-        };
+      const tracking = term.modes.mouseTrackingMode !== 'none';
+      const interceptLink = (linkModifierHeld && tracking) ||
+        (checkHtml && clicked && terminalHtmlPath(clicked.target));
+      const link = interceptLink ? clicked : undefined;
+      if (!link && !plainClick && !isGlossaryGesture(ev)) return;
+      press = { down: ev, deferred: tracking || !!link || viewportScale !== 1, link };
+      if (press.deferred) {
         ev.preventDefault();
         ev.stopPropagation();
         term.focus();
-        return;
+        window.addEventListener('mousemove', onSelectionMove, true);
       }
-      const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
-        latestRef.current;
-      if (!enabled || !onCapture) return;
-      dragState.active = true;
-      dragState.startX = ev.clientX;
-      dragState.startY = ev.clientY;
-      dragState.modifierHeld = matchesGlossaryModifier(ev, trigger);
     };
     const onWindowMouseUp = (ev: MouseEvent) => {
-      if (pendingInterceptedLink && ev.button === 0) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const pending = pendingInterceptedLink;
-        pendingInterceptedLink = null;
-        if (Math.hypot(ev.clientX - pending.x, ev.clientY - pending.y) < 4) {
-          void openTerminalLink({
-            kind: pending.kind,
-            target: pending.target,
-            fallbackTarget: pending.fallbackTarget,
-          });
+      if (ev.button !== 0 || !press) return;
+      window.removeEventListener('mousemove', onSelectionMove, true);
+      const { down, deferred, link } = press;
+      press = null;
+      if (wasClickNotDrag(ev)) {
+        if (link) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void openTerminalLink(link);
+        } else if (deferred) {
+          // xterm will pair this press with the real mouseup at document level.
+          replayMouseDown(down, false);
         }
+        return;
       }
-      if (!dragState.active) return;
-      const dist = Math.hypot(ev.clientX - dragState.startX, ev.clientY - dragState.startY);
-      const { glossaryEnabled: enabled, glossaryTrigger: trigger, onCaptureGlossaryTerm: onCapture } =
-        latestRef.current;
-      const triggered = dragState.modifierHeld || matchesGlossaryModifier(ev, trigger);
-      dragState.active = false;
-      dragState.modifierHeld = false;
-      if (!enabled || !onCapture || !triggered || dist < 4) return;
-      requestAnimationFrame(() => {
-        if (captureCurrentSelection(false)) {
-          term.clearSelection();
-        }
-      });
+      if (deferred) return;
+      if (isGlossaryGesture(down) || isGlossaryGesture(ev)) {
+        if (captureCurrentSelection(false)) term.clearSelection();
+        return;
+      }
+      copySelection();
     };
     const onModifierKeyChange = (ev: KeyboardEvent) => {
       const nextHeld = isLinkOpenModifier(ev, isMac);
@@ -1965,13 +2001,15 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
     };
     const onWindowBlur = () => {
-      pendingInterceptedLink = null;
+      window.removeEventListener('mousemove', onSelectionMove, true);
+      if (press && !press.deferred) term.clearSelection();
+      press = null;
       if (linkModifierHeld) {
         linkModifierHeld = false;
         syncHoverDecorations();
       }
     };
-    el.addEventListener('mousedown', onMouseDownCapture, true);
+    xtermScreenEl?.addEventListener('mousedown', onMouseDownCapture, true);
     el.addEventListener('mouseleave', clearHoveredLink);
     window.addEventListener('mouseup', onWindowMouseUp, true);
     window.addEventListener('keydown', onModifierKeyChange);
@@ -2297,8 +2335,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }
       syncViewportRef.current = null;
       resizeObserver.disconnect();
-      el.removeEventListener('mousedown', onMouseDownCapture, true);
+      xtermScreenEl?.removeEventListener('mousedown', onMouseDownCapture, true);
       el.removeEventListener('mouseleave', clearHoveredLink);
+      window.removeEventListener('mousemove', onSelectionMove, true);
       window.removeEventListener('mouseup', onWindowMouseUp, true);
       window.removeEventListener('keydown', onModifierKeyChange);
       window.removeEventListener('keyup', onModifierKeyChange);
