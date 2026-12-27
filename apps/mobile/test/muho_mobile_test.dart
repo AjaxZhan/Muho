@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:muho_mobile/core/app_state.dart';
@@ -11,6 +13,7 @@ import 'package:muho_mobile/core/storage.dart';
 import 'package:muho_mobile/core/theme.dart';
 import 'package:muho_mobile/features/machines/machines_tab.dart';
 import 'package:muho_mobile/features/missions/mission_detail_screen.dart';
+import 'package:muho_mobile/features/servers/ssh_key_command.dart';
 import 'package:muho_mobile/features/shell/home_shell.dart';
 import 'package:muho_mobile/features/terminal/node_terminal_screen.dart';
 import 'package:muho_mobile/main.dart';
@@ -606,6 +609,66 @@ void main() {
     expect(flat.map((e) => e.node.id).toSet(), {'a', 'b', 'c', 'd', 'e'});
     expect(flat.length, 5);
   });
+
+  testWidgets('SSH setup copies a ready-to-run command or just the public key',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final ctrl = MuhoAppController(
+        backend: FakeMuhoBackend(), store: MemoryProfileStore());
+    await ctrl.init();
+    await tester.pumpWidget(_chineseApp(
+      home: HomeShell(controller: ctrl, enableConnectivityListener: false),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加 Muho Server'));
+    await tester.pumpAndSettle();
+    final key = (await ctrl.getOrCreateDefaultSshKey()).publicKey;
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    await tester.ensureVisible(find.text('复制 Linux 命令'));
+    await tester.tap(find.text('复制 Linux 命令'));
+    await tester.pumpAndSettle();
+    expect(copied, sshKeyInstallCommand(key));
+    expect(copied, contains(key));
+    expect(copied, isNot(contains('PRIVATE KEY')));
+    await tester.tap(find.text('复制公钥'));
+    await tester.pumpAndSettle();
+    expect(copied, key);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  test('SSH install preserves existing entries and refuses symlinks', () async {
+    const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMOCK muho-mobile@test';
+    expect(sshKeyInstallCommand("$key'\nexit"), isNull);
+    final command = sshKeyInstallCommand(key)!;
+    final home = await Directory.systemTemp.createTemp('muho ssh ');
+    addTearDown(() => home.delete(recursive: true));
+    Future<int> install() async => (await Process.run('/bin/sh', ['-c', command],
+        environment: {'HOME': home.path})).exitCode;
+    final file = File('${home.path}/.ssh/authorized_keys');
+    expect(await install(), 0);
+    expect(await file.readAsLines(), [key]);
+    expect((await file.stat()).mode & 511, 384);
+    expect((await file.parent.stat()).mode & 511, 448);
+    await file.writeAsString('existing key');
+    expect(await install(), 0);
+    expect(await install(), 0);
+    expect(await file.readAsLines(), ['existing key', key]);
+    await file.writeAsString(key.replaceFirst('muho-mobile@test', 'other'));
+    expect(await install(), 0);
+    expect(await file.readAsLines(), hasLength(1));
+    final target = await file.rename('${home.path}/existing');
+    await Link(file.path).create(target.path);
+    expect(await install(), isNot(0));
+    expect(await Link(file.path).target(), target.path);
+  }, skip: Platform.isWindows);
 
   testWidgets('0-Server empty state renders cleanly without crashing',
       (tester) async {

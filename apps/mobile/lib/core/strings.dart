@@ -95,10 +95,10 @@ enum MuhoStrings {
   String get logsCopied => _zh ? '已复制脱敏诊断日志' : 'Redacted logs copied';
   String get publicKey => _zh ? '本机 Ed25519 公钥' : 'Device Ed25519 public key';
   String get keyInstructions => _zh
-      ? '将下方公钥追加到目标主机 ~/.ssh/authorized_keys 即可免密使用 SSH 隧道连接：'
-      : 'For passwordless SSH, append this public key to ~/.ssh/authorized_keys on the target host.';
-  String get keyCopied =>
-      _zh ? '已复制本机 Ed25519 公钥' : 'Device Ed25519 public key copied';
+      ? '用目标 SSH 账号登录 Linux 主机，粘贴并执行命令，将本机公钥写入 ~/.ssh/authorized_keys。'
+      : 'Sign in to the Linux host as the SSH user and run the command to add this key to ~/.ssh/authorized_keys.';
+  String get copyKeyCommand => _zh ? '复制 Linux 命令' : 'Copy Linux command';
+  String get copyFailed => _zh ? '复制失败，请重试' : 'Could not copy. Try again.';
   String get copyKey => _zh ? '复制公钥' : 'Copy public key';
   String get removeServerInfo => _zh
       ? '将移除此配置及其本地保存的 Client Token / SSH 凭据。'
@@ -146,9 +146,6 @@ enum MuhoStrings {
   String get sshPort => _zh ? 'SSH 端口' : 'SSH port';
   String get muhoPort => _zh ? 'Muho 端口' : 'Muho port';
   String get passwordAuth => _zh ? '密码认证' : 'Password';
-  String get installKey => _zh
-      ? '将下方公钥加入家里电脑 ~/.ssh/authorized_keys'
-      : 'Add this public key to ~/.ssh/authorized_keys on the host.';
   String get generatingKey =>
       _zh ? '正在生成 Ed25519 密钥…' : 'Generating Ed25519 key…';
   String get sshPassword => _zh ? 'SSH 密码 *' : 'SSH password *';

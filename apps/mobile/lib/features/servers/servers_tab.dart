@@ -10,6 +10,7 @@ import '../../core/models.dart';
 import '../../core/storage.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
+import 'ssh_key_command.dart';
 
 Future<void> showAddServerSheet(
     BuildContext context, MuhoAppController controller) async {
@@ -19,6 +20,72 @@ Future<void> showAddServerSheet(
     useSafeArea: true,
     builder: (_) => _AddServerSheet(controller: controller),
   );
+}
+
+class _SshKeyActions extends StatefulWidget {
+  final String? publicKey;
+
+  const _SshKeyActions(this.publicKey);
+
+  @override
+  State<_SshKeyActions> createState() => _SshKeyActionsState();
+}
+
+class _SshKeyActionsState extends State<_SshKeyActions> {
+  String? _copied;
+  Timer? _reset;
+
+  @override
+  void dispose() {
+    _reset?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.strings.copyFailed)),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _copied = text);
+    _reset?.cancel();
+    _reset = Timer(const Duration(seconds: 2), () {
+      setState(() => _copied = null);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final key = widget.publicKey;
+    final command = key == null ? null : sshKeyInstallCommand(key);
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilledButton.icon(
+          onPressed: command == null ? null : () => _copy(command),
+          icon: Icon(command != null && _copied == command
+              ? Icons.check
+              : Icons.terminal, size: 16),
+          label: Text(command != null && _copied == command
+              ? context.strings.copied
+              : context.strings.copyKeyCommand),
+        ),
+        TextButton(
+          onPressed: key == null ? null : () => _copy(key),
+          child: Text(key != null && _copied == key
+              ? context.strings.copied
+              : context.strings.copyKey),
+        ),
+      ],
+    );
+  }
 }
 
 class ServersTab extends StatelessWidget {
@@ -106,22 +173,10 @@ class ServersTab extends StatelessWidget {
             ],
           ),
           actions: [
+            _SshKeyActions(kp.publicKey),
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
               child: Text(ctx.strings.close),
-            ),
-            FilledButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: kp.publicKey));
-                if (ctx.mounted) {
-                  Navigator.of(ctx).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(context.strings.keyCopied)),
-                  );
-                }
-              },
-              icon: const Icon(Icons.copy, size: 16),
-              label: Text(ctx.strings.copyKey),
             ),
           ],
         ),
@@ -324,8 +379,6 @@ class _AddServerSheetState extends State<_AddServerSheet> {
   final _passwordCtrl = TextEditingController();
   String? _defaultPubKey;
   String? _defaultPrivPem;
-  bool _copiedPubKey = false;
-  Timer? _copiedResetTimer;
 
   // Direct pairing fields
   final _pairUriCtrl = TextEditingController();
@@ -353,7 +406,6 @@ class _AddServerSheetState extends State<_AddServerSheet> {
 
   @override
   void dispose() {
-    _copiedResetTimer?.cancel();
     _nameCtrl.dispose();
     _hostCtrl.dispose();
     _sshPortCtrl.dispose();
@@ -628,48 +680,12 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                context.strings.installKey,
-                                style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: MuhoColors.textSecondary),
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: _defaultPubKey == null
-                                  ? null
-                                  : () async {
-                                      await Clipboard.setData(
-                                          ClipboardData(text: _defaultPubKey!));
-                                      if (!mounted) return;
-                                      setState(() => _copiedPubKey = true);
-                                      _copiedResetTimer?.cancel();
-                                      _copiedResetTimer = Timer(
-                                        const Duration(seconds: 2),
-                                        () {
-                                          if (mounted) {
-                                            setState(
-                                                () => _copiedPubKey = false);
-                                          }
-                                        },
-                                      );
-                                    },
-                              icon: Icon(
-                                _copiedPubKey ? Icons.check : Icons.copy,
-                                size: 14,
-                                color: _copiedPubKey
-                                    ? MuhoColors.statusIdle
-                                    : null,
-                              ),
-                              label: Text(_copiedPubKey
-                                  ? context.strings.copied
-                                  : context.strings.copy),
-                            ),
-                          ],
+                        Text(
+                          context.strings.keyInstructions,
+                          style: const TextStyle(
+                              fontSize: 12.5, color: MuhoColors.textSecondary),
                         ),
+                        const SizedBox(height: 8),
                         Text(
                           _defaultPubKey ?? context.strings.generatingKey,
                           maxLines: 2,
@@ -679,6 +695,8 @@ class _AddServerSheetState extends State<_AddServerSheet> {
                             fontFamily: 'monospace',
                           ),
                         ),
+                        const SizedBox(height: 8),
+                        _SshKeyActions(_defaultPubKey),
                       ],
                     ),
                   )
