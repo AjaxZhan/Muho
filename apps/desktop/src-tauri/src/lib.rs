@@ -823,6 +823,51 @@ fn find_sidecar_binary() -> Option<PathBuf> {
     None
 }
 
+// Use the installer's offline entry point for DMG, AppImage, DEB and NSIS users.
+// Pass the path as data, including when the application directory contains quotes.
+fn desktop_cli_command(sidecar: &Path) -> Command {
+    #[cfg(unix)]
+    {
+        let mut command = background_command("/bin/sh");
+        command
+            .args([
+                "-c",
+                include_str!("../../../../scripts/install.sh"),
+                "install.sh",
+                "--link-cli",
+            ])
+            .arg(sidecar);
+        command
+    }
+    #[cfg(windows)]
+    {
+        let installer = include_str!("../../../../scripts/install.ps1");
+        let mut command = background_command("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("& {{\n{installer}\n}} -LinkCli $env:MUHO_BUNDLED_CLI"))
+            .env("MUHO_BUNDLED_CLI", sidecar);
+        command
+    }
+}
+
+fn expose_desktop_cli() {
+    let Some(sidecar) = find_sidecar_binary() else {
+        return;
+    };
+    if cfg!(debug_assertions)
+        || sidecar.starts_with("/Volumes")
+        || sidecar.to_string_lossy().contains("/AppTranslocation/")
+    {
+        return;
+    }
+    thread::spawn(move || {
+        if !matches!(desktop_cli_command(&sidecar).status(), Ok(status) if status.success()) {
+            diag_log::log_line("cli", "Could not configure the user PATH for muho");
+        }
+    });
+}
+
 /// Best-effort atomic wrapper shim `$MUHO_HOME/bin/muho` delegating to the packaged `muho-daemon`
 /// sidecar so remote SSH pairing works even when the user only installed `Muho.app` without standalone CLI.
 /// Uses a regular wrapper script replaced via atomic rename (NEVER a symlink to `muho-daemon`) so no
@@ -3628,6 +3673,7 @@ pub fn run() {
                 }
             });
             ensure_muho_bin_symlink();
+            expose_desktop_cli();
             if let Some(hub) = handle.try_state::<DesktopServerHub>() {
                 let app_for_pf = handle.clone();
                 hub.port_forwards.set_on_change(Arc::new(move |items| {
@@ -3670,6 +3716,53 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_cli_is_available_to_fresh_shells_and_preserves_user_files() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let home = std::env::temp_dir().join(format!("muho user's {}", random_hex(6)));
+        fs::create_dir(&home).unwrap();
+        let sidecar = home.join("muho-daemon");
+        fs::write(&sidecar, "#!/bin/sh\nprintf '%s' \"$1\"\n").unwrap();
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = home.join(".zshrc");
+        fs::write(&profile, "export EXISTING=yes").unwrap();
+        let install = || {
+            let result = desktop_cli_command(&sidecar)
+                .env_clear()
+                .env("HOME", &home)
+                .env("SHELL", "/bin/zsh")
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{:?}", result.stderr);
+        };
+        install();
+        install();
+        let contents = fs::read_to_string(&profile).unwrap();
+        assert!(contents.starts_with("export EXISTING=yes\n"));
+        assert_eq!(contents.matches("# Muho CLI").count(), 1);
+        let output = Command::new("/bin/sh")
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-c", r#". "$HOME/.zprofile"; . "$HOME/.zshrc"; muho "$EXISTING ok""#])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, b"yes ok");
+        let shim = home.join(".local/bin/muho");
+        assert!(!shim.is_symlink());
+        fs::write(&shim, "#!/bin/sh\necho custom\n").unwrap();
+        fs::remove_file(&profile).unwrap();
+        symlink(&sidecar, &profile).unwrap();
+        install();
+        assert!(profile.is_symlink());
+        assert_eq!(fs::read_to_string(&shim).unwrap(), "#!/bin/sh\necho custom\n");
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "#!/bin/sh\nprintf '%s' \"$1\"\n");
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn parses_running_hc_server_status_json() {

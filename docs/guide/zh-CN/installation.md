@@ -16,6 +16,8 @@ Muho 跑在 **Herdr Core（`hc`）** 和你现有的编程 CLI 之上。最省�
 
 - 从 [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) 下载对应安装包（macOS `arm64`/`x64` `.dmg`，Linux `x64` `.AppImage`/`.deb`，Windows `x64` `-setup.exe`）。
 
+桌面版首次启动和独立版安装脚本都会为当前用户配置 `PATH`。新开终端后，运行 `muho version` 即可检查命令是否可用。
+
 **一键安装并启动 Muho Desktop**。以下命令会下载最新稳定版并校验 SHA-256。
 
 **macOS · 终端**
@@ -45,7 +47,11 @@ Windows 用户完整解压 `muho-<版本>-windows-x64.zip`，在解压目录中�
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH" && muho version
+```
+
+在新终端中启动 Muho Server。
+
+```sh
 muho serve            # 终端输出一次性登录链接 http://127.0.0.1:3721/?bootstrap=...
 muho serve --headless # 在常开 Mac Mini / Linux 服务器上无头运行
 ```

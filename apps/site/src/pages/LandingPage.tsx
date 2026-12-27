@@ -33,8 +33,7 @@ const DESKTOP_WINDOWS_CMD =
   '& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open';
 
 const CLI_INSTALL_CMD = `curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-muho serve
+"$HOME/.local/bin/muho" serve
 
 # In a second terminal inside your repository:
 muho mission create first-run --name "First run"

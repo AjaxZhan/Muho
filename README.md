@@ -84,6 +84,8 @@ Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho
 
 [Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG), **Linux** (x64, AppImage or DEB), or **Windows** (x64, setup.exe). Desktop bundles a local Muho Server and can also connect to always-on remote Servers.
 
+The first Desktop launch and the standalone installer both set up `muho` on your user `PATH`. Open a new terminal and run `muho version` to check it.
+
 > [!NOTE]
 > **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
 
@@ -123,7 +125,11 @@ On macOS or Linux, install the CLI and web bundle on the host that will run the 
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
+```
+
+Start Muho Server in a new terminal.
+
+```sh
 muho serve
 ```
 

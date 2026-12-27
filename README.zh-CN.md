@@ -84,6 +84,8 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
 [下载 Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest)。**macOS** 提供 Apple Silicon 和 Intel 版 DMG，**Linux** 提供 x64 版 AppImage 和 DEB，**Windows** 提供 x64 安装程序。桌面版内置本机 Muho Server，也可连接任意常开远端 Server。
 
+桌面版首次启动和独立版安装脚本都会为当前用户配置 `PATH`。新开终端后，运行 `muho version` 即可检查命令是否可用。
+
 > [!NOTE]
 > 日常使用推荐 **Muho 桌面版**（或 CLI + Web 界面）。移动端 App（`apps/mobile`）目前尚不成熟，仍处于早期 **Beta** 阶段。
 
@@ -123,7 +125,11 @@ curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
+```
+
+在新终端中启动 Muho Server。
+
+```sh
 muho serve
 ```
 

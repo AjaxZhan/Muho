@@ -8,6 +8,124 @@ REQUESTED_VERSION="${MUHO_VERSION:-}"
 INSTALL_MODE="${MUHO_INSTALL_DESKTOP:-0}"
 OPEN_AFTER_INSTALL="0"
 
+# Keep the curl installer and Desktop's offline first-run setup identical.
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+add_path_line() (
+  profile="$1"
+  line="$2"
+  # Do not replace managed dotfiles (e.g. GNU Stow) or unreadable profiles.
+  if [ -L "$profile" ]; then return 1; fi
+  if [ -e "$profile" ]; then
+    [ -f "$profile" ] && [ -w "$profile" ] || return 1
+    if grep -Fqx -- "$line" "$profile"; then return 0; fi
+  fi
+  mkdir -p "$(dirname "$profile")" || return 1
+  tmp="$(mktemp "${profile}.muho.XXXXXXXX")" || return 1
+  trap 'rm -f "$tmp"' EXIT
+  if [ -f "$profile" ]; then
+    cat "$profile" > "$tmp" || return 1
+  fi
+  printf '\n%s\n' "$line" >> "$tmp" || return 1
+  chmod 0600 "$tmp" && mv -f "$tmp" "$profile"
+)
+
+configure_cli_path() {
+  # Never persist a working-directory-relative search path.
+  case "$INSTALL_BIN_DIR" in
+    /*) ;;
+    *) INSTALL_BIN_DIR="$(cd "$INSTALL_BIN_DIR" && pwd -P)" ;;
+  esac
+  case ":${PATH:-}:" in
+    *":${INSTALL_BIN_DIR}:"*) return 0 ;;
+  esac
+  case "$INSTALL_BIN_DIR" in
+    *:*|*'
+'*) echo "Cannot add this directory to PATH." >&2; return 1 ;;
+  esac
+  if [ "$INSTALL_BIN_DIR" = "$HOME/.local/bin" ]; then
+    quoted='"$HOME/.local/bin"'
+  else
+    quoted="$(shell_quote "$INSTALL_BIN_DIR")"
+  fi
+  line="case \":\$PATH:\" in *:${quoted}:*) ;; *) export PATH=\"\$PATH\":${quoted} ;; esac # Muho CLI"
+  login_shell="${SHELL:-}"
+  if [ -z "$login_shell" ]; then
+    if [ "$(uname -s)" = Darwin ]; then login_shell=zsh; else login_shell=bash; fi
+  fi
+  case "${login_shell##*/}" in
+    zsh)
+      add_path_line "${ZDOTDIR:-$HOME}/.zprofile" "$line" &&
+      add_path_line "${ZDOTDIR:-$HOME}/.zshrc" "$line" ;;
+    bash)
+      login_profile="$HOME/.profile"
+      for name in .bash_profile .bash_login; do
+        if [ -f "$HOME/$name" ]; then login_profile="$HOME/$name"; break; fi
+      done
+      add_path_line "$HOME/.bashrc" "$line" &&
+      add_path_line "$login_profile" "$line" ;;
+    fish)
+      fish_dir="$(printf '%s' "$INSTALL_BIN_DIR" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")"
+      line="contains -- '$fish_dir' \$PATH; or set -gx PATH \$PATH '$fish_dir' # Muho CLI"
+      add_path_line "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/muho.fish" "$line" ;;
+    *) add_path_line "$HOME/.profile" "$line" ;;
+  esac || {
+    echo "Could not update your shell profile. Add this line manually: $line" >&2
+    return 0
+  }
+  echo "Open a new terminal to use muho. In this terminal, run $quoted/muho"
+}
+
+install_desktop_cli() (
+  sidecar="$1"
+  [ -x "$sidecar" ] && [ -f "$sidecar" ] || exit 1
+  case "$sidecar" in /*) ;; *) sidecar="$PWD/$sidecar" ;; esac
+  mkdir -p "$INSTALL_BIN_DIR"
+  target="$INSTALL_BIN_DIR/muho"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    # Keep standalone installations, unrelated scripts and user symlinks.
+    if [ -L "$target" ] || [ ! -f "$target" ] ||
+       ! head -c 4096 "$target" | grep -Eq '^# Muho Desktop CLI$|^exec .*[/]Muho[.]app/Contents/MacOS/muho-daemon'; then
+      if [ -x "$target" ]; then configure_cli_path; fi
+      exit 0
+    fi
+  fi
+  # The AppImage mount disappears when the application closes.
+  if [ -n "${APPIMAGE:-}" ]; then
+    cache="$MUHO_HOME_DIR/desktop-cli"
+    mkdir -p "$cache"
+    if ! cmp -s "$sidecar" "$cache/muho-daemon"; then
+      tmp="$(mktemp "$cache/.muho.XXXXXXXX")"
+      trap 'rm -f "$tmp"' EXIT
+      cp "$sidecar" "$tmp"
+      chmod 0755 "$tmp"
+      mv -f "$tmp" "$cache/muho-daemon"
+    fi
+    sidecar="$cache/muho-daemon"
+  fi
+  tmp="$(mktemp "$INSTALL_BIN_DIR/.muho.XXXXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  printf '#!/bin/sh\n# Muho Desktop CLI\n' > "$tmp"
+  case "$sidecar" in
+    *.app/Contents/MacOS/muho-daemon)
+      printf 'export MUHO_DESKTOP_APP_PATH=%s\n' "$(shell_quote "${sidecar%/Contents/MacOS/muho-daemon}")" >> "$tmp" ;;
+  esac
+  printf 'exec %s "$@"\n' "$(shell_quote "$sidecar")" >> "$tmp"
+  if ! cmp -s "$tmp" "$target" || [ ! -x "$target" ]; then
+    chmod 0755 "$tmp"
+    mv -f "$tmp" "$target"
+  fi
+  configure_cli_path
+)
+
+# Desktop passes its own executable as a positional argument. This mode is offline.
+if [ "${1:-}" = "--link-cli" ]; then
+  install_desktop_cli "${2:?Missing path to bundled CLI}"
+  exit 0
+fi
+
 usage() {
   cat <<'EOF'
 Muho Installer (macOS & Linux)
@@ -18,6 +136,7 @@ Usage:
 Options:
   --desktop          Install Muho Desktop App (macOS Muho.app / Linux AppImage) without browser quarantine
   --open             Launch Muho Desktop immediately after installation (macOS, with --desktop)
+  --link-cli <path>  Expose an existing bundled CLI in the user PATH (offline)
   --version <ver>    Install a specific version (e.g. 1.1.0 or v1.1.0)
   -h, --help         Show this help message
 EOF
@@ -167,21 +286,7 @@ if [ "$INSTALL_MODE" = "1" ]; then
     # Also expose bundled CLI at ~/.local/bin/muho via an atomic wrapper script (never a symlink into Muho.app)
     SIDECAR="${DEST_APP}/Contents/MacOS/muho-daemon"
     if [ -x "$SIDECAR" ]; then
-      mkdir -p "$INSTALL_BIN_DIR"
-      SHIM_TARGET="${INSTALL_BIN_DIR}/muho"
-      SHOULD_WRITE_SHIM="0"
-      if [ ! -e "$SHIM_TARGET" ] || [ -L "$SHIM_TARGET" ]; then
-        SHOULD_WRITE_SHIM="1"
-      elif head -n 1 "$SHIM_TARGET" 2>/dev/null | grep -q '^#!/bin/sh$'; then
-        SHOULD_WRITE_SHIM="1"
-      fi
-      if [ "$SHOULD_WRITE_SHIM" = "1" ]; then
-        ESCAPED_SIDECAR="$(printf '%s' "$SIDECAR" | sed "s/'/'\\\\''/g")"
-        SHIM_TMP="${INSTALL_BIN_DIR}/.muho.tmp.$$"
-        printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$ESCAPED_SIDECAR" > "$SHIM_TMP"
-        chmod 0755 "$SHIM_TMP"
-        mv "$SHIM_TMP" "$SHIM_TARGET"
-      fi
+      install_desktop_cli "$SIDECAR"
     fi
 
     echo ""
@@ -228,7 +333,11 @@ verify_checksum "${TMP_DIR}/${ARCHIVE}" "$ARCHIVE" "${TMP_DIR}/SHA256SUMS.txt"
 mkdir -p "${TMP_DIR}/extract" "$INSTALL_BIN_DIR" "$MUHO_HOME_DIR"
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}/extract"
 
-install -m 0755 "${TMP_DIR}/extract/muho" "${INSTALL_BIN_DIR}/muho"
+CLI_TMP="$(mktemp "$INSTALL_BIN_DIR/.muho.XXXXXXXX")"
+trap 'rm -f "$CLI_TMP"; rm -rf "$TMP_DIR"' EXIT INT TERM
+cp "${TMP_DIR}/extract/muho" "$CLI_TMP"
+chmod 0755 "$CLI_TMP"
+mv -f "$CLI_TMP" "$INSTALL_BIN_DIR/muho"
 
 if [ -d "${TMP_DIR}/extract/web-dist" ]; then
   rm -rf "${MUHO_HOME_DIR}/web-dist.new"
@@ -242,13 +351,6 @@ echo "Muho ${TAG} installed successfully!"
 echo "  Binary:   ${INSTALL_BIN_DIR}/muho"
 echo "  Web UI:   ${MUHO_HOME_DIR}/web-dist"
 echo ""
-case ":$PATH:" in
-  *":${INSTALL_BIN_DIR}:"*) ;;
-  *)
-    echo "Add ${INSTALL_BIN_DIR} to your PATH:"
-    echo "  export PATH=\"${INSTALL_BIN_DIR}:\$PATH\""
-    echo ""
-    ;;
-esac
+configure_cli_path
 echo "Start Muho Server:"
 echo "  muho serve"

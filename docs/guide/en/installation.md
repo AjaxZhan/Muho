@@ -16,6 +16,8 @@ Muho Desktop bundles a local Muho Server and can also connect to remote Muho Ser
 
 - **Download** from [GitHub Releases](https://github.com/AjaxZhan/muho/releases/latest) (macOS `arm64`/`x64` `.dmg`, Linux `x64` `.AppImage`/`.deb`, Windows `x64` `-setup.exe`).
 
+The first Desktop launch and the standalone installer both set up `muho` on your user `PATH`. Open a new terminal and run `muho version` to check it.
+
 **Install and launch Muho Desktop with one command.** Both commands download the latest stable release and verify its SHA-256 checksum.
 
 **macOS · Terminal**
@@ -45,7 +47,11 @@ Install the `muho` binary (with bundled Web UI) into `~/.local/bin` on macOS or 
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
+```
+
+Start Muho Server in a new terminal.
+
+```sh
 muho serve
 ```
 
