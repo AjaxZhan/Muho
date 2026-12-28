@@ -169,6 +169,8 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.build_desktop)
     runs-on: ${{ matrix.os }}
+    # Bundle against Jammy's glibc even after hosted Ubuntu 22.04 runners retire.
+    container: ${{ matrix.target == 'linux-x64' && 'ubuntu:22.04' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -187,6 +189,27 @@ jobs:
             rust_target: x86_64-pc-windows-msvc
 
     steps:
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            ca-certificates curl git unzip xz-utils zstd gh \
+            file wget xdg-utils desktop-file-utils libfuse2 \
+            dbus-x11 xvfb xauth xdotool libgl1-mesa-dri fonts-dejavu-core \
+            build-essential \
+            lld \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libfontconfig1-dev \
+            patchelf
+
       - name: Checkout tagged source
         uses: actions/checkout@v7
         with:
@@ -207,6 +230,7 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
           shared-key: desktop-${{ matrix.target }}
+          prefix-key: ${{ runner.os == 'Linux' && 'v0-rust-jammy' || 'v0-rust' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Tauri bundler tools (Linux)
@@ -214,23 +238,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/tauri
-          key: tauri-tools-${{ runner.os }}-${{ matrix.target }}-v1
-
-      - name: Install Linux Tauri system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            lld \
-            pkg-config \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            libgtk-3-dev \
-            libfontconfig1-dev \
-            patchelf
+          key: tauri-tools-jammy-${{ matrix.target }}-v1
 
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
@@ -317,6 +325,37 @@ jobs:
               cp "${DEB_FILE}" "dist-release/muho-desktop-${VERSION}-${TARGET_ID}.deb"
             fi
           fi
+
+      - name: Start the packaged AppImage on Ubuntu 22.04
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(getconf GNU_LIBC_VERSION)" == "glibc 2.35" ]]
+          useradd --create-home smoke
+          install -m 755 "dist-release/muho-desktop-${RELEASE_TAG#v}-linux-x64.AppImage" /home/smoke/Muho.AppImage
+          cd /home/smoke
+          runuser -u smoke -- env -i HOME=/home/smoke PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            dbus-run-session -- xvfb-run -a bash -euo pipefail <<'SMOKE'
+          # The container has no FUSE mount. Run the actual bundle with its own runtime.
+          setsid ./Muho.AppImage --appimage-extract-and-run &
+          pid=$!
+          trap 'kill -TERM -- "-$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "Muho exited during startup" >&2
+              exit 1
+            fi
+            if grep -Eq '\[page_load\] window=main url=http://127\.0\.0\.1:[0-9]+/$' .muho/logs/desktop.log 2>/dev/null &&
+               xdotool search --onlyvisible --name '^Muho' >/dev/null; then
+              echo "Muho opened the local workbench on glibc 2.35"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Timed out waiting for the Muho window and local workbench" >&2
+          exit 1
+          SMOKE
 
       - name: Verify installed Windows Desktop resources
         if: runner.os == 'Windows'

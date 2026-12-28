@@ -53,6 +53,12 @@ bun run release 1.0.0 --push     # 指定具体版本号（也支持 1.1.0-beta.
 
 发布完成后，已安装的 Muho 桌面端会在「设置 → 更新」中检测新版本。在 Windows 上，点击「下载并安装」后由 Server 校验文件，点击「立即重启 Muho」时桌面端再次核验，启动安装向导并退出。
 
+### Linux x64
+
+桌面版发布与 Rust 缓存预热共用 Ubuntu 22.04 容器（glibc 2.35）。升级宿主机时仍需在容器内编译并打包，避免把新版系统的 GTK、WebKitGTK 等依赖带入 AppImage。安装脚本和已发布的桌面更新器依赖 `-linux-x64.AppImage` 后缀。
+
+上传前，发布任务以普通用户在 Xvfb 中启动实际 AppImage，等待主窗口可见且本机工作台完成加载。启动失败或 60 秒内未通过检查会中止发布。
+
 ### Windows x64
 
 在 Windows 10/11 x64 上，先安装 [Herdr Core](https://herdr.dev/core/) 和 Git for Windows（含 Git Bash），重新打开 PowerShell。使用 SSH 时还需安装 Windows OpenSSH 客户端。本机执行使用 Windows 版编程 CLI 和盘符路径，Git 仓库、工作树和部分 npm 启动脚本使用 Git Bash。通过 SSH 下发薄客户端和同步远端 Hook 仍要求目标执行机提供 POSIX shell。
