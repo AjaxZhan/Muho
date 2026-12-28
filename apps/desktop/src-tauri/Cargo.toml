@@ -1,6 +1,6 @@
 [package]
 name = "muho-desktop"
-version = "1.1.15"
+version = "1.1.16"
 description = "Muho — Cross-Machine Multi-Agent Mission Control"
 authors = ["Muho"]
 edition = "2021"
