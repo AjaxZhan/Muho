@@ -248,6 +248,7 @@ jobs:
         env:
           TARGET_ID: ${{ matrix.target }}
           RUST_TARGET: ${{ matrix.rust_target }}
+          MUHO_BUILD_COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
@@ -264,8 +265,6 @@ jobs:
           '
 
           export MUHO_BUILD_VERSION="${VERSION}"
-          MUHO_BUILD_COMMIT_SHA=$(git rev-parse HEAD)
-          export MUHO_BUILD_COMMIT_SHA
           export MUHO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           export MUHO_TAURI_TARGET="${RUST_TARGET}"
 
@@ -366,7 +365,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT: ${{ needs.prepare.outputs.draft }}
-        run: gh release upload "$DRAFT" dist-release/muho-* --clobber
+        run: gh release upload "$DRAFT" dist-release/muho-* --clobber --repo "$GITHUB_REPOSITORY"
 
   build-mobile-android:
     needs: prepare
