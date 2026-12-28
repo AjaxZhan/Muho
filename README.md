@@ -10,6 +10,15 @@ Stop being the human clipboard between **Claude Code** on your laptop, **Codex &
 Muho unites your coding CLIs, remote machines, and messy context into one **Mission** —<br />
 with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and instant terminal glossary learning.
 
+<p align="center">
+  <a href="https://github.com/anthropics/claude-code" title="Works with Claude Code"><img src="./docs/assets/cli/claude-code.svg" height="32" alt="Claude Code" /></a>
+  <a href="https://github.com/openai/codex" title="Works with Codex"><img src="./docs/assets/cli/codex.svg" height="32" alt="Codex" /></a>
+  <a href="https://github.com/anomalyco/opencode" title="Works with OpenCode"><img src="./docs/assets/cli/opencode.svg" height="32" alt="OpenCode" /></a>
+  <a href="https://github.com/MoonshotAI/kimi-code" title="Works with Kimi Code"><img src="./docs/assets/cli/kimi-code.svg" height="32" alt="Kimi Code" /></a>
+  <a href="https://antigravity.google/product/antigravity-cli/" title="Works with Antigravity"><img src="./docs/assets/cli/antigravity.svg" height="32" alt="Antigravity" /></a>
+  <a href="https://github.com/earendil-works/pi" title="Works with Pi"><img src="./docs/assets/cli/pi.svg" height="32" alt="Pi" /></a>
+</p>
+
 [**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
 
 https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5

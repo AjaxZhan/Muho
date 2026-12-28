@@ -10,6 +10,15 @@
 Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 **Mission** ——<br />
 自带可视化节点树、不打断执行的节点通信、中心总控 **Muho Bot** 与终端术语速学。
 
+<p align="center">
+  <a href="https://github.com/anthropics/claude-code" title="兼容 Claude Code"><img src="./docs/assets/cli/claude-code.svg" height="32" alt="Claude Code" /></a>
+  <a href="https://github.com/openai/codex" title="兼容 Codex"><img src="./docs/assets/cli/codex.svg" height="32" alt="Codex" /></a>
+  <a href="https://github.com/anomalyco/opencode" title="兼容 OpenCode"><img src="./docs/assets/cli/opencode.svg" height="32" alt="OpenCode" /></a>
+  <a href="https://github.com/MoonshotAI/kimi-code" title="兼容 Kimi Code"><img src="./docs/assets/cli/kimi-code.svg" height="32" alt="Kimi Code" /></a>
+  <a href="https://antigravity.google/product/antigravity-cli/" title="兼容 Antigravity"><img src="./docs/assets/cli/antigravity.svg" height="32" alt="Antigravity" /></a>
+  <a href="https://github.com/earendil-works/pi" title="兼容 Pi"><img src="./docs/assets/cli/pi.svg" height="32" alt="Pi" /></a>
+</p>
+
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/muho/) · [背后故事](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
 
 https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5

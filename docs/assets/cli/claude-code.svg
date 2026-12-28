@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="32" viewBox="0 0 130 32">
+  <title>Claude Code</title>
+  <style>
+    svg { color: #24292f }
+    .surface { fill: #f6f8fa; stroke: #d1d9e0 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #f0f6fc }
+      .surface { fill: #212830; stroke: #3d444d }
+    }
+  </style>
+  <rect class="surface" x="0.5" y="0.5" width="129" height="31" rx="9"/>
+  <svg x="10" y="7" height="18" viewBox="0 0 24 24" width="18"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill="#D97757" fill-rule="evenodd"></path></svg>
+  <text x="35" y="21" fill="currentColor" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="bold">Claude Code</text>
+</svg>
