@@ -1,4 +1,5 @@
 import { type MessageKey, tr, getLocale } from '../i18n';
+import { VALID_HARNESS_CLIENTS } from '../config/harnesses';
 import {
   Activity24hSummary,
   ArchivedSessionItem,
@@ -3523,15 +3524,6 @@ export const daemonApi = {
     });
   },
 };
-
-const VALID_HARNESS_CLIENTS: ReadonlySet<HarnessClient> = new Set([
-  'codex',
-  'claude',
-  'agy',
-  'pi',
-  'opencode',
-  'kimi',
-]);
 
 const VALID_SA_STATUSES: ReadonlySet<SuperAgentHcStatus> = new Set([
   'idle',

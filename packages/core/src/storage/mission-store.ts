@@ -248,7 +248,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Router only**: Use \`muho superagent task list\` to inspect and \`muho superagent task route|context|verify|progress|cancel -\` with JSON for explicit assignments and acceptance. Use entryId, goal, acceptance and missionId or project for route. In the SuperAgent terminal, pass \`--origin-entry-id <entry_id>\` per active user input on \`muho send\`. History recall is automatic. Only use \`muho superagent rotate --summary\` to append an explicit note and switch sessions while idle. During settlement callbacks verify and report without issuing a new send. Reuse \`--idempotency-key <key>\` for retries of the same action or Operator \`muho superagent send\` input.
 - **Send Message (Agent Nodes Only — Use Sparingly)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you genuinely require an answer, \`--urgent\` only for critical steer). Prefer \`shared/\` artifacts + \`muho kanban upsert\` over chatty peer messages. Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Live Attention / Priority Inbox. The Server may relay titles, questions and options to the originating Feishu chat. Omit secrets and traces. Only the Server reads \`$MUHO_HOME/feishu.json\`.
-- **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
+- **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi|omp] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
 - **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
 - **Terminal Control**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal exec <node_id> "<cmd>"\` (or \`-\` for stdin) / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, run raw shell commands directly in any Pure Terminal node in the Mission (without XML message envelopes; avoid bare \`set -e\` in an interactive shell—wrap multi-step scripts in a subshell \`(set -e; ...)\` so a failed command never kills the terminal), restart any child/descendant Pure Terminal in your subtree in-place (re-running its saved \`cmd\`, including across machines), or remove an obsolete child/descendant Pure Terminal (never create duplicate \`-2\` terminals when you can restart in-place!).
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
@@ -344,7 +344,7 @@ muho hc ls --space <space_name> --unmanaged
 muho hc ls --space <space_name> --tag <title_or_tag_substring> --unmanaged
 \`\`\`
 
-- \`detectedClient\` automatically identifies running \`codex\` / \`claude\` / \`agy\` / \`pi\` / \`opencode\` / \`kimi\` sessions vs plain terminals (\`terminal\`, e.g. \`bun\` / \`uvicorn\` / \`zsh\`).
+- \`detectedClient\` automatically identifies running \`codex\` / \`claude\` / \`agy\` / \`pi\` / \`opencode\` / \`kimi\` / \`omp\` sessions vs plain terminals (\`terminal\`, e.g. \`bun\` / \`uvicorn\` / \`zsh\`).
 - \`effectiveCwd\` uses the foreground process \`cwd\` (the actual repo path), not the outer login shell's initial directory.
 
 ## Step 2 · Ensure Target Mission Exists
@@ -369,13 +369,13 @@ muho node adopt -m <mission_id> --plan - --bootstrap <<'EOF'
 EOF
 \`\`\`
 
-- \`client\` defaults to \`auto\` (uses \`detectedClient\`); pass \`"client": "none"\` to force Pure Terminal, or an explicit harness name (\`codex\`, \`claude\`, \`agy\`, \`pi\`, \`opencode\`, \`kimi\`).
+- \`client\` defaults to \`auto\` (uses \`detectedClient\`); pass \`"client": "none"\` to force Pure Terminal, or an explicit harness name (\`codex\`, \`claude\`, \`agy\`, \`pi\`, \`opencode\`, \`kimi\`, \`omp\`).
 - Omit \`--bootstrap\` if you do not want to inject an immediate notice turn (for example when adopting the currently active conversation tab).
 
 ### Option B · Single Tab
 \`\`\`sh
 muho node adopt <hc_address> [node_id] -m <mission_id> \\
-  [--parent <parent_id>] [--client auto|codex|claude|agy|pi|opencode|kimi|none] \\
+  [--parent <parent_id>] [--client auto|codex|claude|agy|pi|opencode|kimi|omp|none] \\
   [--role "<role>"] [--node-role normal|dispatcher|review] [--workspace <path>] [--bootstrap]
 \`\`\`
 

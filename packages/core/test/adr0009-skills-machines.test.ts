@@ -281,6 +281,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
     mkdirSync(join(localHome, '.claude'), { recursive: true });
     mkdirSync(join(localHome, '.gemini', 'config'), { recursive: true });
     mkdirSync(join(localHome, '.kimi-code'), { recursive: true });
+    mkdirSync(join(localHome, '.omp', 'agent'), { recursive: true });
     symlinkSync(sharedUserSkills, join(localHome, '.agents', 'skills'), 'dir');
     symlinkSync(sharedUserSkills, join(localHome, '.claude', 'skills'), 'dir');
 
@@ -318,6 +319,11 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         'local_unmanaged',
       );
       expect(coreState?.harnesses.find((h) => h.harness === 'agy')?.status).toBe('synced');
+      expect(syncRes.installed_harnesses).toContain('omp');
+      expect(coreState?.harnesses.find((h) => h.harness === 'omp')?.status).toBe('synced');
+      expect(
+        lstatSync(join(localHome, '.omp', 'agent', 'skills', 'my-core-skill')).isSymbolicLink(),
+      ).toBe(true);
       expect(
         lstatSync(join(localHome, '.gemini', 'config', 'skills', 'my-core-skill')).isSymbolicLink(),
       ).toBe(true);
@@ -335,6 +341,7 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
         expect(existsSync(join(localHome, '.gemini', 'config', 'skills', 'my-core-skill'))).toBe(
           false,
         );
+        expect(existsSync(join(localHome, '.omp', 'agent', 'skills', 'my-core-skill'))).toBe(false);
       });
     });
   });

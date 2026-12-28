@@ -34,6 +34,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import {
   GlossaryTriggerModifier,
   HarnessClient,
@@ -103,50 +104,30 @@ function isNewerVersion(candidate: string, current: string): boolean {
   return a.pre.localeCompare(b.pre) > 0;
 }
 
-const HARNESS_ORDER: HarnessClient[] = [
-  'codex',
-  'claude',
-  'agy',
-  'pi',
-  'opencode',
-  'kimi',
-];
+const HARNESS_ORDER: readonly HarnessClient[] = HARNESS_CLIENTS;
+
+function renderHarnessIcon(kind: 'cpu' | 'sparkles' | 'bot' | 'terminal'): React.ReactNode {
+  switch (kind) {
+    case 'cpu':
+      return <Cpu className="h-3.5 w-3.5" />;
+    case 'bot':
+      return <Bot className="h-3.5 w-3.5" />;
+    case 'terminal':
+      return <TerminalIcon className="h-3.5 w-3.5" />;
+    default:
+      return <Sparkles className="h-3.5 w-3.5" />;
+  }
+}
 
 const HARNESS_META: Record<
   HarnessClient,
   { label: string; color: string; icon: React.ReactNode }
-> = {
-  codex: {
-    label: 'Codex',
-    color: 'text-blue-600 dark:text-blue-400',
-    icon: <Cpu className="h-3.5 w-3.5" />,
-  },
-  claude: {
-    label: 'Claude',
-    color: 'text-amber-600 dark:text-amber-400',
-    icon: <Sparkles className="h-3.5 w-3.5" />,
-  },
-  agy: {
-    label: 'Antigravity',
-    color: 'text-violet-600 dark:text-violet-400',
-    icon: <Sparkles className="h-3.5 w-3.5" />,
-  },
-  pi: {
-    label: 'Pi',
-    color: 'text-cyan-600 dark:text-cyan-400',
-    icon: <Bot className="h-3.5 w-3.5" />,
-  },
-  opencode: {
-    label: 'OpenCode',
-    color: 'text-emerald-600 dark:text-emerald-400',
-    icon: <TerminalIcon className="h-3.5 w-3.5" />,
-  },
-  kimi: {
-    label: 'Kimi Code',
-    color: 'text-rose-600 dark:text-rose-400',
-    icon: <Sparkles className="h-3.5 w-3.5" />,
-  },
-};
+> = Object.fromEntries(
+  HARNESS_CLIENTS.map((id) => {
+    const m = HARNESS_UI_META[id];
+    return [id, { label: m.shortLabel, color: m.textColorClass, icon: renderHarnessIcon(m.iconKind) }];
+  }),
+) as Record<HarnessClient, { label: string; color: string; icon: React.ReactNode }>;
 
 export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   missionId,

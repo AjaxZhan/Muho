@@ -1,6 +1,7 @@
 import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X, Info, Sparkles } from 'lucide-react';
+import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import { ArchivedSessionItem, HarnessClient, Mission } from '../types/muho';
 
 export interface RestoreArchivePayload {
@@ -22,14 +23,9 @@ interface RestoreArchiveModalProps {
   onClose: () => void;
 }
 
-const RESUME_HINT: Record<HarnessClient, string> = {
-  codex: 'codex --no-daemon ... resume <id>',
-  claude: 'claude --resume <id>',
-  agy: 'agy --conversation <id>',
-  pi: 'pi --session <id_or_path>',
-  opencode: 'opencode --session <id>',
-  kimi: 'kimi --session <id>',
-};
+const RESUME_HINT: Record<HarnessClient, string> = Object.fromEntries(
+  HARNESS_CLIENTS.map((id) => [id, HARNESS_UI_META[id].resumeHint]),
+) as Record<HarnessClient, string>;
 
 export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
   archive,
@@ -202,12 +198,11 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
                 onChange={(e) => setClient(e.target.value as HarnessClient)}
                 className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 text-[12.5px] text-primary"
               >
-                <option value="codex">codex</option>
-                <option value="claude">claude</option>
-                <option value="agy">agy</option>
-                <option value="pi">pi</option>
-                <option value="opencode">opencode</option>
-                <option value="kimi">kimi</option>
+                {HARNESS_CLIENTS.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
               </select>
             </div>
             <div>

@@ -3,6 +3,8 @@ import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { HARNESS_CLIENTS, HARNESS_UI_META, resolveWebHarnessAlias } from './config/harnesses';
+import { NodeAppIcon } from './components/NodeAppIcon';
 import { App } from './App';
 import { parsePreference, resolveLocale, setLanguage, tr } from './i18n';
 import { english, singular } from './i18n/en';
@@ -2156,4 +2158,26 @@ test('requirement review renders old and unknown review states without an availa
   />);
   expect(options.match(/<option /g)).toHaveLength(1);
   expect(options).toContain('value="reviewer"');
+});
+
+test('OMP harness metadata, alias resolution, NodeAppIcon, and console view render cleanly', () => {
+  expect(HARNESS_CLIENTS).toContain('omp');
+  expect(HARNESS_UI_META.omp.shortLabel).toBe('OMP');
+  expect(HARNESS_UI_META.omp.resumeHint).toContain('omp --session');
+  expect(resolveWebHarnessAlias('/opt/homebrew/bin/omp')).toBe('omp');
+  expect(resolveWebHarnessAlias('oh-my-pi')).toBe('omp');
+
+  const ompNode = makeMinimalNode('omp-dev', null);
+  ompNode.agent = { client: 'omp', sessionId: 'omp-s1', role: 'OMP worker' };
+  const iconHtml = renderToStaticMarkup(<NodeAppIcon node={ompNode} />);
+  expect(iconHtml).toContain('omp');
+  expect(iconHtml).toContain('<svg');
+
+  const consoleHtml = renderToStaticMarkup(
+    React.createElement(App, {
+      initialMissions: [makeEmptyMission('omp-mission', [ompNode])],
+      initialView: 'console',
+    }),
+  );
+  expect(consoleHtml).toContain('omp-dev');
 });

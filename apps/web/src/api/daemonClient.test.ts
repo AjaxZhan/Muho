@@ -171,6 +171,13 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
       proactive_callbacks: false,
     });
 
+    expect(normalizeSuperAgentConfig({ client: 'omp', model: 'anthropic/claude-sonnet-4-5' })).toEqual({
+      client: 'omp',
+      model: 'anthropic/claude-sonnet-4-5',
+      auto_rotate_turns: 40,
+      proactive_callbacks: true,
+    });
+
     const state = normalizeSuperAgentState({
       client: 'claude',
       hc_status: 'unknown-status',

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  HARNESS_CLIENT_IDS,
+  HARNESS_TARGET_IDS,
+  type HarnessClient,
+  type HarnessTarget,
+} from './harnesses.ts';
 
 /** Native hc-core OSC 7501 terminal statuses (see GLOSSARY.md: Node State). */
 export const HcNodeStatusSchema = z.enum(['idle', 'working', 'done', 'blocked', 'error']);
@@ -15,8 +21,8 @@ export const ReconcileStateSchema = z.enum([
 ]);
 export type ReconcileState = z.infer<typeof ReconcileStateSchema>;
 
-export const HarnessClientSchema = z.enum(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi']);
-export type HarnessClient = z.infer<typeof HarnessClientSchema>;
+export const HarnessClientSchema = z.enum(HARNESS_CLIENT_IDS);
+export type { HarnessClient };
 
 export const EffortLevelSchema = z
   .string()
@@ -361,16 +367,8 @@ export const SkillRegistryFileSchema = z.object({
 });
 export type SkillRegistryFile = z.infer<typeof SkillRegistryFileSchema>;
 
-export const HarnessTargetSchema = z.enum([
-  'agents',
-  'codex',
-  'claude',
-  'agy',
-  'pi',
-  'opencode',
-  'kimi',
-]);
-export type HarnessTarget = z.infer<typeof HarnessTargetSchema>;
+export const HarnessTargetSchema = z.enum(HARNESS_TARGET_IDS);
+export type { HarnessTarget };
 
 export const HarnessLinkStatusSchema = z.enum([
   'synced',

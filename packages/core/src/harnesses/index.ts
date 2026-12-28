@@ -13,11 +13,13 @@ import {
   discoverAgySession,
   discoverClaudeSession,
   discoverKimiSession,
+  discoverOmpSession,
   discoverOpenCodeSession,
   discoverPiSession,
   mergeGatedAgyHooks,
   mergeGatedClaudeHooks,
   mergeGatedKimiHooks,
+  renderOmpMuhoHookScript,
 } from './harness-assets.ts';
 
 export interface NodeLaunchContext {
@@ -43,6 +45,7 @@ export interface PreparedAssets {
   extraPathDirs?: string[];
   skillPath?: string;
   instructionsFilePath?: string;
+  hookFilePath?: string;
 }
 
 export interface NormalizedTurn {
@@ -56,7 +59,7 @@ export interface NormalizedTurn {
 
 /**
  * Uniform adapter isolating CLI harness specifics
- * (Codex, Claude Code, Antigravity, Pi, OpenCode, Kimi Code, Pure Terminal).
+ * (Codex, Claude Code, Antigravity, Pi, OpenCode, Kimi Code, Oh My Pi, Pure Terminal).
  * Per ADR-0006, all harnesses share the auto-pushed `muho` Thin CLI via PATH — zero MCP config.
  */
 export interface HarnessAdapter {
@@ -1205,6 +1208,171 @@ export class KimiAdapter implements HarnessAdapter {
   }
 }
 
+const OMP_APPROVAL_MODES = new Set(['always-ask', 'always-ask-cached', 'write', 'yolo']);
+
+/**
+ * Oh My Pi (`omp`, `@oh-my-pi/pi-coding-agent`) CLI adapter:
+ * - Launch: `omp [--model <m>] [--thinking <lvl>] --yolo [--append-system-prompt <txt>] [--skill <path>] [--add-dir <sockDir>] [--hook <hookPath>]`
+ * - Defaults to `--yolo` unless a restrictive `approval_policy` is explicitly configured
+ *   (supports `--approval-mode always-ask|always-ask-cached|write|yolo`)
+ * - Resume: `omp --session <session_id_or_path> ...`
+ * - Zero-invasion Hooks: passes `--hook ~/.muho/runtime/omp-muho-hook.js` for managed nodes
+ *   (never edits `~/.omp/agent/config.yml`; deterministically binds session_id & guards PreToolUse)
+ * - Syncs global skill to `~/.omp/agent/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`
+ * - `emitsOsc7501` stays `false` because OMP negotiates OSC 7501 via probe (`\x1b]7501;?`) and
+ *   may skip emitting it on older versions or inside multiplexers; if hc receives OSC 7501 it is
+ *   still used automatically without risking infinite boot-retry stalls.
+ */
+export class OmpAdapter implements HarnessAdapter {
+  readonly client = 'omp' as const;
+  readonly capabilities = {
+    emitsOsc7501: false,
+    supportsHooks: true,
+    supportsDeterministicSessionId: true,
+    supportsResume: true,
+    supportsDeveloperInstructions: true,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    const machine = ctx.node.hc.machine;
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.omp/agent/skills/muho/SKILL.md',
+    ]);
+    if (!ctx.operatorMode) {
+      const hookPath = joinHome('.muho/runtime/omp-muho-hook.js');
+      const written = await syncRemoteFileIfChanged({
+        hc,
+        machine,
+        remotePath: hookPath,
+        content: renderOmpMuhoHookScript(),
+      });
+      assets.hookFilePath = written.path;
+    }
+    return assets;
+  }
+
+  private buildBaseFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (cfg?.model) flags.push('--model', cfg.model);
+    if (cfg?.effort) flags.push('--thinking', cfg.effort);
+
+    const approvalPolicy =
+      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
+    if (!approvalPolicy || approvalPolicy === 'yolo' || approvalPolicy === 'auto-approve') {
+      flags.push('--yolo');
+    } else if (OMP_APPROVAL_MODES.has(approvalPolicy)) {
+      flags.push('--approval-mode', approvalPolicy);
+    }
+
+    if (ctx.developerInstructions.trim()) {
+      flags.push('--append-system-prompt', ctx.developerInstructions);
+    }
+    if (assets.skillPath) {
+      flags.push('--skill', assets.skillPath);
+    }
+    const sockDir = sockDirOf(ctx.hubSock);
+    if (sockDir) flags.push('--add-dir', sockDir);
+    if (!ctx.operatorMode && assets.hookFilePath) {
+      flags.push('--hook', assets.hookFilePath);
+    }
+    return flags;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['omp', ...this.buildBaseFlags(ctx, assets)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['omp', '--session', sessionId, ...this.buildBaseFlags(ctx, assets)],
+      env: buildMuhoEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverOmpSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+    });
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawOmpFormat = false;
+
+    const META_TYPES = new Set([
+      'title',
+      'title_change',
+      'session',
+      'model_change',
+      'thinking_level_change',
+      'compaction',
+      'branch_summary',
+      'custom',
+      'custom_message',
+      'label',
+      'session_info',
+      'model_usage',
+      'retry_fallback_applied',
+      'checkpoint',
+      'ttsr_injection',
+    ]);
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        const t = typeof obj.type === 'string' ? obj.type : '';
+        if (META_TYPES.has(t)) {
+          sawOmpFormat = true;
+          continue;
+        }
+        if (t === 'message' && obj.message && typeof obj.message === 'object') {
+          sawOmpFormat = true;
+          const msg = obj.message as Record<string, unknown>;
+          const rawRole = typeof msg.role === 'string' ? msg.role : 'assistant';
+          const role: NormalizedTurn['role'] =
+            rawRole === 'user'
+              ? 'user'
+              : rawRole === 'toolResult' || rawRole === 'tool' || rawRole === 'bashExecution'
+                ? 'tool'
+                : 'assistant';
+          const text = extractTextContent(msg.content);
+          if (text) {
+            structured.push({
+              index: structured.length + 1,
+              role,
+              text,
+              ...(msg.stopReason === 'toolUse' || hasToolParts(msg.content)
+                ? { intermediate: true }
+                : {}),
+              timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
+            });
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawOmpFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
 /** Pure Terminal adapter (`agent: null`, e.g. exp_runner_r2). */
 export class TerminalAdapter implements HarnessAdapter {
   readonly client = 'terminal' as const;
@@ -1244,6 +1412,7 @@ const ADAPTER_REGISTRY: Record<HarnessClient | 'terminal', HarnessAdapter> = {
   pi: new PiAdapter(),
   opencode: new OpenCodeAdapter(),
   kimi: new KimiAdapter(),
+  omp: new OmpAdapter(),
   terminal: new TerminalAdapter(),
 };
 
@@ -1301,6 +1470,14 @@ export function listHarnessMetadata(): Array<{
       launchSyntax: 'kimi --auto [--model <alias>] [--add-dir <dir>]',
       resumeSyntax: 'kimi --session <session_id> --auto',
       capabilities: ADAPTER_REGISTRY.kimi.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'omp',
+      launchSyntax:
+        'omp --yolo [--model <model>] [--thinking <level>] [--append-system-prompt ...] [--hook <path>]',
+      resumeSyntax: 'omp --session <session_id_or_path> --yolo',
+      capabilities: ADAPTER_REGISTRY.omp.capabilities,
       providerMode: 'native_inherited',
     },
   ];

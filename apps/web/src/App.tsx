@@ -1,4 +1,5 @@
 import { tr, useLanguage } from './i18n';
+import { HARNESS_UI_META } from './config/harnesses';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X, CheckCircle2, Info } from 'lucide-react';
 import {
@@ -2675,15 +2676,7 @@ export const App: React.FC<AppProps> = ({
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
     if (!node || !node.agent || node.agent.client === nextClient) return;
-    const HARNESS_LABELS: Record<HarnessClient, string> = {
-      codex: 'Codex',
-      claude: 'Claude',
-      agy: 'Antigravity',
-      pi: 'Pi',
-      opencode: 'OpenCode',
-      kimi: 'Kimi Code',
-    };
-    const nextLabel = HARNESS_LABELS[nextClient] ?? nextClient;
+    const nextLabel = HARNESS_UI_META[nextClient]?.shortLabel ?? nextClient;
     if (!daemonConnected) {
       updateMissionById(missionId, (m) => ({
         ...m,

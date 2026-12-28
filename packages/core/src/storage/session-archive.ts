@@ -661,7 +661,7 @@ export class SessionArchiveService {
 
     const resumeSessionArg =
       restoreMode === 'native'
-        ? targetClient === 'pi' && archive.rollout_path
+        ? (targetClient === 'pi' || targetClient === 'omp') && archive.rollout_path
           ? archive.rollout_path
           : archive.session_id
         : null;

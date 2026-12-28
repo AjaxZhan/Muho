@@ -15,6 +15,7 @@ Muho 不魔改任何 Agent，也不需要重新配 API Key——你本机或远�
 | **`kimi`**（`2.9+`） | `--auto` | `kimi --session <id>` | `~/.agents/skills/` + `~/.kimi-code/skills/` |
 | **`agy`**（`1.5+`） | `--dangerously-skip-permissions` | `agy --conversation <id>` | `~/.agents/skills/` + `~/.gemini/config/skills/` |
 | **`pi`**（`pi-coding-agent`） | 原生默认免审批 | `pi --session <id_or_path>` | `~/.agents/skills/` + `~/.pi/agent/skills/` |
+| **`omp`**（`oh-my-pi`） | `--yolo` | `omp --session <id_or_path>` | `~/.agents/skills/` + `~/.omp/agent/skills/` |
 | **`none`**（纯终端） | 不适用 | 重启时重跑 `--cmd` | 不适用 |
 
 想看每个 Adapter 的完整启动参数、Hook 注入和防绕过细节，请看 [Harness 适配设计](../../architecture/04-harness-and-muho-skill.md)。
@@ -41,4 +42,4 @@ muho models ls
 muho models add fast-codex --client codex --model gpt-5.4 --effort low --desc "快速只读核验"
 ```
 
-在桌面版 / Web 的 **设置 → 系统** 里，也能直接检测本机六大 CLI 有没有新版本、按原安装方式就地升级，并顺手把还在跑旧版的节点无损刷到新版。
+在桌面版 / Web 的 **设置 → 系统** 里，也能直接检测本机七大 CLI 有没有新版本、按原安装方式就地升级，并顺手把还在跑旧版的节点无损刷到新版。

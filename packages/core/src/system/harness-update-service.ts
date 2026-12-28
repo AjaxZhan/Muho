@@ -2,18 +2,11 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, realpat
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { machineShell, windowsHarnessArgv } from './windows.ts';
-import type { HarnessClient } from '@muho/shared';
+import { HARNESS_CLIENT_IDS, type HarnessClient } from '@muho/shared';
 import { writeAtomicFile } from '../storage/mission-store.ts';
 import { isNewerSemver } from './runtime-info.ts';
 
-export const HARNESS_CLIENTS: readonly HarnessClient[] = [
-  'codex',
-  'claude',
-  'agy',
-  'pi',
-  'opencode',
-  'kimi',
-] as const;
+export const HARNESS_CLIENTS: readonly HarnessClient[] = HARNESS_CLIENT_IDS;
 
 export type HarnessInstallMethod =
   | 'npm'
@@ -148,6 +141,14 @@ const HARNESS_SPECS: Record<HarnessClient, HarnessSpec> = {
     githubRepo: 'MoonshotAI/kimi-cli',
     installCommand: 'curl -fsSL https://code.kimi.com/install.sh | bash',
   },
+  omp: {
+    client: 'omp',
+    displayName: 'Oh My Pi (OMP)',
+    binary: 'omp',
+    npmPackage: '@oh-my-pi/pi-coding-agent',
+    githubRepo: 'can1357/oh-my-pi',
+    installCommand: 'bun install -g @oh-my-pi/pi-coding-agent',
+  },
 };
 
 interface UpstreamCacheEntry {
@@ -222,7 +223,8 @@ export function detectInstallMethod(
     combined.includes('/.kimi-code/') ||
     combined.includes('/.local/share/claude/') ||
     combined.includes('/.claude/') ||
-    combined.includes('/.gemini/')
+    combined.includes('/.gemini/') ||
+    combined.includes('/.omp/')
   ) {
     return 'native';
   }
@@ -324,6 +326,15 @@ export function buildHarnessUpdateCommand(
     case 'kimi':
       if (installMethod === 'uv') return 'uv tool upgrade kimi-cli';
       return 'kimi upgrade --yes';
+
+    case 'omp':
+      if (installMethod === 'bun') return 'bun install -g @oh-my-pi/pi-coding-agent@latest';
+      if (installMethod === 'npm') return 'npm install -g @oh-my-pi/pi-coding-agent@latest';
+      if (installMethod === 'pnpm') return 'pnpm add -g @oh-my-pi/pi-coding-agent@latest';
+      if (installMethod === 'homebrew') {
+        return 'brew upgrade can1357/tap/omp || brew upgrade omp';
+      }
+      return 'omp update';
   }
 }
 

@@ -1,4 +1,10 @@
 import { tr, getLocale } from '../i18n';
+import {
+  getHarnessDetailOptions,
+  getHarnessDisplayOptions,
+  HARNESS_CLIENTS,
+  HARNESS_UI_META,
+} from '../config/harnesses';
 import { LanguagePicker } from './LanguagePicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { OpenVikingPanel } from './superagent/OpenVikingPanel';
@@ -92,7 +98,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'models',
     group: 'Dispatch',
     get label() { return tr('模型管理'); },
-    keywords: 'dispatch model effort provider codex claude agy pi opencode kimi 模型 档位',
+    keywords: 'dispatch model effort provider codex claude agy pi opencode kimi omp 模型 档位',
     icon: <Cpu className="h-4 w-4" />,
   },
   {
@@ -142,7 +148,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     group: '通用',
     get label() { return tr('系统与更新'); },
     keywords:
-      'system daemon restart update hc-core harness codex claude agy kimi pi opencode cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
+      'system daemon restart update hc-core harness codex claude agy kimi pi opencode omp cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
     icon: <Server className="h-4 w-4" />,
   },
 ];
@@ -870,14 +876,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         setSaModel('');
                         setSaEffort('');
                       }}
-                      options={[
-                        { value: 'codex', label: 'Codex CLI', meta: '--yolo' },
-                        { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
-                        { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
-                        { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
-                        { value: 'pi', label: 'Pi Agent', meta: tr('原生免审批') },
-                        { value: 'opencode', label: 'OpenCode', meta: 'allow' },
-                      ]}
+                      options={getHarnessDetailOptions()}
                     />
                   </div>
 
@@ -1030,12 +1029,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }}
                           className="h-9 w-full rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                         >
-                          <option value="codex">codex</option>
-                          <option value="claude">claude</option>
-                          <option value="agy">agy</option>
-                          <option value="pi">pi</option>
-                          <option value="opencode">opencode</option>
-                          <option value="kimi">kimi</option>
+                          {HARNESS_CLIENTS.map((id) => (
+                            <option key={id} value={id}>
+                              {id}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <ModelEffortFields
@@ -1201,12 +1199,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                         className="h-9 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                       >
-                        <option value="codex">Codex</option>
-                        <option value="claude">Claude</option>
-                        <option value="agy">Antigravity</option>
-                        <option value="pi">Pi</option>
-                        <option value="opencode">OpenCode</option>
-                        <option value="kimi">Kimi Code</option>
+                        {HARNESS_CLIENTS.map((id) => (
+                          <option key={id} value={id}>
+                            {HARNESS_UI_META[id].shortLabel}
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <ModelEffortFields
@@ -1397,14 +1394,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             setGlModel('');
                             setGlEffort('');
                           }}
-                          options={[
-                            { value: 'codex', label: 'Codex CLI' },
-                            { value: 'claude', label: 'Claude Code' },
-                            { value: 'agy', label: 'Antigravity (AGY)' },
-                            { value: 'kimi', label: 'Kimi Code' },
-                            { value: 'pi', label: 'Pi Agent' },
-                            { value: 'opencode', label: 'OpenCode' },
-                          ]}
+                          options={getHarnessDisplayOptions()}
                         />
                       </div>
 
@@ -1585,12 +1575,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="h-9 rounded-lg border border-hairline bg-surface px-2.5 text-[13px] text-primary focus:border-strong focus:outline-none"
                   >
                     <option value="ALL">{tr('全部 Harness')}</option>
-                    <option value="codex">codex</option>
-                    <option value="claude">claude</option>
-                    <option value="agy">agy</option>
-                    <option value="pi">pi</option>
-                    <option value="opencode">opencode</option>
-                    <option value="kimi">kimi</option>
+                    {HARNESS_CLIENTS.map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

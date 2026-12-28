@@ -16,13 +16,15 @@ import {
 import { homedir, platform as osPlatform, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { type HcClient, HcRpcError } from '@muho/hc-client';
-import type {
-  HarnessClient,
-  HarnessSkillLinkState,
-  HarnessTarget,
-  MachineSkillStatus,
-  MachineSkillSyncState,
-  ManagedSkill,
+import {
+  HARNESS_CLIENT_IDS,
+  HARNESS_DESCRIPTORS,
+  type HarnessClient,
+  type HarnessSkillLinkState,
+  type HarnessTarget,
+  type MachineSkillStatus,
+  type MachineSkillSyncState,
+  type ManagedSkill,
 } from '@muho/shared';
 import { buildSkillMetaJson, type SkillRegistry, skillAppliesToMachine } from './skill-registry.ts';
 
@@ -32,21 +34,19 @@ export const HARNESS_SKILL_ROOTS: ReadonlyArray<{
   skillsRelDir: string;
 }> = [
   { harness: 'agents', detectDir: null, skillsRelDir: '.agents/skills' },
-  { harness: 'claude', detectDir: '.claude', skillsRelDir: '.claude/skills' },
-  { harness: 'agy', detectDir: '.gemini/config', skillsRelDir: '.gemini/config/skills' },
-  { harness: 'pi', detectDir: '.pi/agent', skillsRelDir: '.pi/agent/skills' },
-  { harness: 'opencode', detectDir: '.config/opencode', skillsRelDir: '.config/opencode/skills' },
-  { harness: 'kimi', detectDir: '.kimi-code', skillsRelDir: '.kimi-code/skills' },
+  ...HARNESS_CLIENT_IDS.flatMap((id) => {
+    const desc = HARNESS_DESCRIPTORS[id];
+    return desc.skillsRelDir
+      ? [{ harness: id as HarnessTarget, detectDir: desc.detectDir, skillsRelDir: desc.skillsRelDir }]
+      : [];
+  }),
 ];
 
-const HARNESS_DETECT_DIRS: ReadonlyArray<{ client: HarnessClient; detectDir: string }> = [
-  { client: 'codex', detectDir: '.codex' },
-  { client: 'claude', detectDir: '.claude' },
-  { client: 'agy', detectDir: '.gemini/config' },
-  { client: 'pi', detectDir: '.pi/agent' },
-  { client: 'opencode', detectDir: '.config/opencode' },
-  { client: 'kimi', detectDir: '.kimi-code' },
-];
+const HARNESS_DETECT_DIRS: ReadonlyArray<{ client: HarnessClient; detectDir: string }> =
+  HARNESS_CLIENT_IDS.map((id) => ({
+    client: id,
+    detectDir: HARNESS_DESCRIPTORS[id].detectDir,
+  }));
 
 const MAX_SINGLE_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB per chunk (safe inside 16 MiB hc frame cap)
 
@@ -146,23 +146,9 @@ function buildRemoteProbeScript(): string {
     'spec = json.loads(sys.argv[1])',
     'home = os.path.expanduser("~")',
     'skills_root = os.path.join(home, ".muho", "skills")',
-    'detect_map = [',
-    '  ("codex", ".codex"),',
-    '  ("claude", ".claude"),',
-    '  ("agy", ".gemini/config"),',
-    '  ("pi", ".pi/agent"),',
-    '  ("opencode", ".config/opencode"),',
-    '  ("kimi", ".kimi-code"),',
-    ']',
+    'detect_map = spec.get("detect_map") or []',
     'installed = [c for c, rel in detect_map if os.path.exists(os.path.join(home, rel))]',
-    'harness_roots = [',
-    '  ("agents", None, ".agents/skills"),',
-    '  ("claude", ".claude", ".claude/skills"),',
-    '  ("agy", ".gemini/config", ".gemini/config/skills"),',
-    '  ("pi", ".pi/agent", ".pi/agent/skills"),',
-    '  ("opencode", ".config/opencode", ".config/opencode/skills"),',
-    '  ("kimi", ".kimi-code", ".kimi-code/skills"),',
-    ']',
+    'harness_roots = spec.get("harness_roots") or []',
     'remote_meta = {}',
     'if os.path.isdir(skills_root):',
     '  for name in os.listdir(skills_root):',
@@ -290,14 +276,7 @@ function buildRemoteLinkScript(): string {
     'force = bool(spec.get("force", False))',
     'enabled_ids = list(spec.get("enabled_ids") or [])',
     'remove_ids = list(spec.get("remove_ids") or [])',
-    'harness_roots = [',
-    '  ("agents", None, ".agents/skills"),',
-    '  ("claude", ".claude", ".claude/skills"),',
-    '  ("agy", ".gemini/config", ".gemini/config/skills"),',
-    '  ("pi", ".pi/agent", ".pi/agent/skills"),',
-    '  ("opencode", ".config/opencode", ".config/opencode/skills"),',
-    '  ("kimi", ".kimi-code", ".kimi-code/skills"),',
-    ']',
+    'harness_roots = spec.get("harness_roots") or []',
     'active_roots = []',
     'for h, det, rel in harness_roots:',
     '  if det is None or h in ensure_clients or os.path.exists(os.path.join(home, det)):',
@@ -769,7 +748,11 @@ export class SkillSyncService {
     const now = new Date().toISOString();
     const skills = this.registry.listSkills();
     try {
-      const spec = JSON.stringify({ skill_ids: skills.map((s) => s.id) });
+      const spec = JSON.stringify({
+        skill_ids: skills.map((s) => s.id),
+        detect_map: HARNESS_DETECT_DIRS.map((d) => [d.client, d.detectDir]),
+        harness_roots: HARNESS_SKILL_ROOTS.map((r) => [r.harness, r.detectDir, r.skillsRelDir]),
+      });
       const res = await this.hc.machineExec({
         on: machine,
         argv: ['python3', '-c', buildRemoteProbeScript(), spec],
@@ -935,6 +918,7 @@ export class SkillSyncService {
       remove_ids: Array.from(removeIds),
       force: Boolean(options.force),
       ensure_clients: options.ensureClients ?? [],
+      harness_roots: HARNESS_SKILL_ROOTS.map((r) => [r.harness, r.detectDir, r.skillsRelDir]),
     });
     const linkRes = await this.hc.machineExec({
       on: machine,

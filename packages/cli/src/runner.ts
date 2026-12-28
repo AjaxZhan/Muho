@@ -553,7 +553,7 @@ Required:
 Options:
   --card <id> --revision <rev>           Dispatcher only. Server sends the approved scope instead of --task.
   --task <prompt|->                      Initial task prompt (use \`-\` to read from stdin)
-  --client codex|claude|agy|pi|opencode|kimi
+  --client codex|claude|agy|pi|opencode|kimi|omp
                                          Harness client (defaults to mission/system default)
   --model <name>                         Model name (check \`muho models ls\`)
   --effort <level>                       Reasoning effort (e.g. low|medium|high|xhigh)
@@ -696,7 +696,7 @@ Run \`muho kanban upsert --help\` for all scheduling & acceptance flags.
 `
       : `Usage:
   muho models ls [--json]
-  muho models add <id> --client codex|claude|agy|pi|opencode|kimi --model <name> [--effort <lvl>] --desc <text>
+  muho models add <id> --client codex|claude|agy|pi|opencode|kimi|omp --model <name> [--effort <lvl>] --desc <text>
   muho models rm <id>
 `;
   }
@@ -758,11 +758,11 @@ Archives a finished Agent session (in Node mode, scoped to self, direct children
 
 Adopts existing live hc / Herdr terminals into a Mission with zero restart and without modifying
 Herdr Space/Tab placement. Automatically detects running Harness Agents (codex, claude, agy, pi,
-opencode, kimi) vs Pure Terminals (e.g. bun/uvicorn/zsh).
+opencode, kimi, omp) vs Pure Terminals (e.g. bun/uvicorn/zsh).
 
 Options:
   --parent <pid>                         Parent node ID in Mission topology
-  --client auto|codex|claude|agy|pi|opencode|kimi|none
+  --client auto|codex|claude|agy|pi|opencode|kimi|omp|none
                                          Override detected agent client (default: auto; use \`none\` for Pure Terminal)
   --role <text>                          Role description for adopted Agent nodes
   --node-role normal|dispatcher|review   Node role classification
@@ -792,7 +792,7 @@ Options:
     }
     return `Usage:
   muho node ls [-m <id>]
-  muho node add <id> --machine <m> --workspace <path> [--name <text>] [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
+  muho node add <id> --machine <m> --workspace <path> [--name <text>] [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|omp|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
   muho node edit <id> [-m <id>] [--name <text|none>] [--parent <p|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
   muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node rm <id> [-m <id>] [--kill-terminal]

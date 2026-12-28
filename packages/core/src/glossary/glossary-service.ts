@@ -332,6 +332,13 @@ export async function defaultGlossaryExplainRunner(
         argv.push(input.prompt);
         break;
       }
+      case 'omp': {
+        argv = ['omp', '-p', '--mode', 'text', '--no-session', '--no-tools'];
+        if (input.model) argv.push('--model', input.model);
+        if (input.effort) argv.push('--thinking', input.effort);
+        argv.push(input.prompt);
+        break;
+      }
     }
 
     const wrappedArgv = wrapArgvWithShellProfile(argv);

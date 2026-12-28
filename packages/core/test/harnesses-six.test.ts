@@ -4,11 +4,18 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type HcClient, MockHcClient } from '@muho/hc-client';
-import { type HarnessClient, HarnessClientSchema, MissionFileSchema } from '@muho/shared';
+import {
+  HARNESS_CLIENT_IDS,
+  type HarnessClient,
+  HarnessClientSchema,
+  MissionFileSchema,
+  resolveHarnessClientAlias,
+} from '@muho/shared';
 import {
   AgyAdapter,
   ClaudeAdapter,
   CodexAdapter,
+  discoverOmpSession,
   getHarnessAdapter,
   KimiAdapter,
   listHarnessMetadata,
@@ -17,15 +24,18 @@ import {
   mergeGatedClaudeHooks,
   mergeGatedKimiHooks,
   type NodeLaunchContext,
+  OmpAdapter,
   OpenCodeAdapter,
   parseAgyHelpEfforts,
   parseAgyModelsOutput,
   parseClaudeLocalConfig,
   parseCodexLocalCatalog,
   parseKimiConfigToml,
+  parseOmpModelsJson,
   parseOpenCodeModelsOutput,
   parsePiModelsOutput,
   PiAdapter,
+  renderOmpMuhoHookScript,
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
 } from '../src/index.ts';
@@ -85,9 +95,10 @@ afterEach(async () => {
   }
 });
 
-describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', () => {
-  test('HarnessClientSchema and listHarnessMetadata expose all 6 harnesses', () => {
-    const allClients: HarnessClient[] = ['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi'];
+describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, omp)', () => {
+  test('HarnessClientSchema and listHarnessMetadata expose all 7 harnesses', () => {
+    const allClients: HarnessClient[] = [...HARNESS_CLIENT_IDS];
+    expect(allClients).toEqual(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi', 'omp']);
     for (const c of allClients) {
       expect(HarnessClientSchema.parse(c)).toBe(c);
       expect(getHarnessAdapter(c).client).toBe(c);
@@ -99,6 +110,9 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
       expect(m.launchSyntax.length).toBeGreaterThan(0);
       expect(m.resumeSyntax.length).toBeGreaterThan(0);
     }
+    expect(resolveHarnessClientAlias('/usr/local/bin/omp')).toBe('omp');
+    expect(resolveHarnessClientAlias('oh-my-pi')).toBe('omp');
+    expect(resolveHarnessClientAlias('kimi-code.exe')).toBe('kimi');
   });
 
   test('Launch and Resume CLI argv match verified syntax for all 6 harnesses', () => {
@@ -1225,5 +1239,354 @@ describe('Six-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi)', ()
     const adoptJson = (await adoptRes.json()) as { adopted: Array<{ id: string }> };
     expect(adoptJson.adopted[0]?.id).toBeDefined();
     expect(adoptJson.adopted[0]?.id).not.toContain('--dangerously');
+  });
+
+  test('OmpAdapter builds launch/resume argv, approval modes, hook flag, and normalizes OMP JSONL', () => {
+    const adapter = new OmpAdapter();
+    expect(adapter.capabilities).toEqual({
+      emitsOsc7501: false,
+      supportsHooks: true,
+      supportsDeterministicSessionId: true,
+      supportsResume: true,
+      supportsDeveloperInstructions: true,
+    });
+
+    const assets = {
+      remoteBinDir: '/home/u/.muho/bin',
+      skillPath: '/home/u/.agents/skills/muho/SKILL.md',
+      hookFilePath: '/home/u/.muho/runtime/omp-muho-hook.js',
+    };
+
+    const defaultCtx = makeLaunchCtx('omp', {
+      model: 'anthropic/claude-sonnet-4-5',
+      effort: 'high',
+    });
+    const launch = adapter.buildLaunchArgv(defaultCtx, assets);
+    expect(launch.argv).toEqual([
+      'omp',
+      '--model',
+      'anthropic/claude-sonnet-4-5',
+      '--thinking',
+      'high',
+      '--yolo',
+      '--append-system-prompt',
+      'Follow Muho coordination protocol.',
+      '--skill',
+      '/home/u/.agents/skills/muho/SKILL.md',
+      '--add-dir',
+      '/tmp/muho-m-six',
+      '--hook',
+      '/home/u/.muho/runtime/omp-muho-hook.js',
+    ]);
+
+    const resume = adapter.buildResumeArgv(defaultCtx, '/home/u/.omp/agent/sessions/-work/s1.jsonl', assets);
+    expect(resume.argv.slice(0, 3)).toEqual([
+      'omp',
+      '--session',
+      '/home/u/.omp/agent/sessions/-work/s1.jsonl',
+    ]);
+    expect(resume.argv).toContain('--hook');
+
+    // Explicit approval_policy: 'write' uses --approval-mode write instead of --yolo
+    const writeModeCtx = makeLaunchCtx('omp', { extraConfig: { approval_policy: 'write' } });
+    const writeLaunch = adapter.buildLaunchArgv(writeModeCtx, assets);
+    expect(writeLaunch.argv).toContain('--approval-mode');
+    expect(writeLaunch.argv).toContain('write');
+    expect(writeLaunch.argv).not.toContain('--yolo');
+
+    // Restrictive approval_policy: 'ask' omits --yolo and --approval-mode
+    const askCtx = makeLaunchCtx('omp', { extraConfig: { approval_policy: 'ask' } });
+    const askLaunch = adapter.buildLaunchArgv(askCtx, assets);
+    expect(askLaunch.argv).not.toContain('--yolo');
+    expect(askLaunch.argv).not.toContain('--approval-mode');
+
+    // Operator mode omits --hook so SuperAgent/Operator isn't blocked by managed node hooks
+    const opCtx = makeLaunchCtx('omp', { operatorMode: true });
+    const opLaunch = adapter.buildLaunchArgv(opCtx, assets);
+    expect(opLaunch.argv).not.toContain('--hook');
+
+    // Normalize OMP JSONL with title slot, model_usage, checkpoint, toolCall intermediate, and final answer
+    const ompJsonl = [
+      JSON.stringify({ type: 'title', v: 1, title: 'Fix auth bug', updatedAt: '2026-01-01T00:00:00Z', pad: '   ' }),
+      JSON.stringify({ type: 'session', version: 3, id: 'omp-uuid-1', cwd: '/work/repo', timestamp: '2026-01-01T00:00:00Z' }),
+      JSON.stringify({ type: 'model_usage', purpose: 'title', role: 'tiny', model: 'haiku' }),
+      JSON.stringify({ type: 'checkpoint', id: 'cp1' }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:01Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'Check tests' }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:02Z',
+        message: {
+          role: 'assistant',
+          stopReason: 'toolUse',
+          content: [
+            { type: 'thinking', thinking: 'Running tests...' },
+            { type: 'text', text: 'Let me run bun test.' },
+            { type: 'toolCall', id: 'tc1', name: 'bash', arguments: { command: 'bun test' } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:03Z',
+        message: { role: 'bashExecution', content: 'all 10 tests passed' },
+      }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:04Z',
+        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'All tests pass.' }] },
+      }),
+    ].join('\n');
+
+    const turns = adapter.normalizeSessionTurns(ompJsonl, 0);
+    expect(turns).toHaveLength(4);
+    expect(turns[0]).toMatchObject({ role: 'user', text: 'Check tests' });
+    expect(turns[1]).toMatchObject({ role: 'assistant', text: 'Let me run bun test.', intermediate: true });
+    expect(turns[2]).toMatchObject({ role: 'tool', text: 'all 10 tests passed' });
+    expect(turns[3]).toMatchObject({ role: 'assistant', text: 'All tests pass.' });
+    expect(turns[3]?.intermediate).toBeUndefined();
+  });
+
+  test('parseOmpModelsJson parses `omp models --json` including per-model thinking efforts', () => {
+    const raw = JSON.stringify({
+      models: [
+        {
+          provider: 'anthropic',
+          id: 'claude-sonnet-4-5',
+          selector: 'anthropic/claude-sonnet-4-5',
+          name: 'Claude Sonnet 4.5',
+          thinking: ['minimal', 'low', 'medium', 'high'],
+        },
+        {
+          provider: 'openai',
+          id: 'gpt-5-codex',
+          selector: 'openai/gpt-5-codex',
+          name: 'openai/gpt-5-codex',
+          thinking: null,
+        },
+      ],
+    });
+    const parsed = parseOmpModelsJson(raw);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toEqual({
+      id: 'anthropic/claude-sonnet-4-5',
+      label: 'Claude Sonnet 4.5',
+      supportedEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'auto'],
+    });
+    expect(parsed[1]?.id).toBe('openai/gpt-5-codex');
+    expect(parsed[1]?.label).toBeUndefined();
+    expect(parsed[1]?.supportedEfforts).toContain('auto');
+  });
+
+  test('renderOmpMuhoHookScript gates on MUHO_NODE_TOKEN, reports session_start, and blocks forbidden tool calls', async () => {
+    const dir = makeTmpDir('muho-omp-hook-');
+    const hookFile = join(dir, 'omp-muho-hook.js');
+    const fakeBinDir = join(dir, 'bin');
+    mkdirSync(fakeBinDir, { recursive: true });
+    const logFile = join(dir, 'hook-calls.jsonl');
+    const fakeMuho = join(fakeBinDir, 'muho');
+    writeFileSync(
+      fakeMuho,
+      `#!/bin/sh
+kind="$2"
+body="$(cat)"
+printf '%s\\t%s\\n' "$kind" "$body" >> ${JSON.stringify(logFile)}
+if [ "$kind" = "pre-tool-use" ] && printf '%s' "$body" | grep -q 'hc send'; then
+  printf '{"reason":"Direct hc send is blocked"}' >&2
+  exit 4
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(hookFile, renderOmpMuhoHookScript(), 'utf8');
+
+    const mod = (await import(`${hookFile}?t=${Date.now()}`)) as {
+      default: (pi: { on: (event: string, fn: (...args: unknown[]) => unknown) => void }) => void;
+    };
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    mod.default({ on: (ev, fn) => handlers.set(ev, fn) });
+    expect(handlers.has('session_start')).toBe(true);
+    expect(handlers.has('session_switch')).toBe(true);
+    expect(handlers.has('tool_call')).toBe(true);
+
+    const prevToken = process.env.MUHO_NODE_TOKEN;
+    const prevBin = process.env.MUHO_BIN_DIR;
+    try {
+      // 1. Ungated outside Muho managed node -> no-op
+      delete process.env.MUHO_NODE_TOKEN;
+      process.env.MUHO_BIN_DIR = fakeBinDir;
+      expect(
+        handlers.get('tool_call')?.({ toolName: 'bash', input: { command: 'hc send t1 hi' } }),
+      ).toBeUndefined();
+
+      // 2. Managed node with MUHO_NODE_TOKEN
+      process.env.MUHO_NODE_TOKEN = 'tok-omp-test';
+      handlers.get('session_start')?.(
+        { type: 'session_start' },
+        {
+          sessionManager: {
+            getSessionId: () => 'omp-sess-99',
+            getSessionFile: () => '/tmp/omp-sess-99.jsonl',
+          },
+        },
+      );
+      const blockedBash = handlers.get('tool_call')?.({
+        toolName: 'bash',
+        input: { command: 'hc send t1 hi' },
+      }) as { block?: boolean; reason?: string } | undefined;
+      expect(blockedBash?.block).toBe(true);
+      expect(blockedBash?.reason).toContain('Direct hc send is blocked');
+
+      const allowedBash = handlers.get('tool_call')?.({
+        toolName: 'bash',
+        input: { command: 'bun test' },
+      });
+      expect(allowedBash).toBeUndefined();
+
+      const blockedRead = handlers.get('tool_call')?.({
+        toolName: 'read',
+        input: { path: '/Users/alice/.muho/daemon.json' },
+      }) as { block?: boolean; reason?: string } | undefined;
+      expect(blockedRead?.block).toBe(true);
+      expect(blockedRead?.reason).toContain('daemon.json');
+
+      const logContent = Bun.file(logFile);
+      const text = await logContent.text();
+      expect(text).toContain('session-start');
+      expect(text).toContain('omp-sess-99');
+    } finally {
+      if (prevToken === undefined) delete process.env.MUHO_NODE_TOKEN;
+      else process.env.MUHO_NODE_TOKEN = prevToken;
+      if (prevBin === undefined) delete process.env.MUHO_BIN_DIR;
+      else process.env.MUHO_BIN_DIR = prevBin;
+    }
+  });
+
+  test('discoverOmpSession handles OMP home-relative & tmp-relative dirs and line-1 title slot', async () => {
+    const fakeHome = makeTmpDir('muho-omp-home-');
+    const wsInHome = join(fakeHome, 'projects', 'demo-app');
+    mkdirSync(wsInHome, { recursive: true });
+    // OMP encodes home-relative cwd `/.../projects/demo-app` as `-projects-demo-app`
+    const sessionsDir = join(fakeHome, '.omp', 'agent', 'sessions', '-projects-demo-app');
+    mkdirSync(sessionsDir, { recursive: true });
+    const sessionFile = join(sessionsDir, '2026-12-28_real-omp-id.jsonl');
+    writeFileSync(
+      sessionFile,
+      [
+        JSON.stringify({ type: 'title', v: 1, title: 'Demo session', pad: '   ' }),
+        JSON.stringify({ type: 'session', version: 3, id: 'uuid-from-line-2', cwd: wsInHome }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const hcWithRealPython = {
+      async machineExec(opts: { argv: string[] }) {
+        const proc = Bun.spawn(opts.argv, {
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: {
+            ...process.env,
+            HOME: fakeHome,
+            PI_CODING_AGENT_SESSION_DIR: '',
+            PI_CODING_AGENT_DIR: '',
+            XDG_DATA_HOME: '',
+          },
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return {
+          code,
+          stdout: Buffer.from(stdout, 'utf8').toString('base64'),
+          stderr: Buffer.from(stderr, 'utf8').toString('base64'),
+        };
+      },
+    } as unknown as HcClient;
+
+    const found = await discoverOmpSession({
+      hc: hcWithRealPython,
+      machine: 'local',
+      effectiveWorkspacePath: wsInHome,
+    });
+    expect(found).toEqual({
+      sessionId: 'uuid-from-line-2',
+      logPath: expect.stringContaining('2026-12-28_real-omp-id.jsonl'),
+    });
+  });
+
+  test('Daemon provisions local omp-muho-hook.js on spawn and detects live omp terminals on adopt', async () => {
+    const muhoHome = makeTmpDir('muho-omp-daemon-');
+    const ws = makeTmpDir('muho-omp-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: makeTmpDir('muho-omp-lhome-'),
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'omp-m', name: 'OMP Test', background: 'Test OMP lifecycle' },
+        nodes: [
+          {
+            id: 'omp_worker',
+            description: 'OMP dev',
+            parent: null,
+            hc: { machine: 'local', space: 'omp-m', tag: 'omp_worker', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'omp', session_id: null, role: 'dev', config: { effort: 'high' } },
+          },
+        ],
+      }),
+    );
+
+    const recRes = await fetch(`${info.url}/api/ui/missions/omp-m/reconcile`, {
+      method: 'POST',
+      headers,
+    });
+    expect(recRes.status).toBe(200);
+    const expectedHookPath = join(muhoHome, 'runtime', 'omp-muho-hook.js');
+    expect(existsSync(expectedHookPath)).toBe(true);
+
+    const spawned = (await hc.terminalList({ all: true })).find(
+      (t) => t.labels['muho.node'] === 'omp_worker',
+    );
+    expect(spawned).toBeDefined();
+    const innerArgv = unwrapShellWrappedArgv(spawned!.argv);
+    expect(innerArgv[0]).toBe('omp');
+    expect(innerArgv).toContain('--yolo');
+    expect(innerArgv).toContain('--thinking');
+    expect(innerArgv).toContain('high');
+    expect(innerArgv).toContain('--hook');
+    expect(innerArgv).toContain(expectedHookPath);
+
+    // Adopting a live omp terminal auto-detects client='omp'
+    const liveOmp = await hc.terminalRun({
+      cwd: ws,
+      argv: ['omp', '--yolo'],
+      labels: {},
+    });
+    const adoptRes = await fetch(`${info.url}/api/ui/missions/omp-m/nodes/adopt`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ terminals: [{ address: liveOmp.address }] }),
+    });
+    expect(adoptRes.status).toBe(201);
+    const adoptJson = (await adoptRes.json()) as { adopted: Array<{ id: string; client: string }> };
+    expect(adoptJson.adopted[0]?.client).toBe('omp');
   });
 });

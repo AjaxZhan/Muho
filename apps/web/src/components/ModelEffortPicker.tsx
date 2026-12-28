@@ -1,18 +1,17 @@
 import { tr, getLocale } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { HARNESS_UI_META } from '../config/harnesses';
 import { HarnessClient, HarnessModelDiscoveryResult } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
 
-const FALLBACK_EFFORTS: Record<HarnessClient, string[]> = {
-  codex: ['low', 'medium', 'high', 'xhigh', 'max'],
-  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
-  agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-  opencode: ['low', 'medium', 'high', 'xhigh', 'max'],
-  kimi: ['low', 'high', 'max'],
-};
+const FALLBACK_EFFORTS: Record<HarnessClient, string[]> = Object.fromEntries(
+  (Object.keys(HARNESS_UI_META) as HarnessClient[]).map((id) => [
+    id,
+    [...HARNESS_UI_META[id].fallbackEfforts],
+  ]),
+) as Record<HarnessClient, string[]>;
 
 const clientDiscoveryCache = new Map<HarnessClient, HarnessModelDiscoveryResult>();
 

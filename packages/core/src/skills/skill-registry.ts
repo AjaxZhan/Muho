@@ -19,6 +19,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import {
   type GitInspectedSkill,
+  HARNESS_CLIENT_IDS,
+  HARNESS_DESCRIPTORS,
   type LocalSkillCandidate,
   type ManagedSkill,
   SkillIdSchema,
@@ -47,15 +49,16 @@ const GIT_SCAN_SKIP_DIRS = new Set([
   '.venv',
 ]);
 
-export const LOCAL_CANDIDATE_SKILL_DIRS = [
-  '.agents/skills',
-  '.claude/skills',
-  '.gemini/config/skills',
-  '.gemini/skills',
-  '.pi/agent/skills',
-  '.config/opencode/skills',
-  '.kimi-code/skills',
-] as const;
+export const LOCAL_CANDIDATE_SKILL_DIRS: readonly string[] = Array.from(
+  new Set([
+    '.agents/skills',
+    '.gemini/skills',
+    ...HARNESS_CLIENT_IDS.flatMap((id) => {
+      const rel = HARNESS_DESCRIPTORS[id].skillsRelDir;
+      return rel ? [rel] : [];
+    }),
+  ]),
+);
 
 export interface SkillDirStats {
   fileCount: number;

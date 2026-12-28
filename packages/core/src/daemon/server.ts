@@ -30,6 +30,9 @@ import {
   type EffortLevel,
   type GlobalModelProfile,
   type GlossaryDefaults,
+  HARNESS_CLI_ENUM_TEXT,
+  HARNESS_CLIENT_IDS,
+  HARNESS_DESCRIPTORS,
   type HarnessClient,
   HarnessClientSchema,
   type KnowledgeRef,
@@ -43,6 +46,7 @@ import {
   type NodeRole,
   NodeRoleSchema,
   parseMissionYaml,
+  resolveHarnessClientAlias,
   type ServerIdentity,
   SuperAgentMentionSchema,
 } from '@muho/shared';
@@ -72,6 +76,7 @@ import {
   mergeGatedClaudeHooks,
   mergeGatedCodexHooks,
   mergeGatedKimiHooks,
+  renderOmpMuhoHookScript,
   syncRemoteFileIfChanged,
 } from '../harnesses/codex-assets.ts';
 import {
@@ -458,12 +463,8 @@ export function normalizeAppExecutable(raw: string | null | undefined): string |
   if (!base || SHELL_EXECUTABLES.has(base) || WRAPPER_EXECUTABLES.has(base)) {
     return null;
   }
-  if (base === 'codex') return 'codex';
-  if (base === 'claude' || base === 'claude-code') return 'claude';
-  if (base === 'agy' || base === 'antigravity') return 'agy';
-  if (base === 'pi' || base === 'pi-coding-agent') return 'pi';
-  if (base === 'opencode') return 'opencode';
-  if (base === 'kimi' || base === 'kimi-cli' || base === 'kimi-code') return 'kimi';
+  const harnessMatch = resolveHarnessClientAlias(base);
+  if (harnessMatch) return harnessMatch;
   if (base === 'bun' || base === 'bunx') return 'bun';
   if (base === 'node' || base === 'nodejs') return 'node';
   if (
@@ -523,21 +524,9 @@ export function detectNodeRunningApp(options: {
   // Inspect live foreground process (check argv first to catch `node /.../codex` or `env bun ...`)
   const fgArgv = live?.foreground?.argv ?? [];
   for (const token of fgArgv.slice(0, 3)) {
-    const base = (token.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, '') ?? token).toLowerCase();
-    if (
-      base === 'codex' ||
-      base === 'claude' ||
-      base === 'claude-code' ||
-      base === 'agy' ||
-      base === 'antigravity' ||
-      base === 'pi' ||
-      base === 'pi-coding-agent' ||
-      base === 'opencode' ||
-      base === 'kimi' ||
-      base === 'kimi-cli' ||
-      base === 'kimi-code'
-    ) {
-      return normalizeAppExecutable(base);
+    const matchedHarness = resolveHarnessClientAlias(token);
+    if (matchedHarness) {
+      return matchedHarness;
     }
   }
 
@@ -1860,33 +1849,19 @@ export class MuhoDaemon {
   }
 
   private detectHarnessClient(t: HcTerminal): HarnessClient | null {
-    const matchToken = (raw: string | null | undefined): HarnessClient | null => {
-      if (!raw) return null;
-      const trimmed = raw.trim();
-      if (!trimmed) return null;
-      const base = trimmed.split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-      if (base === 'codex') return 'codex';
-      if (base === 'claude' || base === 'claude-code') return 'claude';
-      if (base === 'agy' || base === 'antigravity') return 'agy';
-      if (base === 'pi' || base === 'pi-coding-agent') return 'pi';
-      if (base === 'opencode') return 'opencode';
-      if (base === 'kimi' || base === 'kimi-cli' || base === 'kimi-code') return 'kimi';
-      return null;
-    };
-
-    const fromStatus = matchToken(t.status?.app);
+    const fromStatus = resolveHarnessClientAlias(t.status?.app);
     if (fromStatus) return fromStatus;
 
-    const fromFgName = matchToken(t.foreground?.name);
+    const fromFgName = resolveHarnessClientAlias(t.foreground?.name);
     if (fromFgName) return fromFgName;
 
     for (const token of (t.foreground?.argv ?? []).slice(0, 2)) {
-      const matched = matchToken(token);
+      const matched = resolveHarnessClientAlias(token);
       if (matched) return matched;
     }
 
     for (const token of (t.argv ?? []).slice(0, 2)) {
-      const matched = matchToken(token);
+      const matched = resolveHarnessClientAlias(token);
       if (matched) return matched;
     }
 
@@ -1997,7 +1972,8 @@ export class MuhoDaemon {
       const firstBase = tokens[0]?.split('/').pop() ?? '';
       if (
         tokens.length === 1 &&
-        /^(zsh|bash|sh|fish|codex|claude|agy|pi|opencode|kimi|node|bun|python3?)$/i.test(firstBase)
+        (/^(zsh|bash|sh|fish|node|bun|python3?)$/i.test(firstBase) ||
+          resolveHarnessClientAlias(firstBase) !== null)
       ) {
         return null;
       }
@@ -2287,17 +2263,15 @@ export class MuhoDaemon {
   private async collectLocalHarnessRuntimeInfo(): Promise<
     Partial<Record<HarnessClient, { runningNodeCount: number; staleNodes: StaleHarnessNodeRef[] }>>
   > {
-    const out: Record<
+    const out = Object.fromEntries(
+      HARNESS_CLIENT_IDS.map((client) => [
+        client,
+        { runningNodeCount: 0, staleNodes: [] as StaleHarnessNodeRef[] },
+      ]),
+    ) as unknown as Record<
       HarnessClient,
       { runningNodeCount: number; staleNodes: StaleHarnessNodeRef[] }
-    > = {
-      codex: { runningNodeCount: 0, staleNodes: [] },
-      claude: { runningNodeCount: 0, staleNodes: [] },
-      agy: { runningNodeCount: 0, staleNodes: [] },
-      pi: { runningNodeCount: 0, staleNodes: [] },
-      opencode: { runningNodeCount: 0, staleNodes: [] },
-      kimi: { runningNodeCount: 0, staleNodes: [] },
-    };
+    >;
 
     const allTerms = await this.hc.terminalList({ all: true }).catch(() => null);
     const liveByAddr = new Map<string, HcTerminal>();
@@ -3132,9 +3106,13 @@ export class MuhoDaemon {
     } else {
       this.syncLocalMuhoSkill(client);
       this.ensureLocalHarnessHooks(client);
+      const extraPathRelDirs =
+        client !== 'terminal' ? HARNESS_DESCRIPTORS[client].extraPathRelDirs : [];
       assets = {
         remoteBinDir: this.ensureLocalCliBin(),
-        ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
+        ...(extraPathRelDirs.length > 0
+          ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
+          : {}),
       };
       if (client === 'opencode' && devInstructions.trim()) {
         const runtimeDir = join(this.store.missionRoot(ctx.missionId), 'runtime');
@@ -3143,6 +3121,17 @@ export class MuhoDaemon {
         const instrPath = join(runtimeDir, `opencode-${safeNode}.md`);
         writeFileSync(instrPath, `${devInstructions.trim()}\n`, 'utf8');
         assets.instructionsFilePath = instrPath;
+      }
+      if (client === 'omp') {
+        const runtimeDir = join(this.muhoHome, 'runtime');
+        mkdirSync(runtimeDir, { recursive: true });
+        const hookPath = join(runtimeDir, 'omp-muho-hook.js');
+        const nextHook = renderOmpMuhoHookScript();
+        const existingHook = existsSync(hookPath) ? readFileSync(hookPath, 'utf8') : null;
+        if (existingHook !== nextHook) {
+          writeAtomicFile(hookPath, nextHook);
+        }
+        assets.hookFilePath = hookPath;
       }
     }
 
@@ -3197,8 +3186,8 @@ export class MuhoDaemon {
       'You sit ABOVE all Missions and can manage every Mission, Node Tree, Kanban board, Archive, and Model Catalog using the `muho` CLI:',
       '- Inspect: `muho mission ls`, `muho status -m <mission>`, `muho node ls -m <mission>`, `muho hc ls`, `muho models ls`',
       '- Create/Edit Mission: `muho mission create <id> --name "<name>" [--bg "..."]`, `muho mission edit -m <id> ...`',
-      '- Manage Nodes: `muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--name "<display>"] [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]`, `muho node edit <id> -m <mission> [--name "<display|none>"] [--parent <pid|none>] [--role "..."] [--desc "..."]`, `muho node rm <id> -m <mission> --kill-terminal`, `muho node resume <id> -m <mission>`',
-      '- Adopt Existing Herdr/hc Tabs (zero-restart, auto-detects running Codex/Claude/Agy/Pi/OpenCode/Kimi or Pure Terminal): first run `muho hc ls --space <space> [--tag <query>] --unmanaged`, then `muho node adopt <hc_addr> [id] -m <mission> [--parent <pid>] [--client auto|codex|claude|...|none] [--role "..."] [--node-role normal|dispatcher|review] [--bootstrap]` OR batch topology `muho node adopt -m <mission> --plan - [--bootstrap]` OR `muho node adopt --space <space> -m <mission> [--tag <query>] [--parent <pid>] [--bootstrap]`',
+      `- Manage Nodes: \`muho node add <node_id> -m <mission> --machine local|<host> --workspace <path> [--name "<display>"] [--parent <pid>] [--client ${HARNESS_CLI_ENUM_TEXT}|none] [--model <m>] [--effort <lvl>] [--worktree] [--role "..."]\`, \`muho node edit <id> -m <mission> [--name "<display|none>"] [--parent <pid|none>] [--role "..."] [--desc "..."]\`, \`muho node rm <id> -m <mission> --kill-terminal\`, \`muho node resume <id> -m <mission>\``,
+      '- Adopt Existing Herdr/hc Tabs (zero-restart, auto-detects running Codex/Claude/Agy/Pi/OpenCode/Kimi/OMP or Pure Terminal): first run `muho hc ls --space <space> [--tag <query>] --unmanaged`, then `muho node adopt <hc_addr> [id] -m <mission> [--parent <pid>] [--client auto|codex|claude|...|none] [--role "..."] [--node-role normal|dispatcher|review] [--bootstrap]` OR batch topology `muho node adopt -m <mission> --plan - [--bootstrap]` OR `muho node adopt --space <space> -m <mission> [--tag <query>] [--parent <pid>] [--bootstrap]`',
       '- Coordinate & Reconcile: `muho send <node_id> "<msg>" -m <mission>`, `muho kanban ... -m <mission>`, `muho reconcile -m <mission> --apply`, `muho sync -m <mission>`',
       'Always use `muho` CLI commands for Mission/Node mutations so mission.yaml, SQLite, and the Web UI Topology update immediately.',
       `Current Missions:\n${missionSummary}`,
@@ -3391,9 +3380,13 @@ export class MuhoDaemon {
       ownership: 'managed',
     };
 
+    const extraPathRelDirs =
+      client !== 'terminal' ? HARNESS_DESCRIPTORS[client].extraPathRelDirs : [];
     const assets: import('../harnesses/index.ts').PreparedAssets = {
       remoteBinDir: this.ensureLocalCliBin(),
-      ...(client === 'kimi' ? { extraPathDirs: [join(homedir(), '.kimi-code', 'bin')] } : {}),
+      ...(extraPathRelDirs.length > 0
+        ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
+        : {}),
     };
     if (client === 'opencode' && devInstructions.trim()) {
       const runtimeDir = join(this.muhoHome, 'runtime');
@@ -6651,12 +6644,9 @@ export class MuhoDaemon {
         const seq = existing.length + 1;
         const id = `op-${Date.now().toString(36).slice(-4)}${randomBytes(2).toString('hex')}`;
         const labelMap: Record<HarnessClient | 'terminal', string> = {
-          codex: 'Codex',
-          claude: 'Claude',
-          agy: 'Antigravity',
-          pi: 'Pi',
-          opencode: 'OpenCode',
-          kimi: 'Kimi',
+          ...(Object.fromEntries(
+            HARNESS_CLIENT_IDS.map((cid) => [cid, HARNESS_DESCRIPTORS[cid].operatorLabel]),
+          ) as Record<HarnessClient, string>),
           terminal: 'Shell',
         };
         const title = body.title?.trim() || `${labelMap[client]} 总控 #${seq}`;
@@ -6908,9 +6898,8 @@ export class MuhoDaemon {
           const discovery = await discoverHarnessModels(parsed.data, { refresh });
           return c.json(discovery);
         }
-        const allClients: HarnessClient[] = ['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi'];
         const results = await Promise.all(
-          allClients.map((client) => discoverHarnessModels(client, { refresh })),
+          HARNESS_CLIENT_IDS.map((client) => discoverHarnessModels(client, { refresh })),
         );
         return c.json({ harnesses: results });
       });
@@ -7443,13 +7432,12 @@ export class MuhoDaemon {
         const missionFile = this.store.readMissionYaml(id);
         const machines = Array.from(new Set(missionFile.nodes.map((n) => n.hc.machine)));
         const synced: Array<{ machine: string; updated: boolean; sha256: string }> = [];
-        const skillPathsByClient: Partial<Record<HarnessClient, string>> = {
-          claude: '.claude/skills/muho/SKILL.md',
-          agy: '.gemini/config/skills/muho/SKILL.md',
-          pi: '.pi/agent/skills/muho/SKILL.md',
-          opencode: '.config/opencode/skills/muho/SKILL.md',
-          kimi: '.kimi-code/skills/muho/SKILL.md',
-        };
+        const skillPathsByClient: Partial<Record<HarnessClient, string>> = Object.fromEntries(
+          HARNESS_CLIENT_IDS.flatMap((cid) => {
+            const rel = HARNESS_DESCRIPTORS[cid].skillsRelDir;
+            return rel ? [[cid, `${rel}/muho/SKILL.md`]] : [];
+          }),
+        );
         try {
           const skillContent = this.store.readGlobalSkillMd();
           for (const m of machines) {

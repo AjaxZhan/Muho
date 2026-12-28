@@ -1,6 +1,7 @@
 import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import { X, Save, Bot, Terminal } from 'lucide-react';
+import { getHarnessDotOptions } from '../config/harnesses';
 import { HarnessClient, MuhoNode, nodeDisplayName } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
@@ -32,14 +33,7 @@ interface EditNodeModalProps {
   onSave: (nodeId: string, patch: NodeUpdatePayload) => Promise<void> | void;
 }
 
-const HARNESS_OPTIONS: SelectOption[] = [
-  { value: 'codex', label: 'Codex', dotClass: 'bg-blue-500' },
-  { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
-  { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
-  { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
-  { value: 'opencode', label: 'OpenCode', dotClass: 'bg-emerald-500' },
-  { value: 'kimi', label: 'Kimi Code', dotClass: 'bg-rose-500' },
-];
+const HARNESS_OPTIONS: SelectOption[] = getHarnessDotOptions();
 
 function collectDescendants(rootId: string, nodes: MuhoNode[]): Set<string> {
   const blocked = new Set<string>([rootId]);

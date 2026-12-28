@@ -17,6 +17,7 @@ import {
   Lock,
   ChevronDown,
 } from 'lucide-react';
+import { getHarnessDotOptions, HARNESS_UI_META, resolveWebHarnessAlias } from '../config/harnesses';
 import { HarnessClient, MuhoNode, TerminalLine } from '../types/muho';
 import {
   AdoptTerminalInput,
@@ -43,14 +44,7 @@ interface SpawnNodeModalProps {
   onAdopt?: (items: AdoptTerminalInput[]) => Promise<void> | void;
 }
 
-const HARNESS_OPTIONS: SelectOption[] = [
-  { value: 'codex', label: 'Codex', dotClass: 'bg-blue-500' },
-  { value: 'claude', label: 'Claude', dotClass: 'bg-amber-500' },
-  { value: 'agy', label: 'Antigravity', dotClass: 'bg-violet-500' },
-  { value: 'pi', label: 'Pi', dotClass: 'bg-cyan-500' },
-  { value: 'opencode', label: 'OpenCode', dotClass: 'bg-emerald-500' },
-  { value: 'kimi', label: 'Kimi Code', dotClass: 'bg-rose-500' },
-];
+const HARNESS_OPTIONS: SelectOption[] = getHarnessDotOptions();
 
 function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>): string {
   const sanitizeCandidate = (raw?: string | null): string | null => {
@@ -63,7 +57,8 @@ function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>):
     const firstBase = tokens[0]?.split('/').pop() ?? '';
     if (
       tokens.length === 1 &&
-      /^(zsh|bash|sh|fish|codex|claude|agy|pi|opencode|kimi|node|bun|python3?)$/i.test(firstBase)
+      (/^(zsh|bash|sh|fish|node|bun|python3?)$/i.test(firstBase) ||
+        resolveWebHarnessAlias(firstBase) !== null)
     ) {
       return null;
     }
@@ -71,9 +66,7 @@ function suggestNodeIdForTerminal(term: HcLiveTerminalInfo, taken: Set<string>):
   };
   const cwdBase = term.cwd ? term.cwd.split('/').filter(Boolean).pop() : undefined;
   const firstArgBase = term.argv[0]?.split('/').pop()?.toLowerCase() ?? '';
-  const clientHint = /^(codex|claude|agy|pi|opencode|kimi)$/.test(firstArgBase)
-    ? firstArgBase
-    : undefined;
+  const clientHint = resolveWebHarnessAlias(firstArgBase) ?? undefined;
   const candidates = [
     term.herdrTag,
     sanitizeCandidate(term.name),
@@ -461,19 +454,7 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 : {}
               : {
                   config: {
-                    model:
-                      trimmedModel ||
-                      (client === 'claude'
-                        ? 'claude-4.5-sonnet'
-                        : client === 'kimi'
-                          ? 'kimi-code/k3'
-                          : client === 'agy'
-                            ? 'gemini-4-neon'
-                            : client === 'opencode'
-                              ? 'anthropic/claude-sonnet-4-5'
-                              : client === 'pi'
-                                ? 'anthropic/claude-sonnet-4'
-                                : 'gpt-5-codex'),
+                    model: trimmedModel || HARNESS_UI_META[client].demoModel,
                     effort: trimmedEffort || 'medium',
                   },
                 }),

@@ -1,6 +1,7 @@
 import { tr } from '../i18n';
 import React, { useEffect, useState } from 'react';
 import { X, Plus, Trash2, SlidersHorizontal, FileText } from 'lucide-react';
+import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import {
   GlobalModelProfile,
   HarnessClient,
@@ -410,12 +411,11 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                                 }}
                                 className="h-8 w-full rounded-md border border-hairline bg-canvas px-2 text-[12px] text-primary"
                               >
-                                <option value="codex">Codex</option>
-                                <option value="claude">Claude</option>
-                                <option value="agy">Antigravity</option>
-                                <option value="pi">Pi</option>
-                                <option value="opencode">OpenCode</option>
-                                <option value="kimi">Kimi Code</option>
+                                {HARNESS_CLIENTS.map((id) => (
+                                  <option key={id} value={id}>
+                                    {HARNESS_UI_META[id].shortLabel}
+                                  </option>
+                                ))}
                               </select>
                             </div>
                             <ModelEffortFields

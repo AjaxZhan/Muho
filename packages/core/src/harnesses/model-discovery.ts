@@ -416,6 +416,52 @@ export function parseOpenCodeModelsOutput(raw: string): DiscoveredModelEntry[] {
   return models;
 }
 
+const OMP_DEFAULT_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'];
+
+export function parseOmpModelsJson(raw: string): DiscoveredModelEntry[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      models?: Array<{
+        provider?: string;
+        id?: string;
+        selector?: string;
+        name?: string;
+        thinking?: string[] | null;
+      }>;
+    };
+    const items = Array.isArray(parsed) ? parsed : (parsed.models ?? []);
+    const models: DiscoveredModelEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const selector =
+        (typeof item.selector === 'string' && item.selector.trim()) ||
+        (item.provider && item.id ? `${item.provider}/${item.id}` : item.id?.trim() ?? '');
+      if (!selector || seen.has(selector)) continue;
+      seen.add(selector);
+      const rawThinking = Array.isArray(item.thinking)
+        ? item.thinking.map((e: unknown) => String(e).trim()).filter(Boolean)
+        : [];
+      const supportedEfforts =
+        rawThinking.length > 0
+          ? Array.from(new Set(['off', ...rawThinking, 'auto']))
+          : OMP_DEFAULT_EFFORTS;
+      models.push({
+        id: selector,
+        label: typeof item.name === 'string' && item.name.trim() && item.name.trim() !== selector
+          ? item.name.trim()
+          : undefined,
+        supportedEfforts,
+      });
+    }
+    return models;
+  } catch {
+    return [];
+  }
+}
+
 function readFileOrNull(path: string): string | null {
   try {
     if (!existsSync(path)) return null;
@@ -557,6 +603,52 @@ export async function discoverHarnessModels(
         source: res.ok ? 'opencode models' : 'opencode (未安装)',
         defaultEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
         models,
+        probedAt,
+      };
+      break;
+    }
+
+    case 'omp': {
+      const jsonRes = await execCliText(['omp', 'models', '--json'], { timeoutMs: 8_000 });
+      if (jsonRes.ok) {
+        const models = parseOmpModelsJson(jsonRes.stdout);
+        result = {
+          client,
+          available: true,
+          source: 'omp models --json',
+          defaultEfforts: OMP_DEFAULT_EFFORTS,
+          models,
+          probedAt,
+        };
+        break;
+      }
+      const listRes = await execCliText(['omp', '--list-models'], { timeoutMs: 6_000 });
+      if (listRes.ok) {
+        const models = parsePiModelsOutput(listRes.stdout).map((m) => ({
+          ...m,
+          supportedEfforts: OMP_DEFAULT_EFFORTS,
+        }));
+        result = {
+          client,
+          available: true,
+          source: 'omp --list-models',
+          defaultEfforts: OMP_DEFAULT_EFFORTS,
+          models,
+          probedAt,
+        };
+        break;
+      }
+      const hasConfig = Boolean(
+        readFileOrNull(join(home, '.omp', 'agent', 'config.yml')) ||
+          readFileOrNull(join(home, '.omp', 'agent', 'models.yml')),
+      );
+      const hasVersion = hasConfig || (await execCliText(['omp', '--version'], { timeoutMs: 3_000 })).ok;
+      result = {
+        client,
+        available: hasVersion,
+        source: hasVersion ? 'omp' : 'omp (未安装)',
+        defaultEfforts: OMP_DEFAULT_EFFORTS,
+        models: [],
         probedAt,
       };
       break;

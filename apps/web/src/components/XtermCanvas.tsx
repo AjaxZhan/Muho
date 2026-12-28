@@ -1,4 +1,5 @@
 import { tr } from '../i18n';
+import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal, ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -436,17 +437,14 @@ const B_BLUE = '\x1b[94m';
 const B_GREEN = '\x1b[92m';
 const B_YELLOW = '\x1b[93m';
 const B_MAGENTA = '\x1b[95m';
-const B_CYAN = '\x1b[96m';
 const B_WHITE = '\x1b[97m';
 
-const CLIENT_TITLE: Record<string, { label: string; cmd: string; accent: string }> = {
-  codex: { label: 'Codex CLI', cmd: 'codex', accent: B_BLUE },
-  claude: { label: 'Claude Code', cmd: 'claude', accent: YELLOW },
-  agy: { label: 'Antigravity CLI', cmd: 'agy', accent: B_MAGENTA },
-  pi: { label: 'Pi Agent', cmd: 'pi', accent: B_CYAN },
-  opencode: { label: 'OpenCode CLI', cmd: 'opencode', accent: B_GREEN },
-  kimi: { label: 'Kimi Code CLI', cmd: 'kimi', accent: RED },
-};
+const CLIENT_TITLE: Record<string, { label: string; cmd: string; accent: string }> = Object.fromEntries(
+  HARNESS_CLIENTS.map((id) => {
+    const m = HARNESS_UI_META[id];
+    return [id, { label: m.terminalLabel, cmd: m.cmd, accent: m.accentAnsi }];
+  }),
+);
 
 function rule(cols: number): string {
   const len = Math.max(28, Math.min(cols - 2, 92));

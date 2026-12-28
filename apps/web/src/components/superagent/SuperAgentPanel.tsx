@@ -20,6 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getHarnessDetailOptions,
+  HARNESS_CLIENTS,
+  HARNESS_UI_META,
+} from '../../config/harnesses';
+import {
   BotTask,
   GlobalLiveAttentionItem,
   GlossaryTriggerModifier,
@@ -99,50 +104,33 @@ const SUPERAGENT_HARNESS_OPTIONS: Array<{
   value: HarnessClient;
   label: string;
   meta: string;
-}> = [
-  { value: 'codex', label: 'Codex CLI', meta: '--yolo' },
-  { value: 'claude', label: 'Claude Code', meta: '--dangerously-skip-permissions' },
-  { value: 'agy', label: 'Antigravity (AGY)', meta: '--dangerously-skip-permissions' },
-  { value: 'kimi', label: 'Kimi Code', meta: '--auto' },
-  { value: 'pi', label: 'Pi Agent', get meta() { return tr('原生免审批'); } },
-  { value: 'opencode', label: 'OpenCode', meta: 'allow' },
-];
+}> = getHarnessDetailOptions();
+
+function renderSaHarnessIcon(kind: 'cpu' | 'sparkles' | 'bot' | 'terminal'): React.ReactNode {
+  switch (kind) {
+    case 'cpu':
+      return <Cpu className="h-3.5 w-3.5 shrink-0" />;
+    case 'bot':
+      return <Bot className="h-3.5 w-3.5 shrink-0" />;
+    case 'terminal':
+      return <TerminalIcon className="h-3.5 w-3.5 shrink-0" />;
+    default:
+      return <Sparkles className="h-3.5 w-3.5 shrink-0" />;
+  }
+}
 
 const HARNESS_META: Record<
   HarnessClient,
   { label: string; color: string; icon: React.ReactNode }
-> = {
-  codex: {
-    label: 'Codex',
-    color: 'text-blue-600 dark:text-blue-400',
-    icon: <Cpu className="h-3.5 w-3.5 shrink-0" />,
-  },
-  claude: {
-    label: 'Claude',
-    color: 'text-amber-600 dark:text-amber-400',
-    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-  },
-  agy: {
-    label: 'AGY',
-    color: 'text-violet-600 dark:text-violet-400',
-    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-  },
-  pi: {
-    label: 'Pi',
-    color: 'text-cyan-600 dark:text-cyan-400',
-    icon: <Bot className="h-3.5 w-3.5 shrink-0" />,
-  },
-  opencode: {
-    label: 'OpenCode',
-    color: 'text-emerald-600 dark:text-emerald-400',
-    icon: <TerminalIcon className="h-3.5 w-3.5 shrink-0" />,
-  },
-  kimi: {
-    label: 'Kimi',
-    color: 'text-rose-600 dark:text-rose-400',
-    icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-  },
-};
+> = Object.fromEntries(
+  HARNESS_CLIENTS.map((id) => {
+    const m = HARNESS_UI_META[id];
+    return [
+      id,
+      { label: m.compactLabel, color: m.textColorClass, icon: renderSaHarnessIcon(m.iconKind) },
+    ];
+  }),
+) as Record<HarnessClient, { label: string; color: string; icon: React.ReactNode }>;
 
 function mapSuperAgentStatusToDot(status: SuperAgentHcStatus): NodeStatus {
   if (status === 'stopped') return 'disconnected';

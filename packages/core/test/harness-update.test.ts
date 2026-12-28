@@ -93,9 +93,18 @@ describe('Local Harness version parsing & install-method detection', () => {
     expect(
       detectInstallMethod('kimi', '/Users/u/.local/bin/kimi', '/Users/u/.local/share/uv/tools/kimi-cli/bin/kimi'),
     ).toBe('uv');
+    expect(
+      detectInstallMethod('omp', '/Users/u/.bun/bin/omp', '/Users/u/.bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/bin/omp'),
+    ).toBe('bun');
+    expect(
+      detectInstallMethod('omp', '/Users/u/.omp/bin/omp', '/Users/u/.omp/bin/omp'),
+    ).toBe('native');
+    expect(
+      detectInstallMethod('omp', '/opt/homebrew/bin/omp', '/opt/homebrew/Cellar/omp/17.2.0/bin/omp'),
+    ).toBe('homebrew');
   });
 
-  test('buildHarnessUpdateCommand maps install methods accurately across all 6 harnesses', () => {
+  test('buildHarnessUpdateCommand maps install methods accurately across all 7 harnesses', () => {
     expect(buildHarnessUpdateCommand('codex', 'npm')).toBe('npm install -g @openai/codex@latest');
     expect(buildHarnessUpdateCommand('codex', 'homebrew')).toBe('brew upgrade codex');
     expect(buildHarnessUpdateCommand('codex', 'native')).toBe('codex update');
@@ -115,6 +124,16 @@ describe('Local Harness version parsing & install-method detection', () => {
     expect(buildHarnessUpdateCommand('opencode', 'npm', '/node_modules/opencode-ai/bin/opencode', '1.19.6')).toBe(
       'npm install -g opencode-ai@latest',
     );
+    expect(buildHarnessUpdateCommand('omp', 'bun')).toBe(
+      'bun install -g @oh-my-pi/pi-coding-agent@latest',
+    );
+    expect(buildHarnessUpdateCommand('omp', 'npm')).toBe(
+      'npm install -g @oh-my-pi/pi-coding-agent@latest',
+    );
+    expect(buildHarnessUpdateCommand('omp', 'homebrew')).toBe(
+      'brew upgrade can1357/tap/omp || brew upgrade omp',
+    );
+    expect(buildHarnessUpdateCommand('omp', 'native')).toBe('omp update');
   });
 });
 

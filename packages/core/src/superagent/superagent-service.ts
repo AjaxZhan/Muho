@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
 import {
+  HARNESS_CLI_ENUM_TEXT,
   type HarnessClient,
   HarnessClientSchema,
   type SuperAgentConfig,
@@ -498,7 +499,7 @@ export class SuperAgentService {
       '- Quiet inspection (Pull first): `muho mission ls`, `muho status -m <mission>`, `muho session read <node> -m <mission> --tail 5`, `muho terminal read <node> -m <mission> --lines 50`, `muho kanban ls -m <mission>`, `muho inbox ls --all-missions`',
       '- Recall your own past history across rotations: `muho superagent history --search "<q>" | --around <entry_id> | --recent 20`',
       routerRules.includes(ROUTER_ATTRIBUTION) ? '' : ROUTER_ATTRIBUTION,
-      '- Dispatch & Topology: `muho send <node> - -m <mission> --origin-entry-id <entry_id> [--urgent] [--expects-reply]`, `muho message cancel <msg_id>`, `muho inbox resolve <item_id> "<reply>" -m <mission>`, `muho node add <id> -m <mission> --machine <m> --workspace <path> [--client codex|claude|agy|pi|opencode|kimi|none] [--role "..."]`, `muho kanban upsert [<card_id>] -m <mission> ...`',
+      `- Dispatch & Topology: \`muho send <node> - -m <mission> --origin-entry-id <entry_id> [--urgent] [--expects-reply]\`, \`muho message cancel <msg_id>\`, \`muho inbox resolve <item_id> "<reply>" -m <mission>\`, \`muho node add <id> -m <mission> --machine <m> --workspace <path> [--client ${HARNESS_CLI_ENUM_TEXT}|none] [--role "..."]\`, \`muho kanban upsert [<card_id>] -m <mission> ...\``,
       "Pass task text on stdin with a single-quoted heredoc (<<'MUHO_TASK') to preserve Markdown, filenames, and shell literals. Include the requested outcome, constraints, and acceptance criteria. Check the receipt and distinguish queued, delivered, and verified completion.",
       `Current Missions Snapshot:\n${missionSummary}`,
       initialMissionId ? `Initial focused Mission: ${initialMissionId}` : '',

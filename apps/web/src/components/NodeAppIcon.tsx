@@ -1,6 +1,7 @@
 import { tr } from '../i18n';
 import React from 'react';
 import { GitBranch, Globe, Terminal } from 'lucide-react';
+import { resolveWebHarnessAlias } from '../config/harnesses';
 import { MuhoNode } from '../types/muho';
 
 interface NodeAppIconProps {
@@ -11,10 +12,8 @@ interface NodeAppIconProps {
 function resolveAppKey(node: Pick<MuhoNode, 'agent' | 'runningApp'>): string | null {
   const raw = (node.runningApp || node.agent?.client || '').trim().toLowerCase();
   if (!raw) return null;
-  if (raw === 'antigravity') return 'agy';
-  if (raw === 'claude-code') return 'claude';
-  if (raw === 'pi-coding-agent') return 'pi';
-  if (raw === 'kimi-cli' || raw === 'kimi-code') return 'kimi';
+  const harness = resolveWebHarnessAlias(raw);
+  if (harness) return harness;
   if (raw === 'bunx') return 'bun';
   if (
     raw === 'nodejs' ||
@@ -130,6 +129,27 @@ export const NodeAppIcon: React.FC<NodeAppIconProps> = ({ node, className = 'h-3
               d="M2.8 4.6H13.2M5.6 4.6V12.6M10.4 4.6V11.2C10.4 12 10.9 12.6 11.8 12.6H12.6"
               stroke="currentColor"
               strokeWidth="1.65"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      );
+
+    case 'omp':
+      return (
+        <span title={title} className="inline-flex shrink-0 items-center justify-center">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            className={`${className} text-teal-600 dark:text-teal-400`}
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+            <path
+              d="M4.8 5.8H11.2M6.4 5.8V10.8M9.6 5.8V10C9.6 10.5 10 10.8 10.6 10.8"
+              stroke="currentColor"
+              strokeWidth="1.45"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
