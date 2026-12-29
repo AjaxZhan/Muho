@@ -1231,4 +1231,218 @@ describe('ADR-0012 MissionFilesService & /api/ui/missions/:id/files/*', () => {
       await env.cleanup();
     }
   });
+
+  test('PUT /api/ui/missions/:id/files/write atomically saves local & remote text files with conflict protection and sandbox enforcement', async () => {
+    const env = await createTestEnv();
+    try {
+      const base = env.info.url;
+
+      // 1) Local node file write preserves executable permissions and updates content atomically
+      const scriptPath = join(env.workspaceDir, 'run.sh');
+      writeFileSync(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 });
+      const read1 = await fetch(
+        `${base}/api/ui/missions/files-demo/files/read?scope=node:dev&path=run.sh`,
+        { headers: env.headers },
+      );
+      expect(read1.status).toBe(200);
+      const read1Body = (await read1.json()) as { mtimeMs: number; content: string };
+      expect(read1Body.content).toContain('echo old');
+
+      const write1 = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({
+          scope: 'node:dev',
+          path: 'run.sh',
+          content: '#!/bin/sh\necho updated\n',
+          expectedMtimeMs: read1Body.mtimeMs,
+        }),
+      });
+      expect(write1.status).toBe(200);
+      const write1Body = (await write1.json()) as {
+        size: number;
+        mtimeMs: number;
+        lineCount: number;
+        etag?: string;
+      };
+      expect(readFileSync(scriptPath, 'utf8')).toBe('#!/bin/sh\necho updated\n');
+      expect(statSync(scriptPath).mode & 0o777).toBe(0o755);
+      expect(write1Body.lineCount).toBe(3);
+      expect(write1Body.etag).toBeTruthy();
+
+      // 2) Optimistic concurrency conflict detection (409) and force overwrite
+      const staleWrite = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({
+          scope: 'node:dev',
+          path: 'run.sh',
+          content: '#!/bin/sh\necho stale\n',
+          expectedMtimeMs: read1Body.mtimeMs - 5000,
+        }),
+      });
+      expect(staleWrite.status).toBe(409);
+      const staleErr = (await staleWrite.json()) as {
+        error: { kind: string; mtimeMs?: number; size?: number };
+      };
+      expect(staleErr.error.kind).toBe('conflict');
+      expect(typeof staleErr.error.mtimeMs).toBe('number');
+      expect(readFileSync(scriptPath, 'utf8')).toBe('#!/bin/sh\necho updated\n');
+
+      const forceWrite = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({
+          scope: 'node:dev',
+          path: 'run.sh',
+          content: '#!/bin/sh\necho forced\n',
+          expectedMtimeMs: read1Body.mtimeMs - 5000,
+          force: true,
+        }),
+      });
+      expect(forceWrite.status).toBe(200);
+      expect(readFileSync(scriptPath, 'utf8')).toBe('#!/bin/sh\necho forced\n');
+
+      // 3) Rejects traversal, external symlink, directory, NUL bytes, oversized payload, shared/.messages, and SuperAgent token
+      const extSecret = join(env.outsideDir, 'secret.txt');
+      writeFileSync(extSecret, 'keep-secret');
+      symlinkSync(extSecret, join(env.workspaceDir, 'out-link.txt'));
+      mkdirSync(join(env.workspaceDir, 'subdir'), { recursive: true });
+      const msgDir = join(env.muhoHome, 'missions', 'files-demo', 'shared', '.messages');
+      mkdirSync(msgDir, { recursive: true });
+      writeFileSync(join(msgDir, 'm1.json'), '{}');
+
+      const traversalRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({ scope: 'node:dev', path: '../escape.txt', content: 'x' }),
+      });
+      expect(traversalRes.status).toBe(400);
+
+      const symlinkRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({ scope: 'node:dev', path: 'out-link.txt', content: 'pwned' }),
+      });
+      expect(symlinkRes.status).toBe(403);
+      expect(readFileSync(extSecret, 'utf8')).toBe('keep-secret');
+
+      const dirRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({ scope: 'node:dev', path: 'subdir', content: 'x' }),
+      });
+      expect(dirRes.status).toBe(400);
+
+      const nulRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({ scope: 'node:dev', path: 'run.sh', content: 'a\0b' }),
+      });
+      expect(nulRes.status).toBe(415);
+
+      const bigRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({
+          scope: 'node:dev',
+          path: 'run.sh',
+          content: 'a'.repeat(MAX_PREVIEW_TEXT_BYTES + 10),
+        }),
+      });
+      expect(bigRes.status).toBe(413);
+
+      const internalMsgRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({ scope: 'shared', path: '.messages/m1.json', content: '{}' }),
+      });
+      expect(internalMsgRes.status).toBe(403);
+
+      const superAgentRes = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${env.daemon.auth.secrets.superagentToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'node:dev', path: 'run.sh', content: 'hack' }),
+      });
+      expect(superAgentRes.status).toBe(403);
+
+      // 4) Remote execution machine 3-step atomic write + conflict check
+      const writtenPayloads: Array<{ path: string; text: string }> = [];
+      let execCall = 0;
+      env.hc.fileWrite = async (params) => {
+        const text =
+          typeof params.data === 'string'
+            ? params.data
+            : Buffer.from(params.data).toString('utf8');
+        writtenPayloads.push({ path: params.path, text });
+        return { path: params.path, bytes: Buffer.byteLength(text, 'utf8') };
+      };
+      env.hc.machineExec = async () => {
+        execCall += 1;
+        if (execCall === 1) {
+          return {
+            code: 0,
+            signal: null,
+            ms: 4,
+            timed_out: false,
+            truncated: false,
+            stdout: Buffer.from(
+              JSON.stringify({
+                ok: true,
+                realTarget: '/data/exp-repo/train.py',
+                stagingPath: '/data/exp-repo/.tmp.muho-edit-abc123',
+                mode: 0o644,
+                mtimeMs: 1700000000000,
+                size: 12,
+              }),
+            ).toString('base64'),
+            stderr: '',
+          };
+        }
+        return {
+          code: 0,
+          signal: null,
+          ms: 5,
+          timed_out: false,
+          truncated: false,
+          stdout: Buffer.from(
+            JSON.stringify({
+              ok: true,
+              absPath: '/data/exp-repo/train.py',
+              size: 19,
+              mtimeMs: 1700000001234,
+            }),
+          ).toString('base64'),
+          stderr: '',
+        };
+      };
+
+      const remoteWrite = await fetch(`${base}/api/ui/missions/files-demo/files/write`, {
+        method: 'PUT',
+        headers: env.headers,
+        body: JSON.stringify({
+          scope: 'node:gpu',
+          path: 'train.py',
+          content: 'print("hello gpu")\n',
+          expectedMtimeMs: 1700000000000,
+        }),
+      });
+      expect(remoteWrite.status).toBe(200);
+      const remoteBody = (await remoteWrite.json()) as {
+        absPath: string;
+        size: number;
+        mtimeMs: number;
+      };
+      expect(remoteBody.absPath).toBe('/data/exp-repo/train.py');
+      expect(remoteBody.mtimeMs).toBe(1700000001234);
+      expect(writtenPayloads).toEqual([
+        { path: '/data/exp-repo/.tmp.muho-edit-abc123', text: 'print("hello gpu")\n' },
+      ]);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });

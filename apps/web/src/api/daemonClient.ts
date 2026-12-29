@@ -39,6 +39,7 @@ import {
   MissionFileReadResponse,
   MissionFileReadStatus,
   MissionFileScope,
+  MissionFileWriteResponse,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
   MuhoNode,
@@ -1858,6 +1859,61 @@ export const daemonApi = {
     return {
       notModified: false,
       data: normalizeMissionFileRead(raw, scope, options?.externalPath ?? path),
+      etag,
+    };
+  },
+
+  async writeMissionFile(
+    missionId: string,
+    scope: MissionFileScope,
+    path: string,
+    content: string,
+    options?: { expectedMtimeMs?: number; force?: boolean; signal?: AbortSignal },
+  ): Promise<MissionFileWriteResponse> {
+    const res = await fetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/files/write`,
+      {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        signal: options?.signal,
+        body: JSON.stringify({
+          scope,
+          path,
+          content,
+          ...(typeof options?.expectedMtimeMs === 'number'
+            ? { expectedMtimeMs: options.expectedMtimeMs }
+            : {}),
+          ...(options?.force ? { force: true } : {}),
+        }),
+      },
+    );
+    const raw = (await res.json().catch(() => ({}))) as {
+      error?: { kind?: string; message?: string; mtimeMs?: number; size?: number };
+    } & Partial<MissionFileWriteResponse>;
+    if (!res.ok) {
+      const err = new Error(raw.error?.message ?? `HTTP ${res.status}`) as Error & {
+        kind?: string;
+        status?: number;
+        mtimeMs?: number;
+        size?: number;
+      };
+      err.kind = raw.error?.kind;
+      err.status = res.status;
+      err.mtimeMs = raw.error?.mtimeMs;
+      err.size = raw.error?.size;
+      throw err;
+    }
+    const etag = res.headers.get('etag') ?? raw.etag ?? undefined;
+    return {
+      scope: (typeof raw.scope === 'string' ? raw.scope : scope) as MissionFileScope,
+      machine: typeof raw.machine === 'string' ? raw.machine : 'local',
+      path: typeof raw.path === 'string' ? raw.path : path,
+      absPath: typeof raw.absPath === 'string' ? raw.absPath : path,
+      name: typeof raw.name === 'string' ? raw.name : path.split('/').pop() ?? path,
+      size: typeof raw.size === 'number' ? raw.size : content.length,
+      mtimeMs: typeof raw.mtimeMs === 'number' ? raw.mtimeMs : Date.now(),
+      lineCount: typeof raw.lineCount === 'number' ? raw.lineCount : content.split('\n').length,
       etag,
     };
   },

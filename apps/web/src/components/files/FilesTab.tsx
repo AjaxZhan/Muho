@@ -25,11 +25,15 @@ import {
   Globe,
   HardDrive,
   Link2,
+  Loader2,
   Lock,
   Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   ShieldAlert,
   Terminal,
@@ -64,7 +68,8 @@ import {
 } from '../../utils/fileSandbox';
 import { formatCompactRelativeTime } from '../../utils/relativeTime';
 import { shortHost, StatusDot } from '../StatusBadge';
-import { CodeTextViewer } from './CodeTextViewer';
+import { CodeEditor, type CodeEditorCursor } from './CodeEditor';
+import { resolveEditorLanguage } from './codeEditorLanguages';
 import { GitDiffViewer, gitStatusBadgeMeta } from './GitDiffViewer';
 import { HTML_EXT_RE, openHtmlInBrowser } from '../../utils/openHtml';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
@@ -600,6 +605,23 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<{ kind: string; message: string } | null>(null);
   const [fileData, setFileData] = useState<MissionFileReadResponse | null>(null);
+  const [draftContent, setDraftContent] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveError, setSaveError] = useState<{
+    kind: string;
+    message: string;
+    diskMtimeMs?: number;
+    diskSize?: number;
+  } | null>(null);
+  const [pendingDirtyAction, setPendingDirtyAction] = useState<(() => void) | null>(null);
+  const [editorCursor, setEditorCursor] = useState<CodeEditorCursor>({
+    line: 1,
+    col: 1,
+    selectionLength: 0,
+  });
+  const savedTimerRef = useRef<number | null>(null);
+  const saveControllerRef = useRef<AbortController | null>(null);
+  const isDirtyRef = useRef(false);
   // The Markdown text and its dependencies can change independently. A new
   // read owns fresh images even when the text and file metadata are identical.
   const markdownImages = useMemo(
@@ -803,6 +825,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         window.clearTimeout(browserNoticeTimerRef.current);
         browserNoticeTimerRef.current = null;
       }
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+      saveControllerRef.current?.abort();
     };
   }, []);
 
@@ -820,6 +847,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
     fileControllerRef.current?.abort();
     fileControllerRef.current = null;
+    saveControllerRef.current?.abort();
+    saveControllerRef.current = null;
     htmlControllerRef.current?.abort();
     htmlControllerRef.current = null;
     gitOverviewCtrlRef.current?.abort();
@@ -857,6 +886,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setSelectedFilePath(null);
       setSelectedFileIsExternal(false);
       setFileData(null);
+      setDraftContent(null);
+      setSaveState('idle');
+      setSaveError(null);
+      setPendingDirtyAction(null);
       setFileError(null);
       setFileLoading(false);
       setHighlightLine(null);
@@ -1016,6 +1049,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
       setSelectedFilePath(displayTarget);
       setSelectedFileIsExternal(isExt);
+      setDraftContent(null);
+      setSaveState('idle');
+      setSaveError(null);
+      setPendingDirtyAction(null);
       setFileError(null);
       setRevealedSensitivePath(null);
       if (options?.line && options.line > 0) {
@@ -1440,6 +1477,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setSelectedFilePath(null);
       setSelectedFileIsExternal(false);
       setFileData(null);
+      setDraftContent(null);
+      setSaveState('idle');
+      setSaveError(null);
+      setPendingDirtyAction(null);
       setFileError(null);
       setFileLoading(false);
       setGitOverview(null);
@@ -1535,6 +1576,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setViewMode(nextMode);
       return;
     }
+    if (isDirtyRef.current) {
+      setPendingDirtyAction(() => () => resetScopeSelection(nextScope, nextMode));
+      return;
+    }
     resetScopeSelection(nextScope, nextMode);
   };
 
@@ -1577,7 +1622,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
   };
 
-  const handleRefreshAll = () => {
+  const handleRefreshAll = (options?: { skipActiveIfDirty?: boolean }) => {
     if (viewMode === 'git' && scope.startsWith('node:')) {
       void fetchGitOverview(scope, true);
       if (selectedDiffTarget) {
@@ -1585,27 +1630,34 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       }
       return;
     }
-    const dirsToRefresh = Array.from(expandedDirs);
-    if (!dirsToRefresh.includes('')) dirsToRefresh.unshift('');
-    for (const d of dirsToRefresh) {
-      void fetchDirectory(scope, d, showHidden, true);
+    const doRefresh = () => {
+      const dirsToRefresh = Array.from(expandedDirs);
+      if (!dirsToRefresh.includes('')) dirsToRefresh.unshift('');
+      for (const d of dirsToRefresh) {
+        void fetchDirectory(scope, d, showHidden, true);
+      }
+      if (scope.startsWith('node:')) {
+        void fetchGitOverview(scope, true);
+      }
+      if (selectedFilePath && !(options?.skipActiveIfDirty && isDirtyRef.current)) {
+        void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
+          externalPath: selectedFileIsExternal ? selectedFilePath : undefined,
+          line: highlightLine ?? undefined,
+          anchor: targetAnchor ?? undefined,
+          forceSource: mdViewMode === 'source',
+          force: true,
+        });
+      }
+    };
+    if (!options?.skipActiveIfDirty && isDirtyRef.current) {
+      setPendingDirtyAction(() => doRefresh);
+      return;
     }
-    if (scope.startsWith('node:')) {
-      void fetchGitOverview(scope, true);
-    }
-    if (selectedFilePath) {
-      void openFile(scope, selectedFileIsExternal ? '' : selectedFilePath, {
-        externalPath: selectedFileIsExternal ? selectedFilePath : undefined,
-        line: highlightLine ?? undefined,
-        anchor: targetAnchor ?? undefined,
-        forceSource: mdViewMode === 'source',
-        force: true,
-      });
-    }
+    doRefresh();
   };
 
   // App keeps Files mounted while another tab is visible. Refresh on return,
-  // without polling the remote machine or overriding a new terminal jump.
+  // without polling the remote machine, overriding a new terminal jump, or wiping unsaved edits.
   const hiddenTab = useRef<{ missionId: string; since: number } | null>(null);
   useEffect(() => {
     const previous = hiddenTab.current;
@@ -1615,7 +1667,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       previous?.missionId === mission.id &&
       Date.now() - previous.since >= FILE_REVALIDATE_MS
     ) {
-      handleRefreshAll();
+      handleRefreshAll({ skipActiveIfDirty: true });
     }
     // Read the current selection only on a visibility transition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1635,26 +1687,38 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
   const handleNavigateRelativeFile = useCallback(
     (relPath: string, anchor?: string) => {
-      const ancestors = getAncestorDirPaths(relPath);
-      const needsHidden = relPath.split('/').some((seg) => seg.startsWith('.') && seg.length > 1);
-      const effectiveHidden = needsHidden ? true : showHidden;
-      if (needsHidden && !showHidden) setShowHidden(true);
-      void openFile(scope, relPath, { anchor });
-      setExpandedDirs((prev) => {
-        const next = new Set(prev);
-        for (const a of ancestors) next.add(a);
-        return next;
-      });
-      for (const a of ancestors) {
-        void fetchDirectory(scope, a, effectiveHidden, false);
+      const go = () => {
+        const ancestors = getAncestorDirPaths(relPath);
+        const needsHidden = relPath.split('/').some((seg) => seg.startsWith('.') && seg.length > 1);
+        const effectiveHidden = needsHidden ? true : showHidden;
+        if (needsHidden && !showHidden) setShowHidden(true);
+        void openFile(scope, relPath, { anchor });
+        setExpandedDirs((prev) => {
+          const next = new Set(prev);
+          for (const a of ancestors) next.add(a);
+          return next;
+        });
+        for (const a of ancestors) {
+          void fetchDirectory(scope, a, effectiveHidden, false);
+        }
+      };
+      if (isDirtyRef.current) {
+        setPendingDirtyAction(() => go);
+        return;
       }
+      go();
     },
     [fetchDirectory, openFile, scope, showHidden],
   );
 
   const handleNavigateExternalFile = useCallback(
     (absPath: string, anchor?: string) => {
-      void openFile(scope, '', { externalPath: absPath, anchor });
+      const go = () => void openFile(scope, '', { externalPath: absPath, anchor });
+      if (isDirtyRef.current) {
+        setPendingDirtyAction(() => go);
+        return;
+      }
+      go();
     },
     [openFile, scope],
   );
@@ -1872,10 +1936,20 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   if (isDir) {
                     handleToggleDir(entry.path);
                   } else {
-                    if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 620) {
-                      setTreeCollapsed(true);
+                    const openTarget = () => {
+                      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 620) {
+                        setTreeCollapsed(true);
+                      }
+                      void openFile(scope, entry.path, { force: isSelected });
+                    };
+                    if (isSelected && isDirtyRef.current) {
+                      return;
                     }
-                    void openFile(scope, entry.path, { force: isSelected });
+                    if (isDirtyRef.current) {
+                      setPendingDirtyAction(() => openTarget);
+                      return;
+                    }
+                    openTarget();
                   }
                 }}
                 style={{ paddingLeft: `${depth * 14 + 8}px` }}
@@ -1917,6 +1991,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </span>
 
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+
+                {isSelected && isDirty && (
+                  <span
+                    title={tr('有未保存修改')}
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                  />
+                )}
 
                 {entry.type === 'symlink' && (
                   <span
@@ -2001,6 +2082,168 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     revealedSensitivePath !== selectedFilePath;
 
   const isHtmlFile = Boolean(fileData && HTML_EXT_RE.test(fileData.name));
+  const canEditActiveFile = Boolean(
+    liveMode &&
+      fileData &&
+      fileData.status === 'ok' &&
+      !fileData.isExternal &&
+      !selectedFileIsExternal &&
+      !isSensitiveLocked,
+  );
+  const effectiveContent = draftContent ?? fileData?.content ?? '';
+  const isDirty = Boolean(
+    canEditActiveFile &&
+      draftContent !== null &&
+      fileData &&
+      draftContent !== (fileData.content ?? ''),
+  );
+  isDirtyRef.current = isDirty;
+
+  const editorLanguage = useMemo(
+    () => resolveEditorLanguage(fileData?.name, fileData?.language),
+    [fileData?.name, fileData?.language],
+  );
+
+  const editorDocKey = fileData
+    ? `${mission.id}::${scope}::${fileData.isExternal ? 'ext' : 'rel'}::${fileData.isExternal ? fileData.absPath : fileData.path}`
+    : '';
+
+  const isCodeEditorVisible = Boolean(
+    fileData &&
+      fileData.status === 'ok' &&
+      !isSensitiveLocked &&
+      (!fileData.isMarkdown || mdViewMode === 'source') &&
+      (!isHtmlFile || htmlViewMode === 'source'),
+  );
+
+  const handleDraftChange = useCallback(
+    (nextValue: string) => {
+      setDraftContent(nextValue);
+      setSaveError(null);
+      setPendingDirtyAction(null);
+      if (saveState === 'saved') {
+        setSaveState('idle');
+      }
+    },
+    [saveState],
+  );
+
+  const handleDiscardDraft = useCallback(() => {
+    setDraftContent(null);
+    setSaveError(null);
+    setSaveState('idle');
+    setPendingDirtyAction(null);
+  }, []);
+
+  const handleSaveFile = useCallback(
+    async (options?: { force?: boolean }): Promise<boolean> => {
+      if (!canEditActiveFile || !fileData || !selectedFilePath) return false;
+      const contentToSave = draftContent ?? fileData.content ?? '';
+      if (!options?.force && contentToSave === (fileData.content ?? '')) {
+        return true;
+      }
+
+      saveControllerRef.current?.abort();
+      const ctrl = new AbortController();
+      saveControllerRef.current = ctrl;
+      setSaveState('saving');
+      setSaveError(null);
+
+      try {
+        const saved = await daemonApi.writeMissionFile(
+          mission.id,
+          scope,
+          fileData.path,
+          contentToSave,
+          {
+            expectedMtimeMs: fileData.mtimeMs > 0 ? fileData.mtimeMs : undefined,
+            force: options?.force,
+            signal: ctrl.signal,
+          },
+        );
+        if (ctrl.signal.aborted) return false;
+
+        const updatedFile: MissionFileReadResponse = {
+          ...fileData,
+          content: contentToSave,
+          size: saved.size,
+          mtimeMs: saved.mtimeMs,
+          lineCount: saved.lineCount,
+        };
+        const fileCacheKey = `${mission.id}::${scope}::rel::${fileData.path}`;
+        setCachedFileEntry(fileCacheKey, {
+          data: updatedFile,
+          etag: saved.etag,
+          fetchedAt: Date.now(),
+        });
+        setFileData(updatedFile);
+        setDraftContent(null);
+        setSaveError(null);
+        setSaveState('saved');
+
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+        }
+        savedTimerRef.current = window.setTimeout(() => {
+          savedTimerRef.current = null;
+          setSaveState((cur) => (cur === 'saved' ? 'idle' : cur));
+        }, 1800);
+
+        if (scope.startsWith('node:')) {
+          void fetchGitOverview(scope, true);
+        }
+        return true;
+      } catch (err) {
+        if (ctrl.signal.aborted) return false;
+        const kind = extractErrorKind(err);
+        const message = err instanceof Error ? err.message : String(err);
+        const typedErr = err as { mtimeMs?: number; size?: number };
+        setSaveState('idle');
+        setSaveError({
+          kind,
+          message,
+          diskMtimeMs: typeof typedErr.mtimeMs === 'number' ? typedErr.mtimeMs : undefined,
+          diskSize: typeof typedErr.size === 'number' ? typedErr.size : undefined,
+        });
+        return false;
+      }
+    },
+    [
+      canEditActiveFile,
+      draftContent,
+      fetchGitOverview,
+      fileData,
+      mission.id,
+      scope,
+      selectedFilePath,
+      setCachedFileEntry,
+    ],
+  );
+
+  // Intercept Cmd/Ctrl+S while FilesTab is active so saving works seamlessly even from Markdown preview or toolbar
+  useEffect(() => {
+    if (!active || viewMode === 'git' || !canEditActiveFile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSaveFile();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [active, viewMode, canEditActiveFile, handleSaveFile]);
+
+  // Warn before closing tab/window with unsaved edits
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
+
   const isDrawing = liveMode && fileData && EXCALIDRAW_EXT_RE.test(fileData.name);
   const canOpenDrawing = isDrawing && !isSensitiveLocked && fileData.size <= MAX_DOCUMENT_BYTES &&
     (fileData.status === 'ok' || fileData.status === 'too_large');
@@ -2037,7 +2280,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const activeRawHtml = rawHtmlState?.file === fileData ? rawHtmlState : null;
   const effectiveHtmlContent =
     isHtmlFile && fileData?.status === 'ok'
-      ? (fileData.content ?? null)
+      ? effectiveContent
       : isHtmlFile && fileData?.status === 'too_large'
         ? (activeRawHtml?.html ?? null)
         : null;
@@ -2752,7 +2995,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={handleRefreshAll}
+                      onClick={() => handleRefreshAll()}
                       title={tr('刷新 Git 状态与提交记录')}
                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                     >
@@ -3183,7 +3426,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
 
                   <button
                     type="button"
-                    onClick={handleRefreshAll}
+                    onClick={() => handleRefreshAll()}
                     title={tr('刷新目录与当前文件')}
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                   >
@@ -3202,7 +3445,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="shrink-0 flex items-center justify-between gap-2 border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
                   <span className="inline-flex min-w-0 items-center gap-1">
                     <Lock className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{tr('只读 · 锁定在当前根目录')}</span>
+                    <span className="truncate">{tr('锁定在当前根目录')}</span>
                   </span>
                   {rootRecord?.data && (
                     <span className="shrink-0 whitespace-nowrap font-mono-code">{rootRecord.data.totalCount} {tr('项')}</span>
@@ -3395,11 +3638,17 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                               >
                                 {seg}
                               </span>
+                              {isLast && isDirty && (
+                                <span
+                                  title={tr('有未保存修改')}
+                                  className="ml-1 h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                                />
+                              )}
                             </React.Fragment>
                           );
                         })
                       ) : (
-                        <span className="truncate text-muted ml-1">{tr('请选择文件进行只读预览')}</span>
+                        <span className="truncate text-muted ml-1">{tr('请选择文件查看或编辑')}</span>
                       )}
                     </>
                   )}
@@ -3465,6 +3714,43 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               </>
             ) : (
               <>
+                {/* Contextual Save / Discard actions — only appear when edited or just saved */}
+                {isDirty && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saveState === 'saving'}
+                      onClick={handleDiscardDraft}
+                      title={tr('撤销未保存修改')}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span className="hidden @[560px]/files:inline">{tr('撤销')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saveState === 'saving'}
+                      onClick={() => void handleSaveFile()}
+                      title={tr('保存修改（⌘S / Ctrl+S）')}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                    >
+                      {saveState === 'saving' ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Save className="h-3 w-3" />
+                      )}
+                      <span>{saveState === 'saving' ? tr('保存中…') : tr('保存')}</span>
+                    </button>
+                  </>
+                )}
+
+                {!isDirty && saveState === 'saved' && (
+                  <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <Check className="h-3 w-3" />
+                    <span className="hidden @[480px]/files:inline">{tr('已保存')}</span>
+                  </span>
+                )}
+
                 {/* 1-click Diff jump when viewing a modified file in browse mode */}
                 {activeFileGitStatus && selectedFilePath && (
                   <button
@@ -3557,7 +3843,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   {fileData?.status === 'ok' && (
                     <button
                       type="button"
-                      title={tr('源码')}
+                      title={canEditActiveFile ? tr('编辑') : tr('源码')}
                       onClick={() => setHtmlViewMode('source')}
                       className={`inline-flex items-center gap-1 rounded-md px-1.5 @[480px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                         htmlViewMode === 'source'
@@ -3565,8 +3851,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                           : 'text-secondary hover:text-primary'
                       }`}
                     >
-                      <Code2 className="h-3 w-3" />
-                      <span className="hidden @[480px]/files:inline">{tr('源码')}</span>
+                      {canEditActiveFile ? (
+                        <Pencil className="h-3 w-3" />
+                      ) : (
+                        <Code2 className="h-3 w-3" />
+                      )}
+                      <span className="hidden @[480px]/files:inline">
+                        {canEditActiveFile ? tr('编辑') : tr('源码')}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -3601,7 +3893,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </button>
                 <button
                   type="button"
-                  title={tr('源码')}
+                  title={canEditActiveFile ? tr('编辑') : tr('源码')}
                   onClick={() => setMdViewMode('source')}
                   className={`inline-flex items-center gap-1 rounded-md px-1.5 @[460px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                     mdViewMode === 'source'
@@ -3609,8 +3901,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       : 'text-secondary hover:text-primary'
                   }`}
                 >
-                  <Code2 className="h-3 w-3" />
-                  <span className="hidden @[460px]/files:inline">{tr('源码')}</span>
+                  {canEditActiveFile ? (
+                    <Pencil className="h-3 w-3" />
+                  ) : (
+                    <Code2 className="h-3 w-3" />
+                  )}
+                  <span className="hidden @[460px]/files:inline">
+                    {canEditActiveFile ? tr('编辑') : tr('源码')}
+                  </span>
                 </button>
               </div>
             )}
@@ -3641,7 +3939,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               !isSensitiveLocked && (
                 <button
                   type="button"
-                  onClick={() => handleCopyText('content', fileData.content ?? '')}
+                  onClick={() => handleCopyText('content', effectiveContent)}
                   title={tr('复制文件全部文本内容')}
                   className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                 >
@@ -3842,6 +4140,110 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           </div>
         )}
 
+        {/* Inline Unsaved Changes Guard Banner */}
+        {pendingDirtyAction && !isGitMode && (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[12px]">
+            <div className="flex items-center gap-2 min-w-0 text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate font-medium">
+                {tr('当前文件有未保存的修改，切换前是否保存？')}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={saveState === 'saving'}
+                onClick={async () => {
+                  const action = pendingDirtyAction;
+                  const ok = await handleSaveFile();
+                  if (ok) {
+                    setPendingDirtyAction(null);
+                    action();
+                  }
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="h-3 w-3" />
+                {tr('保存并继续')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingDirtyAction;
+                  setDraftContent(null);
+                  setSaveError(null);
+                  setPendingDirtyAction(null);
+                  action();
+                }}
+                className="inline-flex h-6 items-center rounded-md border border-rose-500/35 bg-rose-500/10 px-2 text-[11px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+              >
+                {tr('放弃更改')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDirtyAction(null)}
+                className="inline-flex h-6 items-center rounded-md border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                {tr('取消')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Save Conflict / Error Banner */}
+        {saveError && !isGitMode && (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-[12px]">
+            <div className="flex items-center gap-2 min-w-0 text-rose-700 dark:text-rose-200">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate font-medium">
+                {saveError.kind === 'conflict'
+                  ? tr('此文件在磁盘上已被外部（如 Agent）修改，为避免覆盖已暂停保存')
+                  : tr('保存失败：{0}', saveError.message)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {saveError.kind === 'conflict' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={saveState === 'saving'}
+                    onClick={() => void handleSaveFile({ force: true })}
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    {tr('覆盖保存')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftContent(null);
+                      setSaveError(null);
+                      if (selectedFilePath) {
+                        void openFile(scope, selectedFilePath, {
+                          line: highlightLine ?? undefined,
+                          forceSource: mdViewMode === 'source',
+                          force: true,
+                        });
+                      }
+                    }}
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11px] text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {tr('重新加载磁盘版本')}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSaveError(null)}
+                aria-label={tr('关闭提示')}
+                className="text-muted hover:text-primary cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Main Content Area */}
         <div className="flex-1 min-h-0 overflow-hidden bg-canvas">
           {isGitMode ? (
@@ -3868,10 +4270,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <FolderOpen className="h-5 w-5" />
               </div>
               <div className="mt-3 text-[14px] font-semibold text-primary">
-                {tr('只读文件浏览器')}
+                {tr('文件浏览与编辑')}
               </div>
               <div className="mt-1 max-w-md text-[12.5px] text-secondary">
-                {tr('在左侧选择任意文本或 Markdown 文件进行只读查看；当前视图锁定在')}{' '}
+                {tr('在左侧选择任意文本、代码或 Markdown 文件进行查看与编辑；当前视图锁定在')}{' '}
                 <span className="font-mono-code text-primary">{rootDisplayPath || scope}</span>
                 {activeMachine !== 'local' ? ` (${shortHost(activeMachine)})` : ''}。
               </div>
@@ -4166,7 +4568,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               </div>
             </div>
           ) : isHtmlFile && htmlViewMode === 'preview' ? (
-            <HtmlPreviewViewer html={fileData.content ?? ''} title={fileData.name} />
+            <HtmlPreviewViewer html={effectiveContent} title={fileData.name} />
           ) : fileData.isMarkdown && mdViewMode === 'preview' ? (
             <MarkdownFileViewer
               key={buildMarkdownScrollKey(
@@ -4175,7 +4577,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 fileData.isExternal ? fileData.absPath : fileData.path,
                 Boolean(fileData.isExternal),
               )}
-              content={fileData.content ?? ''}
+              content={effectiveContent}
               imageCache={markdownImages}
               missionId={mission.id}
               scope={scope}
@@ -4189,13 +4591,54 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               onNavigateExternalFile={handleNavigateExternalFile}
             />
           ) : (
-            <CodeTextViewer
-              content={fileData.content ?? ''}
-              language={fileData.language}
-              softWrap={softWrap}
-              highlightLine={highlightLine}
-              highlightNonce={highlightNonce}
-            />
+            <div className="flex h-full flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <CodeEditor
+                  docKey={editorDocKey}
+                  value={effectiveContent}
+                  filename={fileData.name}
+                  language={fileData.language}
+                  editable={canEditActiveFile}
+                  softWrap={softWrap}
+                  highlightLine={highlightLine}
+                  highlightNonce={highlightNonce}
+                  onChange={canEditActiveFile ? handleDraftChange : undefined}
+                  onSave={canEditActiveFile ? () => void handleSaveFile() : undefined}
+                  onCursorChange={setEditorCursor}
+                />
+              </div>
+              {isCodeEditorVisible && (
+                <div className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface/70 px-3 font-mono-code text-[10.5px] text-muted select-none">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-medium text-secondary">{editorLanguage.label}</span>
+                    <span>
+                      Ln {editorCursor.line}, Col {editorCursor.col}
+                      {editorCursor.selectionLength > 0
+                        ? ` (${editorCursor.selectionLength})`
+                        : ''}
+                    </span>
+                    <span className="hidden @[480px]/files:inline">UTF-8</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!canEditActiveFile ? (
+                      <span className="text-muted">{tr('只读')}</span>
+                    ) : isDirty ? (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {tr('未保存 · ⌘S 保存')}
+                      </span>
+                    ) : saveState === 'saved' ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {tr('已保存到磁盘')}
+                      </span>
+                    ) : (
+                      <span className="hidden @[460px]/files:inline text-muted/80">
+                        {tr('可直接编辑 · ⌘F 查找 · ⌘S 保存')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

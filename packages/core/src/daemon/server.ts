@@ -4330,7 +4330,8 @@ export class MuhoDaemon {
           p.endsWith('/superagent/restart') ||
           (isMutation && p.endsWith('/superagent/config')) ||
           (isMutation && p.includes('/feishu')) ||
-          (isMutation && p.endsWith('/system/restart'))
+          (isMutation && p.endsWith('/system/restart')) ||
+          (isMutation && p.endsWith('/files/write'))
         ) {
           return c.json(
             {
@@ -9146,6 +9147,72 @@ export class MuhoDaemon {
                 },
               },
               err.httpStatus as 400 | 403 | 404 | 413 | 415 | 500 | 503 | 504,
+            );
+          }
+          return c.json(
+            {
+              error: {
+                kind: 'io',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            500,
+          );
+        }
+      });
+
+      app.put(`${prefix}/missions/:id/files/write`, async (c) => {
+        const id = c.req.param('id');
+        let body: Record<string, unknown>;
+        try {
+          body = (await c.req.json()) as Record<string, unknown>;
+        } catch {
+          return c.json(
+            { error: { kind: 'invalid_path', message: '无效的 JSON 请求体' } },
+            400,
+          );
+        }
+        const rawScope = typeof body?.scope === 'string' ? body.scope.trim() : '';
+        const relPath = typeof body?.path === 'string' ? body.path : '';
+        const content = body?.content;
+        const expectedMtimeMs =
+          typeof body?.expectedMtimeMs === 'number' && Number.isFinite(body.expectedMtimeMs)
+            ? body.expectedMtimeMs
+            : undefined;
+        const force = body?.force === true;
+
+        if (typeof content !== 'string') {
+          return c.json(
+            { error: { kind: 'invalid_path', message: '缺少文本字段 content' } },
+            400,
+          );
+        }
+        try {
+          const resolvedRoot = this.resolveMissionFileScope(id, rawScope);
+          const result = await this.missionFiles.writeFile({
+            resolvedRoot,
+            relPath,
+            content,
+            expectedMtimeMs,
+            force,
+          });
+          return c.json(result, 200, {
+            'Cache-Control': 'no-store',
+            ...(result.etag ? { ETag: result.etag } : {}),
+          });
+        } catch (err) {
+          if (err instanceof MissionFilesError) {
+            return c.json(
+              {
+                error: {
+                  kind: err.kind,
+                  message: err.message,
+                  ...(err.path !== undefined ? { path: err.path } : {}),
+                  ...(err.meta?.mtimeMs !== undefined ? { mtimeMs: err.meta.mtimeMs } : {}),
+                  ...(err.meta?.size !== undefined ? { size: err.meta.size } : {}),
+                },
+              },
+              err.httpStatus as 400 | 403 | 404 | 409 | 413 | 415 | 500 | 503 | 504,
             );
           }
           return c.json(

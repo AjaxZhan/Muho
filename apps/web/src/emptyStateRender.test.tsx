@@ -53,6 +53,8 @@ import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
 import { CodeTextViewer } from './components/files/CodeTextViewer';
+import { CodeEditor } from './components/files/CodeEditor';
+import { detectIndentUnit, resolveEditorLanguage } from './components/files/codeEditorLanguages';
 import { SuperAgentPanel, TaskList } from './components/superagent/SuperAgentPanel';
 import { ONBOARDING_MISSION } from './data/onboardingMission';
 
@@ -931,7 +933,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(zeroNodeFilesHtml).toContain('shared/');
-    expect(zeroNodeFilesHtml).toContain('只读文件浏览器');
+    expect(zeroNodeFilesHtml).toContain('文件浏览与编辑');
 
     // 3. FilesTab with local + remote nodes renders top-level shared/ switch, Git 变更 toggle & sandbox lock hint
     const remoteNode: MuhoNode = {
@@ -952,7 +954,30 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(multiFilesHtml).toContain('shared/');
     expect(multiFilesHtml).toContain('Git 变更');
     expect(multiFilesHtml).toContain('gpu-trainer');
-    expect(multiFilesHtml).toContain('只读 · 锁定在当前根目录');
+    expect(multiFilesHtml).toContain('锁定在当前根目录');
+
+    // 3a. CodeEditor SSR smoke test and language/indent detection
+    const editorHtml = renderToStaticMarkup(
+      React.createElement(CodeEditor, {
+        docKey: 'm-multi::node:dev::src/App.tsx',
+        value: 'export const x = 1;\n',
+        filename: 'App.tsx',
+        language: 'typescript',
+        editable: true,
+        softWrap: false,
+      }),
+    );
+    expect(editorHtml).toContain('data-language="tsx"');
+    expect(editorHtml).toContain('data-editable="true"');
+    expect(resolveEditorLanguage('Cargo.toml').id).toBe('toml');
+    expect(resolveEditorLanguage('Dockerfile.prod').id).toBe('dockerfile');
+    expect(resolveEditorLanguage('train.py').id).toBe('python');
+    expect(resolveEditorLanguage('main.rs').id).toBe('rust');
+    expect(resolveEditorLanguage('README.md').id).toBe('markdown');
+    expect(resolveEditorLanguage('unknown.xyz', 'yaml').id).toBe('yaml');
+    expect(detectIndentUnit('def f():\n    return 1\n    pass\n')).toBe('    ');
+    expect(detectIndentUnit('a:\n\tb\n\tc\n')).toBe('\t');
+    expect(detectIndentUnit('const a = {\n  x: 1,\n  y: 2,\n};\n')).toBe('  ');
 
     // 3b. GitDiffViewer renders cleanly across empty, binary, and unified diff states
     const gitDiffEmptyHtml = renderToStaticMarkup(

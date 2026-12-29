@@ -70,6 +70,18 @@ export interface MissionFileReadResponse {
   content?: string;
 }
 
+export interface MissionFileWriteResponse {
+  scope: MissionFileScope;
+  machine: string;
+  path: string;
+  absPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  lineCount: number;
+  etag?: string;
+}
+
 export interface MissionFileJumpTarget {
   missionId: string;
   scope: MissionFileScope;

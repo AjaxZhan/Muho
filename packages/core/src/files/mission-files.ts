@@ -18,10 +18,11 @@ import {
 } from 'node:fs';
 import { chmod, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type HcClient, HcRpcError } from '@muho/hc-client';
 
 export const MAX_PREVIEW_TEXT_BYTES = 512 * 1024;
+export const MAX_EDIT_TEXT_BYTES = MAX_PREVIEW_TEXT_BYTES;
 export const MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 export const MAX_PREVIEW_HTML_BYTES = MAX_DOCUMENT_BYTES;
@@ -41,6 +42,7 @@ export type MissionFilesErrorKind =
   | 'permission_denied'
   | 'symlink_outside_root'
   | 'broken_symlink'
+  | 'conflict'
   | 'payload_too_large'
   | 'unsupported_media_type'
   | 'machine_offline'
@@ -51,12 +53,18 @@ export class MissionFilesError extends Error {
   readonly kind: MissionFilesErrorKind;
   readonly httpStatus: number;
   readonly path?: string;
+  readonly meta?: { mtimeMs?: number; size?: number };
 
-  constructor(kind: MissionFilesErrorKind, message: string, options?: { path?: string }) {
+  constructor(
+    kind: MissionFilesErrorKind,
+    message: string,
+    options?: { path?: string; meta?: { mtimeMs?: number; size?: number } },
+  ) {
     super(message);
     this.name = 'MissionFilesError';
     this.kind = kind;
     this.path = options?.path;
+    this.meta = options?.meta;
     this.httpStatus = mapErrorKindToStatus(kind);
   }
 }
@@ -73,6 +81,8 @@ function mapErrorKindToStatus(kind: MissionFilesErrorKind): number {
     case 'not_found':
     case 'broken_symlink':
       return 404;
+    case 'conflict':
+      return 409;
     case 'payload_too_large':
       return 413;
     case 'unsupported_media_type':
@@ -131,6 +141,18 @@ export interface MissionFileReadResponse {
 export type MissionFileCachedReadResult =
   | { notModified: true; etag: string }
   | { notModified: false; data: MissionFileReadResponse; etag?: string };
+
+export interface MissionFileWriteResponse {
+  scope: MissionFileScope;
+  machine: string;
+  path: string;
+  absPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  lineCount: number;
+  etag?: string;
+}
 
 export function buildFileMetaEtag(meta: {
   ino?: number;
@@ -1188,6 +1210,226 @@ const REMOTE_READ_EXTERNAL_SH_FALLBACK = [
   'base64 < "$ABS" | tr -d "\\r\\n"',
 ].join('\n');
 
+const REMOTE_WRITE_PREPARE_PYTHON = String.raw`
+import json, os, stat as stat_mod, sys
+
+raw_root, rel, expected_mtime_s, force_s, staging_suffix = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+force = force_s == "1"
+
+def fail(kind, msg, path="", meta=None):
+    out = {"ok": False, "kind": kind, "message": msg, "path": path}
+    if meta:
+        out["meta"] = meta
+    print(json.dumps(out))
+    sys.exit(0)
+
+root_expanded = os.path.expanduser(raw_root)
+if not os.path.isdir(root_expanded):
+    fail("not_found", f"Root directory not found: {raw_root}", raw_root)
+
+real_root = os.path.realpath(root_expanded)
+def within_root(p):
+    try:
+        return os.path.commonpath([real_root, p]) == real_root
+    except ValueError:
+        return False
+
+target_raw = os.path.join(real_root, rel) if rel else real_root
+try:
+    os.lstat(target_raw)
+except FileNotFoundError:
+    fail("not_found", f"File not found: {rel}", rel)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if os.path.islink(target_raw) and not os.path.exists(target_raw):
+    fail("broken_symlink", f"Broken symlink: {rel}", rel)
+
+real_target = os.path.realpath(target_raw)
+if not within_root(real_target):
+    fail("symlink_outside_root", f"Symlink escapes root sandbox: {rel}", rel)
+
+if os.path.isdir(real_target):
+    fail("is_a_directory", f"Target path is a directory: {rel}", rel)
+
+try:
+    st = os.stat(real_target)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if not stat_mod.S_ISREG(st.st_mode):
+    fail("unsupported_media_type", f"Target is not a regular file: {rel}", rel)
+
+if not os.access(real_target, os.W_OK):
+    fail("permission_denied", f"File is not writable: {rel}", rel)
+
+mtime_ms = int(round(st.st_mtime * 1000))
+size = int(st.st_size)
+
+if expected_mtime_s and not force:
+    try:
+        expected_mtime = int(round(float(expected_mtime_s)))
+    except ValueError:
+        expected_mtime = -1
+    if expected_mtime >= 0 and abs(mtime_ms - expected_mtime) > 2:
+        fail("conflict", "File was modified on disk externally", rel, {"mtimeMs": mtime_ms, "size": size})
+
+parent_dir = os.path.dirname(real_target)
+if not os.access(parent_dir, os.W_OK):
+    fail("permission_denied", f"Parent directory is not writable: {rel}", rel)
+
+staging_path = os.path.join(parent_dir, f".tmp.muho-edit-{staging_suffix}")
+print(json.dumps({
+    "ok": True,
+    "realTarget": real_target,
+    "stagingPath": staging_path,
+    "mode": stat_mod.S_IMODE(st.st_mode),
+    "mtimeMs": mtime_ms,
+    "size": size,
+}))
+`.trim();
+
+const REMOTE_WRITE_COMMIT_PYTHON = String.raw`
+import json, os, stat as stat_mod, sys
+
+raw_root, rel, staging_path, expected_bytes_s, mode_s, expected_mtime_s, force_s = (
+    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+)
+expected_bytes = int(expected_bytes_s)
+mode = int(mode_s) & 0o777
+force = force_s == "1"
+
+def cleanup_staging():
+    try:
+        if staging_path and os.path.exists(staging_path):
+            os.unlink(staging_path)
+    except OSError:
+        pass
+
+def fail(kind, msg, path="", meta=None):
+    cleanup_staging()
+    out = {"ok": False, "kind": kind, "message": msg, "path": path}
+    if meta:
+        out["meta"] = meta
+    print(json.dumps(out))
+    sys.exit(0)
+
+root_expanded = os.path.expanduser(raw_root)
+if not os.path.isdir(root_expanded):
+    fail("not_found", f"Root directory not found: {raw_root}", raw_root)
+
+real_root = os.path.realpath(root_expanded)
+def within_root(p):
+    try:
+        return os.path.commonpath([real_root, p]) == real_root
+    except ValueError:
+        return False
+
+target_raw = os.path.join(real_root, rel) if rel else real_root
+if os.path.islink(target_raw) and not os.path.exists(target_raw):
+    fail("broken_symlink", f"Broken symlink: {rel}", rel)
+
+real_target = os.path.realpath(target_raw)
+if not within_root(real_target):
+    fail("symlink_outside_root", f"Symlink escapes root sandbox: {rel}", rel)
+
+try:
+    st = os.stat(real_target)
+except FileNotFoundError:
+    fail("not_found", f"File not found: {rel}", rel)
+except PermissionError:
+    fail("permission_denied", f"Permission denied: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+if not stat_mod.S_ISREG(st.st_mode):
+    fail("unsupported_media_type", f"Target is not a regular file: {rel}", rel)
+
+mtime_ms = int(round(st.st_mtime * 1000))
+size = int(st.st_size)
+
+if expected_mtime_s and not force:
+    try:
+        expected_mtime = int(round(float(expected_mtime_s)))
+    except ValueError:
+        expected_mtime = -1
+    if expected_mtime >= 0 and abs(mtime_ms - expected_mtime) > 2:
+        fail("conflict", "File was modified on disk externally", rel, {"mtimeMs": mtime_ms, "size": size})
+
+try:
+    st_stage = os.stat(staging_path)
+except OSError as e:
+    fail("io", f"Staging file missing: {e}", rel)
+
+if int(st_stage.st_size) != expected_bytes:
+    fail("io", f"Staged byte length mismatch ({st_stage.st_size} != {expected_bytes})", rel)
+
+try:
+    os.chmod(staging_path, mode)
+except OSError:
+    pass
+
+try:
+    os.replace(staging_path, real_target)
+except PermissionError:
+    fail("permission_denied", f"Permission denied replacing file: {rel}", rel)
+except OSError as e:
+    fail("io", str(e), rel)
+
+try:
+    st_after = os.stat(real_target)
+    after_size = int(st_after.st_size)
+    after_mtime_ms = int(round(st_after.st_mtime * 1000))
+except OSError:
+    after_size = expected_bytes
+    after_mtime_ms = 0
+
+print(json.dumps({
+    "ok": True,
+    "absPath": real_target,
+    "size": after_size,
+    "mtimeMs": after_mtime_ms,
+}))
+`.trim();
+
+const REMOTE_WRITE_PREPARE_SH_FALLBACK = [
+  REMOTE_SH_HELPERS,
+  'RAW_ROOT="$1"; REL="$2"; EXPECTED_MTIME="$3"; FORCE="$4"; SUFFIX="$5"',
+  'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
+  'REAL_ROOT=$(cd -- "$RAW_ROOT" 2>/dev/null && pwd -P) || { echo "---ERR---"; echo "not_found"; echo "Root not found"; exit 0; }',
+  'TARGET="$REAL_ROOT/$REL"',
+  'if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "broken_symlink"; echo "Broken symlink"; exit 0; fi',
+  'if [ ! -e "$TARGET" ]; then echo "---ERR---"; echo "not_found"; echo "File not found"; exit 0; fi',
+  'if [ -d "$TARGET" ]; then echo "---ERR---"; echo "is_a_directory"; echo "Target is a directory"; exit 0; fi',
+  'ABS=$(resolve_canonical "$TARGET" 2>/dev/null || true)',
+  'case "$ABS" in "$REAL_ROOT"/*) ;; *) echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
+  'if [ ! -f "$ABS" ]; then echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
+  'if [ ! -w "$ABS" ]; then echo "---ERR---"; echo "permission_denied"; echo "File is not writable"; exit 0; fi',
+  'PDIR=$(dirname -- "$ABS")',
+  'if [ ! -w "$PDIR" ]; then echo "---ERR---"; echo "permission_denied"; echo "Directory is not writable"; exit 0; fi',
+  'STAGING="$PDIR/.tmp.muho-edit-$SUFFIX"',
+  'printf "OK\\t%s\\t%s\\t0\\n" "$ABS" "$STAGING"',
+].join('\n');
+
+const REMOTE_WRITE_COMMIT_SH_FALLBACK = [
+  REMOTE_SH_HELPERS,
+  'RAW_ROOT="$1"; REL="$2"; STAGING="$3"; EXPECTED_BYTES="$4"',
+  'case "$RAW_ROOT" in "~") RAW_ROOT="$HOME";; "~/"*) RAW_ROOT="$HOME/$(printf %s "$RAW_ROOT" | cut -c3-)";; esac',
+  'REAL_ROOT=$(cd -- "$RAW_ROOT" 2>/dev/null && pwd -P) || { rm -f -- "$STAGING" 2>/dev/null; echo "---ERR---"; echo "not_found"; echo "Root not found"; exit 0; }',
+  'TARGET="$REAL_ROOT/$REL"',
+  'ABS=$(resolve_canonical "$TARGET" 2>/dev/null || true)',
+  'case "$ABS" in "$REAL_ROOT"/*) ;; *) rm -f -- "$STAGING" 2>/dev/null; echo "---ERR---"; echo "symlink_outside_root"; echo "Path escapes root sandbox"; exit 0;; esac',
+  'if [ ! -f "$ABS" ]; then rm -f -- "$STAGING" 2>/dev/null; echo "---ERR---"; echo "unsupported_media_type"; echo "Target is not a regular file"; exit 0; fi',
+  'SZ=$(file_size_bytes "$STAGING")',
+  'if [ "$SZ" != "$EXPECTED_BYTES" ]; then rm -f -- "$STAGING" 2>/dev/null; echo "---ERR---"; echo "io"; echo "Staged byte length mismatch"; exit 0; fi',
+  'mv -f -- "$STAGING" "$ABS" || { rm -f -- "$STAGING" 2>/dev/null; echo "---ERR---"; echo "permission_denied"; echo "Permission denied replacing file"; exit 0; }',
+  'printf "OK\\t%s\\t%s\\t0\\n" "$ABS" "$SZ"',
+].join('\n');
+
 function wrapRemoteScript(pythonBody: string, shFallback: string): string {
   return [
     'if command -v python3 >/dev/null 2>&1; then',
@@ -1319,6 +1561,77 @@ export class MissionFilesService {
       return { notModified: true, etag };
     }
     return { notModified: false, data, etag };
+  }
+
+  /**
+   * Atomically updates an existing regular UTF-8 text file inside the Mission sandbox
+   * (Node workspace or `shared/`). Never creates arbitrary files, never traverses external
+   * symlinks, never touches Server credential files or `shared/.messages/`, and enforces
+   * optimistic concurrency via `expectedMtimeMs` unless `force` is explicitly set.
+   */
+  async writeFile(options: {
+    resolvedRoot: ResolvedScopeRoot;
+    relPath: string;
+    content: string;
+    expectedMtimeMs?: number;
+    force?: boolean;
+  }): Promise<MissionFileWriteResponse> {
+    const normRel = normalizeRelativeSubpath(options.relPath);
+    if (!normRel) {
+      throw new MissionFilesError('is_a_directory', '不能直接写入根目录', {
+        path: '',
+      });
+    }
+    if (typeof options.content !== 'string') {
+      throw new MissionFilesError('invalid_path', '文件内容必须是文本字符串', {
+        path: normRel,
+      });
+    }
+    if (options.content.includes('\0')) {
+      throw new MissionFilesError('unsupported_media_type', '文本编辑器不支持写入包含空字节（NUL）的内容', {
+        path: normRel,
+      });
+    }
+
+    const bytes = Buffer.from(options.content, 'utf8');
+    if (bytes.length > MAX_EDIT_TEXT_BYTES) {
+      throw new MissionFilesError(
+        'payload_too_large',
+        `文件内容超过在线编辑上限（${Math.round(MAX_EDIT_TEXT_BYTES / 1024)} KiB）`,
+        { path: normRel },
+      );
+    }
+
+    const { scope, machine, rootPath, ensureExists } = options.resolvedRoot;
+    if (scope === 'shared' && (normRel === '.messages' || normRel.startsWith('.messages/'))) {
+      throw new MissionFilesError('permission_denied', '不允许直接编辑内部消息队列文件', {
+        path: normRel,
+      });
+    }
+
+    if (machine === 'local') {
+      return this.writeLocal({
+        scope,
+        rootPath,
+        relPath: normRel,
+        content: options.content,
+        bytes,
+        ensureExists,
+        expectedMtimeMs: options.expectedMtimeMs,
+        force: Boolean(options.force),
+      });
+    }
+
+    return this.writeRemote({
+      scope,
+      machine,
+      rootPath,
+      relPath: normRel,
+      content: options.content,
+      bytes,
+      expectedMtimeMs: options.expectedMtimeMs,
+      force: Boolean(options.force),
+    });
   }
 
   async readRawImage(options: {
@@ -3316,6 +3629,292 @@ export class MissionFilesService {
     };
   }
 
+  private writeLocal(options: {
+    scope: MissionFileScope;
+    rootPath: string;
+    relPath: string;
+    content: string;
+    bytes: Buffer;
+    ensureExists?: boolean;
+    expectedMtimeMs?: number;
+    force: boolean;
+  }): MissionFileWriteResponse {
+    const { realTarget } = this.resolveLocalSafeTarget(
+      options.rootPath,
+      options.relPath,
+      options.ensureExists,
+    );
+
+    let st;
+    try {
+      st = statSync(realTarget);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+    if (st.isDirectory()) {
+      throw new MissionFilesError('is_a_directory', `目标路径是目录：${options.relPath}`, {
+        path: options.relPath,
+      });
+    }
+    if (!st.isFile()) {
+      throw new MissionFilesError('unsupported_media_type', `目标路径不是普通文件：${options.relPath}`, {
+        path: options.relPath,
+      });
+    }
+    try {
+      accessSync(realTarget, fsConstants.W_OK);
+    } catch (err) {
+      throw this.mapFsError(err, options.relPath);
+    }
+
+    const currentMtimeMs = Math.round(st.mtimeMs);
+    if (
+      !options.force &&
+      typeof options.expectedMtimeMs === 'number' &&
+      Number.isFinite(options.expectedMtimeMs) &&
+      options.expectedMtimeMs > 0 &&
+      Math.abs(currentMtimeMs - Math.round(options.expectedMtimeMs)) > 2
+    ) {
+      throw new MissionFilesError(
+        'conflict',
+        '文件在磁盘上已被外部修改，请重新加载磁盘版本或确认覆盖保存',
+        { path: options.relPath, meta: { mtimeMs: currentMtimeMs, size: st.size } },
+      );
+    }
+
+    const mode = st.mode & 0o777;
+    const parentDir = dirname(realTarget);
+    const tmpPath = join(parentDir, `.tmp.muho-edit-${randomBytes(8).toString('hex')}`);
+    try {
+      writeFileSync(tmpPath, options.bytes, { flag: 'wx', mode });
+      try {
+        chmodSync(tmpPath, mode);
+      } catch {
+        // Ignore on filesystems without POSIX chmod
+      }
+      renameSync(tmpPath, realTarget);
+    } catch (err) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // best-effort cleanup
+      }
+      throw this.mapFsError(err, options.relPath);
+    }
+
+    let afterStat;
+    try {
+      afterStat = statSync(realTarget);
+    } catch {
+      afterStat = null;
+    }
+    const size = afterStat ? afterStat.size : options.bytes.length;
+    const mtimeMs = afterStat ? Math.round(afterStat.mtimeMs) : Date.now();
+    const etag = buildFileMetaEtag({
+      ino: afterStat?.ino,
+      size,
+      mtimeMs,
+      status: 'ok',
+    });
+
+    return {
+      scope: options.scope,
+      machine: 'local',
+      path: options.relPath,
+      absPath: realTarget,
+      name: basename(options.relPath),
+      size,
+      mtimeMs,
+      lineCount: countLines(options.content),
+      etag,
+    };
+  }
+
+  private async writeRemote(options: {
+    scope: MissionFileScope;
+    machine: string;
+    rootPath: string;
+    relPath: string;
+    content: string;
+    bytes: Buffer;
+    expectedMtimeMs?: number;
+    force: boolean;
+  }): Promise<MissionFileWriteResponse> {
+    const suffix = randomBytes(8).toString('hex');
+    const expectedMtimeArg =
+      !options.force &&
+      typeof options.expectedMtimeMs === 'number' &&
+      Number.isFinite(options.expectedMtimeMs) &&
+      options.expectedMtimeMs > 0
+        ? String(Math.round(options.expectedMtimeMs))
+        : '';
+    const forceArg = options.force ? '1' : '0';
+
+    const prepScript = wrapRemoteScript(
+      REMOTE_WRITE_PREPARE_PYTHON,
+      REMOTE_WRITE_PREPARE_SH_FALLBACK,
+    );
+    const prepOut = await this.runRemoteExec(options.machine, prepScript, [
+      options.rootPath,
+      options.relPath,
+      expectedMtimeArg,
+      forceArg,
+      suffix,
+    ]);
+
+    let stagingPath: string;
+    let mode = 0o644;
+    let fallbackAbsPath = `${options.rootPath.replace(/\/+$/, '')}/${options.relPath}`;
+
+    if (prepOut.startsWith('---SH-FALLBACK---')) {
+      const lines = prepOut.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '无法写入远端文件';
+        throw new MissionFilesError(kind, msg, { path: options.relPath });
+      }
+      const parts = (lines[0] ?? '').split('\t');
+      fallbackAbsPath = parts[1] || fallbackAbsPath;
+      stagingPath = parts[2] || '';
+    } else {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(prepOut.trim()) as Record<string, unknown>;
+      } catch {
+        throw new MissionFilesError('io', `无法解析远端写入预检响应：${prepOut.slice(0, 160)}`);
+      }
+      if (!parsed || parsed.ok !== true) {
+        const kind = asErrorKind(parsed?.kind);
+        const message =
+          typeof parsed?.message === 'string' && parsed.message.trim()
+            ? parsed.message
+            : '无法写入远端文件';
+        const rawMeta = parsed?.meta as Record<string, unknown> | undefined;
+        const meta =
+          rawMeta && typeof rawMeta === 'object'
+            ? {
+                mtimeMs: typeof rawMeta.mtimeMs === 'number' ? rawMeta.mtimeMs : undefined,
+                size: typeof rawMeta.size === 'number' ? rawMeta.size : undefined,
+              }
+            : undefined;
+        throw new MissionFilesError(kind, message, { path: options.relPath, meta });
+      }
+      fallbackAbsPath =
+        typeof parsed.realTarget === 'string' && parsed.realTarget
+          ? parsed.realTarget
+          : fallbackAbsPath;
+      stagingPath = typeof parsed.stagingPath === 'string' ? parsed.stagingPath : '';
+      if (typeof parsed.mode === 'number' && Number.isFinite(parsed.mode)) {
+        mode = parsed.mode & 0o777;
+      }
+    }
+
+    if (!stagingPath) {
+      throw new MissionFilesError('io', '无法生成远端临时写入路径', { path: options.relPath });
+    }
+
+    try {
+      await this.hc.fileWrite({
+        on: options.machine,
+        path: stagingPath,
+        data: options.bytes,
+        encoding: 'base64',
+      });
+    } catch (err) {
+      await this.runRemoteExec(options.machine, 'rm -f -- "$1"', [stagingPath]).catch(() => {});
+      if (
+        err instanceof HcRpcError &&
+        (err.kind === 'unavailable' || err.kind === 'machine_unknown')
+      ) {
+        throw new MissionFilesError('machine_offline', err.message, { path: options.relPath });
+      }
+      throw new MissionFilesError(
+        'io',
+        err instanceof Error ? err.message : String(err),
+        { path: options.relPath },
+      );
+    }
+
+    const commitScript = wrapRemoteScript(
+      REMOTE_WRITE_COMMIT_PYTHON,
+      REMOTE_WRITE_COMMIT_SH_FALLBACK,
+    );
+    let commitOut: string;
+    try {
+      commitOut = await this.runRemoteExec(options.machine, commitScript, [
+        options.rootPath,
+        options.relPath,
+        stagingPath,
+        String(options.bytes.length),
+        String(mode),
+        expectedMtimeArg,
+        forceArg,
+      ]);
+    } catch (err) {
+      await this.runRemoteExec(options.machine, 'rm -f -- "$1"', [stagingPath]).catch(() => {});
+      throw err;
+    }
+
+    let absPath = fallbackAbsPath;
+    let size = options.bytes.length;
+    let mtimeMs = 0;
+
+    if (commitOut.startsWith('---SH-FALLBACK---')) {
+      const lines = commitOut.split(/\r?\n/).slice(1);
+      const errIdx = lines.indexOf('---ERR---');
+      if (errIdx !== -1) {
+        const kind = asErrorKind(lines[errIdx + 1]);
+        const msg = (lines[errIdx + 2] ?? '').trim() || '提交远端文件写入失败';
+        throw new MissionFilesError(kind, msg, { path: options.relPath });
+      }
+      const parts = (lines[0] ?? '').split('\t');
+      absPath = parts[1] || absPath;
+      size = Number.parseInt(parts[2] ?? String(size), 10) || size;
+      mtimeMs = Number.parseInt(parts[3] ?? '0', 10) || 0;
+    } else {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(commitOut.trim()) as Record<string, unknown>;
+      } catch {
+        throw new MissionFilesError('io', `无法解析远端写入提交响应：${commitOut.slice(0, 160)}`);
+      }
+      if (!parsed || parsed.ok !== true) {
+        const kind = asErrorKind(parsed?.kind);
+        const message =
+          typeof parsed?.message === 'string' && parsed.message.trim()
+            ? parsed.message
+            : '提交远端文件写入失败';
+        const rawMeta = parsed?.meta as Record<string, unknown> | undefined;
+        const meta =
+          rawMeta && typeof rawMeta === 'object'
+            ? {
+                mtimeMs: typeof rawMeta.mtimeMs === 'number' ? rawMeta.mtimeMs : undefined,
+                size: typeof rawMeta.size === 'number' ? rawMeta.size : undefined,
+              }
+            : undefined;
+        throw new MissionFilesError(kind, message, { path: options.relPath, meta });
+      }
+      absPath =
+        typeof parsed.absPath === 'string' && parsed.absPath ? parsed.absPath : absPath;
+      size = typeof parsed.size === 'number' ? parsed.size : size;
+      mtimeMs = typeof parsed.mtimeMs === 'number' ? parsed.mtimeMs : 0;
+    }
+
+    const etag = buildFileMetaEtag({ size, mtimeMs, status: 'ok' });
+    return {
+      scope: options.scope,
+      machine: options.machine,
+      path: options.relPath,
+      absPath,
+      name: basename(options.relPath),
+      size,
+      mtimeMs,
+      lineCount: countLines(options.content),
+      etag,
+    };
+  }
+
   private mapFsError(err: unknown, path: string): MissionFilesError {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
@@ -3347,6 +3946,7 @@ function asErrorKind(raw: unknown): MissionFilesErrorKind {
     case 'permission_denied':
     case 'symlink_outside_root':
     case 'broken_symlink':
+    case 'conflict':
     case 'payload_too_large':
     case 'unsupported_media_type':
     case 'machine_offline':
