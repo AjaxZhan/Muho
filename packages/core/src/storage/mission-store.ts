@@ -258,7 +258,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Send Message (Agent Nodes Only — Use Sparingly)**: \`muho send <to_node> "<msg>"\` (use \`-\` for stdin, \`--expects-reply\` only when you genuinely require an answer, \`--urgent\` only for critical steer). Prefer \`shared/\` artifacts + \`muho kanban upsert\` over chatty peer messages. Only targets Agent nodes (\`agent !== null\`) — **never** use \`muho send\` for Pure Terminal nodes (\`agent: null\`); use \`muho terminal exec\` instead.
 - **Ask Human**: \`muho ask-human --title "..." --question "..." [--summary "..."] [--option "..."]\` — escalates decisions straight to Live Attention / Priority Inbox. The Server may relay titles, questions and options to the originating Feishu chat. Omit secrets and traces. Only the Server reads \`$MUHO_HOME/feishu.json\`.
 - **Delegate**: \`muho delegate <id> --machine <m> --workspace <path> --role "..." --task - [--client codex|claude|agy|pi|opencode|kimi|omp|mcode] [--model <m>] [--effort <lvl>] [--worktree] [--node-role normal|review] [--lifecycle ephemeral|normal]\` — spawns a managed child agent node.
-- **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd.
+- **Pure Terminal**: \`muho spawn-terminal <id> [--machine <m>] [--workspace <path>|--inherit-workspace] [--cmd "..."] [--replace]\` — spawns a managed Pure Terminal child node (\`agent: null\`); \`--cmd\` is persisted in \`mission.yaml\` for future restarts. Pass \`--workspace <path>\` when launching in a target repo (e.g. from \`dispatcher\`); pass \`--inherit-workspace\` only to share your own cwd. By default a managed node may only spawn/delegate on its own machine (\`permissions.spawn_machines: "self"\`); cross-machine spawns require Operator-granted machine permissions.
 - **Terminal Control**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal exec <node_id> "<cmd>"\` (or \`-\` for stdin) / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, run raw shell commands directly in any Pure Terminal node in the Mission (without XML message envelopes; avoid bare \`set -e\` in an interactive shell—wrap multi-step scripts in a subshell \`(set -e; ...)\` so a failed command never kills the terminal), restart any child/descendant Pure Terminal in your subtree in-place (re-running its saved \`cmd\`, including across machines), or remove an obsolete child/descendant Pure Terminal (never create duplicate \`-2\` terminals when you can restart in-place!).
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
@@ -838,6 +838,8 @@ export class MissionStore {
           interruptReason: prev?.interruptReason ?? null,
           interruptedAt: prev?.interruptedAt ?? null,
           autoResumeAttempts: prev?.autoResumeAttempts ?? 0,
+          permissionsJson: node.permissions ? JSON.stringify(node.permissions) : null,
+          tokenGeneration: prev?.tokenGeneration ?? 1,
         })
         .onConflictDoUpdate({
           target: [schema.nodes.missionId, schema.nodes.id],
@@ -861,6 +863,7 @@ export class MissionStore {
             nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
             lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
             ownership: node.ownership ?? prev?.ownership ?? 'managed',
+            permissionsJson: node.permissions ? JSON.stringify(node.permissions) : null,
           },
         })
         .run();
@@ -936,6 +939,20 @@ export class MissionStore {
     }
   }
 
+  /** Rotates the node's token generation counter in SQLite to revoke previously issued node tokens. */
+  rotateNodeTokenGeneration(missionId: string, nodeId: string): number {
+    const existing = this.getNodeRow(missionId, nodeId);
+    const nextGen = (existing?.tokenGeneration ?? 1) + 1;
+    if (existing) {
+      this.db
+        .update(schema.nodes)
+        .set({ tokenGeneration: nextGen })
+        .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId)))
+        .run();
+    }
+    return nextGen;
+  }
+
   /** Appends a new Node to `mission.yaml` (preserving existing comments) and syncs SQLite. */
   addNodeToMission(missionId: string, node: NodeConfig): MissionFile {
     const yamlPath = this.missionYamlPath(missionId);
@@ -974,6 +991,7 @@ export class MissionStore {
       hc?: Partial<Pick<NodeConfig['hc'], 'machine' | 'space' | 'tag'>>;
       workspace?: Partial<Pick<NodeConfig['workspace'], 'path' | 'isolation' | 'inherit_from'>>;
       agent?: Partial<Pick<NonNullable<NodeConfig['agent']>, 'client' | 'role' | 'config'>>;
+      permissions?: NodeConfig['permissions'] | null;
       cmd?: string | null;
     },
   ): MissionFile {
@@ -1094,6 +1112,13 @@ export class MissionStore {
         delete merged.cmd;
       }
     }
+    if (patch.permissions !== undefined) {
+      if (patch.permissions === null || patch.permissions.spawn_machines === 'self') {
+        delete merged.permissions;
+      } else {
+        merged.permissions = patch.permissions;
+      }
+    }
 
     const doc = parseDocument(current);
     const nodes = doc.get('nodes') as
@@ -1137,6 +1162,13 @@ export class MissionStore {
         item.set('cmd', merged.cmd);
       } else {
         item.delete?.('cmd');
+      }
+    }
+    if (patch.permissions !== undefined) {
+      if (merged.permissions) {
+        item.set('permissions', doc.createNode(merged.permissions));
+      } else {
+        item.delete?.('permissions');
       }
     }
 

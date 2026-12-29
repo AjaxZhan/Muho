@@ -229,6 +229,12 @@ export interface DiffComment {
   deliveryStatus: 'delivered' | 'queued' | 'steer';
 }
 
+export type NodeSpawnMachines = 'self' | 'all' | string[];
+
+export interface NodePermissions {
+  spawn_machines: NodeSpawnMachines;
+}
+
 export interface MuhoNode {
   id: string;
   /** Optional editable display name shown in UI; falls back to `id` when unset. */
@@ -273,6 +279,7 @@ export interface MuhoNode {
   nodeRole?: 'normal' | 'dispatcher' | 'review';
   lifecycle?: 'normal' | 'ephemeral';
   ownership?: 'managed' | 'adopted';
+  permissions?: NodePermissions;
   interruptReason?: string | null;
   autoResumeAttempts?: number;
   status: NodeStatus;

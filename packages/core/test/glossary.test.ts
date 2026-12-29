@@ -234,6 +234,22 @@ describe('GlossaryService & Daemon Glossary API', () => {
       expect(readFileSync(sharedGlossaryPath, 'utf8')).toContain('预写日志模式');
 
       // 7. Managed Node token retrieval: mission-a Agent sees WAL + global PTY; mission-b Agent sees only global PTY
+      daemon.store.addNodeToMission('mission-a', {
+        id: 'writer',
+        description: 'Writer node',
+        parent: null,
+        hc: { machine: 'local', space: 'mission-a', tag: 'writer', address: null },
+        workspace: { path: '/tmp', isolation: 'none' },
+        agent: { client: 'codex', session_id: null, role: 'writer' },
+      });
+      daemon.store.addNodeToMission('mission-b', {
+        id: 'worker',
+        description: 'Worker node',
+        parent: null,
+        hc: { machine: 'local', space: 'mission-b', tag: 'worker', address: null },
+        workspace: { path: '/tmp', isolation: 'none' },
+        agent: { client: 'codex', session_id: null, role: 'worker' },
+      });
       const tokenA = daemon.auth.issueNodeToken('mission-a', 'writer');
       const tokenB = daemon.auth.issueNodeToken('mission-b', 'worker');
 

@@ -2764,6 +2764,11 @@ export const english = {
   '已取消下载': 'Download cancelled',
   '正在选择保存位置…': 'Choosing save location…',
   '取消下载': 'Cancel download',
+  '允许开终端/派生的设备': 'Allowed spawn/delegate machines',
+  '默认仅限节点所在设备': 'Restricted to node machine by default',
+  '仅当前设备': 'This machine only',
+  '指定设备': 'Selected machines',
+  '全部设备': 'All machines',
   '当前本机 Muho Desktop 版本暂不支持本机保存文件，请更新并重启本机 Muho Desktop 后再试': 'This Muho Desktop build does not yet support local file downloads. Update and restart Muho Desktop to download files.',
 };
 

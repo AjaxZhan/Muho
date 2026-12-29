@@ -151,6 +151,8 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [role, setRole] = useState(tr('执行父节点委托的子任务并按需汇报结果'));
+  const [spawnPermMode, setSpawnPermMode] = useState<'self' | 'custom' | 'all'>('self');
+  const [customSpawnMachines, setCustomSpawnMachines] = useState<string[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Adopt existing hc terminal state
@@ -425,6 +427,13 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
           }
         : undefined;
 
+    const effectiveSpawnMachines: 'self' | 'all' | string[] =
+      spawnPermMode === 'all'
+        ? 'all'
+        : spawnPermMode === 'custom' && customSpawnMachines.length > 0
+          ? Array.from(new Set(customSpawnMachines))
+          : 'self';
+
     const newNode: MuhoNode = {
       id: cleanId,
       description: description.trim() || (isTerminal ? tr('受管纯终端') : tr('派生智能体子节点')),
@@ -459,6 +468,9 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   },
                 }),
           },
+      ...(!isTerminal && effectiveSpawnMachines !== 'self'
+        ? { permissions: { spawn_machines: effectiveSpawnMachines } }
+        : {}),
       status: isTerminal ? (startupCommand.trim() ? 'working' : 'idle') : 'working',
       statusReason: isTerminal ? tr('纯终端就绪') : tr('已启动'),
       reconcileState: 'synced',
@@ -884,6 +896,87 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 onChange={(e) => setRole(e.target.value)}
                 className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 text-primary focus:border-accent focus:outline-none"
               />
+            </div>
+          )}
+
+          {!isTerminal && (
+            <div className="rounded-xl border border-hairline bg-rail p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-secondary">
+                  {tr('允许开终端/派生的设备')}
+                </label>
+                <span className="text-[10.5px] text-muted">
+                  {tr('默认仅限节点所在设备')}
+                </span>
+              </div>
+              <div className="inline-flex h-7 w-full items-center gap-0.5 rounded-lg border border-hairline bg-surface p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSpawnPermMode('self')}
+                  className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                    spawnPermMode === 'self'
+                      ? 'bg-elevated text-primary'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {tr('仅当前设备')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSpawnPermMode('custom');
+                    if (customSpawnMachines.length === 0) {
+                      setCustomSpawnMachines([machine.trim() || 'local']);
+                    }
+                  }}
+                  className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                    spawnPermMode === 'custom'
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {tr('指定设备')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpawnPermMode('all')}
+                  className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                    spawnPermMode === 'all'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {tr('全部设备')}
+                </button>
+              </div>
+              {spawnPermMode === 'custom' && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {machineOptions.map((opt) => {
+                    const checked = customSpawnMachines.includes(opt.value);
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setCustomSpawnMachines((prev) =>
+                            prev.includes(opt.value)
+                              ? prev.filter((m) => m !== opt.value)
+                              : [...prev, opt.value]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-code text-[11px] transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-accent bg-accent-soft text-accent'
+                            : 'border-hairline bg-surface text-secondary hover:text-primary'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3" />}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

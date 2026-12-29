@@ -1693,15 +1693,25 @@ exit 0
       join(fakeBin, 'curl'),
       `#!/bin/sh
 body=""
+read_stdin=0
 while [ $# -gt 0 ]; do
   if [ "$1" = "-d" ]; then
     body="$2"
     shift 2
     continue
   fi
+  if [ "$1" = "--data-binary" ] && [ "$2" = "@-" ]; then
+    read_stdin=1
+    shift 2
+    continue
+  fi
   shift
 done
-printf '%s' "$body" > ${JSON.stringify(capturedPath)}
+if [ "$read_stdin" = "1" ]; then
+  cat > ${JSON.stringify(capturedPath)}
+else
+  printf '%s' "$body" > ${JSON.stringify(capturedPath)}
+fi
 printf '{}\\n200'
 `,
       { mode: 0o755 },

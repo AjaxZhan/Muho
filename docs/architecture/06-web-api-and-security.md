@@ -13,8 +13,8 @@ WebSocket PTY 代理具备完整键盘注入权限，即使仅绑定 `127.0.0.1`
 - **多 Desktop `LoopbackProxy` 三重防线与可吊销配对（ADR-0010）**：
   - Desktop 为每个连接中的 Server 分配确定性优先回环代理端口（`47200–48199`），强制校验入站 `Host === 127.0.0.1:<port>`、`Origin === http://127.0.0.1:<port>` 及端口专属 Cookie `__muho_p_<port>`；转发上游前**剥离 `Cookie` 与 `Origin`** 并注入可吊销 `Bearer <client_token>`，回传前**剥离上游 `Set-Cookie`**，彻底杜绝 CSWSH 与 RFC 6265 同 Host 跨端口 Cookie 串泄；
   - `POST /api/auth/pair` 实施 ≥128-bit 一次性配对串（`muho-pair://`）、5 分钟 TTL、3 次错码熔断、IP 限流与 HTTPS/回环/Tailscale 传输限制；吊销令牌时立即按 `clientTokenId` 以 `4001` 断开全部活跃 WebSocket。
-- **Agent 节点级最小权限（`/api/agent/*`）**：每个 Node 独立签发 `MUHO_NODE_TOKEN`（自动由薄客户端 `muho` CLI 读取并放入 `Authorization: Bearer`），仅允许访问所属 `mission_id` 的 `/api/agent/*` 接口，无权调用管理端 `/api/ui/*` 或冒充其他 `from_node`。
-- **脱敏**：所有写入 `events.jsonl` 与 `sessions/*.jsonl` 的内容自动脱敏 Bearer Token 与常见 API Key。
+- **Agent 节点级最小权限（`/api/agent/*`）**：每个 Node 独立签发带代际号（`tokenGeneration`）的 `MUHO_NODE_TOKEN`（自动由薄客户端 `muho` CLI 读取并放入 `Authorization: Bearer`），服务端每次请求均核验节点仍存活且代际一致（归档或删除节点即刻失效），仅允许访问所属 `mission_id` 的 `/api/agent/*` 接口，无权调用管理端 `/api/ui/*` 或冒充其他 `from_node`；节点派生/开终端默认仅限自身所在执行机（`permissions.spawn_machines: "self"`，仅 Operator 可在节点配置或 `mission.yaml` 中授予指定设备列表或 `"all"`，且子节点不可提权），`shared/stage` 锁定在节点工作区内，`hook/session-start` 拒绝控制面凭据路径与跨节点会话抢占，禁止直接写 `shared/.messages/` 与 `shared/kanban/`。
+- **脱敏**：所有写入 `events.jsonl`、`sessions/*.jsonl` 与 `terminal/read` 的内容自动脱敏 Bearer / Basic、Muho 令牌（`mct1_` / `mn1.` / `mn2.` / `msa1_` / `muho-pair://` / `muho_session` / `uiToken` / `cookieSecret`）、私钥块及常见 API Key。
 
 ### 1.1 客户端界面语言
 

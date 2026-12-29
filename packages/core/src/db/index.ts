@@ -393,6 +393,8 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'inbox_items', column: 'auto_resolved', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'nodes', column: 'harness_version', definition: 'TEXT' },
   { table: 'nodes', column: 'delivery_hold', definition: 'TEXT' },
+  { table: 'nodes', column: 'permissions_json', definition: 'TEXT' },
+  { table: 'nodes', column: 'token_generation', definition: 'INTEGER NOT NULL DEFAULT 1' },
   { table: 'operator_sessions', column: 'harness_version', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'pause_id', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'epoch_turns', definition: 'INTEGER NOT NULL DEFAULT 0' },

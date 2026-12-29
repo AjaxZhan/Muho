@@ -26,6 +26,7 @@ export interface DaemonRuntimeInfo {
 export interface NodeTokenIdentity {
   missionId: string;
   nodeId: string;
+  generation: number;
   token: string;
   issuedAt: number;
 }
@@ -577,21 +578,54 @@ export class DaemonAuthManager {
   }
 
   /**
-   * Issues a deterministic HMAC-signed per-node bearer token bound to `(missionId, nodeId)`.
-   * Surviving daemon restarts without invalidating active remote nodes' `MUHO_NODE_TOKEN`s!
+   * Issues an HMAC-signed per-node bearer token bound to `(missionId, nodeId, generation)`.
+   * Generation 1 uses `mn1` for backward compatibility with running nodes across upgrades;
+   * rotated generations (>1) use `mn2` so archived/deleted nodes' tokens are permanently invalidated.
    */
-  issueNodeToken(missionId: string, nodeId: string): string {
-    const key = `${missionId}:${nodeId}`;
+  issueNodeToken(missionId: string, nodeId: string, generation = 1): string {
+    const gen = Math.max(1, Math.trunc(generation));
+    const key = `${missionId}:${nodeId}:${gen}`;
     const existing = this.tokenByNodeKey.get(key);
     if (existing) return existing;
-    const payload = Buffer.from(`${missionId}:${nodeId}`).toString('base64url');
-    const sig = createHmac('sha256', this.secrets.cookieSecret)
-      .update(`${missionId}:${nodeId}`)
-      .digest('base64url');
-    const token = `mn1.${payload}.${sig}`;
+    const token =
+      gen === 1
+        ? `mn1.${Buffer.from(`${missionId}:${nodeId}`).toString('base64url')}.${createHmac(
+            'sha256',
+            this.secrets.cookieSecret,
+          )
+            .update(`${missionId}:${nodeId}`)
+            .digest('base64url')}`
+        : `mn2.${Buffer.from(`${missionId}:${nodeId}:${gen}`).toString('base64url')}.${createHmac(
+            'sha256',
+            this.secrets.cookieSecret,
+          )
+            .update(`mn2:${missionId}:${nodeId}:${gen}`)
+            .digest('base64url')}`;
     this.tokenByNodeKey.set(key, token);
-    this.nodeTokens.set(token, { missionId, nodeId, token, issuedAt: Date.now() });
+    this.nodeTokens.set(token, {
+      missionId,
+      nodeId,
+      generation: gen,
+      token,
+      issuedAt: Date.now(),
+    });
     return token;
+  }
+
+  /** Evicts cached node tokens for `(missionId, nodeId)` upon node deletion or archive. */
+  revokeNodeTokens(missionId: string, nodeId: string): void {
+    const prefix = `${missionId}:${nodeId}:`;
+    for (const [k, tok] of this.tokenByNodeKey) {
+      if (k.startsWith(prefix)) {
+        this.tokenByNodeKey.delete(k);
+        this.nodeTokens.delete(tok);
+      }
+    }
+    for (const [tok, id] of this.nodeTokens) {
+      if (id.missionId === missionId && id.nodeId === nodeId) {
+        this.nodeTokens.delete(tok);
+      }
+    }
   }
 
   verifyNodeToken(authHeader: string | null | undefined): NodeTokenIdentity | null {
@@ -606,26 +640,52 @@ export class DaemonAuthManager {
     }
     // Verify HMAC-signed token issued before a daemon restart
     const parts = provided.split('.');
-    if (parts.length === 3 && parts[0] === 'mn1') {
+    if (parts.length === 3 && (parts[0] === 'mn1' || parts[0] === 'mn2')) {
       try {
         const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
-        const colon = decoded.indexOf(':');
-        if (colon > 0 && colon < decoded.length - 1) {
-          const missionId = decoded.slice(0, colon);
-          const nodeId = decoded.slice(colon + 1);
-          const expectedSig = createHmac('sha256', this.secrets.cookieSecret)
-            .update(`${missionId}:${nodeId}`)
-            .digest('base64url');
-          if (constantTimeEquals(parts[2], expectedSig)) {
-            const identity: NodeTokenIdentity = {
-              missionId,
-              nodeId,
-              token: provided,
-              issuedAt: Date.now(),
-            };
-            this.nodeTokens.set(provided, identity);
-            this.tokenByNodeKey.set(`${missionId}:${nodeId}`, provided);
-            return identity;
+        if (parts[0] === 'mn1') {
+          const colon = decoded.indexOf(':');
+          if (colon > 0 && colon < decoded.length - 1 && decoded.indexOf(':', colon + 1) === -1) {
+            const missionId = decoded.slice(0, colon);
+            const nodeId = decoded.slice(colon + 1);
+            const expectedSig = createHmac('sha256', this.secrets.cookieSecret)
+              .update(`${missionId}:${nodeId}`)
+              .digest('base64url');
+            if (constantTimeEquals(parts[2], expectedSig)) {
+              const identity: NodeTokenIdentity = {
+                missionId,
+                nodeId,
+                generation: 1,
+                token: provided,
+                issuedAt: Date.now(),
+              };
+              this.nodeTokens.set(provided, identity);
+              this.tokenByNodeKey.set(`${missionId}:${nodeId}:1`, provided);
+              return identity;
+            }
+          }
+        } else {
+          const segs = decoded.split(':');
+          if (segs.length === 3 && segs[0] && segs[1] && /^\d+$/.test(segs[2])) {
+            const [missionId, nodeId, genStr] = segs;
+            const generation = Number.parseInt(genStr, 10);
+            if (Number.isFinite(generation) && generation >= 1) {
+              const expectedSig = createHmac('sha256', this.secrets.cookieSecret)
+                .update(`mn2:${missionId}:${nodeId}:${generation}`)
+                .digest('base64url');
+              if (constantTimeEquals(parts[2], expectedSig)) {
+                const identity: NodeTokenIdentity = {
+                  missionId,
+                  nodeId,
+                  generation,
+                  token: provided,
+                  issuedAt: Date.now(),
+                };
+                this.nodeTokens.set(provided, identity);
+                this.tokenByNodeKey.set(`${missionId}:${nodeId}:${generation}`, provided);
+                return identity;
+              }
+            }
           }
         }
       } catch {

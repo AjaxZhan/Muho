@@ -489,6 +489,7 @@ export interface RawDaemonSnapshot {
     node_role?: 'normal' | 'dispatcher' | 'review';
     lifecycle?: NodeLifecycle;
     ownership?: 'managed' | 'adopted';
+    permissions?: { spawn_machines: 'self' | 'all' | string[] };
     interrupt_reason?: string | null;
     auto_resume_attempts?: number;
     hc: { machine: string; space: string; tag: string; address: string | null };
@@ -1233,6 +1234,7 @@ export function mapDaemonSnapshotToMission(
       nodeRole: n.node_role ?? 'normal',
       lifecycle: n.lifecycle ?? 'normal',
       ownership: n.ownership ?? 'managed',
+      permissions: n.permissions ?? { spawn_machines: 'self' },
       interruptReason: n.interrupt_reason ?? null,
       autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
@@ -2378,6 +2380,7 @@ export const daemonApi = {
                 config: node.agent.config,
               }
             : null,
+          ...(node.permissions ? { permissions: node.permissions } : {}),
         },
       }),
     });
@@ -2800,6 +2803,7 @@ export const daemonApi = {
         role?: string;
         config?: { model?: string; effort?: string };
       };
+      permissions?: { spawn_machines: 'self' | 'all' | string[] } | null;
       restart?: boolean;
     },
   ): Promise<{

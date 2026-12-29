@@ -76,6 +76,10 @@ export const nodes = sqliteTable(
     /** Local Harness CLI version active when this node's terminal was launched/resumed. */
     harnessVersion: text('harness_version'),
     deliveryHold: text('delivery_hold'),
+    /** Serialized NodePermissions JSON (e.g. `{ spawn_machines: 'self' | 'all' | string[] }`). */
+    permissionsJson: text('permissions_json'),
+    /** Monotonic token generation counter rotated on archive/delete to revoke old MUHO_NODE_TOKENs. */
+    tokenGeneration: integer('token_generation').notNull().default(1),
   },
   (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
 );

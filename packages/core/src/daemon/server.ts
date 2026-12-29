@@ -8,13 +8,24 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, posix, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { machineShell, windowsCliShim, windowsHarnessArgv } from '../system/windows.ts';
 import {
   type HcAttachStream,
@@ -36,6 +47,7 @@ import {
   type HarnessClient,
   HarnessClientSchema,
   type KnowledgeRef,
+  isMachineAllowedForNode,
   type MissionFile,
   MissionFileSchema,
   type MissionRecoveryConfig,
@@ -43,6 +55,8 @@ import {
   type NodeConfig,
   NodeConfigSchema,
   type NodeLifecycle,
+  type NodePermissions,
+  NodePermissionsSchema,
   type NodeRole,
   NodeRoleSchema,
   parseMissionYaml,
@@ -93,6 +107,7 @@ import {
 import { isAgyArtifactCandidate, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
+import { redactSecrets } from '../storage/redact.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
 import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
 import {
@@ -647,6 +662,190 @@ function parseGitStatusScriptOutput(
     fetchFailed: fetchState?.failed ?? false,
     checkedAt,
   };
+}
+
+const PROTECTED_CONTROL_FILENAMES = new Set([
+  'auth.json',
+  'daemon.json',
+  'feishu.json',
+  'openviking.json',
+  'server-credentials.json',
+  'servers.yaml',
+  'update-config.json',
+  'update-cache.json',
+  'hc-update-cache.json',
+  'muho.db',
+  'muho.db-wal',
+  'muho.db-shm',
+]);
+
+const KNOWN_HARNESS_SESSION_MARKERS = [
+  '/.codex/',
+  '/.claude/',
+  '/.gemini/',
+  '/.pi/',
+  '/.omp/',
+  '/.kimi/',
+  '/.minimax/',
+  '/opencode/',
+  '/tmp/',
+  '/var/folders/',
+];
+
+function parseNodePermissions(raw: string | null | undefined): NodePermissions | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = NodePermissionsSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function expandLocalHomePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '~') return homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function isWithinOrEqualLocal(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function isForbiddenControlPlanePath(rawPath: string, muhoHome: string): boolean {
+  if (!rawPath || rawPath.includes('\0')) return true;
+  const normalizedSlashes = rawPath.trim().replace(/\\/g, '/');
+  if (!normalizedSlashes) return true;
+  const segments = normalizedSlashes.split('/').filter(Boolean);
+  if (segments.includes('..')) return true;
+  const lower = normalizedSlashes.toLowerCase();
+  if (
+    lower === '/etc' ||
+    lower.startsWith('/etc/') ||
+    lower === '/proc' ||
+    lower.startsWith('/proc/') ||
+    lower === '/sys' ||
+    lower.startsWith('/sys/')
+  ) {
+    return true;
+  }
+  if (segments.some((s) => s.toLowerCase() === '.muho' || s.toLowerCase() === '.ssh')) {
+    return true;
+  }
+  const absLocal = resolve(expandLocalHomePath(rawPath));
+  const resolvedMuhoHome = resolve(muhoHome);
+  const defaultMuhoHome = resolve(join(homedir(), '.muho'));
+  const sshDir = resolve(join(homedir(), '.ssh'));
+  const checkRoots = [resolvedMuhoHome, defaultMuhoHome, sshDir];
+  for (const r of checkRoots) {
+    if (isWithinOrEqualLocal(r, absLocal)) return true;
+    try {
+      if (existsSync(r)) {
+        const realR = realpathSync(r);
+        let probe = absLocal;
+        while (!existsSync(probe)) {
+          const parent = dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        }
+        if (existsSync(probe) && isWithinOrEqualLocal(realR, realpathSync(probe))) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore realpath failures on nonexistent targets
+    }
+  }
+  return false;
+}
+
+function validateAgentStageDestination(options: {
+  machine: string;
+  workspaceRoot: string;
+  rawDest: string;
+  muhoHome: string;
+}): { ok: true; destPath: string } | { ok: false; message: string } {
+  const dest = options.rawDest.trim();
+  if (!dest || dest.includes('\0')) {
+    return { ok: false, message: 'Invalid stage destination path' };
+  }
+  if (isForbiddenControlPlanePath(dest, options.muhoHome)) {
+    return {
+      ok: false,
+      message: 'Staging files into Muho control-plane or system/SSH directories is forbidden',
+    };
+  }
+  if (options.machine === 'local') {
+    const absRoot = resolve(expandLocalHomePath(options.workspaceRoot));
+    const realRoot = existsSync(absRoot) ? realpathSync(absRoot) : absRoot;
+    const expandedDest = expandLocalHomePath(dest);
+    const candidate = isAbsolute(expandedDest)
+      ? resolve(expandedDest)
+      : resolve(realRoot, expandedDest);
+    let probe = candidate;
+    while (!existsSync(probe)) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    const canonicalCandidate = existsSync(probe)
+      ? join(realpathSync(probe), relative(probe, candidate))
+      : candidate;
+    if (!isWithinOrEqualLocal(realRoot, canonicalCandidate)) {
+      return {
+        ok: false,
+        message: `Stage destination "${dest}" escapes the node workspace sandbox`,
+      };
+    }
+    return { ok: true, destPath: canonicalCandidate };
+  }
+
+  // Remote POSIX machine: normalize path and enforce containment within workspaceRoot
+  const normDest = dest.replace(/\\/g, '/');
+  if (normDest.split('/').includes('..')) {
+    return { ok: false, message: `Stage destination "${dest}" cannot contain ".." segments` };
+  }
+  const rawRoot = options.workspaceRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!rawRoot) {
+    return { ok: false, message: 'Node workspace root is not configured' };
+  }
+  if (!normDest.startsWith('/') && !normDest.startsWith('~/') && normDest !== '~') {
+    const joined = posix.normalize(`${rawRoot}/${normDest}`);
+    if (joined.split('/').includes('..')) {
+      return { ok: false, message: `Stage destination "${dest}" escapes workspace` };
+    }
+    return { ok: true, destPath: joined };
+  }
+  const normRoot = posix.normalize(rawRoot);
+  const normAbsDest = posix.normalize(normDest);
+  if (normAbsDest !== normRoot && !normAbsDest.startsWith(`${normRoot}/`)) {
+    return {
+      ok: false,
+      message: `Stage destination "${dest}" must stay inside node workspace "${normRoot}"`,
+    };
+  }
+  return { ok: true, destPath: normAbsDest };
+}
+
+function validateSessionTranscriptPath(rawPath: string, muhoHome: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return false;
+  if (isForbiddenControlPlanePath(trimmed, muhoHome)) return false;
+  const normalized = trimmed.replace(/\\/g, '/');
+  const lower = normalized.toLowerCase();
+  const base = basename(normalized).toLowerCase();
+  if (PROTECTED_CONTROL_FILENAMES.has(base)) return false;
+  if (lower.endsWith('.jsonl')) {
+    return true;
+  }
+  if (lower.endsWith('.json')) {
+    return KNOWN_HARNESS_SESSION_MARKERS.some((marker) => lower.includes(marker));
+  }
+  return false;
 }
 
 /**
@@ -1413,6 +1612,7 @@ export class MuhoDaemon {
         node_role: n.nodeRole ?? 'normal',
         lifecycle: n.lifecycle ?? 'normal',
         ownership: (n.ownership as 'managed' | 'adopted') ?? 'managed',
+        permissions: parseNodePermissions(n.permissionsJson) ?? { spawn_machines: 'self' as const },
         interrupt_reason: n.interruptReason ?? null,
         interrupted_at: n.interruptedAt ?? null,
         auto_resume_attempts: n.autoResumeAttempts ?? 0,
@@ -1893,7 +2093,8 @@ export class MuhoDaemon {
     nodeId: string,
     machine: string,
   ): Promise<string | null> {
-    const nodeToken = this.auth.issueNodeToken(missionId, nodeId);
+    const nodeRow = this.store.getNodeRow(missionId, nodeId);
+    const nodeToken = this.auth.issueNodeToken(missionId, nodeId, nodeRow?.tokenGeneration ?? 1);
     const route = await this.tunnelManager.ensureRoute(machine).catch(() => ({
       hubUrl: this.runtimeInfo?.url,
       hubSock: undefined as string | undefined,
@@ -3136,7 +3337,12 @@ export class MuhoDaemon {
 
   private async buildPreparedLaunch(ctx: ReconcileLaunchContext) {
     const resolvedCwd = ctx.effectiveWorkspacePath;
-    const nodeToken = this.auth.issueNodeToken(ctx.missionId, ctx.node.id);
+    const nodeRow = this.store.getNodeRow(ctx.missionId, ctx.node.id);
+    const nodeToken = this.auth.issueNodeToken(
+      ctx.missionId,
+      ctx.node.id,
+      nodeRow?.tokenGeneration ?? 1,
+    );
     const route = await this.tunnelManager.ensureRoute(ctx.node.hc.machine);
 
     const devInstructions = this.buildDeveloperInstructions(ctx.missionId, {
@@ -3989,6 +4195,18 @@ export class MuhoDaemon {
             error: {
               kind: 'unauthorized',
               message: 'Valid MUHO_NODE_TOKEN Bearer authorization required',
+            },
+          },
+          401,
+        );
+      }
+      const liveNode = this.store.getNodeRow(identity.missionId, identity.nodeId);
+      if (!liveNode || (liveNode.tokenGeneration ?? 1) !== identity.generation) {
+        return c.json(
+          {
+            error: {
+              kind: 'unauthorized',
+              message: 'Node token is no longer active (node removed, archived, or rotated)',
             },
           },
           401,
@@ -7093,6 +7311,8 @@ export class MuhoDaemon {
           if (prevNode?.hcAddress) {
             this.terminalAddrToNode.delete(prevNode.hcAddress);
           }
+          this.store.rotateNodeTokenGeneration(id, nid);
+          this.auth.revokeNodeTokens(id, nid);
           this.subs.autoResolveNodeStateItems({
             missionId: id,
             nodeId: nid,
@@ -8228,8 +8448,12 @@ export class MuhoDaemon {
               role?: string;
               config?: { model?: string; effort?: EffortLevel };
             };
+            permissions?: NodePermissions | null;
             restart?: boolean;
           };
+          if (body.permissions !== undefined && body.permissions !== null) {
+            body.permissions = NodePermissionsSchema.parse(body.permissions);
+          }
           const updatedMission = this.store.updateNodeInMission(id, nid, body);
           const updatedCfg = updatedMission.nodes.find((n) => n.id === nid);
           const clientChanged = Boolean(
@@ -8336,6 +8560,7 @@ export class MuhoDaemon {
         }
         this.delivery.cancelPendingTo(id, nid);
         this.cleanupNodeEnvFile(id, nid);
+        this.auth.revokeNodeTokens(id, nid);
         try {
           this.store.removeNodeFromMission(id, nid);
         } catch (err) {
@@ -10187,6 +10412,31 @@ export class MuhoDaemon {
               }
             }
             const current = this.store.readMissionYaml(missionId);
+            const parentCfg = current.nodes.find((n) => n.id === nodeId);
+            if (!parentCfg) {
+              throw Object.assign(new Error(`Calling node "${nodeId}" not found`), {
+                httpStatus: 401,
+                errKind: 'unauthorized',
+              });
+            }
+            if (isForbiddenControlPlanePath(body.workspace, this.muhoHome)) {
+              throw Object.assign(
+                new Error(
+                  'Delegating into Muho control-plane ($MUHO_HOME) or system/SSH directories is forbidden',
+                ),
+                { httpStatus: 403, errKind: 'forbidden' },
+              );
+            }
+            // Enforce operator-configured per-node spawn_machines permissions
+            // (Operator-authorized Kanban card claims already encode approved machine/workspace).
+            if (!claim && !isMachineAllowedForNode(parentCfg, body.machine)) {
+              throw Object.assign(
+                new Error(
+                  `Node "${nodeId}" on "${parentCfg.hc.machine}" is not permitted to delegate onto machine "${body.machine}". Ask the Operator to grant machine spawn permission in Node settings.`,
+                ),
+                { httpStatus: 403, errKind: 'forbidden' },
+              );
+            }
             if (current.nodes.length >= this.maxNodesPerMission) {
               throw Object.assign(
                 new Error(`max_nodes_per_mission (${this.maxNodesPerMission}) reached`),
@@ -10387,14 +10637,45 @@ export class MuhoDaemon {
       };
 
       const parentRow = this.store.getNodeRow(missionId, nodeId);
-      const machine = body.machine ?? parentRow?.hcMachine ?? 'local';
+      if (!parentRow) {
+        return c.json(
+          { error: { kind: 'unauthorized', message: `Calling node "${nodeId}" not found` } },
+          401,
+        );
+      }
+      const machine = body.machine ?? parentRow.hcMachine;
       const inheritWorkspace = body.inherit_workspace ?? !body.workspace;
       const workspacePath =
-        body.workspace ?? parentRow?.effectiveWorkspacePath ?? parentRow?.workspacePath ?? '/';
+        body.workspace ?? parentRow.effectiveWorkspacePath ?? parentRow.workspacePath;
       const trimmedCmd = body.cmd?.trim() || undefined;
+
+      if (isForbiddenControlPlanePath(workspacePath, this.muhoHome)) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message:
+                'Spawning terminals inside Muho control-plane ($MUHO_HOME) or system/SSH directories is forbidden',
+            },
+          },
+          403,
+        );
+      }
 
       try {
         const current = this.store.readMissionYaml(missionId);
+        const parentCfg = current.nodes.find((n) => n.id === nodeId);
+        if (!parentCfg || !isMachineAllowedForNode(parentCfg, machine)) {
+          return c.json(
+            {
+              error: {
+                kind: 'forbidden',
+                message: `Node "${nodeId}" on "${parentRow.hcMachine}" is not permitted to spawn terminals on machine "${machine}". Ask the Operator to grant machine spawn permission in Node settings.`,
+              },
+            },
+            403,
+          );
+        }
         const existingNode = current.nodes.find((n) => n.id === body.node_id);
         if (existingNode) {
           const isDispatcher = parentRow?.nodeRole === 'dispatcher';
@@ -10805,6 +11086,24 @@ export class MuhoDaemon {
     app.post('/api/agent/shared/read', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as { path: string; offset?: number; limit?: number };
+      const cleanedRel = (body.path ?? '').trim().replace(/^\/+/, '').replace(/\\/g, '/');
+      if (cleanedRel === '.messages' || cleanedRel.startsWith('.messages/')) {
+        const msgMatch = /^\.messages\/(M-[a-zA-Z0-9_-]+)\.md$/.exec(cleanedRel);
+        const delivered = msgMatch
+          ? this.delivery.readDelivery(missionId, nodeId, msgMatch[1])
+          : null;
+        if (!delivered) {
+          return c.json(
+            {
+              error: {
+                kind: 'forbidden',
+                message: 'Access to another node’s spilled message file is forbidden',
+              },
+            },
+            403,
+          );
+        }
+      }
       try {
         const res = this.sharedSpace.read(missionId, body.path, {
           offset: body.offset,
@@ -10833,6 +11132,24 @@ export class MuhoDaemon {
         mode?: 'overwrite' | 'append' | 'create_only';
         sha256?: string;
       };
+      const cleanedRel = (body.path ?? '').trim().replace(/^\/+/, '').replace(/\\/g, '/');
+      if (
+        cleanedRel === '.messages' ||
+        cleanedRel.startsWith('.messages/') ||
+        cleanedRel === 'kanban' ||
+        cleanedRel.startsWith('kanban/')
+      ) {
+        return c.json(
+          {
+            error: {
+              kind: 'forbidden',
+              message:
+                'Direct writes to internal shared/.messages/ or shared/kanban/ paths are forbidden; use `muho send` or `muho kanban upsert` instead.',
+            },
+          },
+          403,
+        );
+      }
       try {
         const res = this.sharedSpace.write(missionId, body.path, body.content, {
           mode: body.mode,
@@ -10859,13 +11176,31 @@ export class MuhoDaemon {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as { path: string; dest: string };
       const nodeRow = this.store.getNodeRow(missionId, nodeId);
+      if (!nodeRow) {
+        return c.json(
+          { error: { kind: 'unauthorized', message: `Calling node "${nodeId}" not found` } },
+          401,
+        );
+      }
+      const checked = validateAgentStageDestination({
+        machine: nodeRow.hcMachine,
+        workspaceRoot: nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath,
+        rawDest: body.dest ?? '',
+        muhoHome: this.muhoHome,
+      });
+      if (!checked.ok) {
+        return c.json(
+          { error: { kind: 'forbidden', message: checked.message } },
+          403,
+        );
+      }
       try {
         const res = await this.sharedSpace.stage({
           missionId,
           relPath: body.path,
           hc: this.hc,
-          machine: nodeRow?.hcMachine ?? 'local',
-          destPath: body.dest,
+          machine: nodeRow.hcMachine,
+          destPath: checked.destPath,
           actorNode: nodeId,
         });
         return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
@@ -10885,8 +11220,12 @@ export class MuhoDaemon {
     app.post('/api/agent/session/read', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const body = (await c.req.json()) as { target: string; tail?: number };
+      const tail =
+        typeof body.tail === 'number' && Number.isFinite(body.tail)
+          ? Math.min(Math.max(Math.trunc(body.tail), 1), 200)
+          : 10;
       await this.refreshAndSyncNodeSession(missionId, body.target);
-      const res = this.mirror.readSessionTurns(missionId, body.target, body.tail ?? 10);
+      const res = this.mirror.readSessionTurns(missionId, body.target, tail);
       return c.json({ ...res, _state: this.buildNodeStateFooter(missionId, nodeId) });
     });
 
@@ -10928,7 +11267,8 @@ export class MuhoDaemon {
           ? Math.min(Math.max(Math.trunc(body.lines), 1), 1000)
           : 80;
       try {
-        const text = await this.hc.terminalRead(targetRow.hcAddress, lines);
+        const rawText = await this.hc.terminalRead(targetRow.hcAddress, lines);
+        const text = redactSecrets(rawText);
         this.store.appendEvent({
           missionId,
           actorNode: nodeId,
@@ -11370,6 +11710,8 @@ export class MuhoDaemon {
         if (targetRow.hcAddress) {
           this.terminalAddrToNode.delete(targetRow.hcAddress);
         }
+        this.store.rotateNodeTokenGeneration(missionId, targetId);
+        this.auth.revokeNodeTokens(missionId, targetId);
         this.subs.autoResolveNodeStateItems({
           missionId,
           nodeId: targetId,
@@ -11459,16 +11801,35 @@ export class MuhoDaemon {
             rawTranscriptPath.includes('minimax-plugin-hooks\\transcripts\\') ||
             rawTranscriptPath.endsWith('.compatible.jsonl'));
         const transcriptPath = isEphemeralMcodeProjection ? null : rawTranscriptPath;
-        if (sessionId && transcriptPath) {
-          this.mirror.bindSession({
-            missionId,
-            nodeId,
-            machine: nodeRow?.hcMachine ?? 'local',
-            sessionId,
-            remotePath: transcriptPath,
-          });
-          this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
-        } else if (sessionId) {
+        const existingOwner = sessionId
+          ? this.store.findSessionOwner(sessionId, { machine: nodeRow?.hcMachine })
+          : null;
+        const sessionOwnedByOther = Boolean(
+          existingOwner &&
+            (existingOwner.missionId !== missionId || existingOwner.id !== nodeId),
+        );
+        if (sessionId && !sessionOwnedByOther && transcriptPath) {
+          if (validateSessionTranscriptPath(transcriptPath, this.muhoHome) && nodeRow) {
+            this.mirror.bindSession({
+              missionId,
+              nodeId,
+              machine: nodeRow.hcMachine,
+              sessionId,
+              remotePath: transcriptPath,
+            });
+            this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
+          } else {
+            return c.json(
+              {
+                error: {
+                  kind: 'forbidden',
+                  message: 'Invalid or disallowed transcript_path in SessionStart hook',
+                },
+              },
+              403,
+            );
+          }
+        } else if (sessionId && !sessionOwnedByOther) {
           const sessionChanged = sessionId !== nodeRow?.sessionId;
           this.store.patchNodeRuntime(missionId, nodeId, {
             sessionId,

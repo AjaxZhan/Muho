@@ -223,6 +223,33 @@ export const AgentConfigSchema = z.object({
 });
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 
+export const NodeSpawnMachinesSchema = z.union([
+  z.literal('self'),
+  z.literal('all'),
+  z.array(z.string().min(1)).min(1),
+]);
+export type NodeSpawnMachines = z.infer<typeof NodeSpawnMachinesSchema>;
+
+export const NodePermissionsSchema = z.object({
+  /**
+   * Machines this managed node is permitted to target in `muho spawn-terminal` / `muho delegate`.
+   * Defaults to `'self'` (only the node's own `hc.machine`). Only Operators may grant broader access.
+   */
+  spawn_machines: NodeSpawnMachinesSchema.default('self'),
+});
+export type NodePermissions = z.infer<typeof NodePermissionsSchema>;
+
+/** Evaluates whether a managed node is authorized to spawn/delegate onto `targetMachine`. */
+export function isMachineAllowedForNode(
+  node: { hc: { machine: string }; permissions?: NodePermissions | null },
+  targetMachine: string,
+): boolean {
+  const policy = node.permissions?.spawn_machines ?? 'self';
+  if (policy === 'all') return true;
+  if (policy === 'self') return targetMachine === node.hc.machine;
+  return policy.includes(targetMachine);
+}
+
 export const NodeConfigSchema = z.object({
   id: z
     .string()
@@ -241,6 +268,8 @@ export const NodeConfigSchema = z.object({
   hc: HcCoordinateSchema,
   workspace: WorkspaceConfigSchema,
   agent: AgentConfigSchema.nullable().default(null),
+  /** Operator-configured per-node privilege boundaries (defaults to `spawn_machines: 'self'`). */
+  permissions: NodePermissionsSchema.optional(),
   /** Optional startup shell command for Pure Terminal nodes (`agent: null`), persisted for restart/reconcile. */
   cmd: z.string().min(1).optional(),
 });

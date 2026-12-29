@@ -672,6 +672,7 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
             hc: { machine: 'local', space: 'flux-x', tag: 'Dev', address: null },
             workspace: { path: workDir, isolation: 'none' },
             agent: { client: 'codex', session_id: 's-dev-x', role: 'dev' },
+            permissions: { spawn_machines: ['local', 'devcloud'] },
           },
           {
             id: 'Peer-env',
@@ -829,6 +830,7 @@ describe('Cold-start delivery readiness & ephemeral lifecycle guardrails', () =>
             hc: { machine: 'local', space: 'm-rb', tag: 'Dev', address: null },
             workspace: { path: workDir, isolation: 'none' },
             agent: { client: 'codex', session_id: 's-rb', role: 'dev' },
+            permissions: { spawn_machines: ['local', 'devcloud'] },
           },
         ],
       }),

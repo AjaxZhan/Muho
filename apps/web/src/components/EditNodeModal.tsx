@@ -1,6 +1,6 @@
 import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
-import { X, Save, Bot, Terminal } from 'lucide-react';
+import { X, Save, Bot, Terminal, Check } from 'lucide-react';
 import { getHarnessDotOptions } from '../config/harnesses';
 import { HarnessClient, MuhoNode, nodeDisplayName } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
@@ -19,6 +19,7 @@ export interface NodeUpdatePayload {
     role: string;
     config?: { model?: string; effort?: string };
   };
+  permissions?: { spawn_machines: 'self' | 'all' | string[] } | null;
   restart?: boolean;
 }
 
@@ -75,6 +76,17 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   const [model, setModel] = useState(node.agent?.config?.model ?? '');
   const [effort, setEffort] = useState(node.agent?.config?.effort ?? '');
   const [role, setRole] = useState(node.agent?.role ?? '');
+  const initialSpawnPerm = node.permissions?.spawn_machines ?? 'self';
+  const [spawnPermMode, setSpawnPermMode] = useState<'self' | 'custom' | 'all'>(
+    initialSpawnPerm === 'all'
+      ? 'all'
+      : Array.isArray(initialSpawnPerm)
+        ? 'custom'
+        : 'self'
+  );
+  const [customSpawnMachines, setCustomSpawnMachines] = useState<string[]>(
+    Array.isArray(initialSpawnPerm) ? initialSpawnPerm : [node.hc.machine]
+  );
   const [restartOnSave, setRestartOnSave] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -196,6 +208,12 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                   effort,
                 },
               },
+              permissions:
+                spawnPermMode === 'all'
+                  ? { spawn_machines: 'all' as const }
+                  : spawnPermMode === 'custom' && customSpawnMachines.length > 0
+                    ? { spawn_machines: Array.from(new Set(customSpawnMachines)) }
+                    : { spawn_machines: 'self' as const },
               restart: liveMode && agentRuntimeChanged && restartOnSave,
             }),
       });
@@ -431,6 +449,84 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                     git-worktree
                   </button>
                 </div>
+              </div>
+              <div className="rounded-xl border border-hairline bg-rail p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-medium text-secondary">
+                    {tr('允许开终端/派生的设备')}
+                  </label>
+                  <span className="text-[10.5px] text-muted">
+                    {tr('默认仅限节点所在设备')}
+                  </span>
+                </div>
+                <div className="inline-flex h-8 w-full items-center gap-0.5 rounded-lg border border-hairline bg-surface p-0.5 text-[11.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setSpawnPermMode('self')}
+                    className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                      spawnPermMode === 'self'
+                        ? 'bg-elevated text-primary'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {tr('仅当前设备')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpawnPermMode('custom');
+                      if (customSpawnMachines.length === 0) {
+                        setCustomSpawnMachines([machine.trim() || 'local']);
+                      }
+                    }}
+                    className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                      spawnPermMode === 'custom'
+                        ? 'bg-accent-soft text-accent'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {tr('指定设备')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpawnPermMode('all')}
+                    className={`flex-1 h-full rounded-md font-medium cursor-pointer transition-colors ${
+                      spawnPermMode === 'all'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {tr('全部设备')}
+                  </button>
+                </div>
+                {spawnPermMode === 'custom' && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {machineOptions.map((opt) => {
+                      const checked = customSpawnMachines.includes(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setCustomSpawnMachines((prev) =>
+                              prev.includes(opt.value)
+                                ? prev.filter((m) => m !== opt.value)
+                                : [...prev, opt.value]
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-code text-[11px] transition-colors cursor-pointer ${
+                            checked
+                              ? 'border-accent bg-accent-soft text-accent'
+                              : 'border-hairline bg-surface text-secondary hover:text-primary'
+                          }`}
+                        >
+                          {checked && <Check className="h-3 w-3" />}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </>
           )}

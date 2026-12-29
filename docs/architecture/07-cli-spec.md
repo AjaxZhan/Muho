@@ -103,7 +103,7 @@ muho node add <node_id> [-m <id>] \
   --machine <hc_machine> --workspace <path> \
   [--name <display_name>] [--parent <parent_node_id>] [--space <hc_space>] [--tag <hc_tag>] \
   [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--model <model>] [--effort low|medium|high] \
-  [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
+  [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>] [--spawn-machines self|all|m1,m2]
 
 muho node ls [-m <id>]
 muho node edit <node_id> [-m <id>] [--name <display_name|none>] [--parent <pid|none>] [--role <role>] [--desc <desc>] [--space <s>] [--tag <t>] [--workspace <path>] [--restart]

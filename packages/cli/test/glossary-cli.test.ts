@@ -95,6 +95,14 @@ describe('@muho/cli glossary commands', () => {
       expect(expParsed.explained.map((e) => e.term)).toEqual(['Worktree']);
 
       // Managed Node searches and gets the explained term
+      daemon.store.addNodeToMission('m-gl', {
+        id: 'dev',
+        description: 'Dev node',
+        parent: null,
+        hc: { machine: 'local', space: 'm-gl', tag: 'dev', address: null },
+        workspace: { path: muhoHome, isolation: 'none' },
+        agent: { client: 'codex', session_id: null, role: 'dev' },
+      });
       const nodeToken = daemon.auth.issueNodeToken('m-gl', 'dev');
       const nodeEnv = {
         MUHO_HUB_URL: runtime.url,

@@ -797,7 +797,7 @@ Options:
     }
     return `Usage:
   muho node ls [-m <id>]
-  muho node add <id> --machine <m> --workspace <path> [--name <text>] [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>]
+  muho node add <id> --machine <m> --workspace <path> [--name <text>] [--parent <p>] [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--model <m>] [--effort <lvl>] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>] [--spawn-machines self|all|m1,m2]
   muho node edit <id> [-m <id>] [--name <text|none>] [--parent <p|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
   muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node rm <id> [-m <id>] [--kill-terminal]
@@ -2849,6 +2849,27 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
                     : undefined,
               };
         const nameFlag = strFlag(parsed.flags, 'name')?.trim();
+        const spawnMachinesRaw = strFlag(parsed.flags, 'spawn-machines')?.trim();
+        let permissions: { spawn_machines: 'self' | 'all' | string[] } | undefined;
+        if (spawnMachinesRaw) {
+          if (spawnMachinesRaw === 'self' || spawnMachinesRaw === 'all') {
+            permissions = { spawn_machines: spawnMachinesRaw };
+          } else {
+            const list = spawnMachinesRaw
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (list.length === 0) {
+              emitError(
+                io,
+                'invalid_args',
+                '--spawn-machines expects "self", "all", or a comma-separated list of machine names',
+              );
+              return CLI_EXIT_CODES.INVALID_ARGS;
+            }
+            permissions = { spawn_machines: Array.from(new Set(list)) };
+          }
+        }
         const node = {
           id: nodeId,
           ...(nameFlag ? { name: nameFlag } : {}),
@@ -2868,6 +2889,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
               : {}),
           },
           agent,
+          ...(permissions ? { permissions } : {}),
         };
         const { data } = await apiRequest(
           ctx,

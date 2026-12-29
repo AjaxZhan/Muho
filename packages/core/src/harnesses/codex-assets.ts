@@ -17,12 +17,13 @@ const WRAPPER_BINS = new Set(['env', 'command', 'exec', 'nohup', 'time']);
 const HC_FLAGS_WITH_VALUE = new Set(['--session', '--on', '-m']);
 
 const SENSITIVE_MUHO_CRED_FILE_RE =
-  /(?:\.muho|\$MUHO_HOME|\$\{MUHO_HOME\}|MUHO_HOME)[\s"'`+(),/\\-]{0,32}(?:(?:daemon|auth|feishu|server-credentials)\.json|servers\.yaml|muho\.db(?:-wal|-shm)?)\b/i;
+  /(?:\.muho|\$MUHO_HOME|\$\{MUHO_HOME\}|MUHO_HOME)[\s"'`+(),/\\-]{0,32}(?:(?:daemon|auth|feishu|openviking|server-credentials)\.json|servers\.yaml|muho\.db(?:-wal|-shm)?)\b/i;
 
 const PROTECTED_MUHO_FILES = new Set([
   'daemon.json',
   'auth.json',
   'feishu.json',
+  'openviking.json',
   'servers.yaml',
   'server-credentials.json',
   'muho.db',

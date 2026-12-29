@@ -728,7 +728,7 @@ if mode == "document":
         fail("permission_denied", f"Permission denied reading document: {rel}", rel)
     except OSError as e:
         fail("io", str(e), rel)
-    if b"\\x00" in data[:8192]:
+    if b"\x00" in data[:8192]:
         fail("unsupported_media_type", "File appears to be binary", rel)
     print(json.dumps({
         "ok": True,
@@ -1065,7 +1065,7 @@ if mode == "document":
         fail("permission_denied", f"Permission denied reading document: {raw_path}", raw_path)
     except OSError as e:
         fail("io", str(e), raw_path)
-    if b"\\x00" in data[:8192]:
+    if b"\x00" in data[:8192]:
         fail("unsupported_media_type", "File appears to be binary", raw_path)
     print(json.dumps({
         "ok": True,
@@ -1219,9 +1219,26 @@ export class MissionFilesService {
 
   private checkCredentialPath(realTarget: string) {
     if (!this.serverHome) return;
-    const binding = join(this.serverHome, 'feishu.json');
-    if (existsSync(binding) && realpathSync(binding) === realTarget) {
-      throw new MissionFilesError('permission_denied', '无法预览 Server 凭据文件');
+    const protectedFiles = [
+      'feishu.json',
+      'auth.json',
+      'daemon.json',
+      'openviking.json',
+      'server-credentials.json',
+      'servers.yaml',
+      'muho.db',
+      'muho.db-wal',
+      'muho.db-shm',
+    ];
+    for (const fileName of protectedFiles) {
+      const candidate = join(this.serverHome, fileName);
+      try {
+        if (existsSync(candidate) && realpathSync(candidate) === realTarget) {
+          throw new MissionFilesError('permission_denied', '无法预览 Server 凭据文件');
+        }
+      } catch (err) {
+        if (err instanceof MissionFilesError) throw err;
+      }
     }
   }
 
@@ -1594,7 +1611,7 @@ export class MissionFilesService {
         argv: [
           'sh',
           '-c',
-          'DIR="/tmp/muho-paste-$(id -u)" && mkdir -p -m 700 "$DIR" && chmod 700 "$DIR" && printf "%s" "$DIR"',
+          'umask 077 && DIR=$(mktemp -d /tmp/muho-paste-XXXXXXXXXX) && chmod 700 "$DIR" && printf "%s" "$DIR"',
         ],
         timeout: 10,
       });

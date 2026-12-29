@@ -93,6 +93,7 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
                 hc: { machine: 'local', space: 'icse27', tag: 'exp', address: null },
                 workspace: { path: repoDir, isolation: 'none' },
                 agent: { client: 'codex', session_id: null, role: 'exp-manager' },
+                permissions: { spawn_machines: ['local', 'gpu1.tailnet'] },
               },
             ],
             shared: { dir: 'shared' },
