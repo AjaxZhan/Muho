@@ -8,13 +8,19 @@
 
 Orca 用一个长期存在的 **Bot** 承担职责，用不同的 **Session** 保存各自的对话，再由自动化规则选择何时执行、把结果送到哪里。Anthropic 的 William Hu 在 2026 年 11 月 13 日发表的《Building always-on agents》解释了这套体验背后的时间关系。模型可以工作一小段时间，停下来，等下一个事件到达后再继续。两次运行之间，系统要保存承诺、上下文和交付去向。[Anthropic 原文][article] · [Orca Bot 入门][intro]
 
+## 先看运行架构
+
+![GitHub 报告 CI 失败或定时器到期，Orca 选定 Bot 和会话，加载记忆，按权限执行诊断，再把结果送到主聊或外部线程。](./orca-bot-architecture.png)
+
+从上往下读。GitHub 事件和 17:00 的期限竞争同一次唤醒机会，先到的触发任务。右侧的 **Bot Home** 提供角色和长期记忆，**Worker** 只在需要委派时参与。底部的两个出口按配置选择，静默结束时两边都不发。[触发规则][once] · [结果路由][results] · [放大架构图](./orca-bot-architecture.png) · [用 draw.io 编辑](./orca-bot-architecture.drawio)
+
 ## 一、一个 Bot 可以有多少个 Session？
 
 **刚创建时可以是零个。** Orca 把 Bot 的工作目录、默认 Agent、权限模式和当前主聊分别保存。主聊的 `chatSessionId` 允许为空。有人第一次打开主聊时，系统才需要找到或创建对应的 Session。共享给团队后，所有者和受邀成员可以各有自己的主聊。[Bot 数据结构][schema] · [主聊归属][home] · [首次打开][ensure]
 
-![一个 Orca Bot 共用身份、工作目录和长期记忆，管理个人、成员、外部线程和自动化会话。会话可按需委派本地或远端任务。](./orca-bot-sessions.png)
+![同一 Bot 的主会话和后台会话各自保存历史。后台诊断完成后，主会话只收到结论笔记。](./orca-bot-sessions.png)
 
-图中四列是常见使用场景。自动化也能选择沿用已有会话。下方两条绿色箭头是委派示例，任务执行地点可以另选。[查看高清图](./orca-bot-sessions.png) · [编辑 draw.io 源文件](./orca-bot-sessions.drawio)
+图中选择了“另开会话查 CI，结果作为笔记送回主聊”。沿绿色箭头从右向左读，只有诊断结论进入主聊，完整的日志和工具输出保留在后台会话。自动化也可以沿用已有会话。[会话与通知配置][target] · [放大会话图](./orca-bot-sessions.png) · [用 draw.io 编辑](./orca-bot-sessions.drawio)
 
 | 对象 | 在 PR #42 这个例子里，它回答什么？ | 生命周期 |
 | --- | --- | --- |
