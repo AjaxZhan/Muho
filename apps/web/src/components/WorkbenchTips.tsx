@@ -16,6 +16,8 @@ function KeyboardShortcuts() {
   const mod = mac ? '⌘' : 'Ctrl';
   const keys: Array<[string, string]> = [
     [tr('搜索工作台'), mod + ' K'],
+    [tr('分屏查看会话'), mod + ' \\'],
+    [tr('右侧文件辅佐'), mod + ' Shift E'],
     [tr('输入时换行'), 'Shift Enter'],
     [tr('切换工作台视图'), '1 – 4'],
     ['Muho Bot', mod + ' J'],

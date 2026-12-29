@@ -2800,6 +2800,14 @@ export const english = {
   '在右侧分屏打开': 'Open in right split',
   '正在右侧分屏显示': 'Open in right split',
   '左侧': 'Left',
+  '展开目录树': 'Expand file tree',
+  '收起目录树': 'Collapse file tree',
+  '切换到目录视图': 'Switch to directory view',
+  '查看 Git 变更': 'View Git changes',
+  '切换文件视图到左侧当前会话 {0} 的工作区': 'Switch Files view to left session {0}\'s workspace',
+  '跟随 {0}': 'Follow {0}',
+  '分屏查看会话': 'Split view sessions',
+  '右侧文件辅佐': 'Companion Files view',
 };
 
 // English count messages with a singular form. The first argument is the count.

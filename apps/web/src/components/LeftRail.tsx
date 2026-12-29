@@ -1209,8 +1209,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         e.stopPropagation();
                                         onOpenNodeInSplit(node.id, mission.id);
                                       }}
-                                      title={tr('在右侧分屏打开 {0}', displayName)}
-                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                      title={
+                                        isSplitNode
+                                          ? tr('关闭右侧分屏')
+                                          : tr('在右侧分屏打开 {0}', displayName)
+                                      }
+                                      className={`flex h-5 w-5 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                                        isSplitNode
+                                          ? 'text-accent bg-accent-soft/70 hover:bg-accent-soft'
+                                          : 'text-muted hover:bg-elevated hover:text-primary'
+                                      }`}
                                     >
                                       <Columns2 className="h-3 w-3" />
                                     </button>

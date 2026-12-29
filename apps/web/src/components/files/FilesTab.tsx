@@ -26,6 +26,7 @@ import {
   HardDrive,
   Link2,
   Lock,
+  Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
@@ -86,11 +87,14 @@ interface FilesTabProps {
   active?: boolean;
   compact?: boolean;
   selectedNodeId: string;
+  followNode?: MuhoNode | null;
   liveMode?: boolean;
   isRemoteServer?: boolean;
   jumpTarget?: MissionFileJumpTarget | null;
   onConsumeJumpTarget?: (nonce: number) => void;
   onStateChange?: (snapshot: CompanionFilesSnapshot) => void;
+  onPromoteToFullTab?: () => void;
+  onCloseSplit?: () => void;
   onJumpToNode: (nodeId: string) => void;
   diffComments?: DiffComment[];
   onAddDiffComment?: (
@@ -543,11 +547,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   active = true,
   compact = false,
   selectedNodeId,
+  followNode = null,
   liveMode = false,
   isRemoteServer,
   jumpTarget = null,
   onConsumeJumpTarget,
   onStateChange,
+  onPromoteToFullTab,
+  onCloseSplit,
   onJumpToNode,
   diffComments = [],
   onAddDiffComment,
@@ -580,6 +587,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const directoryToReveal = useRef<string | null>(null);
   const [treeWidth, setTreeWidth] = useState(() => (compact ? 210 : 268));
+  const [resizingTree, setResizingTree] = useState(false);
   const filesRootRef = useRef<HTMLDivElement>(null);
   const [filesContainerWidth, setFilesContainerWidth] = useState(0);
   const filesContainerWidthRef = useRef(0);
@@ -1451,7 +1459,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
 
     if (jumpTarget.externalPath) {
-      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 500) {
+      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 620) {
         setTreeCollapsed(true);
       }
       // Prioritize file content fetch ahead of tree directory listing
@@ -1470,7 +1478,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         }, 15);
       }
     } else if (jumpTarget.path) {
-      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 500) {
+      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 620) {
         setTreeCollapsed(true);
       }
       const ancestors = getAncestorDirPaths(jumpTarget.path);
@@ -1679,18 +1687,36 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     });
   }, [onStateChange, scope, viewMode, selectedFilePath, selectedFileIsExternal]);
 
-  // Drag handle to resize tree width
+  // Auto-follow the active left-pane node when browsing a node root with no file pinned yet.
+  useEffect(() => {
+    if (!compact || !active || !followNode || jumpTarget) return;
+    const targetScope: MissionFileScope = `node:${followNode.id}`;
+    if (scope === targetScope) return;
+    if (scope.startsWith('node:') && !selectedFilePath && !selectedDiffTarget) {
+      resetScopeSelection(targetScope);
+    }
+    // Only react when the active left-pane node changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compact, active, followNode?.id]);
+
+  // Drag handle to resize tree width (with full-screen shield so iframes never steal pointer events)
   const startTreeResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = treeWidth;
     const minW = compact ? 150 : 200;
     const maxW = compact ? 340 : 440;
+    setResizingTree(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
     const onMove = (ev: MouseEvent) => {
       const next = Math.max(minW, Math.min(maxW, startW + (ev.clientX - startX)));
       setTreeWidth(next);
     };
     const onUp = () => {
+      setResizingTree(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -1846,6 +1872,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   if (isDir) {
                     handleToggleDir(entry.path);
                   } else {
+                    if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 620) {
+                      setTreeCollapsed(true);
+                    }
                     void openFile(scope, entry.path, { force: isSelected });
                   }
                 }}
@@ -2399,13 +2428,29 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   }, [lastNodeScope, mission.nodes, selectedNodeId]);
 
   const gitTargetNodes = activeRepoGroup?.nodes ?? (activeScopeNode ? [activeScopeNode] : []);
+  const isOverlayTree = Boolean(compact && filesContainerWidth > 0 && filesContainerWidth < 620);
+  const hasSelectedContent = Boolean(selectedFilePath || selectedDiffTarget);
   const effectiveTreeWidth =
     compact && filesContainerWidth > 0
-      ? Math.min(treeWidth, Math.max(150, Math.floor(filesContainerWidth * 0.44)))
+      ? Math.min(treeWidth, Math.max(180, Math.floor(filesContainerWidth * 0.4)))
       : treeWidth;
 
+  const followNodeWorkspace = followNode
+    ? `${followNode.hc.machine}:${followNode.workspace.effectivePath ?? followNode.workspace.path}`
+    : null;
+  const currentScopeWorkspace = activeScopeNode
+    ? `${activeScopeNode.hc.machine}:${activeScopeNode.workspace.effectivePath ?? activeScopeNode.workspace.path}`
+    : null;
+  const showFollowNodeChip = Boolean(
+    compact &&
+      followNode &&
+      scope !== `node:${followNode.id}` &&
+      (scope === 'shared' || followNodeWorkspace !== currentScopeWorkspace),
+  );
+
   return (
-    <div ref={filesRootRef} className="@container/files flex h-full min-h-0 bg-canvas">
+    <div ref={filesRootRef} className="@container/files relative flex h-full min-h-0 bg-canvas">
+      {resizingTree && <div className="fixed inset-0 z-50 cursor-col-resize select-none" />}
       {fileContextMenu && (
         <div
           ref={fileContextMenuRef}
@@ -2459,9 +2504,27 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       {/* Left Pane: Top-level shared/ vs Node Switcher + Directory / Git Changes */}
       {!treeCollapsed && (
         <>
+          {isOverlayTree && hasSelectedContent && (
+            <button
+              type="button"
+              aria-label={tr('收起目录树')}
+              onClick={() => setTreeCollapsed(true)}
+              className="absolute inset-x-0 top-10 bottom-0 z-20 bg-black/20 backdrop-blur-[1px] cursor-default"
+            />
+          )}
           <aside
-            style={{ width: effectiveTreeWidth }}
-            className="shrink-0 flex flex-col min-h-0 bg-surface border-r border-hairline"
+            style={
+              isOverlayTree
+                ? undefined
+                : { width: effectiveTreeWidth }
+            }
+            className={
+              isOverlayTree
+                ? hasSelectedContent
+                  ? 'absolute top-10 bottom-0 left-0 z-30 w-[min(276px,88%)] flex flex-col min-h-0 bg-surface border-r border-strong shadow-2xl'
+                  : 'absolute top-10 bottom-0 inset-x-0 z-30 flex flex-col min-h-0 bg-surface'
+                : 'shrink-0 flex flex-col min-h-0 bg-surface border-r border-hairline'
+            }
           >
             {/* First-class Root Space Switch: shared/ is always 1 click away */}
             <div className="shrink-0 border-b border-hairline px-2 pt-2 pb-1.5 space-y-1.5">
@@ -2469,7 +2532,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSwitchScope('shared', 'browse')}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
                     scope === 'shared'
                       ? 'bg-surface text-primary shadow-2xs'
                       : 'text-secondary hover:text-primary'
@@ -2486,7 +2549,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       handleSwitchScope(fallbackNodeScope);
                     }
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     scope.startsWith('node:')
                       ? 'bg-surface text-primary shadow-2xs'
                       : 'text-secondary hover:text-primary'
@@ -2630,28 +2693,28 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewMode('browse')}
-                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
                       viewMode === 'browse'
                         ? 'bg-elevated text-primary shadow-2xs'
                         : 'text-secondary hover:text-primary'
                     }`}
                   >
                     <Folder className="h-3 w-3 shrink-0" />
-                    <span>{tr('目录')}</span>
+                    <span className="truncate">{tr('目录')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('git')}
-                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-medium transition-colors cursor-pointer ${
                       viewMode === 'git'
                         ? 'bg-elevated text-primary shadow-2xs'
                         : 'text-secondary hover:text-primary'
                     }`}
                   >
                     <FileDiff className="h-3 w-3 shrink-0" />
-                    <span>{tr('Git 变更')}</span>
+                    <span className="truncate">{tr('Git 变更')}</span>
                     {activeWorkingCount > 0 && (
-                      <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono-code text-[9.5px] leading-tight text-amber-700 dark:text-amber-300">
+                      <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono-code text-[9.5px] leading-tight text-amber-700 dark:text-amber-300">
                         {activeWorkingCount}
                       </span>
                     )}
@@ -2822,9 +2885,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             key={file.path}
                             type="button"
                             title={file.path}
-                            onClick={() =>
-                              void openGitFileDiff(scope, { mode: 'working', path: file.path })
-                            }
+                            onClick={() => {
+                              if (isOverlayTree) setTreeCollapsed(true);
+                              void openGitFileDiff(scope, { mode: 'working', path: file.path });
+                            }}
                             className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
                               active
                                 ? 'bg-accent-soft text-primary font-medium'
@@ -2922,13 +2986,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                                     key={file.path}
                                     type="button"
                                     title={file.path}
-                                    onClick={() =>
+                                    onClick={() => {
+                                      if (isOverlayTree) setTreeCollapsed(true);
                                       void openGitFileDiff(scope, {
                                         mode: 'commit',
                                         path: file.path,
                                         sha: commitDetail.sha,
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
                                       active
                                         ? 'bg-accent-soft text-primary font-medium'
@@ -3026,13 +3091,14 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             key={file.path}
                             type="button"
                             title={file.path}
-                            onClick={() =>
+                            onClick={() => {
+                              if (isOverlayTree) setTreeCollapsed(true);
                               void openGitFileDiff(scope, {
                                 mode: 'branch',
                                 path: file.path,
                                 baseBranch: gitOverview.branchComparison?.baseBranch,
-                              })
-                            }
+                              });
+                            }}
                             className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
                               active
                                 ? 'bg-accent-soft text-primary font-medium'
@@ -3133,38 +3199,53 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
 
                 {/* Footer Sandbox Hint */}
-                <div className="shrink-0 flex items-center justify-between border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
-                  <span className="inline-flex items-center gap-1">
-                    <Lock className="h-3 w-3" />
-                    {tr('只读 · 锁定在当前根目录')}
+                <div className="shrink-0 flex items-center justify-between gap-2 border-t border-hairline px-2.5 py-1.5 text-[10.5px] text-muted">
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    <Lock className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{tr('只读 · 锁定在当前根目录')}</span>
                   </span>
                   {rootRecord?.data && (
-                    <span className="font-mono-code">{rootRecord.data.totalCount} {tr('项')}</span>
+                    <span className="shrink-0 whitespace-nowrap font-mono-code">{rootRecord.data.totalCount} {tr('项')}</span>
                   )}
                 </div>
               </>
             )}
           </aside>
 
-          {/* Resizer */}
-          <div
-            onMouseDown={startTreeResize}
-            onDoubleClick={() => setTreeWidth(compact ? 210 : 268)}
-            title={tr('拖拽调整目录树宽度（双击重置）')}
-            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors"
-          />
+          {/* Resizer with generous hit area (only when docked side-by-side) */}
+          {!isOverlayTree && (
+            <div
+              onMouseDown={startTreeResize}
+              onDoubleClick={() => setTreeWidth(compact ? 210 : 268)}
+              title={tr('拖拽调整目录树宽度（双击重置）')}
+              className="group relative z-20 w-0 shrink-0 cursor-col-resize select-none"
+            >
+              <div className="absolute inset-y-0 -left-1 -right-1" />
+              <div
+                className={`pointer-events-none absolute inset-y-0 left-[-1px] w-[2px] transition-colors ${
+                  resizingTree
+                    ? 'bg-[var(--accent)]'
+                    : 'bg-transparent group-hover:bg-[var(--accent)]/60'
+                }`}
+              />
+            </div>
+          )}
         </>
       )}
 
       {/* Right Pane: Read-Only Previewer or Git Diff Viewer */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-        {/* Clean 44px Toolbar */}
-        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface px-3">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Clean Toolbar (40px in compact split mode for exact horizontal alignment with terminal bar) */}
+        <div
+          className={`files-toolbar flex shrink-0 items-center justify-between gap-1.5 border-b border-hairline bg-surface ${
+            compact ? 'h-10 px-2.5' : 'h-11 px-3 gap-2'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => setTreeCollapsed((v) => !v)}
-              title={treeCollapsed ? tr('展开左侧边栏') : tr('收起左侧边栏')}
+              title={treeCollapsed ? tr('展开目录树') : tr('收起目录树')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
             >
               {treeCollapsed ? (
@@ -3173,6 +3254,42 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <PanelLeftClose className="h-3.5 w-3.5" />
               )}
             </button>
+
+            {compact && treeCollapsed && scope.startsWith('node:') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMode: FilesViewMode = viewMode === 'git' ? 'browse' : 'git';
+                  setViewMode(nextMode);
+                  setTreeCollapsed(false);
+                }}
+                title={isGitMode ? tr('切换到目录视图') : tr('查看 Git 变更')}
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  isGitMode
+                    ? 'border-[var(--accent)]/40 bg-accent-soft text-primary'
+                    : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                }`}
+              >
+                <FileDiff className="h-3 w-3 shrink-0" />
+                {!isGitMode && activeWorkingCount > 0 && (
+                  <span className="font-mono-code text-[10px] text-amber-600 dark:text-amber-400">
+                    {activeWorkingCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {showFollowNodeChip && followNode && (
+              <button
+                type="button"
+                onClick={() => handleSwitchScope(`node:${followNode.id}`)}
+                title={tr('切换文件视图到左侧当前会话 {0} 的工作区', nodeDisplayName(followNode))}
+                className="inline-flex h-6 max-w-[140px] shrink-0 items-center gap-1 rounded-md border border-[var(--accent)]/35 bg-accent-soft/60 px-1.5 text-[10.5px] font-medium text-accent hover:bg-accent-soft transition-colors cursor-pointer"
+              >
+                <StatusDot status={followNode.status} size="sm" />
+                <span className="truncate">{tr('跟随 {0}', nodeDisplayName(followNode))}</span>
+              </button>
+            )}
 
             {isGitMode ? (
               <div className="flex items-center gap-2 min-w-0 overflow-hidden font-mono-code text-[12px]">
@@ -3202,7 +3319,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       </span>
                     )}
                     {diffData && !diffData.binary && (
-                      <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[10.5px]">
+                      <span className="hidden @[620px]/files:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 text-[10.5px]">
                         <span className="text-emerald-600 dark:text-emerald-400">
                           +{diffData.additions}
                         </span>
@@ -3243,7 +3360,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     </>
                   ) : (
                     <>
-                      <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary">
+                      <span
+                        className={`${
+                          compact && breadcrumbs.length > 0 ? 'hidden @[480px]/files:inline' : 'inline'
+                        } shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary`}
+                      >
                         {scope === 'shared'
                           ? 'shared'
                           : activeScopeNode
@@ -3251,20 +3372,32 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             : scope}
                       </span>
                       {breadcrumbs.length > 0 ? (
-                        breadcrumbs.map((seg, idx) => (
-                          <React.Fragment key={`${seg}-${idx}`}>
-                            <span className="text-muted shrink-0">/</span>
-                            <span
-                              className={
-                                idx === breadcrumbs.length - 1
-                                  ? 'truncate font-semibold text-primary'
-                                  : 'truncate text-muted'
-                              }
-                            >
-                              {seg}
-                            </span>
-                          </React.Fragment>
-                        ))
+                        breadcrumbs.map((seg, idx) => {
+                          const isLast = idx === breadcrumbs.length - 1;
+                          return (
+                            <React.Fragment key={`${seg}-${idx}`}>
+                              <span
+                                className={`${
+                                  compact && (idx === 0 || !isLast)
+                                    ? 'hidden @[480px]/files:inline'
+                                    : ''
+                                } text-muted shrink-0`}
+                              >
+                                /
+                              </span>
+                              <span
+                                title={selectedFilePath ?? seg}
+                                className={
+                                  isLast
+                                    ? 'truncate font-semibold text-primary'
+                                    : `${compact ? 'hidden @[520px]/files:inline' : ''} truncate text-muted`
+                                }
+                              >
+                                {seg}
+                              </span>
+                            </React.Fragment>
+                          );
+                        })
                       ) : (
                         <span className="truncate text-muted ml-1">{tr('请选择文件进行只读预览')}</span>
                       )}
@@ -3273,7 +3406,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 </div>
 
                 {fileData && (
-                  <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[10.5px] text-muted">
+                  <span className="hidden @[640px]/files:inline-flex shrink-0 items-center gap-1 rounded-full bg-elevated px-2 py-0.5 font-mono-code text-[10.5px] text-muted">
                     <span>{formatByteSize(fileData.size)}</span>
                     {typeof fileData.lineCount === 'number' && fileData.status === 'ok' && (
                       <>
@@ -3302,7 +3435,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     }`}
                   >
                     <WrapText className="h-3 w-3" />
-                    <span className="hidden sm:inline">{tr('换行')}</span>
+                    <span className="hidden @[560px]/files:inline">{tr('换行')}</span>
                   </button>
                 )}
 
@@ -3314,7 +3447,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <FileText className="h-3 w-3" />
-                    <span className="hidden sm:inline">{tr('完整文件')}</span>
+                    <span className="hidden @[560px]/files:inline">{tr('完整文件')}</span>
                   </button>
                 )}
 
@@ -3345,7 +3478,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                   >
                     <FileDiff className="h-3 w-3" />
-                    <span className="hidden sm:inline">{tr('查看 Diff')}</span>
+                    <span className="hidden @[560px]/files:inline">{tr('查看 Diff')}</span>
                   </button>
                 )}
 
@@ -3394,7 +3527,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Download className="h-3 w-3" />
-                    <span className="hidden sm:inline">
+                    <span className="hidden @[560px]/files:inline">
                       {isDownloadingSelectedFile
                         ? downloadProgress?.percent !== null && downloadProgress?.percent !== undefined
                           ? `${downloadProgress.percent}%`
@@ -3410,28 +3543,30 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
                   <button
                     type="button"
+                    title={tr('网页预览')}
                     onClick={() => setHtmlViewMode('preview')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 @[480px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                       htmlViewMode === 'preview'
                         ? 'bg-surface text-primary shadow-2xs'
                         : 'text-secondary hover:text-primary'
                     }`}
                   >
                     <Globe className="h-3 w-3" />
-                    {tr('网页预览')}
+                    <span className="hidden @[480px]/files:inline">{tr('网页预览')}</span>
                   </button>
                   {fileData?.status === 'ok' && (
                     <button
                       type="button"
+                      title={tr('源码')}
                       onClick={() => setHtmlViewMode('source')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 @[480px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                         htmlViewMode === 'source'
                           ? 'bg-surface text-primary shadow-2xs'
                           : 'text-secondary hover:text-primary'
                       }`}
                     >
                       <Code2 className="h-3 w-3" />
-                      {tr('源码')}
+                      <span className="hidden @[480px]/files:inline">{tr('源码')}</span>
                     </button>
                   )}
                 </div>
@@ -3440,10 +3575,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   disabled={openingInBrowser || (fileData ? fileData.size > MAX_DOCUMENT_BYTES && !(isTauriDesktop() && !effectiveRemoteServer && fileData.machine === 'local') : false)}
                   onClick={() => void handleOpenHtmlInBrowser()}
                   title={tr('在系统默认浏览器中打开此 HTML（远端文件自动落盘至系统临时目录并定期清理）')}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2 @[480px]/files:px-2.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  <span>{openingInBrowser ? tr('打开中…') : tr('浏览器打开')}</span>
+                  <span className="hidden @[480px]/files:inline">{openingInBrowser ? tr('打开中…') : tr('浏览器打开')}</span>
                 </button>
               </>
             )}
@@ -3453,27 +3588,29 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               <div className="inline-flex rounded-lg border border-hairline bg-elevated p-0.5 text-[11px]">
                 <button
                   type="button"
+                  title={tr('预览')}
                   onClick={() => setMdViewMode('preview')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 @[460px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                     mdViewMode === 'preview'
                       ? 'bg-surface text-primary shadow-2xs'
                       : 'text-secondary hover:text-primary'
                   }`}
                 >
                   <Eye className="h-3 w-3" />
-                  {tr('预览')}
+                  <span className="hidden @[460px]/files:inline">{tr('预览')}</span>
                 </button>
                 <button
                   type="button"
+                  title={tr('源码')}
                   onClick={() => setMdViewMode('source')}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 @[460px]/files:px-2 py-0.5 font-medium cursor-pointer ${
                     mdViewMode === 'source'
                       ? 'bg-surface text-primary shadow-2xs'
                       : 'text-secondary hover:text-primary'
                   }`}
                 >
                   <Code2 className="h-3 w-3" />
-                  {tr('源码')}
+                  <span className="hidden @[460px]/files:inline">{tr('源码')}</span>
                 </button>
               </div>
             )}
@@ -3494,7 +3631,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   }`}
                 >
                   <WrapText className="h-3 w-3" />
-                  <span className="hidden sm:inline">{tr('换行')}</span>
+                  <span className="hidden @[580px]/files:inline">{tr('换行')}</span>
                 </button>
               )}
 
@@ -3513,7 +3650,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   ) : (
                     <Copy className="h-3 w-3" />
                   )}
-                  <span className="hidden sm:inline">
+                  <span className="hidden @[620px]/files:inline">
                     {copiedFlag === 'content' ? tr('已复制') : tr('复制内容')}
                   </span>
                 </button>
@@ -3530,9 +3667,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 {copiedFlag === 'path' ? (
                   <Check className="h-3 w-3 text-emerald-500" />
                 ) : (
-                  <Copy className="h-3 w-3" />
+                  <Link2 className="h-3 w-3" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden @[620px]/files:inline">
                   {copiedFlag === 'path' ? tr('已复制路径') : tr('路径')}
                 </span>
               </button>
@@ -3548,6 +3685,34 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   >
                     <ExternalLink className="h-3 w-3" />
                     <span className="hidden @[520px]/files:inline">{tr('终端')}</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {(onPromoteToFullTab || onCloseSplit) && (
+              <>
+                <span className="mx-0.5 h-3.5 w-px bg-[var(--border-hairline)] shrink-0" />
+                {onPromoteToFullTab && (
+                  <button
+                    type="button"
+                    onClick={onPromoteToFullTab}
+                    title={tr('在独立「文件」页签全屏打开')}
+                    aria-label={tr('全屏打开文件')}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onCloseSplit && (
+                  <button
+                    type="button"
+                    onClick={onCloseSplit}
+                    title={tr('关闭右侧分屏')}
+                    aria-label={tr('关闭右侧分屏')}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 )}
               </>

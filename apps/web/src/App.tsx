@@ -185,6 +185,8 @@ export const App: React.FC<AppProps> = ({
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
   const [splitPane, setSplitPane] = useState<WorkspaceSplitPane>(null);
   const [focusedSplitSide, setFocusedSplitSide] = useState<'left' | 'right'>('left');
+  const [leftFocusNonce, setLeftFocusNonce] = useState(0);
+  const [rightFocusNonce, setRightFocusNonce] = useState(0);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [filesJumpTarget, setFilesJumpTarget] = useState<MissionFileJumpTarget | null>(null);
   const [filesTabMounted, setFilesTabMounted] = useState(false);
@@ -1460,10 +1462,12 @@ export const App: React.FC<AppProps> = ({
       setOpenNodeTabs((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
       if (splitPane?.kind === 'node' && splitPane.nodeId === nodeId) {
         setFocusedSplitSide('right');
+        setRightFocusNonce((n) => n + 1);
         return;
       }
       setActivePane(nodeId);
       setFocusedSplitSide('left');
+      setLeftFocusNonce((n) => n + 1);
     },
     [closeAllOverlays, splitPane]
   );
@@ -1505,6 +1509,7 @@ export const App: React.FC<AppProps> = ({
         setSplitPane({ kind: 'node', nodeId });
         setSelectedNodeId(nodeId);
         setFocusedSplitSide('right');
+        setRightFocusNonce((n) => n + 1);
         if (daemonConnected) {
           void refreshActiveMissionFromDaemon(missionId);
         }
@@ -1520,6 +1525,7 @@ export const App: React.FC<AppProps> = ({
           setActivePane(splitPane.nodeId);
           setSplitPane({ kind: 'node', nodeId });
           setFocusedSplitSide('right');
+          setRightFocusNonce((n) => n + 1);
           return;
         }
         const otherTab = openNodeTabs.find((id) => id !== nodeId);
@@ -1527,6 +1533,7 @@ export const App: React.FC<AppProps> = ({
       }
       setSplitPane({ kind: 'node', nodeId });
       setFocusedSplitSide('right');
+      setRightFocusNonce((n) => n + 1);
     },
     [
       activeMissionId,
@@ -1567,6 +1574,7 @@ export const App: React.FC<AppProps> = ({
       setOpenNodeTabs((prev) => (prev.includes(candidate) ? prev : [...prev, candidate]));
       setSelectedNodeId(candidate);
       setSplitPane({ kind: 'node', nodeId: candidate });
+      setRightFocusNonce((n) => n + 1);
     } else {
       setSplitPane({ kind: 'node', nodeId: '' });
     }
@@ -5261,6 +5269,15 @@ export const App: React.FC<AppProps> = ({
           }}
           onOpenNodeInSplit={(nodeId, missionId) => {
             setRailOverlayOpen(false);
+            if (
+              (!missionId || missionId === activeMissionId) &&
+              splitPane?.kind === 'node' &&
+              splitPane.nodeId === nodeId
+            ) {
+              setSplitPane(null);
+              setFocusedSplitSide('left');
+              return;
+            }
             handleOpenNodeInSplit(nodeId, missionId);
           }}
           onAddNode={(mid) => {
@@ -5412,6 +5429,8 @@ export const App: React.FC<AppProps> = ({
                   selectedNodeId={displaySelectedNodeId}
                   splitPane={isTourActive ? null : splitPane}
                   focusedSplitSide={focusedSplitSide}
+                  leftFocusNonce={leftFocusNonce}
+                  rightFocusNonce={rightFocusNonce}
                   onFocusSplitSide={setFocusedSplitSide}
                   onSetSplitPane={setSplitPane}
                   onOpenNodeInSplit={handleOpenNodeInSplit}
@@ -5419,7 +5438,6 @@ export const App: React.FC<AppProps> = ({
                   onToggleSplitNode={handleToggleSplitNode}
                   onToggleSplitFiles={handleToggleSplitFiles}
                   onToggleSplitActivity={handleToggleSplitActivity}
-                  onPromoteCompanionFiles={handlePromoteCompanionFiles}
                   renderCompanionFiles={
                     !isTourActive && (splitPane?.kind === 'files' || splitFilesMounted)
                       ? () => (
@@ -5435,6 +5453,11 @@ export const App: React.FC<AppProps> = ({
                               active={displayActiveTab === 'topology' && splitPane?.kind === 'files'}
                               compact
                               selectedNodeId={displaySelectedNodeId}
+                              followNode={
+                                displayActivePane !== 'topology'
+                                  ? displayActiveMission.nodes.find((n) => n.id === displayActivePane) ?? null
+                                  : null
+                              }
                               liveMode={displayLiveMode}
                               isRemoteServer={
                                 desktopBridge ? Boolean(desktopBridge.isRemoteServer) : isRemoteServerContext()
@@ -5442,6 +5465,11 @@ export const App: React.FC<AppProps> = ({
                               jumpTarget={splitFilesJumpTarget}
                               onConsumeJumpTarget={handleConsumeSplitFilesJumpTarget}
                               onStateChange={handleCompanionFilesStateChange}
+                              onPromoteToFullTab={handlePromoteCompanionFiles}
+                              onCloseSplit={() => {
+                                setSplitPane(null);
+                                setFocusedSplitSide('left');
+                              }}
                               onJumpToNode={handleJumpToNode}
                               diffComments={diffComments}
                               onAddDiffComment={handleAddDiffComment}

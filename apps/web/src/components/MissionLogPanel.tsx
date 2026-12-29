@@ -24,6 +24,7 @@ import {
   User,
   ExternalLink,
   Bot,
+  X,
 } from 'lucide-react';
 import { AuditEvent, InboxItem, Mission, MuhoNode, nodeDisplayName, NodeStatus } from '../types/muho';
 import { StatusDot } from './StatusBadge';
@@ -36,6 +37,7 @@ interface MissionLogPanelProps {
   onSelectNode: (nodeId: string) => void;
   onJumpToDiff: (nodeId: string) => void;
   onOpenSharedFile?: (relPath?: string) => void;
+  onClose?: () => void;
 }
 
 interface DiffChip {
@@ -617,6 +619,7 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
   onSelectNode,
   onJumpToDiff,
   onOpenSharedFile,
+  onClose,
 }) => {
   const [filter, setFilter] = useState<StreamFilter>('all');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -1183,6 +1186,20 @@ export const MissionLogPanel: React.FC<MissionLogPanelProps> = ({
               )}
             </button>
           ))}
+          {onClose && (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-[var(--border-hairline)] shrink-0" />
+              <button
+                type="button"
+                onClick={onClose}
+                title={tr('关闭右侧分屏')}
+                aria-label={tr('关闭右侧分屏')}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 

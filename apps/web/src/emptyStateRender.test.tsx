@@ -2314,21 +2314,30 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
 
   test('Companion Files split renders compact FilesTab alongside active session', () => {
     const lead = makeMinimalNode('lead', null);
-    const mission = makeEmptyMission('split-files', [lead]);
+    const worker = makeMinimalNode('worker', 'lead');
+    worker.workspace = {
+      path: '/tmp/ws-worker',
+      effectivePath: '/tmp/ws-worker',
+      isolation: 'git-worktree',
+      description: '',
+    };
+    const mission = makeEmptyMission('split-files', [lead, worker]);
 
     const filesSplitHtml = renderToStaticMarkup(
       <TopologyConsoleTab
         {...baseTopologyProps(mission)}
         activePane="lead"
         splitPane={{ kind: 'files' }}
-        onPromoteCompanionFiles={noop}
         renderCompanionFiles={() => (
           <FilesTab
             mission={mission}
             active
             compact
             selectedNodeId="lead"
+            followNode={worker}
             liveMode={false}
+            onPromoteToFullTab={noop}
+            onCloseSplit={noop}
             onJumpToNode={noop}
           />
         )}
@@ -2336,6 +2345,8 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     );
     expect(filesSplitHtml).toContain('data-split-pane="files"');
     expect(filesSplitHtml).toContain('aria-label="全屏打开文件"');
+    expect(filesSplitHtml).toContain('aria-label="关闭右侧分屏"');
+    expect(filesSplitHtml).toContain('跟随 worker');
     expect(filesSplitHtml).toContain('@container/files');
     expect(filesSplitHtml).toContain('shared/');
 

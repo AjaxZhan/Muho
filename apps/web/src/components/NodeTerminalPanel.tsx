@@ -57,6 +57,10 @@ interface NodeTerminalPanelProps {
   visible?: boolean;
   focused?: boolean;
   splitActiveHighlight?: boolean;
+  splitDimmed?: boolean;
+  focusNonce?: number;
+  paneTitleSlot?: React.ReactNode;
+  paneEndSlot?: React.ReactNode;
   liveMode?: boolean;
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: () => void;
@@ -138,6 +142,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   visible = true,
   focused = true,
   splitActiveHighlight = false,
+  splitDimmed = false,
+  focusNonce = 0,
+  paneTitleSlot,
+  paneEndSlot,
   liveMode = false,
   onSendMessage,
   onCompleteTurnFlush,
@@ -308,6 +316,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
       cancelled = true;
     };
   }, [visible, liveMode, isTerminal, isOffline, missionId, node.id]);
+
+  const lastFocusNonceRef = useRef(focusNonce);
+  useEffect(() => {
+    if (focusNonce === lastFocusNonceRef.current) return;
+    lastFocusNonceRef.current = focusNonce;
+    if (!visible || focusNonce <= 0) return;
+    const raf = requestAnimationFrame(() => {
+      xtermRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusNonce, visible]);
 
   useEffect(() => {
     if (node.agent?.sessionId && node.agent.sessionId !== 'pending') {
@@ -571,7 +590,12 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
         }`}
       >
         {/* Session controls */}
-        <div className="term-bar @container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface">
+        <div
+          className={`term-bar @container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface transition-opacity ${
+            splitDimmed ? 'opacity-80 hover:opacity-100' : ''
+          }`}
+        >
+          {paneTitleSlot}
           {frost && harnessPicker}
           <div className="flex flex-1 items-center gap-1.5 @[420px]/term-bar:gap-2 min-w-0 overflow-hidden">
             {frost && harnessPicker ? (
@@ -1079,6 +1103,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 </div>
               )}
             </div>
+            {paneEndSlot}
           </div>
         </div>
 
