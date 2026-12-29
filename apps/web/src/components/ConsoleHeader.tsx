@@ -42,7 +42,7 @@ export function getConsoleTabs(mission: Mission) {
       label: tr('看板'),
       shortcut: '2',
       icon: <Kanban className="h-4 w-4" />,
-      count: mission.kanbanCards.length,
+      count: 0,
     },
     {
       id: 'files',
@@ -56,7 +56,7 @@ export function getConsoleTabs(mission: Mission) {
       label: tr('通信'),
       shortcut: '4',
       icon: <ScrollText className="h-4 w-4" />,
-      count: mission.auditEvents.length,
+      count: 0,
     },
   ];
 

@@ -75,10 +75,6 @@ function isUrgentOrActiveNode(node: MuhoNode): boolean {
   );
 }
 
-function isAttentionNode(node: MuhoNode): boolean {
-  return node.status === 'blocked' || node.status === 'need_human' || Boolean(node.hasPendingRequest);
-}
-
 function gitSyncTitle(git: NodeGitSyncStatus) {
   const counts = [
     git.ahead > 0 && tr('领先 {0} 个提交', git.ahead),
@@ -644,20 +640,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     }
   };
 
-  // Focus Dock data for Smart Mode: live/attention nodes across all Missions + user-pinned favorites
-  const liveFocusItems = useMemo(() => {
-    if (!isSmart) return [];
-    const attention: Array<{ mission: Mission; node: MuhoNode }> = [];
-    const working: Array<{ mission: Mission; node: MuhoNode }> = [];
-    for (const m of missions) {
-      for (const n of m.nodes) {
-        if (isAttentionNode(n)) attention.push({ mission: m, node: n });
-        else if (n.status === 'working') working.push({ mission: m, node: n });
-      }
-    }
-    return [...attention, ...working];
-  }, [isSmart, missions]);
-
+  // Focus Dock data for Smart Mode: user-pinned favorites
   const pinnedFocusItems = useMemo(() => {
     if (!isSmart || pinnedNodeKeys.length === 0) return [];
     const lookup = new Map<string, { mission: Mission; node: MuhoNode }>();
@@ -993,148 +976,76 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         aria-hidden="true"
         className="pointer-events-none fixed top-0 left-0 z-50 max-w-52 truncate rounded-lg border border-strong bg-surface px-3 py-1.5 text-[13px] font-medium text-primary shadow-lg"
       />
-      {/* Sticky Smart Focus Dock (Live/Attention Pulse + Pinned Favorites) */}
-      {isSmart && (liveFocusItems.length > 0 || pinnedFocusItems.length > 0) && (
+      {/* Sticky Smart Focus Dock (Pinned Favorites) */}
+      {isSmart && pinnedFocusItems.length > 0 && (
         <div
           data-smart-focus-dock
-          className="smart-focus-dock shrink-0 space-y-2 border-b border-hairline px-2.5 pb-2 pt-1"
+          className="smart-focus-dock shrink-0 space-y-1 border-b border-hairline px-2.5 pb-2 pt-1"
         >
-          {liveFocusItems.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-muted">
-                <span className="inline-flex items-center gap-1">
-                  <Zap className="h-3 w-3 text-amber-500" />
-                  <span>{tr('活跃与受阻')}</span>
-                </span>
-                <span className="font-mono-code text-[10px] tabular-nums">{liveFocusItems.length}</span>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {liveFocusItems.slice(0, 6).map(({ mission: m, node: n }) => {
-                  const isCurrent =
-                    activeView === 'console' &&
-                    activeMissionId === m.id &&
-                    activeTab === 'topology' &&
-                    activePane === n.id;
-                  const displayName = nodeDisplayName(n);
-                  const isOtherMission = m.id !== activeMissionId;
-                  const attention = isAttentionNode(n);
-                  return (
-                    <button
-                      key={nodeKey(m.id, n.id)}
-                      type="button"
-                      data-focus-node-id={n.id}
-                      onClick={(event) => {
-                        if (event.altKey && onOpenNodeInSplit) {
-                          event.preventDefault();
-                          onOpenNodeInSplit(n.id, m.id);
-                          return;
-                        }
-                        onSelectNode(n.id, m.id);
-                      }}
-                      title={`${m.name?.trim() || m.id} / ${displayName} (${n.status})`}
-                      className={`smart-focus-pill inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer ${
-                        isCurrent
-                          ? 'border-[var(--accent-border)] bg-accent-soft text-primary font-medium'
-                          : attention
-                            ? 'border-orange-500/25 bg-orange-500/10 text-primary hover:bg-orange-500/16'
-                            : 'border-hairline bg-elevated/60 text-secondary hover:bg-elevated hover:text-primary'
-                      }`}
-                    >
-                      {n.status === 'working' ? (
-                        <WorkingSpinner size="xs" />
-                      ) : (
-                        <StatusDot status={n.status} size="sm" />
-                      )}
-                      <span className="max-w-[104px] truncate">{displayName}</span>
-                      {isOtherMission && (
-                        <span className="shrink-0 rounded bg-surface/80 px-1 font-mono-code text-[9.5px] text-muted">
-                          {missionInitials(m.name?.trim() || m.id, m.id)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {liveFocusItems.length > 6 && (
+          <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-muted">
+            <span className="inline-flex items-center gap-1">
+              <Pin className="h-3 w-3 text-accent/80" />
+              <span>{tr('置顶')}</span>
+            </span>
+            <span className="font-mono-code text-[10px] tabular-nums">{pinnedFocusItems.length}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {pinnedFocusItems.map(({ mission: m, node: n }) => {
+              const isCurrent =
+                activeView === 'console' &&
+                activeMissionId === m.id &&
+                activeTab === 'topology' &&
+                activePane === n.id;
+              const displayName = nodeDisplayName(n);
+              return (
+                <div
+                  key={nodeKey(m.id, n.id)}
+                  data-focus-node-id={n.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={(event) => {
+                    if (event.altKey && onOpenNodeInSplit) {
+                      event.preventDefault();
+                      onOpenNodeInSplit(n.id, m.id);
+                      return;
+                    }
+                    onSelectNode(n.id, m.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectNode(n.id, m.id);
+                    }
+                  }}
+                  title={`${m.name?.trim() || m.id} / ${displayName}`}
+                  className={`smart-pin-tile group flex min-w-0 items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left transition-colors cursor-pointer ${
+                    isCurrent
+                      ? 'border-[var(--accent-border)] bg-accent-soft text-primary font-medium'
+                      : 'border-hairline bg-elevated/55 text-secondary hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <StatusDot status={n.status} size="sm" />
+                    <NodeAppIcon node={n} />
+                    <span className="truncate text-[11.5px]">{displayName}</span>
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setOnlyActiveFilter(true)}
-                    className="inline-flex items-center rounded-lg border border-hairline bg-elevated/50 px-1.5 py-1 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePinNode(m.id, n.id);
+                    }}
+                    title={tr('取消置顶')}
+                    aria-label={tr('取消置顶')}
+                    className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-surface hover:text-primary group-hover:flex cursor-pointer"
                   >
-                    +{liveFocusItems.length - 6}
+                    <X className="h-2.5 w-2.5" />
                   </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {pinnedFocusItems.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-muted">
-                <span className="inline-flex items-center gap-1">
-                  <Pin className="h-3 w-3 text-accent/80" />
-                  <span>{tr('置顶')}</span>
-                </span>
-                <span className="font-mono-code text-[10px] tabular-nums">{pinnedFocusItems.length}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {pinnedFocusItems.map(({ mission: m, node: n }) => {
-                  const isCurrent =
-                    activeView === 'console' &&
-                    activeMissionId === m.id &&
-                    activeTab === 'topology' &&
-                    activePane === n.id;
-                  const displayName = nodeDisplayName(n);
-                  return (
-                    <div
-                      key={nodeKey(m.id, n.id)}
-                      data-focus-node-id={n.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={(event) => {
-                        if (event.altKey && onOpenNodeInSplit) {
-                          event.preventDefault();
-                          onOpenNodeInSplit(n.id, m.id);
-                          return;
-                        }
-                        onSelectNode(n.id, m.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectNode(n.id, m.id);
-                        }
-                      }}
-                      title={`${m.name?.trim() || m.id} / ${displayName}`}
-                      className={`smart-pin-tile group flex min-w-0 items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left transition-colors cursor-pointer ${
-                        isCurrent
-                          ? 'border-[var(--accent-border)] bg-accent-soft text-primary font-medium'
-                          : 'border-hairline bg-elevated/55 text-secondary hover:bg-elevated hover:text-primary'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <StatusDot status={n.status} size="sm" />
-                        <NodeAppIcon node={n} />
-                        <span className="truncate text-[11.5px]">{displayName}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          togglePinNode(m.id, n.id);
-                        }}
-                        title={tr('取消置顶')}
-                        aria-label={tr('取消置顶')}
-                        className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-surface hover:text-primary group-hover:flex cursor-pointer"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1179,7 +1090,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 type="button"
                 aria-pressed={isSmart}
                 onClick={() => setNavMode('smart')}
-                title={tr('智能模式：聚焦当前 Mission、悬停速览、置顶与活跃浮顶')}
+                title={tr('智能模式：聚焦当前 Mission、悬停速览与置顶')}
                 className={`rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
                   isSmart
                     ? 'bg-surface text-primary font-medium shadow-2xs'
@@ -2215,12 +2126,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </div>
       )}
 
-      {/* Last 24 Hours Activity Rollup (Compact sparkline pill in Smart Mode; full widget in Classic Mode) */}
+      {/* Last 24 Hours Activity Rollup (keep full comfortable widget in both modes) */}
       <Activity24hWidget
         missions={missions}
         activeMissionId={activeMissionId}
         liveMode={liveMode}
-        compact={isSmart}
       />
 
       <div className="rail-tools flex items-center justify-between border-t border-hairline px-3 py-2.5">

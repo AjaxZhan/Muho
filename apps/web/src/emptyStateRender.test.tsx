@@ -2441,7 +2441,8 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       />,
     );
     expect(emptySmartHtml).toContain('data-rail-mode="smart"');
-    expect(emptySmartHtml).toContain('data-compact-activity');
+    expect(emptySmartHtml).not.toContain('data-compact-activity');
+    expect(emptySmartHtml).toContain('过去 24 小时');
     expect(emptySmartHtml).toContain('data-rail-recent');
     expect(emptySmartHtml).toContain('智能');
     expect(emptySmartHtml).toContain('经典');
@@ -2461,7 +2462,35 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       { ...makeMinimalNode('remote-blocked', null), status: 'blocked', lastActiveAt: now - 120_000 },
       { ...makeMinimalNode('remote-idle', null), status: 'idle', lastActiveAt: oldTs },
     ];
-    const m1 = makeEmptyMission('m-primary', primaryNodes);
+    const m1: Mission = {
+      ...makeEmptyMission('m-primary', primaryNodes),
+      kanbanCards: Array.from({ length: 95 }, (_, idx) => ({
+        id: `KB-${idx + 1}`,
+        title: `Card ${idx + 1}`,
+        priority: 'P1' as const,
+        status: 'todo' as const,
+        assigneeNodeId: null,
+        version: 1,
+        updatedAt: '2026-12-29',
+        summary: '',
+        customValues: {},
+      })),
+      auditEvents: Array.from({ length: 100 }, (_, idx) => ({
+        id: `ev-${idx + 1}`,
+        timestamp: '10:00',
+        from: 'system',
+        to: 'm-primary',
+        deliveryType: 'system' as const,
+        summary: `Event ${idx + 1}`,
+        payload: {},
+        hcTrace: {
+          machine: 'local',
+          pane: 'p1',
+          statusAtSend: 'idle',
+          action: 'send',
+        },
+      })),
+    };
     const m2 = makeEmptyMission('m-secondary', otherNodes);
 
     const smartHtml = renderToStaticMarkup(
@@ -2489,10 +2518,15 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       />,
     );
     expect(smartHtml).toContain('mission-navigation-compact');
-    expect(smartHtml).toContain('data-smart-focus-dock');
-    // Cross-mission blocked node surfaces in the top Focus Dock even while m-secondary is collapsed
-    expect(smartHtml).toContain('data-focus-node-id="remote-blocked"');
-    expect(smartHtml).toContain('data-focus-node-id="active-worker"');
+    // Kanban and Audit tabs hide noisy numeric counts while Workbench keeps node count
+    expect(smartHtml).not.toContain('>95<');
+    expect(smartHtml).not.toContain('>100<');
+    expect(smartHtml).toContain('>7<');
+    // No auto-floating "活跃与受阻" pill block; full 24h widget stays intact
+    expect(smartHtml).not.toContain('>活跃与受阻<');
+    expect(smartHtml).not.toContain('data-smart-focus-dock');
+    expect(smartHtml).not.toContain('data-compact-activity');
+    expect(smartHtml).toContain('过去 24 小时');
     // Cold nodes (>24h idle in 7+ node mission) fold into a compact toggle row
     expect(smartHtml).toContain('data-cold-fold-toggle');
     expect(smartHtml).toContain('休眠 · 4 个');

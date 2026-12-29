@@ -2859,7 +2859,7 @@ export const english = {
   '智能': 'Smart',
   '经典': 'Classic',
   '切换侧边栏交互模式（智能 / 经典）': 'Switch sidebar interaction mode (Smart / Classic)',
-  '智能模式：聚焦当前 Mission、悬停速览、置顶与活跃浮顶': 'Smart mode: focused Mission, hover flyout, pins & live pulse',
+  '智能模式：聚焦当前 Mission、悬停速览与置顶': 'Smart mode: focused Mission, hover flyout & pinned favorites',
   '经典模式：保留原始全展开节点树布局': 'Classic mode: original full-tree sidebar layout',
   '仅看活跃与受阻': 'Active & attention only',
   '正在仅看活跃与受阻节点（点击显示全部）': 'Showing active & attention nodes only (click to show all)',
@@ -2912,6 +2912,8 @@ export const english = {
   '前往更新': 'Open updates',
   '忽略此次': 'Ignore',
   '关闭更新提示': 'Dismiss update notice',
+  'Muho 更新失败': 'Muho update failed',
+  '查看详情': 'View details',
 };
 
 // English count messages with a singular form. The first argument is the count.
