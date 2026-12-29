@@ -24,9 +24,16 @@ export class CreditController {
   private paused = false;
 
   constructor(options: CreditControllerOptions) {
-    this.windowBytes = Math.max(1, options.windowBytes ?? DEFAULT_CREDIT_WINDOW);
-    const ratio = options.thresholdRatio ?? DEFAULT_CREDIT_THRESHOLD_RATIO;
-    this.thresholdBytes = Math.max(1, Math.floor(this.windowBytes * ratio));
+    const rawWindow = options.windowBytes ?? DEFAULT_CREDIT_WINDOW;
+    this.windowBytes =
+      Number.isFinite(rawWindow) && rawWindow >= 1
+        ? Math.min(Math.floor(rawWindow), 0x7fffffff)
+        : DEFAULT_CREDIT_WINDOW;
+    const rawRatio = options.thresholdRatio ?? DEFAULT_CREDIT_THRESHOLD_RATIO;
+    const ratio = Number.isFinite(rawRatio)
+      ? Math.min(1, Math.max(0.01, rawRatio))
+      : DEFAULT_CREDIT_THRESHOLD_RATIO;
+    this.thresholdBytes = Math.max(1, Math.min(this.windowBytes, Math.floor(this.windowBytes * ratio)));
     this.onReplenish = options.onReplenish;
   }
 
@@ -49,9 +56,11 @@ export class CreditController {
 
   /** Records bytes consumed by downstream and triggers replenishment if >= 50% threshold. */
   consume(bytes: number): void {
-    if (bytes <= 0) return;
-    this.totalConsumed += bytes;
-    this.pendingConsumed += bytes;
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+    const whole = Math.floor(bytes);
+    if (whole <= 0) return;
+    this.totalConsumed += whole;
+    this.pendingConsumed += whole;
     if (!this.paused && this.pendingConsumed >= this.thresholdBytes) {
       this.flush();
     }
@@ -74,9 +83,14 @@ export class CreditController {
   /** Immediately sends any pending consumed credit. */
   flush(): void {
     if (this.pendingConsumed <= 0) return;
-    const toSend = this.pendingConsumed;
+    let remaining = this.pendingConsumed;
     this.pendingConsumed = 0;
-    this.totalReplenished += toSend;
-    this.onReplenish(toSend);
+    const MAX_U32 = 0xffffffff;
+    while (remaining > 0) {
+      const chunk = Math.min(remaining, MAX_U32);
+      remaining -= chunk;
+      this.totalReplenished += chunk;
+      this.onReplenish(chunk);
+    }
   }
 }

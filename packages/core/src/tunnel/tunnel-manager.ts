@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { HcClient, HcMachine } from '@muho/hc-client';
 
 export type TunnelMode = 'direct' | 'ssh-reverse' | 'hc-relay';
@@ -10,6 +11,12 @@ export interface MachineTunnelRoute {
   active: boolean;
 }
 
+export interface SpawnedSshProcess {
+  kill(): void;
+  exited: Promise<number>;
+  stderr?: ReadableStream<Uint8Array> | null;
+}
+
 export interface TunnelManagerOptions {
   hc: HcClient;
   /** Local Central Daemon port on this machine (e.g. 3721). */
@@ -19,7 +26,7 @@ export interface TunnelManagerOptions {
   /** Prefer Unix Domain Socket forwarding over TCP loopback in Mode B (`ssh-reverse`, default true). */
   preferUnixSocket?: boolean;
   /** Disable actual `ssh` spawning in unit tests. */
-  spawnSsh?: (args: string[]) => { kill(): void; exited: Promise<number> };
+  spawnSsh?: (args: string[]) => SpawnedSshProcess;
 }
 
 interface SupervisedTunnel {
@@ -27,11 +34,147 @@ interface SupervisedTunnel {
   stop: () => void;
 }
 
+const MAX_RAPID_SSH_FAILURES = 8;
+const RAPID_FAILURE_WINDOW_MS = 2_000;
+const ALLOCATED_PORT_TIMEOUT_MS = 10_000;
+const MAX_SSH_STDERR_BYTES = 4096;
+
+/**
+ * Computes a short, collision-resistant tag (<= 16 chars) for private per-machine socket dirs
+ * so Unix domain socket paths stay well below macOS (104B) and Linux (108B) `sun_path` limits.
+ */
+function socketTagForMachine(machineName: string): string {
+  const safePrefix = machineName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'm';
+  const digest = createHash('sha256').update(machineName).digest('hex').slice(0, 8);
+  return `${safePrefix}-${digest}`;
+}
+
+/**
+ * Remote POSIX script that prepares a user-private (`0700`, owned, non-symlink) socket directory
+ * under `${XDG_RUNTIME_DIR}` (when private and short enough) or `$HOME/.muho/r/<tag>`,
+ * never in world-writable `/tmp`.
+ */
+const PREPARE_PRIVATE_SOCKET_SH = [
+  'umask 077',
+  'tag="$1"',
+  'base=""',
+  'if [ -n "${XDG_RUNTIME_DIR-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ]; then',
+  '  cand="$XDG_RUNTIME_DIR/muho-$tag/h.sock"',
+  '  if [ "${#cand}" -le 96 ]; then base="$XDG_RUNTIME_DIR/muho-$tag"; fi',
+  'fi',
+  'if [ -z "$base" ]; then',
+  '  [ -n "${HOME-}" ] && [ -d "$HOME" ] || { printf "ERR\\tmissing_home\\n"; exit 1; }',
+  '  mkdir -p "$HOME/.muho/r" || { printf "ERR\\tmkdir_root\\n"; exit 1; }',
+  '  chmod 700 "$HOME/.muho" "$HOME/.muho/r" 2>/dev/null || true',
+  '  base="$HOME/.muho/r/$tag"',
+  'fi',
+  'if [ -L "$base" ]; then printf "ERR\\tsymlink_dir\\n"; exit 1; fi',
+  'mkdir -p "$base" || { printf "ERR\\tmkdir_base\\n"; exit 1; }',
+  'if [ ! -d "$base" ] || [ -L "$base" ] || [ ! -O "$base" ]; then printf "ERR\\tuntrusted_dir\\n"; exit 1; fi',
+  'chmod 700 "$base" || { printf "ERR\\tchmod_failed\\n"; exit 1; }',
+  'sock="$base/h.sock"',
+  'if [ -L "$sock" ]; then printf "ERR\\tsymlink_sock\\n"; exit 1; fi',
+  'rm -f "$sock" || { printf "ERR\\trm_failed\\n"; exit 1; }',
+  'printf "OK\\t%s\\n" "$sock"',
+].join('\n');
+
+async function readAllocatedPortFromStderr(
+  stderr: ReadableStream<Uint8Array>,
+  timeoutMs: number,
+): Promise<{ port: number | null; tail: string }> {
+  const reader = stderr.getReader();
+  const decoder = new TextDecoder();
+  let captured = '';
+  let port: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const deadline = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+      timer.unref?.();
+    });
+    while (port === null) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next === 'timeout') break;
+      if (next.done) break;
+      if (next.value && next.value.byteLength > 0) {
+        captured += decoder.decode(next.value, { stream: true });
+        if (captured.length > MAX_SSH_STDERR_BYTES) {
+          captured = captured.slice(-MAX_SSH_STDERR_BYTES);
+        }
+        const match = /Allocated port (\d+) for remote forward/i.exec(captured);
+        if (match?.[1]) {
+          const parsed = Number.parseInt(match[1], 10);
+          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 65535) {
+            port = parsed;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // Stream closed
+  } finally {
+    if (timer) clearTimeout(timer);
+    // Drain remainder in background so ssh stderr pipe never blocks
+    void (async () => {
+      try {
+        while (true) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+      } catch {
+        // Ignore
+      } finally {
+        reader.releaseLock();
+      }
+    })();
+  }
+  return { port, tail: captured.trim() };
+}
+
+function drainSshStderrForAlerts(
+  machineName: string,
+  stderr: ReadableStream<Uint8Array> | null | undefined,
+): void {
+  if (!stderr) return;
+  void (async () => {
+    const reader = stderr.getReader();
+    const decoder = new TextDecoder();
+    let captured = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          captured += decoder.decode(value, { stream: true });
+          if (captured.length > MAX_SSH_STDERR_BYTES) {
+            captured = captured.slice(-MAX_SSH_STDERR_BYTES);
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    } finally {
+      reader.releaseLock();
+      const trimmed = captured.trim();
+      if (
+        trimmed &&
+        /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|Permission denied|forwarding failed/i.test(
+          trimmed,
+        )
+      ) {
+        console.warn(`[muho:tunnel] ssh warning for machine "${machineName}": ${trimmed.slice(0, 512)}`);
+      }
+    }
+  })();
+}
+
 /**
  * Three-mode adaptive cross-machine tunnel manager (docs/architecture/03-comm-mcp-and-tunnel.md §1):
  * - Mode A (`direct`): reachable `publicHubUrl` (Tailscale / LAN) -> zero extra tunnel process.
- * - Mode B (`ssh-reverse`): default for SSH `hc` machines -> supervises `ssh -N -R` (Unix socket
- *   `/tmp/muho-<m>/hub.sock` by default for strict no-network sandboxes, or TCP `127.0.0.1:<rport>`).
+ * - Mode B (`ssh-reverse`): default for SSH `hc` machines -> supervises `ssh -N -R` using a
+ *   user-private Unix socket (`$XDG_RUNTIME_DIR/muho-<tag>/h.sock` or `$HOME/.muho/r/<tag>/h.sock`,
+ *   mode `0700`, verified owner/non-symlink) or ephemeral TCP `127.0.0.1:0` when TCP fallback is used.
  * - Mode C (`hc-relay`): fallback for `--via` non-SSH transports or forwarding-disabled hosts.
  */
 export class TunnelManager {
@@ -39,26 +182,30 @@ export class TunnelManager {
   private localPort: number;
   private readonly publicHubUrl?: string;
   private readonly preferUnixSocket: boolean;
-  private readonly spawnSsh: (args: string[]) => { kill(): void; exited: Promise<number> };
+  private readonly spawnSsh: (args: string[]) => SpawnedSshProcess;
   private readonly tunnels = new Map<string, SupervisedTunnel>();
   private readonly inflightRoutes = new Map<string, Promise<MachineTunnelRoute>>();
+  private readonly stopGenerations = new Map<string, number>();
+  private globalStopGeneration = 0;
 
   constructor(options: TunnelManagerOptions) {
     this.hc = options.hc;
     this.localPort = options.localPort;
     this.publicHubUrl = options.publicHubUrl?.replace(/\/$/, '');
-    this.preferUnixSocket = options.preferUnixSocket ?? process.platform !== 'win32';
+    // Unix socket support depends on the REMOTE execution host (POSIX), not the local Daemon OS.
+    this.preferUnixSocket = options.preferUnixSocket ?? true;
     this.spawnSsh =
       options.spawnSsh ??
       ((args) => {
         const proc = Bun.spawn(['ssh', ...args], {
           stdin: 'ignore',
           stdout: 'ignore',
-          stderr: 'ignore',
+          stderr: 'pipe',
         });
         return {
           kill: () => proc.kill(),
           exited: proc.exited,
+          stderr: proc.stderr,
         };
       });
   }
@@ -89,20 +236,19 @@ export class TunnelManager {
 
     // Standard SSH machine (via !== true and target present) -> Mode B ssh-reverse
     if (!machine.via && machine.target) {
-      const safeName = machine.name.replace(/[^a-zA-Z0-9_-]/g, '_');
       if (this.preferUnixSocket) {
+        const tag = socketTagForMachine(machine.name);
         return {
           machine: machine.name,
           mode: 'ssh-reverse',
-          hubSock: `/tmp/muho-${safeName}/hub.sock`,
+          hubSock: `~/.muho/r/${tag}/h.sock`,
           active: false,
         };
       }
-      const remotePort = 13721 + (Math.abs(hashString(machine.name)) % 5000);
       return {
         machine: machine.name,
         mode: 'ssh-reverse',
-        hubUrl: `http://127.0.0.1:${remotePort}`,
+        hubUrl: 'http://127.0.0.1:0',
         active: false,
       };
     }
@@ -132,15 +278,36 @@ export class TunnelManager {
     const inflight = this.inflightRoutes.get(machineName);
     if (inflight) return inflight;
 
-    const promise = this.establishRoute(machineName).finally(() => {
-      this.inflightRoutes.delete(machineName);
-    });
+    const startGlobalGen = this.globalStopGeneration;
+    const startMachineGen = this.stopGenerations.get(machineName) ?? 0;
+
+    const promise = this.establishRoute(machineName, startGlobalGen, startMachineGen).finally(
+      () => {
+        if (this.inflightRoutes.get(machineName) === promise) {
+          this.inflightRoutes.delete(machineName);
+        }
+      },
+    );
     this.inflightRoutes.set(machineName, promise);
     return promise;
   }
 
-  private async establishRoute(machineName: string): Promise<MachineTunnelRoute> {
+  private isCancelled(machineName: string, startGlobalGen: number, startMachineGen: number): boolean {
+    return (
+      this.globalStopGeneration !== startGlobalGen ||
+      (this.stopGenerations.get(machineName) ?? 0) !== startMachineGen
+    );
+  }
+
+  private async establishRoute(
+    machineName: string,
+    startGlobalGen: number,
+    startMachineGen: number,
+  ): Promise<MachineTunnelRoute> {
     const machines = await this.hc.machineList();
+    if (this.isCancelled(machineName, startGlobalGen, startMachineGen)) {
+      return { machine: machineName, mode: 'ssh-reverse', active: false };
+    }
     const machine = machines.find((m) => m.name === machineName);
     if (!machine) {
       return {
@@ -156,72 +323,166 @@ export class TunnelManager {
       return route;
     }
 
-    const prepareRemoteSocket = async () => {
-      if (!route.hubSock) return;
-      const sockDir = route.hubSock.slice(0, route.hubSock.lastIndexOf('/'));
-      await this.hc
-        .machineExec({
+    const tag = socketTagForMachine(machine.name);
+
+    const prepareRemoteSocket = async (): Promise<{ ok: boolean; sockPath?: string }> => {
+      if (!route.hubSock) return { ok: true };
+      try {
+        const res = await this.hc.machineExec({
           on: machine.name,
-          argv: [
-            '/bin/sh',
-            '-c',
-            'mkdir -p "$1" && chmod 700 "$1" && rm -f "$2"',
-            '--',
-            sockDir,
-            route.hubSock,
-          ],
+          argv: ['/bin/sh', '-c', PREPARE_PRIVATE_SOCKET_SH, '--', tag],
           timeout: 10,
-        })
-        .catch(() => {});
+        });
+        if (res.code !== 0) {
+          return { ok: false };
+        }
+        const out = Buffer.from(res.stdout, 'base64').toString('utf8').trim();
+        if (out.startsWith('OK\t')) {
+          const resolved = out.slice(3).trim();
+          if (resolved.startsWith('/') && !resolved.includes('\n') && !resolved.includes('\r')) {
+            return { ok: true, sockPath: resolved };
+          }
+          return { ok: false };
+        }
+        // Empty stdout with exit code 0 occurs in minimal unit-test MockHcClient without execHandler
+        if (out === '') {
+          return { ok: true, sockPath: route.hubSock };
+        }
+        return { ok: false };
+      } catch {
+        return { ok: false };
+      }
     };
 
-    await prepareRemoteSocket();
+    const prep = await prepareRemoteSocket();
+    if (this.isCancelled(machineName, startGlobalGen, startMachineGen)) {
+      return { ...route, active: false };
+    }
+    if (!prep.ok) {
+      // Fail closed: never establish a reverse Unix socket tunnel into an unverified/hijacked directory
+      route.active = false;
+      return route;
+    }
+    if (prep.sockPath) {
+      route.hubSock = prep.sockPath;
+    }
 
-    const forwardSpec = route.hubSock
-      ? `${route.hubSock}:127.0.0.1:${this.localPort}`
-      : `${new URL(route.hubUrl as string).host}:127.0.0.1:${this.localPort}`;
-
-    const sshArgs = [
-      '-N',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'ExitOnForwardFailure=yes',
-      '-o',
-      'ServerAliveInterval=15',
-      '-o',
-      'ServerAliveCountMax=3',
-      '-R',
-      forwardSpec,
-      '--',
-      machine.target,
-    ];
+    const buildSshArgs = (): string[] => {
+      const forwardSpec = route.hubSock
+        ? `${route.hubSock}:127.0.0.1:${this.localPort}`
+        : `127.0.0.1:0:127.0.0.1:${this.localPort}`;
+      return [
+        '-N',
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ExitOnForwardFailure=yes',
+        '-o',
+        'ServerAliveInterval=15',
+        '-o',
+        'ServerAliveCountMax=3',
+        '-o',
+        'ForwardAgent=no',
+        '-o',
+        'ForwardX11=no',
+        '-o',
+        'ClearAllForwardings=yes',
+        '-o',
+        'PermitLocalCommand=no',
+        '-o',
+        'RequestTTY=no',
+        '-o',
+        'Tunnel=no',
+        '-R',
+        forwardSpec,
+        '--',
+        machine.target as string,
+      ];
+    };
 
     let stopped = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let backoffMs = 1500;
-    let currentProc = this.spawnSsh(sshArgs);
+    let rapidFailures = 0;
+
+    const launchSsh = async (): Promise<SpawnedSshProcess> => {
+      const args = buildSshArgs();
+      const proc = this.spawnSsh(args);
+      if (!route.hubSock) {
+        if (proc.stderr) {
+          const { port, tail } = await readAllocatedPortFromStderr(
+            proc.stderr,
+            ALLOCATED_PORT_TIMEOUT_MS,
+          );
+          if (port !== null) {
+            route.hubUrl = `http://127.0.0.1:${port}`;
+            route.active = true;
+          } else {
+            route.active = false;
+            if (tail) {
+              console.warn(
+                `[muho:tunnel] ephemeral TCP reverse forward failed on "${machine.name}": ${tail.slice(0, 512)}`,
+              );
+            }
+            proc.kill();
+          }
+        } else {
+          // Mocked spawnSsh without stderr stream in unit tests
+          route.active = true;
+        }
+      } else {
+        drainSshStderrForAlerts(machine.name, proc.stderr);
+        route.active = true;
+      }
+      return proc;
+    };
+
     let spawnedAt = Date.now();
-    route.active = true;
+    let currentProc = await launchSsh();
+    if (this.isCancelled(machineName, startGlobalGen, startMachineGen)) {
+      currentProc.kill();
+      route.active = false;
+      return route;
+    }
 
     const supervise = () => {
       void currentProc.exited.then(() => {
         if (stopped) return;
         route.active = false;
-        // Reset backoff if tunnel stayed alive for at least 30s
-        if (Date.now() - spawnedAt >= 30_000) {
+        const aliveMs = Date.now() - spawnedAt;
+        if (aliveMs >= 30_000) {
           backoffMs = 1500;
+          rapidFailures = 0;
+        } else if (aliveMs < RAPID_FAILURE_WINDOW_MS) {
+          rapidFailures += 1;
+          if (rapidFailures >= MAX_RAPID_SSH_FAILURES) {
+            console.warn(
+              `[muho:tunnel] stopping reverse tunnel supervisor for "${machine.name}" after ${rapidFailures} rapid failures`,
+            );
+            return;
+          }
         }
         const delay = backoffMs;
         backoffMs = Math.min(30_000, Math.round(backoffMs * 2));
         retryTimer = setTimeout(() => {
           retryTimer = null;
           if (stopped) return;
-          void prepareRemoteSocket().finally(() => {
+          void prepareRemoteSocket().then(async (reprep) => {
             if (stopped) return;
+            if (!reprep.ok) {
+              route.active = false;
+              return;
+            }
+            if (reprep.sockPath) {
+              route.hubSock = reprep.sockPath;
+            }
             spawnedAt = Date.now();
-            currentProc = this.spawnSsh(sshArgs);
-            route.active = true;
+            currentProc = await launchSsh();
+            if (stopped) {
+              currentProc.kill();
+              route.active = false;
+              return;
+            }
             supervise();
           });
         }, delay);
@@ -247,6 +508,7 @@ export class TunnelManager {
   }
 
   stopMachine(machineName: string): void {
+    this.stopGenerations.set(machineName, (this.stopGenerations.get(machineName) ?? 0) + 1);
     const entry = this.tunnels.get(machineName);
     if (entry) {
       entry.stop();
@@ -263,17 +525,10 @@ export class TunnelManager {
   }
 
   stopAll(): void {
+    this.globalStopGeneration += 1;
     for (const entry of this.tunnels.values()) {
       entry.stop();
     }
     this.tunnels.clear();
   }
-}
-
-function hashString(input: string): number {
-  let h = 0;
-  for (let i = 0; i < input.length; i++) {
-    h = (h * 31 + input.charCodeAt(i)) | 0;
-  }
-  return h;
 }

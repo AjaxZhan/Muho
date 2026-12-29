@@ -48,4 +48,23 @@ describe('@muho/hc-client CreditController', () => {
     expect(replenished).toEqual([750]);
     expect(ctrl.pendingBytes).toBe(0);
   });
+
+  test('ignores NaN/Infinity/negative consumes and clamps thresholdRatio to avoid deadlocks', () => {
+    const replenished: number[] = [];
+    const ctrl = new CreditController({
+      windowBytes: 1000,
+      thresholdRatio: 5, // out-of-range ratio must be clamped to 1.0
+      onReplenish: (bytes) => replenished.push(bytes),
+    });
+    expect(ctrl.thresholdBytes).toBe(1000);
+
+    ctrl.consume(Number.NaN);
+    ctrl.consume(Number.POSITIVE_INFINITY);
+    ctrl.consume(-500);
+    expect(ctrl.pendingBytes).toBe(0);
+
+    ctrl.consume(1000.9);
+    expect(replenished).toEqual([1000]);
+    expect(ctrl.pendingBytes).toBe(0);
+  });
 });

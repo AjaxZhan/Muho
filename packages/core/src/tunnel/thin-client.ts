@@ -11,12 +11,33 @@ const THIN_CLIENT_LINES: string[] = [
   '  printf \'{"error":{"kind":"forbidden","message":"MUHO_NODE_TOKEN is not set on this remote node"}}\\n\' >&2',
   '  exit 4',
   'fi',
+  'case "$MUHO_NODE_TOKEN" in',
+  '  *["\\"\\\\\r\n"]*)',
+  '    printf \'{"error":{"kind":"forbidden","message":"MUHO_NODE_TOKEN contains invalid characters"}}\\n\' >&2',
+  '    exit 4',
+  '    ;;',
+  'esac',
+  '',
+  'MUHO_CURL_CFG=""',
+  'cleanup_curl_cfg() {',
+  '  [ -n "${MUHO_CURL_CFG-}" ] && rm -f -- "$MUHO_CURL_CFG" 2>/dev/null || true',
+  '}',
+  'trap cleanup_curl_cfg EXIT INT TERM',
+  '',
+  'require_uint() {',
+  '  case "${1-}" in',
+  '    ""|*[!0-9]*)',
+  '      printf \'{"error":{"kind":"invalid_args","message":"Expected non-negative integer argument"}}\\n\' >&2',
+  '      exit 2',
+  '      ;;',
+  '  esac',
+  '}',
   '',
   'json_escape() {',
   '  if command -v python3 >/dev/null 2>&1; then',
   "    python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'",
   '  else',
-  '    awk \'BEGIN{ORS=""; printf "\\""} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\\t/,"\\\\t"); gsub(/\\r/,"\\\\r"); if(NR>1) printf "\\\\n"; printf "%s",$0} END{printf "\\""}\'',
+  '    awk \'BEGIN{ORS=""; printf "\\""} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\\t/,"\\\\t"); gsub(/\\r/,"\\\\r"); gsub(/[\\000-\\037]/,""); if(NR>1) printf "\\\\n"; printf "%s",$0} END{printf "\\""}\'',
   '  fi',
   '}',
   '',
@@ -35,28 +56,39 @@ const THIN_CLIENT_LINES: string[] = [
   'api_post() {',
   '  endpoint="$1"',
   '  payload="$2"',
+  '  MUHO_CURL_CFG="$(umask 077 && mktemp "${TMPDIR:-/tmp}/muho-curl.XXXXXX")" || {',
+  '    printf \'{"error":{"kind":"daemon_unreachable","message":"Failed to create private curl config"}}\\n\' >&2',
+  '    exit 7',
+  '  }',
+  '  printf \'header = "Authorization: Bearer %s"\\nheader = "Content-Type: application/json"\\n\' "$MUHO_NODE_TOKEN" > "$MUHO_CURL_CFG"',
   '  if [ -n "${MUHO_HUB_SOCK-}" ]; then',
-  '    raw="$(curl -sS --max-time 7 --unix-socket "$MUHO_HUB_SOCK" \\',
-  '      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\',
-  '      -H "Content-Type: application/json" \\',
+  '    raw="$(printf \'%s\' "$payload" | curl -sS -g --max-time 7 --max-filesize 10485760 \\',
+  '      --proto =http,https --proto-redir =http,https \\',
+  '      --unix-socket "$MUHO_HUB_SOCK" \\',
+  '      -K "$MUHO_CURL_CFG" \\',
   "      -w '\\n%{http_code}' \\",
-  '      -X POST -d "$payload" "http://localhost$endpoint")" || {',
+  '      -X POST --data-binary @- "http://localhost$endpoint")" || {',
+  '      cleanup_curl_cfg',
   '      printf \'{"error":{"kind":"daemon_unreachable","message":"Failed to reach hub unix socket"}}\\n\' >&2',
   '      exit 7',
   '    }',
   '  elif [ -n "${MUHO_HUB_URL-}" ]; then',
-  '    raw="$(curl -sS --max-time 7 \\',
-  '      -H "Authorization: Bearer $MUHO_NODE_TOKEN" \\',
-  '      -H "Content-Type: application/json" \\',
+  '    raw="$(printf \'%s\' "$payload" | curl -sS -g --max-time 7 --max-filesize 10485760 \\',
+  '      --proto =http,https --proto-redir =http,https \\',
+  '      -K "$MUHO_CURL_CFG" \\',
   "      -w '\\n%{http_code}' \\",
-  '      -X POST -d "$payload" "${MUHO_HUB_URL%/}$endpoint")" || {',
+  '      -X POST --data-binary @- "${MUHO_HUB_URL%/}$endpoint")" || {',
+  '      cleanup_curl_cfg',
   '      printf \'{"error":{"kind":"daemon_unreachable","message":"Failed to reach hub URL"}}\\n\' >&2',
   '      exit 7',
   '    }',
   '  else',
+  '    cleanup_curl_cfg',
   '    printf \'{"error":{"kind":"daemon_unreachable","message":"Neither MUHO_HUB_SOCK nor MUHO_HUB_URL is configured"}}\\n\' >&2',
   '    exit 7',
   '  fi',
+  '  cleanup_curl_cfg',
+  '  MUHO_CURL_CFG=""',
   '',
   '  http_code="$(printf \'%s\\n\' "$raw" | tail -n 1)"',
   '  body="$(printf \'%s\\n\' "$raw" | sed \'$d\')"',
@@ -117,7 +149,7 @@ const THIN_CLIENT_LINES: string[] = [
   '        done',
   '        extra=""',
   '        [ -n "$query" ] && extra="${extra},\\"query\\":$(printf \'%s\' "$query" | json_escape)"',
-  '        [ -n "$limit" ] && extra="${extra},\\"limit\\":${limit}"',
+  '        if [ -n "$limit" ]; then require_uint "$limit"; extra="${extra},\\"limit\\":${limit}"; fi',
   '        api_post "/api/agent/glossary/search" "{\\"include_global\\":${include_global}${extra}}"',
   '        ;;',
   '      get)',
@@ -153,7 +185,7 @@ const THIN_CLIENT_LINES: string[] = [
   '            ;;',
   '          --tags)',
   '            shift',
-  '            old_ifs="$IFS"; IFS=","',
+  '            old_ifs="$IFS"; IFS=","; set -f',
   '            for t in ${1-}; do',
   '              t_clean="$(printf \'%s\' "$t" | sed \'s/^[[:space:]]*//;s/[[:space:]]*$//\')"',
   '              if [ -n "$t_clean" ]; then',
@@ -161,7 +193,7 @@ const THIN_CLIENT_LINES: string[] = [
   '                if [ -n "$tags_json" ]; then tags_json="$tags_json,$esc"; else tags_json="$esc"; fi',
   '              fi',
   '            done',
-  '            IFS="$old_ifs"',
+  '            set +f; IFS="$old_ifs"',
   '            ;;',
   '          --drop-worktree) drop_wt="true" ;;',
   '        esac',
@@ -285,6 +317,7 @@ const THIN_CLIENT_LINES: string[] = [
   '          esac',
   '          shift || true',
   '        done',
+  '        require_uint "$lines"',
   '        api_post "/api/agent/terminal/read" "{\\"target\\":$(printf \'%s\' "$target" | json_escape),\\"lines\\":$lines}"',
   '        ;;',
   '      exec)',
@@ -393,7 +426,7 @@ const THIN_CLIENT_LINES: string[] = [
   '        done',
   '        deps_json=""',
   '        if [ -n "$deps_raw" ]; then',
-  '          OLD_IFS="$IFS"; IFS=","',
+  '          OLD_IFS="$IFS"; IFS=","; set -f',
   '          for d in $deps_raw; do',
   '            d_trim="$(printf \'%s\' "$d" | sed \'s/^ *//;s/ *$//\')"',
   '            if [ -n "$d_trim" ]; then',
@@ -401,7 +434,7 @@ const THIN_CLIENT_LINES: string[] = [
   '              if [ -z "$deps_json" ]; then deps_json="$d_esc"; else deps_json="$deps_json,$d_esc"; fi',
   '            fi',
   '          done',
-  '          IFS="$OLD_IFS"',
+  '          set +f; IFS="$OLD_IFS"',
   '        fi',
   '        body="{"; sep=""',
   '        if [ -n "$card_id" ]; then body="$body${sep}\\"id\\":$(printf \'%s\' "$card_id" | json_escape)"; sep=","; fi',
@@ -416,7 +449,7 @@ const THIN_CLIENT_LINES: string[] = [
   '        if [ -n "$acceptance_type" ]; then body="$body${sep}\\"acceptance_type\\":$(printf \'%s\' "$acceptance_type" | json_escape)"; sep=","; fi',
   '        if [ -n "$acceptance_criteria" ]; then body="$body${sep}\\"acceptance_criteria\\":$(printf \'%s\' "$acceptance_criteria" | json_escape)"; sep=","; fi',
   '        if [ -n "$lifecycle" ]; then body="$body${sep}\\"lifecycle\\":$(printf \'%s\' "$lifecycle" | json_escape)"; sep=","; fi',
-  '        if [ -n "$version" ]; then body="$body${sep}\\"version\\":$version"; sep=","; fi',
+  '        if [ -n "$version" ]; then require_uint "$version"; body="$body${sep}\\"version\\":$version"; sep=","; fi',
   '        if [ -n "$artifacts_json" ]; then body="$body${sep}\\"artifacts\\":[$artifacts_json]"; sep=","; fi',
   '        body="$body}"',
   '        api_post "/api/agent/kanban/upsert" "$body"',
@@ -464,8 +497,8 @@ const THIN_CLIENT_LINES: string[] = [
   '          shift || true',
   '        done',
   '        extra=""',
-  '        [ -n "$offset" ] && extra="$extra,\\"offset\\":$offset"',
-  '        [ -n "$limit" ] && extra="$extra,\\"limit\\":$limit"',
+  '        if [ -n "$offset" ]; then require_uint "$offset"; extra="$extra,\\"offset\\":$offset"; fi',
+  '        if [ -n "$limit" ]; then require_uint "$limit"; extra="$extra,\\"limit\\":$limit"; fi',
   '        api_post "/api/agent/shared/read" "{\\"path\\":$(printf \'%s\' "$rel" | json_escape)$extra}"',
   '        ;;',
   '      write)',
@@ -513,6 +546,7 @@ const THIN_CLIENT_LINES: string[] = [
   '        esac',
   '        shift || true',
   '      done',
+  '      require_uint "$tail_n"',
   '      api_post "/api/agent/session/read" "{\\"target\\":$(printf \'%s\' "$target" | json_escape),\\"tail\\":$tail_n}"',
   '    else',
   '      printf \'{"error":{"kind":"invalid_args","message":"Unknown session subcommand"}}\\n\' >&2',
@@ -521,12 +555,20 @@ const THIN_CLIENT_LINES: string[] = [
   '    ;;',
   '  _hook)',
   '    hook_kind="${1-}"',
+  '    case "$hook_kind" in',
+  '      session-start|pre-tool-use|stop) ;;',
+  '      *)',
+  '        printf \'{"error":{"kind":"invalid_args","message":"Unsupported hook kind"}}\\n\' >&2',
+  '        exit 2',
+  '        ;;',
+  '    esac',
   '    payload="$(cat || true)"',
   '    [ -n "$payload" ] || payload=\'{}\'',
   '    api_post "/api/agent/hook/$hook_kind" "$payload"',
   '    ;;',
   '  *)',
-  '    printf \'{"error":{"kind":"forbidden","message":"Command %s is not available in Node mode"}}\\n\' "$cmd" >&2',
+  '    cmd_json="$(printf \'%s\' "$cmd" | json_escape)"',
+  '    printf \'{"error":{"kind":"forbidden","message":"Command not available in Node mode","command":%s}}\\n\' "$cmd_json" >&2',
   '    exit 4',
   '    ;;',
   'esac',
@@ -540,12 +582,34 @@ export function buildThinClientScript(): string {
   return `${THIN_CLIENT_LINES.join('\n')}\n`;
 }
 
+const pushThinLocks = new Map<string, Promise<void>>();
+
+async function withPushThinLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = pushThinLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  pushThinLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (pushThinLocks.get(key) === tail) {
+      pushThinLocks.delete(key);
+    }
+  }
+}
+
 /**
  * Pushes the zero-dependency `muho` Thin Client to a target machine's `~/.muho/bin/muho`
  * using SHA-256 delta detection so unchanged remote binaries are never rewritten.
  *
  * Safety: NEVER overwrites an existing symlink or full compiled `muho` binary / Desktop wrapper
- * on the target host (which already natively supports Managed Node mode).
+ * on the target host (which already natively supports Managed Node mode). Fails closed if the
+ * remote safety probe exits non-zero or returns an unrecognized state.
  */
 export async function pushThinClientIfChanged(options: {
   hc: HcClient;
@@ -555,36 +619,55 @@ export async function pushThinClientIfChanged(options: {
   const script = buildThinClientScript();
   const remotePath = options.remoteBinPath ?? '.muho/bin/muho';
   const on = options.machine !== 'local' ? options.machine : undefined;
+  const lockKey = `${options.machine}:${remotePath}`;
 
-  try {
-    const probe = await options.hc.machineExec({
-      on,
-      argv: [
-        '/bin/sh',
-        '-c',
-        'p="$1"; if [ -L "$p" ]; then echo SYMLINK; elif [ -f "$p" ]; then if head -n 80 "$p" 2>/dev/null | grep -q "muho thin-client"; then echo THIN; else echo FULL; fi; else echo ABSENT; fi',
-        '--',
-        remotePath,
-      ],
-      timeout: 10,
-    });
-    const kind = Buffer.from(probe.stdout, 'base64').toString('utf8').trim();
-    if (probe.code === 0 && (kind === 'SYMLINK' || kind === 'FULL')) {
+  return withPushThinLock(lockKey, async () => {
+    let probe: Awaited<ReturnType<HcClient['machineExec']>>;
+    try {
+      probe = await options.hc.machineExec({
+        on,
+        argv: [
+          '/bin/sh',
+          '-c',
+          'p="$1"; if [ -L "$p" ]; then echo SYMLINK; elif [ -f "$p" ]; then if head -n 80 "$p" 2>/dev/null | grep -q "muho thin-client"; then echo THIN; else echo FULL; fi; else echo ABSENT; fi',
+          '--',
+          remotePath,
+        ],
+        timeout: 10,
+      });
+    } catch (err) {
+      console.warn(
+        `[muho] Refusing to push thin client to ${options.machine}:${remotePath} (probe failed: ${err instanceof Error ? err.message : String(err)})`,
+      );
       return {
         updated: false,
         sha256: '',
         path: remotePath,
       };
     }
-  } catch {
-    // If remote exec probe isn't supported in mock clients, proceed to delta sync
-  }
 
-  return syncRemoteFileIfChanged({
-    hc: options.hc,
-    machine: options.machine,
-    remotePath,
-    content: script,
-    executable: true,
+    const kind = Buffer.from(probe.stdout, 'base64').toString('utf8').trim();
+    if (probe.code !== 0 || kind === 'SYMLINK' || kind === 'FULL') {
+      return {
+        updated: false,
+        sha256: '',
+        path: remotePath,
+      };
+    }
+    if (kind !== '' && kind !== 'THIN' && kind !== 'ABSENT') {
+      return {
+        updated: false,
+        sha256: '',
+        path: remotePath,
+      };
+    }
+
+    return syncRemoteFileIfChanged({
+      hc: options.hc,
+      machine: options.machine,
+      remotePath,
+      content: script,
+      executable: true,
+    });
   });
 }

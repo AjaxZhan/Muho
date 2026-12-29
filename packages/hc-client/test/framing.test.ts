@@ -136,4 +136,26 @@ describe('@muho/hc-client framing codec', () => {
     decoder2.append(badKind);
     expect(() => decoder2.readFrames()).toThrow(/Unknown hc frame kind/);
   });
+
+  test('enforces buffer overflow cap on append and pre-handshake line cap on readLine', () => {
+    const decoder = new FrameDecoder(128);
+    expect(() => decoder.append(new Uint8Array(128 + 9 + 64 * 1024 + 1))).toThrow(
+      /buffer overflow/,
+    );
+
+    const lineDecoder = new FrameDecoder();
+    lineDecoder.append(new Uint8Array(64 * 1024 + 10).fill(0x61));
+    expect(() => lineDecoder.readLine()).toThrow(/Pre-handshake line/);
+  });
+
+  test('clamps resize dimensions and rejects oversized outbound frames', () => {
+    const clamped = encodeResizeFrame(1, 0, 99999);
+    const dec = new FrameDecoder();
+    dec.append(clamped);
+    const frames = dec.readFrames();
+    expect(decodeResizePayload(frames[0].payload)).toEqual({ cols: 1, rows: 65535 });
+    expect(() => encodeFrame(1, HcFrameKind.DATA, new Uint8Array(16 * 1024 * 1024 + 1))).toThrow(
+      /exceeds max allowed/,
+    );
+  });
 });

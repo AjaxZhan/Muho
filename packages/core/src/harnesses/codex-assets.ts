@@ -501,7 +501,7 @@ export async function syncRemoteFileIfChanged(options: {
   if (options.executable) {
     await options.hc.machineExec({
       on,
-      argv: ['chmod', '+x', written.path],
+      argv: ['chmod', '+x', '--', written.path],
       timeout: 10,
     });
   }

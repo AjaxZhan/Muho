@@ -16,7 +16,7 @@ Windows 上的 Server 默认使用 TCP 反向转发。Windows 客户端的 OpenS
 1. **远端免手动安装（Auto-Pushed Thin Client）**：远端机器无需安装 Bun、Node 或 SQLite。首次连上远端机器或 `reconcile` 时，本机 Daemon 直接通过 `hc file.write` 将零依赖轻量薄客户端（如 POSIX `sh + curl` 脚本或预编译静态薄二进制）原子推送至远端 `~/.muho/bin/muho`，并在 `hc terminal.run` 启动受管节点时将 `~/.muho/bin` 拼入 `PATH`。
 2. **三模式自适应回连中心 Daemon**（根据 `hc machine.list()` 自动选路）：
    - **Mode A (`direct`)**：Tailscale / 可达内网直连中心 Daemon URL（`MUHO_HUB_URL=http(s)://<tailnet-host>:3721`）。
-   - **Mode B (`ssh-reverse`，SSH 机器默认)**：Daemon 为每台 SSH 机器监督一条独立反向隧道，支持 **TCP 端口转发**（`-R 127.0.0.1:<rport>:127.0.0.1:3721`）或 **Unix Domain Socket 转发**（`-R /tmp/muho-<m>.sock:127.0.0.1:3721`，配合 Codex `--add-dir /tmp/muho-<m>` 可在不开 TCP 网络的情况下穿透严格禁网沙箱！）。
+   - **Mode B (`ssh-reverse`，SSH 机器默认)**：Daemon 为每台 SSH 机器监督一条独立反向隧道（强制附带 `ForwardAgent=no`、`ForwardX11=no`、`ClearAllForwardings=yes`、`PermitLocalCommand=no`、`RequestTTY=no`、`Tunnel=no`），支持 **Unix Domain Socket 转发**（默认优先使用 `$XDG_RUNTIME_DIR/muho-<tag>/h.sock` 或 `$HOME/.muho/r/<tag>/h.sock`，`umask 077` 校验目录属主与非软链且 fail-closed，严禁在公共 `/tmp` 建预测路径；配合 Codex `--add-dir` 可在不开 TCP 网络的情况下穿透严格禁网沙箱）或 **临时 TCP 端口转发**（`-R 127.0.0.1:0:127.0.0.1:3721` 由远端内核分配随机回环端口并解析 SSH stderr）。薄客户端通过私有 `0600` 临时配置文件与 `--data-binary @-` 向 `curl` 传递 `MUHO_NODE_TOKEN` 与载荷（不在进程参数中暴露令牌，禁用 URL globbing，白名单校验 `_hook` 种类并校验数字参数）。
    - **Mode C (`hc-relay`，兜底)**：面向 `--via` 非标准传输或禁转发机器，薄客户端借 `hc` `doc.set` + `events.subscribe(docs: ["muho.rpc.*"])` 中继请求。
 
 ## 2. 统一 Agent CLI 命令面（均映射中心 `/api/agent/*` REST API）

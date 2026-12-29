@@ -11,6 +11,7 @@ import type { HcDisplayFacts } from './types.ts';
  */
 export const FRAME_HEADER_BYTES = 9;
 export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB safety cap
+export const MAX_PRE_HANDSHAKE_LINE_BYTES = 64 * 1024; // 64 KiB cap for hello line
 
 export const HcFrameKind = {
   DATA: 0,
@@ -38,6 +39,11 @@ export function encodeFrame(
   kind: HcFrameKindValue,
   payload: Uint8Array = new Uint8Array(0),
 ): Uint8Array {
+  if (payload.byteLength > DEFAULT_MAX_FRAME_BYTES) {
+    throw new Error(
+      `Outbound frame payload length ${payload.byteLength} exceeds max allowed ${DEFAULT_MAX_FRAME_BYTES} bytes`,
+    );
+  }
   const out = new Uint8Array(FRAME_HEADER_BYTES + payload.byteLength);
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
   view.setUint32(0, channel >>> 0, true);
@@ -66,10 +72,12 @@ export function encodeCloseFrame(channel: number, reason?: string): Uint8Array {
 }
 
 export function encodeResizeFrame(channel: number, cols: number, rows: number): Uint8Array {
+  const safeCols = Math.min(65535, Math.max(1, Number.isFinite(cols) ? Math.trunc(cols) : 80));
+  const safeRows = Math.min(65535, Math.max(1, Number.isFinite(rows) ? Math.trunc(rows) : 24));
   const payload = new Uint8Array(4);
   const view = new DataView(payload.buffer);
-  view.setUint16(0, cols & 0xffff, true);
-  view.setUint16(2, rows & 0xffff, true);
+  view.setUint16(0, safeCols, true);
+  view.setUint16(2, safeRows, true);
   return encodeFrame(channel, HcFrameKind.RESIZE, payload);
 }
 
@@ -124,30 +132,56 @@ export function decodeClosePayload(payload: Uint8Array): { reason?: string; raw?
 /**
  * Incremental decoder supporting the pre-handshake newline-delimited `hello` reply
  * followed seamlessly by framed binary messages without losing trailing bytes in
- * the same chunk.
+ * the same chunk. Uses a chunk queue to avoid O(N^2) reallocation on fragmented frames
+ * and enforces strict buffer ceilings to prevent memory-exhaustion DoS.
  */
 export class FrameDecoder {
-  private buffer = new Uint8Array(0);
+  private chunks: Uint8Array[] = [];
+  private totalBytes = 0;
   private readonly maxFrameBytes: number;
+  private readonly maxBufferedBytes: number;
 
   constructor(maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {
     this.maxFrameBytes = maxFrameBytes;
+    this.maxBufferedBytes = maxFrameBytes + FRAME_HEADER_BYTES + 64 * 1024;
   }
 
   get bufferedBytes(): number {
-    return this.buffer.byteLength;
+    return this.totalBytes;
   }
 
   append(chunk: Uint8Array): void {
     if (chunk.byteLength === 0) return;
-    if (this.buffer.byteLength === 0) {
-      this.buffer = chunk.slice();
-      return;
+    if (this.totalBytes + chunk.byteLength > this.maxBufferedBytes) {
+      throw new Error(
+        `FrameDecoder buffer overflow (${this.totalBytes + chunk.byteLength} > ${this.maxBufferedBytes} bytes)`,
+      );
     }
-    const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength);
-    merged.set(this.buffer, 0);
-    merged.set(chunk, this.buffer.byteLength);
-    this.buffer = merged;
+    this.chunks.push(chunk.slice());
+    this.totalBytes += chunk.byteLength;
+  }
+
+  private flatten(): Uint8Array {
+    if (this.chunks.length === 0) return new Uint8Array(0);
+    if (this.chunks.length === 1) return this.chunks[0] as Uint8Array;
+    const merged = new Uint8Array(this.totalBytes);
+    let offset = 0;
+    for (const c of this.chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    this.chunks = [merged];
+    return merged;
+  }
+
+  private setRemaining(buf: Uint8Array): void {
+    if (buf.byteLength === 0) {
+      this.chunks = [];
+      this.totalBytes = 0;
+    } else {
+      this.chunks = [buf];
+      this.totalBytes = buf.byteLength;
+    }
   }
 
   /**
@@ -155,10 +189,24 @@ export class FrameDecoder {
    * unframed `hello` reply before switching into binary framed mode).
    */
   readLine(): string | null {
-    const nlIndex = this.buffer.indexOf(0x0a);
-    if (nlIndex === -1) return null;
-    const lineBytes = this.buffer.subarray(0, nlIndex);
-    this.buffer = this.buffer.slice(nlIndex + 1);
+    if (this.totalBytes === 0) return null;
+    const buf = this.flatten();
+    const nlIndex = buf.indexOf(0x0a);
+    if (nlIndex === -1) {
+      if (buf.byteLength > MAX_PRE_HANDSHAKE_LINE_BYTES) {
+        throw new Error(
+          `Pre-handshake line exceeds max allowed ${MAX_PRE_HANDSHAKE_LINE_BYTES} bytes`,
+        );
+      }
+      return null;
+    }
+    if (nlIndex > MAX_PRE_HANDSHAKE_LINE_BYTES) {
+      throw new Error(
+        `Pre-handshake line length ${nlIndex} exceeds max allowed ${MAX_PRE_HANDSHAKE_LINE_BYTES} bytes`,
+      );
+    }
+    const lineBytes = buf.subarray(0, nlIndex);
+    this.setRemaining(buf.slice(nlIndex + 1));
     return textDecoder.decode(lineBytes).replace(/\r$/, '');
   }
 
@@ -166,11 +214,13 @@ export class FrameDecoder {
    * Extracts all complete binary frames currently buffered.
    */
   readFrames(): HcFrame[] {
+    if (this.totalBytes < FRAME_HEADER_BYTES) return [];
+    const buf = this.flatten();
     const frames: HcFrame[] = [];
     let offset = 0;
 
-    while (this.buffer.byteLength - offset >= FRAME_HEADER_BYTES) {
-      const view = new DataView(this.buffer.buffer, this.buffer.byteOffset + offset);
+    while (buf.byteLength - offset >= FRAME_HEADER_BYTES) {
+      const view = new DataView(buf.buffer, buf.byteOffset + offset);
       const channel = view.getUint32(0, true);
       const rawKind = view.getUint8(4);
       const length = view.getUint32(5, true);
@@ -186,11 +236,11 @@ export class FrameDecoder {
       }
 
       const total = FRAME_HEADER_BYTES + length;
-      if (this.buffer.byteLength - offset < total) {
+      if (buf.byteLength - offset < total) {
         break;
       }
 
-      const payload = this.buffer.slice(offset + FRAME_HEADER_BYTES, offset + total);
+      const payload = buf.slice(offset + FRAME_HEADER_BYTES, offset + total);
       frames.push({
         channel,
         kind: rawKind as HcFrameKindValue,
@@ -200,7 +250,7 @@ export class FrameDecoder {
     }
 
     if (offset > 0) {
-      this.buffer = this.buffer.slice(offset);
+      this.setRemaining(buf.slice(offset));
     }
     return frames;
   }

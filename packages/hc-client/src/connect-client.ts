@@ -730,7 +730,16 @@ export class HcConnectClient implements HcClient {
     }
 
     // Buffer frames that arrived in the same chunk as the RPC response before the caller
-    // finishes registering the channel handler.
+    // finishes registering the channel handler (strictly bounded to prevent leaks/OOM).
+    let totalEarlyFrames = 0;
+    let totalEarlyBytes = 0;
+    for (const q of this.earlyFrames.values()) {
+      totalEarlyFrames += q.length;
+      for (const f of q) totalEarlyBytes += f.payload.byteLength;
+    }
+    if (totalEarlyFrames >= 64 || totalEarlyBytes + frame.payload.byteLength > 1024 * 1024) {
+      return;
+    }
     const queue = this.earlyFrames.get(frame.channel) ?? [];
     queue.push(frame);
     this.earlyFrames.set(frame.channel, queue);
@@ -764,6 +773,10 @@ export class HcConnectClient implements HcClient {
     }
 
     this.rpcLineBuffer += chunk;
+    if (this.rpcLineBuffer.length > 16 * 1024 * 1024) {
+      this.rpcLineBuffer = '';
+      throw new Error('Control channel RPC line buffer exceeded 16 MiB cap');
+    }
     let nl = this.rpcLineBuffer.indexOf('\n');
     while (nl !== -1) {
       const line = this.rpcLineBuffer.slice(0, nl).trim();
@@ -774,7 +787,7 @@ export class HcConnectClient implements HcClient {
       nl = this.rpcLineBuffer.indexOf('\n');
     }
     const remainder = this.rpcLineBuffer.trim();
-    if (remainder.length > 0) {
+    if (remainder.length > 0 && (remainder.endsWith('}') || remainder.endsWith(']'))) {
       try {
         const parsed = JSON.parse(remainder) as JsonRpcResponse;
         this.rpcLineBuffer = '';
@@ -818,6 +831,11 @@ export class HcConnectClient implements HcClient {
     if (frame.kind !== HcFrameKind.DATA) return;
 
     sub.lineBuffer += sub.decoder.decode(frame.payload, { stream: true });
+    if (sub.lineBuffer.length > 16 * 1024 * 1024) {
+      sub.lineBuffer = '';
+      this.finalizeSubscriptionClose(sub, { reason: 'subscription_buffer_overflow' });
+      return;
+    }
     let nl = sub.lineBuffer.indexOf('\n');
     while (nl !== -1) {
       const line = sub.lineBuffer.slice(0, nl).trim();
@@ -828,8 +846,17 @@ export class HcConnectClient implements HcClient {
       nl = sub.lineBuffer.indexOf('\n');
     }
 
-    // Replenish CREDIT for consumed event bytes so the stream never stalls.
-    sub.credit.consume(frame.payload.byteLength);
+    // Only replenish CREDIT when at least one listener is attached or buffer is below cap,
+    // so an unconsumed event subscription exerts backpressure instead of growing unboundedly.
+    const hasAnyListener =
+      sub.eventListeners.size > 0 ||
+      sub.missedListeners.size > 0 ||
+      sub.heartbeatListeners.size > 0;
+    const totalBuffered =
+      sub.bufferedEvents.length + sub.bufferedMissed.length + sub.bufferedHeartbeats.length;
+    if (hasAnyListener || totalBuffered < 512) {
+      sub.credit.consume(frame.payload.byteLength);
+    }
   }
 
   private handleSubscriptionNotificationLine(sub: ActiveSubscriptionState, line: string): void {
@@ -847,6 +874,7 @@ export class HcConnectClient implements HcClient {
         sub.lastSeq = ev.seq;
       }
       if (sub.eventListeners.size === 0) {
+        if (sub.bufferedEvents.length >= 2048) sub.bufferedEvents.shift();
         sub.bufferedEvents.push(ev);
       } else {
         for (const cb of sub.eventListeners) {
@@ -866,6 +894,7 @@ export class HcConnectClient implements HcClient {
         sub.lastSeq = snapshot.seq;
       }
       if (sub.missedListeners.size === 0) {
+        if (sub.bufferedMissed.length >= 128) sub.bufferedMissed.shift();
         sub.bufferedMissed.push(snapshot);
       } else {
         for (const cb of sub.missedListeners) {
@@ -882,6 +911,7 @@ export class HcConnectClient implements HcClient {
     if (notif.method === 'heartbeat') {
       const hb = (notif.params ?? {}) as HcHeartbeatPayload;
       if (sub.heartbeatListeners.size === 0) {
+        if (sub.bufferedHeartbeats.length >= 64) sub.bufferedHeartbeats.shift();
         sub.bufferedHeartbeats.push(hb);
       } else {
         for (const cb of sub.heartbeatListeners) {
@@ -916,7 +946,14 @@ export class HcConnectClient implements HcClient {
     }
 
     if (frame.kind === HcFrameKind.RESIZE) {
-      const size = decodeResizePayload(frame.payload);
+      let size: { cols: number; rows: number };
+      try {
+        size = decodeResizePayload(frame.payload);
+      } catch {
+        // Isolate malformed RESIZE frames to this attach channel instead of dropping the whole transport
+        this.finalizeAttachClose(attach, { reason: 'malformed_resize_frame' });
+        return;
+      }
       for (const cb of attach.resizeListeners) {
         try {
           cb(size);
@@ -1160,9 +1197,14 @@ export class HcConnectClient implements HcClient {
         if (state.bufferedData.length > 0) {
           const pending = state.bufferedData.splice(0, state.bufferedData.length);
           for (const chunk of pending) {
-            listener(chunk);
-            if (state.params.autoCredit !== false) {
-              state.credit.consume(chunk.byteLength);
+            try {
+              listener(chunk);
+            } catch {
+              // Isolate listener errors so credit replenishment is never lost
+            } finally {
+              if (state.params.autoCredit !== false) {
+                state.credit.consume(chunk.byteLength);
+              }
             }
           }
         }
@@ -1351,9 +1393,40 @@ export class HcConnectClient implements HcClient {
       }
     }, timeoutMs);
 
+    const drainBounded = async (
+      stream: ReadableStream<Uint8Array> | null | undefined,
+      maxBytes: number,
+    ): Promise<string> => {
+      if (!stream) return '';
+      const reader = stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          if (total < maxBytes) {
+            const take = Math.min(value.byteLength, maxBytes - total);
+            chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+            total += take;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.byteLength;
+      }
+      return new TextDecoder().decode(out);
+    };
+
     const [stdoutText, stderrText, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
+      drainBounded(proc.stdout, 4 * 1024 * 1024),
+      drainBounded(proc.stderr, 512 * 1024),
       proc.exited,
     ]);
     clearTimeout(timer);
@@ -1412,7 +1485,7 @@ export class HcConnectClient implements HcClient {
       if (params.name) args.push('--name', params.name);
       if (params.session) args.push('--session', params.session);
       if (params.temporary) args.push('--temp');
-      if (params.target) args.push(params.target);
+      if (params.target) args.push('--', params.target);
       const res = await this.runHcCliJson<HcMachine & { state?: HcMachine['state'] }>(
         args,
         120_000,
@@ -1459,7 +1532,7 @@ export class HcConnectClient implements HcClient {
   }
 
   async machineUpdate(machine: string): Promise<unknown> {
-    return this.runHcCliJson<unknown>(['machine', 'update', '--json', machine], 120_000);
+    return this.runHcCliJson<unknown>(['machine', 'update', '--json', '--', machine], 120_000);
   }
 
   async serverRestart(): Promise<unknown> {

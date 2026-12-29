@@ -887,7 +887,7 @@ describe('@muho/core M2 engine', () => {
         via: false,
       });
       expect(sshRoute.mode).toBe('ssh-reverse');
-      expect(sshRoute.hubSock).toBe('/tmp/muho-gpu1/hub.sock');
+      expect(sshRoute.hubSock).toMatch(/^~\/\.muho\/r\/gpu1-[a-f0-9]{8}\/h\.sock$/);
       expect(
         tm.selectRouteForMachine({
           name: 'fly-box',
