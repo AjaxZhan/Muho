@@ -1,5 +1,5 @@
 import { tr, useLanguage } from '../../i18n';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -44,8 +44,19 @@ import {
   convertObsidianImageEmbeds,
   parseMarkdownImageWidthTitle,
 } from './markdownImageUtils';
+import {
+  type MarkdownScrollStore,
+  SCROLL_RESTORE_TIMEOUT_MS,
+  SCROLL_RESTORE_TOLERANCE_PX,
+  buildMarkdownScrollKey,
+  defaultMarkdownScrollStore,
+  isScrollInterruptKey,
+  shouldIgnoreScrollEvent,
+} from './markdownScrollStore';
 import { MermaidDiagramBlock, useDocumentTheme } from './MermaidDiagramBlock';
 import { isMermaidLanguage } from './mermaidRenderer';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface MarkdownFileViewerProps {
   content: string;
@@ -55,8 +66,10 @@ interface MarkdownFileViewerProps {
   currentRelPath: string;
   isExternal?: boolean;
   liveMode: boolean;
+  active?: boolean;
   anchor?: string | null;
   anchorNonce?: number;
+  scrollStore?: MarkdownScrollStore;
   onNavigateRelativeFile: (relPath: string, anchor?: string) => void;
   onNavigateExternalFile?: (absPath: string, anchor?: string) => void;
 }
@@ -489,8 +502,10 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
     currentRelPath,
     isExternal = false,
     liveMode,
+    active = true,
     anchor = null,
     anchorNonce = 0,
+    scrollStore,
     onNavigateRelativeFile,
     onNavigateExternalFile,
   }) => {
@@ -498,6 +513,196 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
     const isDark = isDarkTheme(activeTheme);
     const { locale } = useLanguage();
     const normalizedContent = useMemo(() => convertObsidianImageEmbeds(content), [content]);
+    const store = scrollStore ?? defaultMarkdownScrollStore;
+    const docKey = useMemo(
+      () => buildMarkdownScrollKey(missionId, scope, currentRelPath, isExternal),
+      [missionId, scope, currentRelPath, isExternal],
+    );
+
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const articleRef = useRef<HTMLElement>(null);
+    const activeDocKeyRef = useRef<string>(docKey);
+    const activeRef = useRef<boolean>(active);
+    activeRef.current = active;
+    const prevActiveRef = useRef<boolean>(active);
+    const lastRestoredDocKeyRef = useRef<string | null>(null);
+    const pendingRestoreRef = useRef<{
+      key: string;
+      targetTop: number;
+      cleanup: () => void;
+    } | null>(null);
+
+    const cancelPendingRestore = useCallback(() => {
+      const pending = pendingRestoreRef.current;
+      if (!pending) return;
+      pendingRestoreRef.current = null;
+      pending.cleanup();
+    }, []);
+
+    const applyScrollRestore = useCallback(
+      (key: string, targetTop: number) => {
+        cancelPendingRestore();
+        const container = scrollContainerRef.current;
+        if (!container) return;
+
+        const safeTarget = Math.max(0, Math.round(targetTop));
+        container.scrollTop = safeTarget;
+
+        if (
+          safeTarget === 0 ||
+          Math.abs(container.scrollTop - safeTarget) <= SCROLL_RESTORE_TOLERANCE_PX
+        ) {
+          return;
+        }
+
+        // Content may still be expanding asynchronously (e.g. local images over SSH or Mermaid SVGs).
+        // Retry restoring as the article resizes, stopping immediately on user interaction or timeout.
+        let observer: ResizeObserver | null = null;
+        let timer: number | null = null;
+        let settled = false;
+
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          observer?.disconnect();
+          observer = null;
+          if (timer !== null && typeof window !== 'undefined') {
+            window.clearTimeout(timer);
+            timer = null;
+          }
+          container.removeEventListener('wheel', onUserInterrupt);
+          container.removeEventListener('touchstart', onUserInterrupt);
+          container.removeEventListener('pointerdown', onUserInterrupt);
+          container.removeEventListener('mousedown', onUserInterrupt);
+          container.removeEventListener('keydown', onKeyInterrupt);
+        };
+
+        const finish = () => {
+          if (pendingRestoreRef.current?.key === key) {
+            pendingRestoreRef.current = null;
+          }
+          cleanup();
+        };
+
+        const onUserInterrupt = () => {
+          finish();
+        };
+
+        const onKeyInterrupt = (event: KeyboardEvent) => {
+          if (isScrollInterruptKey(event.key)) {
+            finish();
+          }
+        };
+
+        const tryApply = () => {
+          if (settled || activeDocKeyRef.current !== key || !activeRef.current) {
+            finish();
+            return;
+          }
+          container.scrollTop = safeTarget;
+          if (Math.abs(container.scrollTop - safeTarget) <= SCROLL_RESTORE_TOLERANCE_PX) {
+            finish();
+          }
+        };
+
+        pendingRestoreRef.current = { key, targetTop: safeTarget, cleanup };
+
+        container.addEventListener('wheel', onUserInterrupt, { passive: true });
+        container.addEventListener('touchstart', onUserInterrupt, { passive: true });
+        container.addEventListener('pointerdown', onUserInterrupt, { passive: true });
+        container.addEventListener('mousedown', onUserInterrupt, { passive: true });
+        container.addEventListener('keydown', onKeyInterrupt);
+
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(() => {
+            tryApply();
+          });
+          if (articleRef.current) {
+            observer.observe(articleRef.current);
+          }
+          observer.observe(container);
+        }
+
+        if (typeof window !== 'undefined') {
+          timer = window.setTimeout(() => {
+            finish();
+          }, SCROLL_RESTORE_TIMEOUT_MS);
+        }
+      },
+      [cancelPendingRestore],
+    );
+
+    useIsomorphicLayoutEffect(() => {
+      const prevKey = activeDocKeyRef.current;
+      activeDocKeyRef.current = docKey;
+      const docChanged = lastRestoredDocKeyRef.current !== docKey;
+      const becameActive = !prevActiveRef.current && active;
+      prevActiveRef.current = active;
+
+      if (!active) {
+        cancelPendingRestore();
+        if (docChanged) {
+          lastRestoredDocKeyRef.current = null;
+        }
+        return;
+      }
+
+      if (!docChanged && !becameActive) {
+        return;
+      }
+
+      lastRestoredDocKeyRef.current = docKey;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      if (docChanged) {
+        if (anchor && anchor.trim()) {
+          // Explicit anchor navigation takes precedence over saved scroll position.
+          // Reset to top on document switch so we never inherit the previous file's offset
+          // if the target heading is absent in the new document.
+          cancelPendingRestore();
+          if (prevKey !== docKey) {
+            container.scrollTop = 0;
+          }
+          return;
+        }
+        applyScrollRestore(docKey, store.get(docKey));
+        return;
+      }
+
+      if (becameActive) {
+        const savedTop = store.get(docKey);
+        if (
+          savedTop > 0 &&
+          Math.abs(container.scrollTop - savedTop) > SCROLL_RESTORE_TOLERANCE_PX
+        ) {
+          applyScrollRestore(docKey, savedTop);
+        }
+      }
+    }, [docKey, active, anchor, store, applyScrollRestore, cancelPendingRestore]);
+
+    useEffect(() => {
+      return () => {
+        cancelPendingRestore();
+      };
+    }, [cancelPendingRestore]);
+
+    const handleScroll = useCallback(
+      (event: React.UIEvent<HTMLDivElement>) => {
+        const el = event.currentTarget;
+        if (shouldIgnoreScrollEvent(el, activeRef.current)) return;
+        const currentKey = activeDocKeyRef.current;
+        const pending = pendingRestoreRef.current;
+        if (pending && pending.key === currentKey) {
+          if (Math.abs(el.scrollTop - pending.targetTop) <= SCROLL_RESTORE_TOLERANCE_PX) {
+            cancelPendingRestore();
+          }
+          return;
+        }
+        store.set(currentKey, el.scrollTop);
+      },
+      [cancelPendingRestore, store],
+    );
 
     // Keep latest callbacks in refs so ReactMarkdown's `components` map stays reference-stable
     // across parent re-renders (prevents unmounting & aborting in-flight image fetches over SSH).
@@ -510,11 +715,12 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
       if (!anchor) return;
       const targetId = anchor.trim().toLowerCase();
       if (!targetId) return;
+      cancelPendingRestore();
       const el = findAnchorElement(targetId);
       if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
-    }, [anchor, anchorNonce, content]);
+    }, [anchor, anchorNonce, content, cancelPendingRestore]);
 
     const markdownComponents = useMemo(() => {
       const cache = imageCache ?? new MarkdownImageCache();
@@ -695,6 +901,7 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
                 href={rawHref}
                 onClick={(e) => {
                   e.preventDefault();
+                  cancelPendingRestore();
                   const el = findAnchorElement(targetId);
                   el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
@@ -769,11 +976,25 @@ export const MarkdownFileViewer: React.FC<MarkdownFileViewerProps> = React.memo(
         picture: MarkdownPicture,
         img: MarkdownImg,
       };
-    }, [locale, isDark, missionId, scope, currentRelPath, isExternal, liveMode, imageCache]);
+    }, [
+      locale,
+      isDark,
+      missionId,
+      scope,
+      currentRelPath,
+      isExternal,
+      liveMode,
+      imageCache,
+      cancelPendingRestore,
+    ]);
 
     return (
-      <div className="h-full w-full overflow-y-auto bg-canvas px-6 py-6 sm:px-10">
-        <article className="muho-md-prose mx-auto max-w-[860px]">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="h-full w-full overflow-y-auto bg-canvas px-6 py-6 sm:px-10"
+      >
+        <article ref={articleRef} className="muho-md-prose mx-auto max-w-[860px]">
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}

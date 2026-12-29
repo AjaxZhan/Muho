@@ -67,6 +67,7 @@ import { GitDiffViewer, gitStatusBadgeMeta } from './GitDiffViewer';
 import { HTML_EXT_RE, openHtmlInBrowser } from '../../utils/openHtml';
 import { HtmlPreviewViewer } from './HtmlPreviewViewer';
 import { MarkdownFileViewer, MarkdownImageCache } from './MarkdownFileViewer';
+import { buildMarkdownScrollKey } from './markdownScrollStore';
 import {
   hasDesktopCapability,
   invokeLocalOpenPath,
@@ -3954,6 +3955,12 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             <HtmlPreviewViewer html={fileData.content ?? ''} title={fileData.name} />
           ) : fileData.isMarkdown && mdViewMode === 'preview' ? (
             <MarkdownFileViewer
+              key={buildMarkdownScrollKey(
+                mission.id,
+                scope,
+                fileData.isExternal ? fileData.absPath : fileData.path,
+                Boolean(fileData.isExternal),
+              )}
               content={fileData.content ?? ''}
               imageCache={markdownImages}
               missionId={mission.id}
@@ -3961,6 +3968,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               currentRelPath={fileData.isExternal ? fileData.absPath : fileData.path}
               isExternal={Boolean(fileData.isExternal)}
               liveMode={liveMode}
+              active={active}
               anchor={targetAnchor}
               anchorNonce={anchorNonce}
               onNavigateRelativeFile={handleNavigateRelativeFile}
