@@ -11,6 +11,37 @@ use url::Url;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Plaintext HTTP is only permitted for loopback, Tailscale (`.ts.net` / `100.64.0.0/10`), and
+/// RFC1918 private LAN addresses. Public Internet hosts MUST use HTTPS (STRIDE H-08).
+fn is_allowed_plaintext_http_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    if h == "localhost" || h.ends_with(".ts.net") || h.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let [a, b, ..] = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (a == 100 && (64..=127).contains(&b))
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+            }
+        };
+    }
+    false
+}
+
 pub struct DirectTransport {
     host: String,
     port: u16,
@@ -50,6 +81,12 @@ impl DirectTransport {
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(raw_host)
             .to_string();
+        if !is_https && !is_allowed_plaintext_http_host(&host) {
+            return Err(MuhoClientError::InvalidInput(
+                "公网地址禁止使用明文 http:// 连接，请使用 https:// 或 Tailscale/SSH 隧道"
+                    .to_string(),
+            ));
+        }
         let port = parsed
             .port_or_known_default()
             .ok_or_else(|| MuhoClientError::InvalidInput("Server URL 缺少端口".to_string()))?;
@@ -227,5 +264,39 @@ mod tests {
         assert_eq!(t.host, "::1");
         assert_eq!(t.host_header(), "[::1]:3721");
         assert_eq!(t.base_path(), "/sub");
+    }
+
+    #[test]
+    fn rejects_plaintext_http_for_public_hosts_but_allows_loopback_and_tailscale() {
+        assert!(DirectTransport::new(
+            "http://example.com:3721".to_string(),
+            None,
+            DiagLog::default(),
+        )
+        .is_err());
+        assert!(DirectTransport::new(
+            "http://8.8.8.8:3721".to_string(),
+            None,
+            DiagLog::default(),
+        )
+        .is_err());
+        assert!(DirectTransport::new(
+            "http://127.0.0.1:3721".to_string(),
+            None,
+            DiagLog::default(),
+        )
+        .is_ok());
+        assert!(DirectTransport::new(
+            "http://100.64.1.2:3721".to_string(),
+            None,
+            DiagLog::default(),
+        )
+        .is_ok());
+        assert!(DirectTransport::new(
+            "http://mac.tail1234.ts.net:3721".to_string(),
+            None,
+            DiagLog::default(),
+        )
+        .is_ok());
     }
 }

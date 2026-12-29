@@ -76,6 +76,16 @@ pub fn parse_pairing_uri(raw: &str) -> Result<PairingPayload> {
             "配对串中的 Server URL 必须使用 http:// 或 https://".to_string(),
         ));
     }
+    if payload
+        .tls_sha256
+        .as_deref()
+        .is_some_and(|pin| !pin.trim().is_empty())
+        && parsed.scheme() != "https"
+    {
+        return Err(MuhoClientError::InvalidInput(
+            "配对串指定了 tls_sha256 证书指纹，Server URL 必须使用 https://".to_string(),
+        ));
+    }
     Ok(payload)
 }
 
@@ -134,6 +144,21 @@ pub async fn pair_direct(
     let parsed: DirectPairResp = serde_json::from_value(val)
         .map_err(|e| MuhoClientError::Protocol(format!("解析配对响应失败: {e}")))?;
 
+    // Strictly verify server_id matches the pairing URI to prevent MITM server substitution (STRIDE H-08)
+    let returned_sid = parsed
+        .identity
+        .as_ref()
+        .map(|id| id.server_id.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            MuhoClientError::Protocol("配对响应缺少服务端 identity.server_id".to_string())
+        })?;
+    if returned_sid != payload.server_id.trim() {
+        return Err(MuhoClientError::Protocol(
+            "配对校验失败：Server ID 不匹配（可能存在中间人劫持）".to_string(),
+        ));
+    }
+
     Ok((
         payload,
         PairResult {
@@ -183,11 +208,12 @@ if [ -z \"$MUHO_BIN\" ]; then echo \"muho executable not found on remote host (i
     ssh.disconnect().await;
 
     if code != 0 {
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
+        let raw_detail = if !stderr.trim().is_empty() {
+            stderr.trim()
         } else {
-            stdout.trim().to_string()
+            stdout.trim()
         };
+        let detail = crate::diag::redact_sensitive(raw_detail);
         return Err(MuhoClientError::Ssh(format!(
             "远端签发客户端令牌失败 (exit={code}): {detail}"
         )));

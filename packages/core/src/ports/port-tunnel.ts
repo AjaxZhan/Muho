@@ -11,6 +11,9 @@ export const PORT_TUNNEL_CLOSE_LIMIT_EXCEEDED = 4021;
 export const PORT_TUNNEL_CLOSE_BACKPRESSURE = 4022;
 
 export const MAX_GLOBAL_PORT_TUNNELS = 256;
+export const MAX_PORT_TUNNELS_PER_TOKEN = 64;
+export const MAX_GLOBAL_SSH_PORT_TUNNELS = 64;
+export const MAX_SSH_PORT_TUNNELS_PER_TOKEN = 16;
 export const MAX_TCP_PENDING_WRITE_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const MAX_WS_SOFT_BACKPRESSURE_BYTES = 2 * 1024 * 1024; // 2 MiB soft trip (below Bun 4 MiB hard limit)
 export const MAX_WS_BACKPRESSURE_BYTES = 4 * 1024 * 1024; // 4 MiB Bun hard backpressureLimit
@@ -104,6 +107,14 @@ export function validatePortTunnelParams(
       status: 403,
       code: 'forbidden_port',
       message: 'Refusing to forward Muho Server own control port',
+    };
+  }
+  if (machine === 'local' && port >= 47200 && port <= 48199) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'forbidden_port',
+      message: 'Refusing to forward Muho reserved loopback proxy port range (47200-48199)',
     };
   }
 
@@ -934,9 +945,15 @@ export function buildSshStdioForwardArgs(
     '-o',
     'ClearAllForwardings=yes',
     '-o',
+    'ForwardAgent=no',
+    '-o',
+    'ForwardX11=no',
+    '-o',
     'PermitLocalCommand=no',
     '-o',
     'RequestTTY=no',
+    '-o',
+    'Tunnel=no',
     '-o',
     'EscapeChar=none',
   ];

@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createServer, type Server, type Socket } from 'node:net';
+import { createServer, isIP, type Server, type Socket } from 'node:net';
 import tls from 'node:tls';
 
 const DEFAULT_DAEMON_PORT = 3721;
@@ -50,18 +50,31 @@ export function buildCliTunnelWsUrl(hubUrl: string, machine: string, targetPort:
   return parsed.toString();
 }
 
+function derToPem(der: Buffer): string {
+  const b64 = der.toString('base64');
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 64) {
+    lines.push(b64.slice(i, i + 64));
+  }
+  return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
+}
+
 /**
  * Verifies the remote HTTPS endpoint's leaf X.509 certificate SHA-256 fingerprint before
- * transmitting any Bearer `client_token` (ADR-0014 P0-3). Fail-closed on mismatch.
+ * transmitting any Bearer `client_token` (ADR-0014 P0-3 / STRIDE H-06). Fail-closed on mismatch
+ * or plaintext HTTP/WS downgrade. Returns the verified leaf certificate PEM so subsequent live
+ * WebSocket & fetch connections enforce `ca: [leafPem], rejectUnauthorized: true` without TOCTOU.
  */
 export async function verifyTlsSha256Pin(
   targetUrl: string,
   expectedSha256Hex: string,
   timeoutMs = 5_000,
-): Promise<void> {
+): Promise<string> {
   const parsed = new URL(targetUrl);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'wss:') {
-    return;
+    throw new Error(
+      `Refusing plaintext ${parsed.protocol} connection when tls_sha256 pinning is configured`,
+    );
   }
   const normalizedExpected = expectedSha256Hex.replace(/[:\s]/g, '').toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(normalizedExpected)) {
@@ -70,9 +83,9 @@ export async function verifyTlsSha256Pin(
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   const port = parsed.port ? Number.parseInt(parsed.port, 10) : 443;
 
-  await new Promise<void>((resolve, reject) => {
+  return await new Promise<string>((resolve, reject) => {
     let settled = false;
-    const finish = (err?: Error) => {
+    const finish = (err?: Error, pem?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -82,13 +95,13 @@ export async function verifyTlsSha256Pin(
         // Ignore
       }
       if (err) reject(err);
-      else resolve();
+      else resolve(pem ?? '');
     };
 
     const sock = tls.connect({
       host,
       port,
-      servername: host,
+      ...(isIP(host) === 0 ? { servername: host } : {}),
       rejectUnauthorized: false,
     });
     const timer = setTimeout(() => {
@@ -113,7 +126,7 @@ export async function verifyTlsSha256Pin(
         );
         return;
       }
-      finish();
+      finish(undefined, derToPem(cert.raw));
     });
     sock.once('error', (err) => {
       finish(err instanceof Error ? err : new Error(String(err)));
@@ -175,8 +188,9 @@ async function tryBindDualStack(
 export async function startCliPortForward(
   options: CliPortForwardOptions,
 ): Promise<CliPortForwardHandle> {
+  let pinnedLeafPem: string | null = null;
   if (options.tlsSha256) {
-    await verifyTlsSha256Pin(options.hubUrl, options.tlsSha256);
+    pinnedLeafPem = await verifyTlsSha256Pin(options.hubUrl, options.tlsSha256);
   }
   let currentHubUrl = options.hubUrl;
   const activeSockets = new Set<Socket>();
@@ -187,10 +201,14 @@ export async function startCliPortForward(
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2000);
-      const res = await fetch(`${hubUrl.replace(/\/$/, '')}/api/ui/system/info`, {
+      const fetchInit: Record<string, unknown> = {
         headers: { Authorization: `Bearer ${options.token}` },
         signal: controller.signal,
-      });
+      };
+      if (pinnedLeafPem && hubUrl.startsWith('https://')) {
+        fetchInit.tls = { ca: [pinnedLeafPem], rejectUnauthorized: true };
+      }
+      const res = await fetch(`${hubUrl.replace(/\/$/, '')}/api/ui/system/info`, fetchInit as RequestInit);
       clearTimeout(timer);
       if (res.status === 401) {
         options.onAuthError?.('Client token rejected or revoked (HTTP 401)');
@@ -199,7 +217,11 @@ export async function startCliPortForward(
       // Transport unreachable; attempt dynamic SSH tunnel refresh on next connection
       if (options.resolveHubUrl) {
         try {
-          currentHubUrl = await options.resolveHubUrl();
+          const nextUrl = await options.resolveHubUrl();
+          if (options.tlsSha256) {
+            pinnedLeafPem = await verifyTlsSha256Pin(nextUrl, options.tlsSha256);
+          }
+          currentHubUrl = nextUrl;
         } catch {
           // Ignore refresh failure
         }
@@ -216,11 +238,16 @@ export async function startCliPortForward(
 
     const dialHubUrl = currentHubUrl;
     const wsUrl = buildCliTunnelWsUrl(dialHubUrl, options.machine, options.targetPort);
+    if (options.tlsSha256 && !wsUrl.startsWith('wss://')) {
+      options.onWarning?.('Refusing plaintext ws:// tunnel when tls_sha256 pinning is configured');
+      socket.destroy();
+      return;
+    }
     const wsOpts: Record<string, unknown> = {
       headers: { Authorization: `Bearer ${options.token}` },
     };
-    if (options.tlsSha256 && wsUrl.startsWith('wss://')) {
-      wsOpts.tls = { rejectUnauthorized: false };
+    if (options.tlsSha256 && pinnedLeafPem && wsUrl.startsWith('wss://')) {
+      wsOpts.tls = { ca: [pinnedLeafPem], rejectUnauthorized: true };
     }
     const ws = new WebSocket(wsUrl, wsOpts as never);
     ws.binaryType = 'arraybuffer';

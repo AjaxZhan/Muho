@@ -93,6 +93,23 @@ describe('validatePortTunnelParams', () => {
       port: 3721,
     });
 
+    // Local Muho loopback proxy range 47200..48199 is forbidden
+    const proxyRangeRes = validatePortTunnelParams(
+      new URLSearchParams('machine=local&port=47500'),
+      3721,
+    );
+    expect(proxyRangeRes.ok).toBe(false);
+    if (!proxyRangeRes.ok) {
+      expect(proxyRangeRes.status).toBe(403);
+      expect(proxyRangeRes.code).toBe('forbidden_port');
+    }
+
+    // Layer 3 SSH args include ForwardAgent=no, ForwardX11=no, Tunnel=no
+    const sshArgs = buildSshStdioForwardArgs('gpu-1', '127.0.0.1', 6006, null);
+    expect(sshArgs).toContain('ForwardAgent=no');
+    expect(sshArgs).toContain('ForwardX11=no');
+    expect(sshArgs).toContain('Tunnel=no');
+
     expect(validateSshTarget('gpu-box')).toBe('gpu-box');
     expect(validateSshTarget('-oProxyCommand=id')).toBeNull();
     expect(validateSshTarget('bad host')).toBeNull();

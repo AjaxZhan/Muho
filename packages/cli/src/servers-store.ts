@@ -37,7 +37,7 @@ function writeAtomicPrivate(path: string, content: string, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
-    writeFileSync(tmp, content, { mode });
+    writeFileSync(tmp, content, { mode, flag: 'wx' });
     chmodSync(tmp, mode);
     renameSync(tmp, path);
   } catch (err) {
@@ -71,6 +71,25 @@ export function loadServersConfig(muhoHome: string): ServersConfig {
     return parseServersYaml(readFileSync(p, 'utf8'));
   } catch {
     return normalizeServersConfig();
+  }
+}
+
+/**
+ * Strict loader used before mutating `servers.yaml` so a syntax/IO error never silently overwrites
+ * existing remote Server profiles with defaults (LESSONS_LEARNED.md §5 / STRIDE M-14).
+ */
+export function loadServersConfigStrict(muhoHome: string): ServersConfig {
+  const p = serversYamlPath(muhoHome);
+  if (!existsSync(p)) {
+    return normalizeServersConfig();
+  }
+  const raw = readFileSync(p, 'utf8');
+  try {
+    return parseServersYaml(raw);
+  } catch (err) {
+    throw new Error(
+      `Refusing to overwrite corrupted ${p}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 
@@ -201,12 +220,13 @@ export function posixSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** Private 0700 ControlPath under `$MUHO_HOME/ssh-control` (falling back to per-uid tmpdir if >95 bytes). */
+/** Private 0700 ControlPath under `$MUHO_HOME/ssh-control` (falling back to per-uid tmpdir if >85 bytes to reserve 17B OpenSSH mux suffix). */
 export function privateSshControlPath(muhoHome: string, serverId: string): string {
   const digest = createHash('sha256').update(serverId).digest('hex').slice(0, 12);
   let dir = join(muhoHome, 'ssh-control');
-  const candidate = join(dir, `${digest}.sock`);
-  if (Buffer.byteLength(candidate, 'utf8') > 95) {
+  const candidate = join(dir, `${digest}.s`);
+  // Reserve 17 bytes for OpenSSH ControlMaster temporary socket suffix under macOS 104B sun_path limit
+  if (Buffer.byteLength(candidate, 'utf8') + 17 >= 103) {
     const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
     dir = join(tmpdir(), `muho-ssh-${uid}`);
   }
@@ -223,7 +243,7 @@ export function privateSshControlPath(muhoHome: string, serverId: string): strin
   } catch {
     // Best effort on non-POSIX filesystems
   }
-  return join(dir, `${digest}.sock`);
+  return join(dir, `${digest}.s`);
 }
 
 function xmlEscape(value: string): string {

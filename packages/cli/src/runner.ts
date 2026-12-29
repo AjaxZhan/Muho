@@ -37,6 +37,7 @@ import {
   findLiveTunnelForServer,
   loadServerCredentials,
   loadServersConfig,
+  loadServersConfigStrict,
   posixSingleQuote,
   privateSshControlPath,
   renderServiceTemplate,
@@ -947,16 +948,37 @@ Examples:
   return null;
 }
 
-async function probeServerReachable(url: string, token: string | null): Promise<boolean> {
+/**
+ * Unauthenticated liveness probe for a local tunnel port (STRIDE H-07):
+ * NEVER sends `Authorization: Bearer` while probing a localhost port so an unrelated local listener
+ * occupying a deterministic port can never harvest the client_token.
+ */
+async function probeMuhoEndpointWithoutToken(url: string): Promise<boolean> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     const res = await fetch(`${url.replace(/\/$/, '')}/api/ui/system/info`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal: controller.signal,
     });
     clearTimeout(timer);
-    return res.ok;
+    if (res.status === 200) return true;
+    if (res.status === 401) {
+      const json = (await res.json().catch(() => null)) as { error?: { kind?: string } } | null;
+      return json?.error?.kind === 'unauthorized';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function isSshControlMasterAlive(controlPath: string, sshHost: string): Promise<boolean> {
+  try {
+    const proc = Bun.spawn(
+      ['ssh', '-O', 'check', '-S', controlPath, '-o', 'BatchMode=yes', '--', sshHost],
+      { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+    );
+    return (await proc.exited) === 0;
   } catch {
     return false;
   }
@@ -965,7 +987,7 @@ async function probeServerReachable(url: string, token: string | null): Promise<
 async function ensureCliSshTunnel(
   muhoHome: string,
   profile: ServerProfile,
-  token: string | null,
+  _token: string | null,
 ): Promise<string> {
   if (!profile.transport || profile.transport.mode !== 'ssh-tunnel') {
     throw new Error(`Server "${profile.id}" is not configured for ssh-tunnel transport`);
@@ -973,24 +995,35 @@ async function ensureCliSshTunnel(
   const existing = findLiveTunnelForServer(muhoHome, profile.id);
   if (existing) {
     const candidateUrl = `http://127.0.0.1:${existing.local_port}`;
-    if (await probeServerReachable(candidateUrl, token)) {
+    if (await probeMuhoEndpointWithoutToken(candidateUrl)) {
       return candidateUrl;
     }
-  }
-  const localPort = deterministicPortForServer(`cli:${profile.id}`, 48200, 1000);
-  const candidateUrl = `http://127.0.0.1:${localPort}`;
-  if (await probeServerReachable(candidateUrl, token)) {
-    return candidateUrl;
   }
   const remotePort = profile.transport.remote_port ?? 3721;
   const sshHost = validateSshHost(profile.transport.ssh_host);
   const windows = process.platform === 'win32';
-  const controlArgs = windows ? [] : [
-    '-f',
-    '-o', 'ControlMaster=auto',
-    '-o', 'ControlPersist=5m',
-    '-o', `ControlPath=${privateSshControlPath(muhoHome, profile.id)}`,
-  ];
+  const controlPath = windows ? null : privateSshControlPath(muhoHome, profile.id);
+  const localPort = deterministicPortForServer(`cli:${profile.id}`, 48200, 1000);
+  const candidateUrl = `http://127.0.0.1:${localPort}`;
+  // Only reuse the deterministic port when our own private SSH ControlMaster socket is verified live.
+  if (
+    controlPath &&
+    (await isSshControlMasterAlive(controlPath, sshHost)) &&
+    (await probeMuhoEndpointWithoutToken(candidateUrl))
+  ) {
+    return candidateUrl;
+  }
+  const controlArgs = controlPath
+    ? [
+        '-f',
+        '-o',
+        'ControlMaster=auto',
+        '-o',
+        'ControlPersist=5m',
+        '-o',
+        `ControlPath=${controlPath}`,
+      ]
+    : [];
   const tryBindPort = async (port: number): Promise<{ ok: boolean; errText: string }> => {
     const proc = Bun.spawn(
       [
@@ -1009,6 +1042,14 @@ async function ensureCliSshTunnel(
         'ExitOnForwardFailure=yes',
         '-o',
         'StrictHostKeyChecking=accept-new',
+        '-o',
+        'ForwardAgent=no',
+        '-o',
+        'ForwardX11=no',
+        '-o',
+        'PermitLocalCommand=no',
+        '-o',
+        'Tunnel=no',
         '-L',
         `127.0.0.1:${port}:127.0.0.1:${remotePort}`,
         '--',
@@ -1024,7 +1065,7 @@ async function ensureCliSshTunnel(
       void proc.exited.then(() => process.off('exit', stop));
       const deadline = Date.now() + 10_000;
       while (proc.exitCode === null && Date.now() < deadline) {
-        if (await probeServerReachable(`http://127.0.0.1:${port}`, token)) {
+        if (await probeMuhoEndpointWithoutToken(`http://127.0.0.1:${port}`)) {
           return { ok: true, errText: '' };
         }
         await Bun.sleep(100);
@@ -1798,7 +1839,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           emitError(io, 'invalid_args', 'Usage: muho server use <id>');
           return CLI_EXIT_CODES.INVALID_ARGS;
         }
-        const cfg = loadServersConfig(muhoHome);
+        const cfg = loadServersConfigStrict(muhoHome);
         if (!cfg.servers.some((s) => s.id === targetId)) {
           emitError(
             io,
@@ -1825,7 +1866,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           emitError(io, 'forbidden', 'Built-in "local" Server Profile cannot be removed');
           return CLI_EXIT_CODES.FORBIDDEN;
         }
-        const cfg = loadServersConfig(muhoHome);
+        const cfg = loadServersConfigStrict(muhoHome);
         const existing = cfg.servers.find((s) => s.id === targetId);
         if (!existing) {
           emitError(io, 'not_found', `Server profile "${targetId}" not found`);
@@ -1897,6 +1938,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
               'BatchMode=yes',
               '-o',
               'ConnectTimeout=8',
+              '-o',
+              'ForwardAgent=no',
+              '-o',
+              'ForwardX11=no',
+              '-o',
+              'PermitLocalCommand=no',
+              '-o',
+              'Tunnel=no',
               '-o',
               'StrictHostKeyChecking=accept-new',
               '--',
@@ -2041,7 +2090,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           return CLI_EXIT_CODES.INVALID_ARGS;
         }
 
-        const cfg = loadServersConfig(muhoHome);
+        if (tlsSha256 && profile.transport?.mode === 'direct' && !profile.transport.url.startsWith('https://')) {
+          emitError(
+            io,
+            'invalid_args',
+            'Refusing plaintext http:// URL when --tls-sha256 pinning is specified',
+          );
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
+        const cfg = loadServersConfigStrict(muhoHome);
         if (profile.credential_ref) {
           saveServerCredential(muhoHome, profile.credential_ref, issuedToken);
         }

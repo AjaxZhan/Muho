@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { MuhoDaemon } from '@muho/core';
 import { MockHcClient } from '@muho/hc-client';
 import { CLI_EXIT_CODES } from '../src/context.ts';
-import { startCliPortForward } from '../src/port-forward.ts';
+import { startCliPortForward, verifyTlsSha256Pin } from '../src/port-forward.ts';
+import { loadServersConfigStrict } from '../src/servers-store.ts';
 import { type CliIo, runCli } from '../src/runner.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -205,5 +206,16 @@ describe('muho port CLI & startCliPortForward (ADR-0014 Phase 2)', () => {
     });
 
     expect(reply).toBe('CLI_OK:ping-via-cli');
+  });
+
+  test('verifyTlsSha256Pin rejects plaintext http:// downgrade and loadServersConfigStrict refuses corrupt YAML', async () => {
+    await expect(
+      verifyTlsSha256Pin('http://127.0.0.1:3721', 'a'.repeat(64)),
+    ).rejects.toThrow(/Refusing plaintext/);
+
+    const dir = mkdtempSync(join(tmpdir(), 'muho-cli-corrupt-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    Bun.write(join(dir, 'servers.yaml'), 'servers: [unterminated');
+    expect(() => loadServersConfigStrict(dir)).toThrow(/Refusing to overwrite corrupted/);
   });
 });

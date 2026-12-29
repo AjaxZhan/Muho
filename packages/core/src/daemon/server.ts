@@ -115,6 +115,9 @@ import {
   listLocalListeningPorts,
   listRemoteListeningPorts,
   MAX_GLOBAL_PORT_TUNNELS,
+  MAX_GLOBAL_SSH_PORT_TUNNELS,
+  MAX_PORT_TUNNELS_PER_TOKEN,
+  MAX_SSH_PORT_TUNNELS_PER_TOKEN,
   MAX_WS_BACKPRESSURE_BYTES,
   PORT_TUNNEL_CLOSE_LIMIT_EXCEEDED,
   PORT_TUNNEL_CLOSE_TOKEN_REVOKED,
@@ -13121,6 +13124,30 @@ export class MuhoDaemon {
                 { status: 503, headers: { 'content-type': 'application/json' } },
               );
             }
+            const tokenKey = clientTokenId ?? 'local';
+            let tokenTunnelCount = 0;
+            let globalSshTunnelCount = 0;
+            let tokenSshTunnelCount = 0;
+            for (const s of this.portTunnelSockets) {
+              if (s.data.kind !== 'port_tunnel') continue;
+              const sTok = s.data.clientTokenId ?? 'local';
+              if (sTok === tokenKey) tokenTunnelCount += 1;
+              if (s.data.machine !== 'local') {
+                globalSshTunnelCount += 1;
+                if (sTok === tokenKey) tokenSshTunnelCount += 1;
+              }
+            }
+            if (tokenTunnelCount >= MAX_PORT_TUNNELS_PER_TOKEN) {
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    kind: 'limit_exceeded',
+                    message: `Per-client port tunnel limit reached (${MAX_PORT_TUNNELS_PER_TOKEN})`,
+                  },
+                }),
+                { status: 503, headers: { 'content-type': 'application/json' } },
+              );
+            }
             const validated = validatePortTunnelParams(
               url.searchParams,
               this.runtimeInfo?.port ?? null,
@@ -13135,6 +13162,20 @@ export class MuhoDaemon {
             }
             let sshTarget: string | undefined;
             if (validated.machine !== 'local') {
+              if (
+                globalSshTunnelCount >= MAX_GLOBAL_SSH_PORT_TUNNELS ||
+                tokenSshTunnelCount >= MAX_SSH_PORT_TUNNELS_PER_TOKEN
+              ) {
+                return new Response(
+                  JSON.stringify({
+                    error: {
+                      kind: 'limit_exceeded',
+                      message: `Layer 3 SSH port tunnel limit reached (global ${MAX_GLOBAL_SSH_PORT_TUNNELS}, per-client ${MAX_SSH_PORT_TUNNELS_PER_TOKEN})`,
+                    },
+                  }),
+                  { status: 503, headers: { 'content-type': 'application/json' } },
+                );
+              }
               const machines = await this.hc.machineList().catch(() => []);
               const found = machines.find((m) => m.name === validated.machine);
               if (!found) {

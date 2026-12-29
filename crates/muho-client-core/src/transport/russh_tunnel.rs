@@ -335,7 +335,15 @@ impl SshTunnelTransport {
                 KeyboardInteractiveAuthResponse::Success => return Ok(true),
                 KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
                 KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                    let answers = vec![password.to_string(); prompts.len()];
+                    // Only submit the password to a single non-echo password prompt so a malicious
+                    // server cannot probe or harvest secrets via arbitrary/echoed multi-prompts (STRIDE L-05).
+                    let answers = if prompts.is_empty() {
+                        Vec::new()
+                    } else if prompts.len() == 1 && !prompts[0].echo {
+                        vec![password.to_string()]
+                    } else {
+                        return Ok(false);
+                    };
                     match tokio::time::timeout(
                         SSH_CONNECT_TIMEOUT,
                         session.authenticate_keyboard_interactive_respond(answers),
